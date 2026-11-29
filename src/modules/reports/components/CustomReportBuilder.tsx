@@ -161,8 +161,66 @@ export const CustomReportBuilder: React.FC = () => {
         setIsLoading(false);
         return;
       }
-      const result = await adapter.query(`SELECT * FROM ${allowedTable.name} WHERE company_id = $1 LIMIT 500`, [activeCompany.id]);
-      let rows = (result.rows || []) as Record<string, unknown>[];
+      // Validate every column reference (filters + projection + grouping)
+      // against the table's known columns. `company_id` filter is mandatory.
+      const safeColumns = new Set(allowedTable.columns.map((c) => c.key));
+      const safeIdent = (c: string) => `"${c.replace(/"/g, '')}"`;
+
+      const effectiveColumns = selectedColumns.length
+        ? selectedColumns.filter((c) => safeColumns.has(c.key))
+        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+      const chosen = effectiveColumns.length
+        ? effectiveColumns
+        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+
+      // Build WHERE with parameterized values (no string interpolation of values).
+      const params: unknown[] = [activeCompany.id];
+      const where: string[] = ['company_id = $1'];
+      let idx = 2;
+      for (const f of filters) {
+        if (!safeColumns.has(f.column)) continue; // ignore unknown/injected column names
+        const col = safeIdent(f.column);
+        const numeric = allowedTable.columns.find((c) => c.key === f.column)?.type === 'number';
+        switch (f.operator) {
+          case 'equals':
+            where.push(`${col} = $${idx}`); params.push(f.value); idx++; break;
+          case 'contains':
+            where.push(`${col}::text ILIKE $${idx}`); params.push(`%${f.value}%`); idx++; break;
+          case 'gt':
+          case 'lt':
+          case 'gte':
+          case 'lte': {
+            if (!numeric || f.value === '' || Number.isNaN(Number(f.value))) continue;
+            const op = f.operator === 'gt' ? '>' : f.operator === 'lt' ? '<' : f.operator === 'gte' ? '>=' : '<=';
+            where.push(`${col}::numeric ${op} $${idx}`); params.push(Number(f.value)); idx++; break;
+          }
+          default: break;
+        }
+      }
+
+      const hasAggregate = chosen.some((c) => c.aggregate && c.aggregate !== 'none');
+      const groupCols = chosen.filter((c) => !c.aggregate || c.aggregate === 'none');
+
+      let selectSql: string;
+      if (hasAggregate) {
+        selectSql = chosen.map((c) => {
+          const q = safeIdent(c.key);
+          if (!c.aggregate || c.aggregate === 'none') return q;
+          if (c.aggregate === 'count') return `COUNT(${q}) AS ${q}`;
+          if (c.aggregate === 'sum') return `COALESCE(SUM(${q}::numeric), 0) AS ${q}`;
+          if (c.aggregate === 'avg') return `COALESCE(AVG(${q}::numeric), 0) AS ${q}`;
+          return q;
+        }).join(', ');
+      } else {
+        selectSql = chosen.map((c) => safeIdent(c.key)).join(', ') || '*';
+      }
+
+      let sql = `SELECT ${selectSql} FROM ${allowedTable.name} WHERE ${where.join(' AND ')}`;
+      if (hasAggregate && groupCols.length) sql += ` GROUP BY ${groupCols.map((c) => safeIdent(c.key)).join(', ')}`;
+      sql += ` LIMIT 1000`;
+
+      const result = await adapter.query(sql, params);
+      const rows = (result.rows || []) as Record<string, unknown>[];
 
       if (!result.success) {
         setError(result.error || 'Query failed');
@@ -171,31 +229,7 @@ export const CustomReportBuilder: React.FC = () => {
         return;
       }
 
-      for (const f of filters) {
-        rows = rows.filter((r) => {
-          const val = String(r[f.column] ?? '').toLowerCase();
-          const comp = f.value.toLowerCase();
-          switch (f.operator) {
-            case 'equals': return val === comp;
-            case 'contains': return val.includes(comp);
-            case 'gt': return Number(r[f.column]) > Number(f.value);
-            case 'lt': return Number(r[f.column]) < Number(f.value);
-            case 'gte': return Number(r[f.column]) >= Number(f.value);
-            case 'lte': return Number(r[f.column]) <= Number(f.value);
-            default: return true;
-          }
-        });
-      }
-
-      const projected = rows.map((row) => {
-        const obj: Record<string, unknown> = {};
-        for (const col of selectedColumns.length ? selectedColumns : selectedTable.columns.map((c) => ({ key: c.key, label: c.label }))) {
-          obj[col.key] = row[col.key];
-        }
-        return obj;
-      });
-
-      setPreviewData(projected);
+      setPreviewData(rows);
       setStep('preview');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
