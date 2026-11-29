@@ -108,8 +108,8 @@ export const AttendanceReportPage: React.FC = () => {
             title={t('reports.attendance.title')}
             columns={[
               { key: 'date', header: t('reports.attendance.date'), width: 90, format: 'date' },
-              { key: 'employee_name', header: t('hr.employees.name'), width: 170 },
-              { key: 'employee_number', header: t('hr.employees.number'), width: 80, format: 'text' },
+              { key: 'employee_name', header: t('hr.employee.name'), width: 170 },
+              { key: 'employee_number', header: t('hr.employee.number'), width: 80, format: 'text' },
               { key: 'status', header: t('reports.attendance.status'), width: 80 },
               { key: 'is_absent', header: t('reports.attendance.absent'), width: 70, format: 'text' },
               { key: 'late_minutes', header: t('reports.attendance.lateMinutes'), width: 90, format: 'number' },
@@ -129,7 +129,7 @@ export const AttendanceReportPage: React.FC = () => {
     return {
       columns: [
         { key: 'date', header: t('reports.attendance.date'), format: 'date', width: 20 },
-        { key: 'employee_name', header: t('hr.employees.name'), width: 80 },
+        { key: 'employee_name', header: t('hr.employee.name'), width: 80 },
         { key: 'status', header: t('reports.attendance.status'), width: 50 },
       ],
       rows: data,

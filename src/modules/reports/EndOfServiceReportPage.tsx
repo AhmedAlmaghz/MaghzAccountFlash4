@@ -98,8 +98,8 @@ export const EndOfServiceReportPage: React.FC = () => {
             title={t('reports.eos.title')}
             columns={[
               { key: 'termination_date', header: t('reports.eos.terminationDate'), width: 90, format: 'date' },
-              { key: 'employee_name', header: t('hr.employees.name'), width: 180 },
-              { key: 'employee_number', header: t('hr.employees.number'), width: 90, format: 'text' },
+              { key: 'employee_name', header: t('hr.employee.name'), width: 180 },
+              { key: 'employee_number', header: t('hr.employee.number'), width: 90, format: 'text' },
               { key: 'service_years', header: t('reports.eos.serviceYears'), width: 80, format: 'number' },
               { key: 'last_salary', header: t('hr.eos.lastSalary'), width: 120, format: 'money' },
               { key: 'eos_amount', header: t('reports.eos.eosAmount'), width: 130, format: 'money' },
@@ -121,7 +121,7 @@ export const EndOfServiceReportPage: React.FC = () => {
     return {
       columns: [
         { key: 'termination_date', header: t('reports.eos.terminationDate'), format: 'date', width: 20 },
-        { key: 'employee_name', header: t('hr.employees.name'), width: 80 },
+        { key: 'employee_name', header: t('hr.employee.name'), width: 80 },
         { key: 'eos_amount', header: t('reports.eos.eosAmount'), format: 'money', width: 60 },
       ],
       rows: data,

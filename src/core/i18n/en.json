@@ -1103,18 +1103,8 @@
       "deleted": "Journal entry deleted",
       "posted": "Journal entry posted successfully"
     },
-    "receiptVoucher": {
-      "created": "Receipt voucher created successfully",
-      "updated": "Receipt voucher updated successfully",
-      "deleted": "Receipt voucher deleted",
-      "posted": "Receipt voucher posted successfully"
-    },
-    "paymentVoucher": {
-      "created": "Payment voucher created successfully",
-      "updated": "Payment voucher updated successfully",
-      "deleted": "Payment voucher deleted",
-      "posted": "Payment voucher posted successfully"
-    },
+    "receiptVoucher": "Receipt voucher",
+    "paymentVoucher": "Payment voucher",
     "avgInvoiceValue": "Average Invoice Value",
     "form": {
       "hierarchy": "Hierarchy",
@@ -1334,7 +1324,18 @@
       "difference": "Difference",
       "accountRequired": "An account must be selected for every line"
     },
-    "checkNumberRequired": "Please enter the check number"
+    "checkNumberRequired": "Please enter the check number",
+    "amountApplied": "Amount applied",
+    "balanced": "Balanced",
+    "invoiceNumber": "Invoice number",
+    "unbalanced": "Unbalanced",
+    "payment": {
+      "cash": "Cash",
+      "bank": "Bank",
+      "check": "Check",
+      "credit": "Credit",
+      "partial": "Partial"
+    }
   },
   "inventory": {
     "products": {
@@ -1353,7 +1354,8 @@
       "createDesc": "Add a new product — * fields are required",
       "requiredFields": "* required fields",
       "mediaSection": "Photo & barcode",
-      "nameAr": "Product Name (Arabic)"
+      "nameAr": "Product Name (Arabic)",
+      "nameEn": "Name (EN)"
     },
     "warehouses": "Warehouses",
     "stock": {
@@ -1371,7 +1373,9 @@
       "costBasis": "At cost",
       "searchHint": "Product / code / warehouse",
       "lowOnly": "Low only",
-      "tryDifferentSearch": "Try changing search or filters"
+      "tryDifferentSearch": "Try changing search or filters",
+      "minStock": "Min stock",
+      "quantity": "Quantity"
     },
     "stockCount": "Stock Count",
     "transfers": "Transfers",
@@ -1428,7 +1432,8 @@
       "stockItems": "{{count}} stock items",
       "ofTotal": "of {{total}}",
       "itemsLabel": "Items",
-      "valueLabel": "Value"
+      "valueLabel": "Value",
+      "title": "Warehouse"
     },
     "branch": "Branch",
     "lowStock": "Low Stock",
@@ -1532,7 +1537,9 @@
       "created": "Product created successfully",
       "updated": "Product updated successfully",
       "deleted": "Product deleted successfully",
-      "code": "Product code"
+      "code": "Product code",
+      "barcode": "Barcode",
+      "costPrice": "Cost price"
     },
     "transaction": {
       "created": "Transaction created successfully",
@@ -1818,7 +1825,8 @@
       "totalHint": "Total",
       "collectedHint": "Collected",
       "pendingHint": "Pending posting",
-      "total": "Total"
+      "total": "Total",
+      "number": "Invoice number"
     },
     "quotation": {
       "new": "New Quotation",
@@ -2065,7 +2073,8 @@
       "deleted": "Purchase invoice deleted",
       "posted": "Purchase invoice posted successfully",
       "outstanding": "Outstanding to Suppliers",
-      "productRequired": "A product must be selected for every line"
+      "productRequired": "A product must be selected for every line",
+      "number": "Invoice number"
     },
     "order": {
       "new": "New Purchase Order",
@@ -2422,7 +2431,11 @@
       "month": "Month",
       "year": "Year",
       "total": "Total",
-      "status": "Status",
+      "status": {
+        "draft": "Draft",
+        "posted": "Posted",
+        "cancelled": "Cancelled"
+      },
       "viewDetails": "View Details",
       "post": "Post",
       "newPayroll": "New Payroll",
@@ -2451,7 +2464,9 @@
       "invalidMonth": "Month must be between 1 and 12",
       "invalidYear": "Year must be between 2000 and 2100",
       "noEmployees": "No employees to create payroll",
-      "postedShort": "Posted"
+      "postedShort": "Posted",
+      "employeeName": "Employee",
+      "overtimeHours": "Overtime hours"
     },
     "leaves": {
       "balanceTitle": "Leave Balances",
@@ -2641,7 +2656,12 @@
       "serviceYears": "Service Years",
       "lastSalary": "Last Salary",
       "eosAmount": "EOS Amount",
-      "status": "Status",
+      "status": {
+        "draft": "Draft",
+        "approved": "Approved",
+        "paid": "Paid",
+        "title": "Status"
+      },
       "reportTitle": "End of Service Report",
       "allRecords": "All Records",
       "draft": "Draft",
@@ -2715,6 +2735,10 @@
       "open": "Open",
       "tipsTitle": "HR tips",
       "tipsDesc": "Log attendance daily to feed payroll automatically, review pending leave requests first, review each payroll run then post it to create the journal entry, and compute end-of-service before approving any clearance."
+    },
+    "employee": {
+      "name": "Name",
+      "number": "Employee no."
     }
   },
   "crm": {
@@ -3314,7 +3338,12 @@
       "valuePlaceholder": "Value...",
       "noFilters": "No filters. Click \"+ Filter\" to add a filter.",
       "records": "records",
-      "tryDifferent": "Try adjusting filters or selecting a different table"
+      "tryDifferent": "Try adjusting filters or selecting a different table",
+      "aggregate": "Aggregate",
+      "aggregateNone": "None",
+      "aggregateSum": "Sum",
+      "aggregateAvg": "Average",
+      "aggregateCount": "Count"
     },
     "leadConversion": "Lead Conversion Analysis",
     "leadConversionDesc": "Analyze lead conversion rates by source and status",
@@ -3406,7 +3435,11 @@
       "presentDays": "Present/Working days",
       "absentDays": "Absent days",
       "lateDays": "Late days",
-      "totalOvertime": "Total Overtime Hours"
+      "totalOvertime": "Total Overtime Hours",
+      "absent": "Absent",
+      "date": "Date",
+      "lateMinutes": "Late minutes",
+      "overtimeHours": "Overtime hours"
     },
     "eos": {
       "title": "End of Service Report",
@@ -3516,7 +3549,10 @@
       "actualStart": "Actual Start",
       "actualEnd": "Actual End",
       "completedCount": "Completed Orders",
-      "inProgressCount": "In Progress Orders"
+      "inProgressCount": "In Progress Orders",
+      "total": "Total",
+      "totalProductionCost": "Total production cost",
+      "totalWip": "Total WIP"
     },
     "docDetails": {
       "title": "Invoice Details (Docs)",
@@ -3554,7 +3590,8 @@
       "currentBalance": "Current Balance",
       "method": "Method",
       "status": "Status",
-      "total": "Total"
+      "total": "Total",
+      "fromDate": "From date"
     },
     "salesDetailed": {
       "title": "Detailed Sales Report",
@@ -3593,7 +3630,19 @@
       "hr": "Human Resources",
       "crm": "CRM",
       "legal": "Documents & Custom"
-    }
+    },
+    "accounts": "Accounts",
+    "totalBoxes": "Boxes",
+    "totalEntries": "Entries",
+    "totalInvoices": "Invoices",
+    "totalLines": "Lines",
+    "totalVouchers": "Vouchers",
+    "items": "Items",
+    "movementCount": "Movements",
+    "outstanding": "Outstanding",
+    "stockValue": "Stock value",
+    "baseCurrency": "Base currency",
+    "glBalance": "GL balance"
   },
   "settings": {
     "pageTitle": "Settings",
@@ -4490,7 +4539,22 @@
     "paymentType": "Payment Type",
     "phone": "Phone",
     "post": "Post",
-    "or": "or"
+    "or": "or",
+    "active": "Active",
+    "activeOnly": "Active only",
+    "code": "Code",
+    "discount": "Discount",
+    "exportHtml": "HTML",
+    "filter": "Filter",
+    "inactive": "Inactive",
+    "paid": "Paid",
+    "party": "Party",
+    "print": "Print",
+    "refresh": "Refresh",
+    "status": "Status",
+    "taxNumber": "Tax number",
+    "type": "Type",
+    "vat": "VAT"
   },
   "pagination": {
     "first": "First",

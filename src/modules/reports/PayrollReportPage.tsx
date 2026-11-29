@@ -122,7 +122,7 @@ export const PayrollReportPage: React.FC = () => {
               { key: 'month', header: t('reports.payroll.month'), width: 60, format: 'number' },
               { key: 'year', header: t('reports.payroll.year'), width: 60, format: 'number' },
               { key: 'employee_name', header: t('hr.payroll.employeeName'), width: 180 },
-              { key: 'employee_number', header: t('hr.employees.number'), width: 90, format: 'text' },
+              { key: 'employee_number', header: t('hr.employee.number'), width: 90, format: 'text' },
               { key: 'base_salary', header: t('hr.payroll.baseSalary'), width: 120, format: 'money' },
               { key: 'allowances', header: t('hr.payroll.allowances'), width: 100, format: 'money' },
               { key: 'deductions', header: t('hr.payroll.deductions'), width: 100, format: 'money' },

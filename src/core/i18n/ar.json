@@ -1103,18 +1103,8 @@
       "deleted": "تم حذف القيد",
       "posted": "تم ترحيل القيد بنجاح"
     },
-    "receiptVoucher": {
-      "created": "تم إنشاء سند القبض بنجاح",
-      "updated": "تم تحديث سند القبض بنجاح",
-      "deleted": "تم حذف سند القبض",
-      "posted": "تم ترحيل سند القبض بنجاح"
-    },
-    "paymentVoucher": {
-      "created": "تم إنشاء سند الصرف بنجاح",
-      "updated": "تم تحديث سند الصرف بنجاح",
-      "deleted": "تم حذف سند الصرف",
-      "posted": "تم ترحيل سند الصرف بنجاح"
-    },
+    "receiptVoucher": "سند قبض",
+    "paymentVoucher": "سند صرف",
     "avgInvoiceValue": "متوسط قيمة الفاتورة",
     "form": {
       "hierarchy": "التسلسل الهرمي",
@@ -1334,7 +1324,18 @@
       "difference": "الفرق",
       "accountRequired": "يجب اختيار حساب لكل سطر"
     },
-    "checkNumberRequired": "يرجى إدخال رقم الشيك"
+    "checkNumberRequired": "يرجى إدخال رقم الشيك",
+    "amountApplied": "المبلغ المُطبَّق",
+    "balanced": "متوازن",
+    "invoiceNumber": "رقم الفاتورة",
+    "unbalanced": "غير متوازن",
+    "payment": {
+      "cash": "نقدي",
+      "bank": "بنك",
+      "check": "شيك",
+      "credit": "آجل",
+      "partial": "جزئي"
+    }
   },
   "inventory": {
     "products": {
@@ -1353,7 +1354,8 @@
       "createDesc": "إضافة منتج جديد — الحقول المميزة بـ * مطلوبة",
       "requiredFields": "* حقول مطلوبة",
       "mediaSection": "الصورة والباركود",
-      "nameAr": "اسم المنتج بالعربية"
+      "nameAr": "اسم المنتج بالعربية",
+      "nameEn": "الاسم (EN)"
     },
     "warehouses": "المستودعات",
     "stock": {
@@ -1371,7 +1373,9 @@
       "costBasis": "تكلفة",
       "searchHint": "منتج / كود / مستودع",
       "lowOnly": "منخفض فقط",
-      "tryDifferentSearch": "جرّب تغيير البحث أو الفلترة"
+      "tryDifferentSearch": "جرّب تغيير البحث أو الفلترة",
+      "minStock": "حد أدنى",
+      "quantity": "الكمية"
     },
     "stockCount": "الجرد",
     "transfers": "التحويلات",
@@ -1428,7 +1432,8 @@
       "stockItems": "{{count}} بند مخزني",
       "ofTotal": "من {{total}}",
       "itemsLabel": "الأصناف",
-      "valueLabel": "القيمة"
+      "valueLabel": "القيمة",
+      "title": "المستودع"
     },
     "branch": "الفرع",
     "lowStock": "مخزون منخفض",
@@ -1532,7 +1537,9 @@
       "created": "تم إنشاء المنتج بنجاح",
       "updated": "تم تحديث المنتج بنجاح",
       "deleted": "تم حذف المنتج بنجاح",
-      "code": "كود المنتج"
+      "code": "كود المنتج",
+      "barcode": "الباركود",
+      "costPrice": "سعر التكلفة"
     },
     "transaction": {
       "created": "تم إنشاء الحركة بنجاح",
@@ -1818,7 +1825,8 @@
       "totalHint": "إجمالي",
       "collectedHint": "محصل",
       "pendingHint": "بانتظار الترحيل",
-      "total": "الإجمالي"
+      "total": "الإجمالي",
+      "number": "رقم الفاتورة"
     },
     "quotation": {
       "new": "عرض سعر جديد",
@@ -2065,7 +2073,8 @@
       "deleted": "تم حذف فاتورة المشتريات",
       "posted": "تم ترحيل فاتورة المشتريات بنجاح",
       "outstanding": "المستحق للموردين",
-      "productRequired": "يجب اختيار منتج لكل سطر"
+      "productRequired": "يجب اختيار منتج لكل سطر",
+      "number": "رقم الفاتورة"
     },
     "order": {
       "new": "أمر شراء جديد",
@@ -2404,7 +2413,7 @@
     "activeEmployees": "الموظفين النشطين",
     "pendingLeaves": "الإجازات المعلقة",
     "totalPayroll": "إجمالي الرواتب",
-    "employees": "الموظفين",
+    "employees": "الموظفون",
     "attendance": "الحضور والانصراف",
     "payroll": {
       "autoPreview": "معاينة تلقائية",
@@ -2422,7 +2431,11 @@
       "month": "الشهر",
       "year": "السنة",
       "total": "المجموع",
-      "status": "الحالة",
+      "status": {
+        "draft": "مسودة",
+        "posted": "مرحّل",
+        "cancelled": "ملغى"
+      },
       "viewDetails": "عرض التفاصيل",
       "post": "ترحيل",
       "newPayroll": "مسير جديد",
@@ -2451,7 +2464,9 @@
       "invalidMonth": "الشهر يجب أن يكون بين 1 و 12",
       "invalidYear": "السنة يجب أن تكون بين 2000 و 2100",
       "noEmployees": "لا يوجد موظفين لإنشاء مسير الرواتب",
-      "postedShort": "مرحّلة"
+      "postedShort": "مرحّلة",
+      "employeeName": "اسم الموظف",
+      "overtimeHours": "ساعات إضافية"
     },
     "leaves": {
       "balanceTitle": "أرصدة الإجازات",
@@ -2641,7 +2656,12 @@
       "serviceYears": "سنوات الخدمة",
       "lastSalary": "آخر راتب",
       "eosAmount": "مبلغ نهاية الخدمة",
-      "status": "الحالة",
+      "status": {
+        "draft": "مسودة",
+        "approved": "معتمد",
+        "paid": "مدفوع",
+        "title": "الحالة"
+      },
       "reportTitle": "تقرير نهاية الخدمة",
       "allRecords": "جميع السجلات",
       "draft": "مسودة",
@@ -2715,6 +2735,10 @@
       "open": "فتح",
       "tipsTitle": "نصائح الموارد البشرية",
       "tipsDesc": "سجّل الحضور يومياً لتغذية مسير الرواتب تلقائياً، وراجع طلبات الإجازات المعلقة أولاً، وعند إنشاء مسير رواتب راجعه ثم رحّله لإنشاء القيد المحاسبي، واحسب نهاية الخدمة قبل اعتماد أي إخلاء طرف."
+    },
+    "employee": {
+      "name": "الاسم",
+      "number": "رقم الموظف"
     }
   },
   "crm": {
@@ -3314,7 +3338,12 @@
       "valuePlaceholder": "القيمة...",
       "noFilters": "لا توجد فلاتر. اضغط \"+ تصفية\" لإضافة فلتر.",
       "records": "سجل",
-      "tryDifferent": "جرب تعديل الفلاتر أو اختيار جدول آخر"
+      "tryDifferent": "جرب تعديل الفلاتر أو اختيار جدول آخر",
+      "aggregate": "تجميع",
+      "aggregateNone": "بدون",
+      "aggregateSum": "مجموع",
+      "aggregateAvg": "متوسط",
+      "aggregateCount": "عدّ"
     },
     "leadConversion": "تحليل تحويل العملاء المحتملين",
     "leadConversionDesc": "تحليل معدل تحويل العملاء المحتملين حسب المصدر والحالة",
@@ -3406,7 +3435,11 @@
       "presentDays": "الحضور/يوم عمل",
       "absentDays": "أيام الغياب",
       "lateDays": "أيام التأخير",
-      "totalOvertime": "إجمالي الساعات الإضافية"
+      "totalOvertime": "إجمالي الساعات الإضافية",
+      "absent": "غائب",
+      "date": "التاريخ",
+      "lateMinutes": "دقائق التأخير",
+      "overtimeHours": "ساعات إضافية"
     },
     "eos": {
       "title": "قائمة إنهاء الخدمة (EOS)",
@@ -3516,7 +3549,10 @@
       "actualStart": "البداية الفعلية",
       "actualEnd": "النهاية الفعلية",
       "completedCount": "الأوامر المنتهية",
-      "inProgressCount": "الأوامر قيد التشغيل"
+      "inProgressCount": "الأوامر قيد التشغيل",
+      "total": "الإجمالي",
+      "totalProductionCost": "إجمالي تكلفة الإنتاج",
+      "totalWip": "إجمالي الأعمال قيد التنفيذ"
     },
     "docDetails": {
       "title": "تفاصيل الفواتير (Doc Invoice Details)",
@@ -3554,7 +3590,8 @@
       "currentBalance": "الرصيد الحالي",
       "method": "طريقة الإهلاك",
       "status": "الحالة",
-      "total": "الإجمالي"
+      "total": "الإجمالي",
+      "fromDate": "من تاريخ"
     },
     "salesDetailed": {
       "title": "تقرير المبيعات المفصّل",
@@ -3593,7 +3630,19 @@
       "hr": "الموارد البشرية",
       "crm": "علاقات العملاء",
       "legal": "المستندات والتقارير المخصصة"
-    }
+    },
+    "accounts": "الحسابات",
+    "totalBoxes": "عدد الصناديق",
+    "totalEntries": "إجمالي القيود",
+    "totalInvoices": "عدد الفواتير",
+    "totalLines": "عدد السطور",
+    "totalVouchers": "عدد السندات",
+    "items": "العناصر",
+    "movementCount": "عدد الحركات",
+    "outstanding": "المستحق",
+    "stockValue": "قيمة المخزون",
+    "baseCurrency": "بالعملة الأساسية",
+    "glBalance": "رصيد دفتري"
   },
   "settings": {
     "pageTitle": "الإعدادات",
@@ -4490,7 +4539,22 @@
     "paymentType": "نوع الدفع",
     "phone": "الهاتف",
     "post": "ترحيل",
-    "or": "أو"
+    "or": "أو",
+    "active": "نشط",
+    "activeOnly": "نشط فقط",
+    "code": "الكود",
+    "discount": "الخصم",
+    "exportHtml": "HTML",
+    "filter": "تصفية",
+    "inactive": "غير نشط",
+    "paid": "مدفوع",
+    "party": "الطرف",
+    "print": "طباعة",
+    "refresh": "تحديث",
+    "status": "الحالة",
+    "taxNumber": "الرقم الضريبي",
+    "type": "النوع",
+    "vat": "الضريبة"
   },
   "pagination": {
     "first": "الأولى",

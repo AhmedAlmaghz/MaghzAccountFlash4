@@ -105,7 +105,7 @@ export const CashBoxDetailedReport: React.FC = () => {
   const reportColumns = useMemo<ReportColumnDef[]>(() => [
     { key: 'name', header: t('accounting.cashBox', { default: 'الصندوق' }) },
     { key: 'code', header: t('common.code', { default: 'الكود' }) },
-    { key: 'accountCode', header: t('accounting.account.code', { default: 'كود الحساب' }) },
+    { key: 'accountCode', header: t('accounting.accountCode', { default: 'كود الحساب' }) },
     { key: 'accountNameAr', header: t('accounting.account', { default: 'الحساب المحاسبي' }) },
     { key: 'currentBalance', header: t('accounting.balance', { default: 'الرصيد الحالي' }), format: 'money', align: 'end' },
     { key: 'totalDebit', header: t('accounting.debit', { default: 'مدين' }), format: 'money', align: 'end' },
@@ -125,7 +125,7 @@ export const CashBoxDetailedReport: React.FC = () => {
   const tableColumns = useMemo(() => [
     { key: 'name', header: t('accounting.cashBox', { default: 'الصندوق' }), mobile: 'title' as const },
     { key: 'code', header: t('common.code', { default: 'الكود' }) },
-    { key: 'accountCode', header: t('accounting.account.code', { default: 'كود الحساب' }), render: (r: CashBoxRow) => r.accountCode ? `${r.accountCode} ${r.accountNameAr ?? ''}` : '—' },
+    { key: 'accountCode', header: t('accounting.accountCode', { default: 'كود الحساب' }), render: (r: CashBoxRow) => r.accountCode ? `${r.accountCode} ${r.accountNameAr ?? ''}` : '—' },
     { key: 'currentBalance', header: t('accounting.balance', { default: 'الرصيد' }), align: 'right' as const, render: (r: CashBoxRow) => formatCurrency(r.currentBalance) },
     { key: 'totalDebit', header: t('accounting.debit', { default: 'مدين' }), align: 'right' as const, render: (r: CashBoxRow) => formatCurrency(r.totalDebit) },
     { key: 'totalCredit', header: t('accounting.credit', { default: 'دائن' }), align: 'right' as const, render: (r: CashBoxRow) => formatCurrency(r.totalCredit) },

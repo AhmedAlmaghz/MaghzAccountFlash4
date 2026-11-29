@@ -108,9 +108,9 @@ export const GeneralLedgerReport: React.FC = () => {
   const resetFilters = () => { setFromDate(''); setToDate(''); setAccountFilter(''); };
 
   const reportColumns = useMemo<ReportColumnDef[]>(() => [
-    { key: 'accountCode', header: t('accounting.account.code', { default: 'كود الحساب' }) },
-    { key: 'accountNameAr', header: t('accounting.account.nameAr', { default: 'اسم الحساب' }) },
-    { key: 'accountType', header: t('accounting.account.type', { default: 'نوع الحساب' }) },
+    { key: 'accountCode', header: t('accounting.accountCode', { default: 'كود الحساب' }) },
+    { key: 'accountNameAr', header: t('accounting.accountName', { default: 'اسم الحساب' }) },
+    { key: 'accountType', header: t('accounting.accountType', { default: 'نوع الحساب' }) },
     { key: 'date', header: t('common.date', { default: 'التاريخ' }) },
     { key: 'reference', header: t('accounting.reference', { default: 'المرجع' }) },
     { key: 'description', header: t('accounting.description', { default: 'البيان' }) },
@@ -127,8 +127,8 @@ export const GeneralLedgerReport: React.FC = () => {
   }), [t, activeCompany?.name, branding, direction, reportColumns, filtered, totals, fromDate, toDate]);
 
   const tableColumns = useMemo(() => [
-    { key: 'accountCode', header: t('accounting.account.code', { default: 'كود الحساب' }), mobile: 'subtitle' as const },
-    { key: 'accountNameAr', header: t('accounting.account.nameAr', { default: 'اسم الحساب' }), mobile: 'title' as const },
+    { key: 'accountCode', header: t('accounting.accountCode', { default: 'كود الحساب' }), mobile: 'subtitle' as const },
+    { key: 'accountNameAr', header: t('accounting.accountName', { default: 'اسم الحساب' }), mobile: 'title' as const },
     { key: 'date', header: t('common.date', { default: 'التاريخ' }) },
     { key: 'reference', header: t('accounting.reference', { default: 'المرجع' }), render: (r: GlRow) => r.reference ?? '—' },
     { key: 'description', header: t('accounting.description', { default: 'البيان' }), render: (r: GlRow) => r.description ?? '—' },
