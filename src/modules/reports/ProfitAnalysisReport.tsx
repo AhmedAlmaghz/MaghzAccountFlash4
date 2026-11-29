@@ -65,9 +65,17 @@ function defaultFromDate(fiscalYearStart?: string): string {
 }
 
 function defaultToDate(): string {
+  // LOCAL calendar day — `toISOString().split('T')[0]` is UTC (yesterday for GMT+ users).
   const d = new Date();
-  return d.toISOString().split('T')[0];
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+/** P&L only counts POSTED sales (not drafts/cancelled). */
+const POSTED_SALES = "status IN ('posted', 'partially_paid', 'paid')";
+/** Net revenue (base currency) excluding output VAT — VAT is not revenue. */
+const NET_REVENUE_BASE = 'COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)';
+/** Exclude the COGS expense account from operating expenses (COGS added separately). */
+const NOT_COGS_ACCOUNT = "AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))";
 
 function toNumber(v: unknown): number {
   if (typeof v === 'number') return v;
@@ -115,22 +123,22 @@ export const ProfitAnalysisReport: React.FC = () => {
         // Phase 2 (IAS 21): revenue in BASE currency, cancelled excluded.
         // (Previously: document-currency sums including cancelled invoices.)
         const revResult = await adapter.query(
-          `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue,
-                  COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount)), 0) AS vat,
+          `SELECT COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue,
+                  COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
                   COUNT(*) AS invoice_count
              FROM sales_invoices
             WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND status != 'cancelled'`,
+              AND ${POSTED_SALES}`,
           [companyId, fromD, toD],
         );
         const revRow = (revResult.rows?.[0] || {}) as Record<string, unknown>;
         const totalRevenue = toNumber(revRow.revenue);
 
         const revByCurrencyResult = await adapter.query(
-          `SELECT currency_code, COALESCE(SUM(total_amount), 0) AS amount, COUNT(*) AS inv_count
+          `SELECT currency_code, COALESCE(SUM(total_amount - vat_amount), 0) AS amount, COUNT(*) AS inv_count
              FROM sales_invoices
             WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND status != 'cancelled'
+              AND ${POSTED_SALES}
             GROUP BY currency_code`,
           [companyId, fromD, toD],
         );
@@ -147,7 +155,7 @@ export const ProfitAnalysisReport: React.FC = () => {
           `SELECT COALESCE(SUM(discount_amount), 0) AS discount
              FROM sales_invoices
             WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND status != 'cancelled'`,
+              AND ${POSTED_SALES}`,
           [companyId, fromD, toD],
         );
         const discountRow = (discountResult.rows?.[0] || {}) as Record<string, unknown>;
@@ -156,7 +164,7 @@ export const ProfitAnalysisReport: React.FC = () => {
           `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
              FROM sales_invoices
             WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND status != 'cancelled'
+              AND ${POSTED_SALES}
             GROUP BY currency_code`,
           [companyId, fromD, toD],
         );
@@ -177,7 +185,7 @@ export const ProfitAnalysisReport: React.FC = () => {
              FROM sales_invoice_lines sil
              JOIN sales_invoices si ON si.id = sil.invoice_id
             WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status != 'cancelled'`,
+              AND si.status IN ('posted','partially_paid','paid')`,
           [companyId, fromD, toD],
         );
         const cogsRow = (cogsResult.rows?.[0] || {}) as Record<string, unknown>;
@@ -188,7 +196,7 @@ export const ProfitAnalysisReport: React.FC = () => {
              FROM sales_invoice_lines sil
              JOIN sales_invoices si ON si.id = sil.invoice_id
             WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status != 'cancelled'
+              AND si.status IN ('posted','partially_paid','paid')
             GROUP BY si.currency_code`,
           [companyId, fromD, toD],
         );
@@ -202,7 +210,13 @@ export const ProfitAnalysisReport: React.FC = () => {
 
         const accResult = await adapter.getAccounts(companyId);
         const accounts = (accResult.data || []) as Record<string, unknown>[];
-        const expenseAccs = accounts.filter((a) => a.type === 'expense');
+        const cogsAccountIds = new Set<string>(
+          accounts
+            .filter((a) => String(a.code) === '51101' || (Array.isArray(a.defaultFunctions) ? (a.defaultFunctions as string[]).includes('default_cogs') : false))
+            .map((a) => String(a.id || '')),
+        );
+        // Exclude COGS account: it's added separately as `totalCogs`.
+        const expenseAccs = accounts.filter((a) => a.type === 'expense' && !cogsAccountIds.has(String(a.id || '')));
         const expenseMovementsResult = await adapter.query(
           `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS debits, COALESCE(SUM(je.credit), 0) AS credits
              FROM journal_entries je
@@ -210,8 +224,10 @@ export const ProfitAnalysisReport: React.FC = () => {
              JOIN accounts a ON a.id = je.account_id
             WHERE a.company_id = $1
               AND a.type = 'expense'
+              AND t.status = 'posted'
               AND t.date >= $2
               AND t.date <= $3
+              ${NOT_COGS_ACCOUNT}
             GROUP BY je.account_id`,
           [companyId, fromD, toD],
         );
@@ -228,7 +244,7 @@ export const ProfitAnalysisReport: React.FC = () => {
             const mov = movementByAccount.get(id) || { debits: 0, credits: 0 };
             const amount = mov.debits - mov.credits;
             return {
-              category: String(a.name_ar || a.name || ''),
+              category: String(a.name_ar || a.name_en || ''),
               amount: Math.max(0, amount),
               percent: 0,
               accountId: id,
@@ -254,7 +270,7 @@ export const ProfitAnalysisReport: React.FC = () => {
             WHERE p.company_id = $1
               AND si.date >= $2
               AND si.date <= $3
-              AND si.status != 'cancelled'
+              AND si.status IN ('posted','partially_paid','paid')
             GROUP BY p.id, p.name_ar
             HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
             ORDER BY revenue DESC
@@ -285,7 +301,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                     COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue
                FROM sales_invoices
               WHERE company_id = $1 AND date >= $2 AND date <= $3
-                AND status != 'cancelled'
+                AND status IN ('posted','partially_paid','paid')
               GROUP BY 1
            ),
            cogs AS (
@@ -294,7 +310,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                FROM sales_invoice_lines sil
                JOIN sales_invoices si ON si.id = sil.invoice_id
               WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-                AND si.status != 'cancelled'
+                AND si.status IN ('posted','partially_paid','paid')
               GROUP BY 1
            ),
            exp AS (
@@ -305,8 +321,10 @@ export const ProfitAnalysisReport: React.FC = () => {
                JOIN accounts a ON a.id = je.account_id
               WHERE a.company_id = $1
                 AND a.type = 'expense'
+                AND t.status = 'posted'
                 AND t.date >= $2
                 AND t.date <= $3
+                ${NOT_COGS_ACCOUNT}
               GROUP BY 1
            )
            SELECT months.m,
