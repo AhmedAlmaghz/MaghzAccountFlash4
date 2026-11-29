@@ -20,6 +20,13 @@ const ReportsPage = React.lazy(() => import('@/modules/reports/ReportsHubPage'))
 
 // Analytical reports
 const SalesAnalysisReport = React.lazy(() => import('@/modules/reports/SalesAnalysisReport'));
+const SalesDetailedReport = React.lazy(() => import('@/modules/reports/SalesDetailedReport'));
+const PurchaseDetailedReport = React.lazy(() => import('@/modules/reports/PurchaseDetailedReport'));
+const InventoryDetailedReport = React.lazy(() => import('@/modules/reports/InventoryDetailedReport'));
+const GeneralLedgerReport = React.lazy(() => import('@/modules/reports/GeneralLedgerReport'));
+const VoucherDetailedReport = React.lazy(() => import('@/modules/reports/VoucherDetailedReport'));
+const CashBoxDetailedReport = React.lazy(() => import('@/modules/reports/CashBoxDetailedReport'));
+const JournalEntryDetailedReport = React.lazy(() => import('@/modules/reports/JournalEntryDetailedReport'));
 const InventoryAnalysisReport = React.lazy(() => import('@/modules/reports/InventoryAnalysisReport'));
 const LowStockAlertReport = React.lazy(() => import('@/modules/reports/LowStockAlertReport'));
 const StockMovementReport = React.lazy(() => import('@/modules/reports/StockMovementReport'));
@@ -323,6 +330,14 @@ export const AppRouter: React.FC = () => {
             <Route element={<PermissionRoute module="reports" />}>
               <Route path="/reports" element={withSuspense(ReportsPage)} />
               <Route path="/reports/sales-analysis" element={withSuspense(SalesAnalysisReport)} />
+              <Route path="/reports/sales-detailed" element={withSuspense(SalesDetailedReport)} />
+              <Route path="/reports/purchases-detailed" element={withSuspense(PurchaseDetailedReport)} />
+              <Route path="/reports/inventory-detailed" element={withSuspense(InventoryDetailedReport)} />
+              <Route path="/reports/general-ledger" element={withSuspense(GeneralLedgerReport)} />
+              <Route path="/reports/vouchers-detailed" element={withSuspense(VoucherDetailedReport)} />
+              <Route path="/reports/cash-boxes-detailed" element={withSuspense(CashBoxDetailedReport)} />
+              <Route path="/reports/journal-detailed" element={withSuspense(JournalEntryDetailedReport)} />
+              
               <Route path="/reports/inventory-analysis" element={withSuspense(InventoryAnalysisReport)} />
               <Route path="/reports/low-stock-alert" element={withSuspense(LowStockAlertReport)} />
               <Route path="/reports/stock-movement" element={withSuspense(StockMovementReport)} />

@@ -3543,6 +3543,34 @@
       "method": "Method",
       "status": "Status",
       "total": "Total"
+    },
+    "salesDetailed": {
+      "title": "Detailed Sales Report",
+      "desc": "Every sales invoice with totals, VAT, payment and reference"
+    },
+    "purchaseDetailed": {
+      "title": "Detailed Purchases Report",
+      "desc": "Every purchase invoice with totals, VAT, payment and reference"
+    },
+    "inventoryDetailed": {
+      "title": "Detailed Inventory Report",
+      "desc": "Every product per warehouse with stock, value and movements"
+    },
+    "generalLedger": {
+      "title": "General Ledger",
+      "desc": "All posted entries across every account with per-account balance"
+    },
+    "voucherDetailed": {
+      "title": "Detailed Vouchers",
+      "desc": "Receipt & payment vouchers with party, amount, applied, check, cash box, reference"
+    },
+    "cashBoxDetailed": {
+      "title": "Detailed Cash Boxes",
+      "desc": "Every cash box with GL account, balance and movements"
+    },
+    "journalDetailed": {
+      "title": "Detailed Journal Entries",
+      "desc": "All journal lines with account, reference, debit/credit + balance check"
     }
   },
   "settings": {

@@ -1,3 +1,7 @@
+---
+version: "0.36.4"
+---
+
 # 📋 خطة تطوير التقارير — MaghzAccountFlash35
 
 > التوثيق الرصيدي ( جزء تفصيلي من `REPORTING_MODERNIZATION_REPORT.md` )

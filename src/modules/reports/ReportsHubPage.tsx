@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   BarChart2, PieChart, TrendingUp, Package, Users, Truck, Settings, AlertTriangle, ArrowRightLeft, Coins, Filter, Funnel,
-  Calculator, Landmark, Clock, MoonStar, Percent, DollarSign, List, Diff, Factory, FileText, Warehouse,
+  Calculator, Landmark, Clock, MoonStar, Percent, DollarSign, List, Diff, Factory, FileText, Warehouse, Receipt, BookOpen, Wallet,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -16,6 +16,49 @@ const reportModules = [
     color: 'from-blue-600 to-blue-700',
     bg: 'bg-blue-50 dark:bg-blue-900/20',
     path: '/reports/sales-analysis',
+  },
+  {
+    id: 'sales-detailed',
+    titleKey: 'reports.salesDetailed.title',
+    descriptionKey: 'reports.salesDetailed.desc',
+    icon: Receipt,
+    color: 'from-emerald-600 to-emerald-700',
+    bg: 'bg-emerald-50 dark:bg-emerald-900/20',
+    path: '/reports/sales-detailed',
+  },
+  {
+    id: 'purchases-detailed',
+    titleKey: 'reports.purchaseDetailed.title',
+    descriptionKey: 'reports.purchaseDetailed.desc',
+    icon: Receipt,
+    color: 'from-violet-600 to-violet-700',
+    bg: 'bg-violet-50 dark:bg-violet-900/20',
+    path: '/reports/purchases-detailed',
+  },
+  {
+    id: 'inventory-detailed',
+    titleKey: 'reports.inventoryDetailed.title',
+    descriptionKey: 'reports.inventoryDetailed.desc',
+    icon: Package,
+    color: 'from-amber-600 to-amber-700',
+    bg: 'bg-amber-50 dark:bg-amber-900/20',
+    path: '/reports/inventory-detailed',
+  },
+  {
+    id: 'general-ledger', titleKey: 'reports.generalLedger.title', descriptionKey: 'reports.generalLedger.desc',
+    icon: BookOpen, color: 'from-slate-600 to-slate-700', bg: 'bg-slate-50 dark:bg-slate-900/20', path: '/reports/general-ledger',
+  },
+  {
+    id: 'vouchers-detailed', titleKey: 'reports.voucherDetailed.title', descriptionKey: 'reports.voucherDetailed.desc',
+    icon: Receipt, color: 'from-teal-600 to-teal-700', bg: 'bg-teal-50 dark:bg-teal-900/20', path: '/reports/vouchers-detailed',
+  },
+  {
+    id: 'cash-boxes-detailed', titleKey: 'reports.cashBoxDetailed.title', descriptionKey: 'reports.cashBoxDetailed.desc',
+    icon: Wallet, color: 'from-green-600 to-green-700', bg: 'bg-green-50 dark:bg-green-900/20', path: '/reports/cash-boxes-detailed',
+  },
+  {
+    id: 'journal-detailed', titleKey: 'reports.journalDetailed.title', descriptionKey: 'reports.journalDetailed.desc',
+    icon: BookOpen, color: 'from-indigo-600 to-indigo-700', bg: 'bg-indigo-50 dark:bg-indigo-900/20', path: '/reports/journal-detailed',
   },
   {
     id: 'inventory-analysis',

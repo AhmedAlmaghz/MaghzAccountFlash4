@@ -5,7 +5,7 @@ slug: "en/CONVENTIONS"
 group: "Complete User Guide"
 language: "en"
 created: 2026-09-13
-version: "0.26.11"
+version: "0.36.4"
 author: "Ahmed Almaghz"
 ---
 # Documentation Conventions — Docs/en

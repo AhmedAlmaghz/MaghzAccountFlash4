@@ -101,8 +101,6 @@ export const SalesAnalysisReport: React.FC = () => {
                   l.unit_price,
                   l.line_total,
                   COALESCE(l.base_currency_line_total, l.line_total) AS base_line_total,
-                  l.discount_percent,
-                  l.vat_percent,
                   p.name_ar AS product_name,
                   p.name_en AS product_name_en
              FROM sales_invoices i

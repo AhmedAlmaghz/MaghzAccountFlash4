@@ -1,3 +1,7 @@
+---
+version: "0.36.4"
+---
+
 # تقرير فحص وحدة الذكاء الاصطناعي + الخطة الاحترافية
 **المعدل:** 2026-11-07 | **الإصدار:** maghzaccount-pro v0.26.27
 **النطاق:** `src/modules/ai/` (232 ملفًا) + `electron/aiHandler.js` (1924 سطرًا / 93KB) + `src/modules/ai/api/browserBridge.ts` (84KB)
