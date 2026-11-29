@@ -139,6 +139,10 @@ export const CustomReportBuilder: React.FC = () => {
     setFilters((prev) => [...prev, { column: selectedTable.columns[0].key, operator: 'contains', value: '' }]);
   };
 
+  const setAggregate = (key: string, aggregate: SelectedColumn['aggregate']) => {
+    setSelectedColumns((prev) => prev.map((c) => (c.key === key ? { ...c, aggregate } : c)));
+  };
+
   const updateFilter = (index: number, field: keyof FilterRule, value: string) => {
     setFilters((prev) => prev.map((f, i) => (i === index ? { ...f, [field]: value } : f)));
   };
@@ -381,8 +385,26 @@ export const CustomReportBuilder: React.FC = () => {
                 })}
               </div>
               {selectedColumns.length > 0 && (
-                <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg text-sm text-slate-600 dark:text-slate-300">
-                  {selectedColumns.length} {t('reports.selectColumns')} {t('reports.customBuilder.selected')}
+                <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg text-sm space-y-2">
+                  <div className="text-slate-600 dark:text-slate-300">{selectedColumns.length} {t('reports.selectColumns')} {t('reports.customBuilder.selected')}</div>
+                  <div className="space-y-1.5">
+                    {selectedColumns.map((c) => (
+                      <label key={c.key} className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="truncate">{t(c.label)}</span>
+                        <select
+                          value={c.aggregate ?? 'none'}
+                          onChange={(e) => setAggregate(c.key, e.target.value as SelectedColumn['aggregate'])}
+                          aria-label={t('reports.customBuilder.aggregate', { default: 'تجميع' })}
+                          className="text-xs border rounded px-2 py-1 bg-white dark:bg-slate-800 dark:border-slate-600"
+                        >
+                          <option value="none">{t('reports.customBuilder.aggregateNone', { default: 'بدون' })}</option>
+                          <option value="sum">{t('reports.customBuilder.aggregateSum', { default: 'مجموع' })}</option>
+                          <option value="avg">{t('reports.customBuilder.aggregateAvg', { default: 'متوسط' })}</option>
+                          <option value="count">{t('reports.customBuilder.aggregateCount', { default: 'عدّ' })}</option>
+                        </select>
+                      </label>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
