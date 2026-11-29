@@ -3571,6 +3571,16 @@
     "journalDetailed": {
       "title": "Detailed Journal Entries",
       "desc": "All journal lines with account, reference, debit/credit + balance check"
+    },
+    "sections": {
+      "finance": "Finance & Accounting",
+      "sales": "Sales",
+      "purchases": "Purchases",
+      "inventory": "Inventory",
+      "manufacturing": "Manufacturing",
+      "hr": "Human Resources",
+      "crm": "CRM",
+      "legal": "Documents & Custom"
     }
   },
   "settings": {
