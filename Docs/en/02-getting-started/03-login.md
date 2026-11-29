@@ -5,7 +5,7 @@ slug: "en/02-getting-started/03-login"
 group: "Getting Started"
 language: "en"
 created: 2026-09-13
-version: "0.36.4"
+version: "0.36.5"
 author: "Ahmed Almaghz"
 ---
 # Login — User Guide

@@ -5,7 +5,7 @@ slug: "en/Examples/10-wholesale-aging"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.36.4"
+version: "0.36.5"
 author: "Ahmed Almaghz"
 ---
 # Example 10 — Al-Nokhba Wholesale (credit, discounts, aging & advances)

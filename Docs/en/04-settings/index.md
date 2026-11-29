@@ -5,7 +5,7 @@ slug: "en/04-settings/index"
 group: "Settings"
 language: "en"
 created: 2026-09-13
-version: "0.36.4"
+version: "0.36.5"
 author: "Ahmed Almaghz"
 ---
 # Settings — User Guide

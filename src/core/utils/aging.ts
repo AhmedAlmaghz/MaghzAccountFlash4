@@ -1,4 +1,5 @@
 import type { DbAdapter } from '@/core/database/adapters/types';
+import { toDateString } from '@/core/utils/mapPgRow';
 
 export interface AgingBucket {
   label: string;
@@ -220,8 +221,13 @@ export function aggregateSupplierAging(
   return Array.from(bySupplier.values()).sort((a, b) => b.totalOutstanding - a.totalOutstanding);
 }
 
+/**
+ * LOCAL calendar day — a UTC `toISOString()` split is *yesterday* for
+ * GMT+ users between 00:00–03:00. Reuses the shared `toDateString` helper
+ * (same policy as `localToday()` in AccountingService).
+ */
 export function todayIso(): string {
-  return new Date().toISOString().split('T')[0];
+  return toDateString(new Date()) ?? new Date().toISOString().split('T')[0];
 }
 
 export function parseOutstandingRows(result: { rows?: unknown[] } | Awaited<ReturnType<DbAdapter['query']>>): OutstandingRow[] {

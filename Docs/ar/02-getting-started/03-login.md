@@ -5,7 +5,7 @@ slug: "ar/02-getting-started/03-login"
 group: "البدء السريع"
 language: "ar"
 created: 2026-09-12
-version: "0.36.4"
+version: "0.36.5"
 author: "Ahmed Almaghz"
 ---
 # تسجيل الدخول — دليل الاستخدام

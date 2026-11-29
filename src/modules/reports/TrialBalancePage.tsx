@@ -5,6 +5,7 @@ import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { type ReportSpec } from '@/core/reports';
+import { useReportBranding } from '@/core/reports';
 import { useAppStore } from '@/core/store';
 import { getDbAdapter } from '@/core/database/adapters';
 import { ReportTable } from './shared/components/ReportTable';
@@ -25,24 +26,33 @@ export const TrialBalancePage: React.FC = () => {
   const { t } = useTranslation();
   const { formatCurrency } = useFormatters();
   const companyId = useAppStore((s) => s.activeCompany?.id || '');
+  const branding = useReportBranding();
+  const direction = useAppStore((s) => s.language) === 'en' ? 'ltr' : 'rtl';
   const [period, setPeriod] = useState({ from: '', to: '' });
   const [accountTypeFilter, setAccountTypeFilter] = useState('');
-  const [, setRefreshKey] = useState(0);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const queryFn = useCallback(async () => {
     const adapter = await getDbAdapter();
+    // `journal_entries` has NO `status` column — status lives on `transactions`.
+    // Join `transactions`, filter `t.status='posted'`, order/filter on the
+    // accounting `t.date`, and LEFT JOIN so zero-movement accounts still show.
     const res = await adapter.query(
-      `SELECT a.code, a.name_ar AS name, a.type,
-              SUM(COALESCE(je.debit, 0)) AS debit,
-              SUM(COALESCE(je.credit, 0)) AS credit,
-              SUM(COALESCE(je.debit, 0)) - SUM(COALESCE(je.credit, 0)) AS balance
+      `SELECT a.code, a.name_ar AS name, a.name_en, a.type, a.nature,
+              COALESCE(SUM(je.debit), 0) AS debit,
+              COALESCE(SUM(je.credit), 0) AS credit,
+              COALESCE(SUM(je.debit), 0) - COALESCE(SUM(je.credit), 0) AS balance
          FROM accounts a
-         JOIN journal_entries je ON je.account_id = a.id
-        WHERE a.company_id = $1 AND je.company_id = $1 AND je.status = 'posted'
-          AND ($2::date IS NULL OR je.created_at::date >= $2::date)
-          AND ($3::date IS NULL OR je.created_at::date <= $3::date)
+         LEFT JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
+           AND je.transaction_id IN (
+             SELECT id FROM transactions t
+             WHERE t.company_id = $1::uuid AND t.status = 'posted'
+               AND ($2::date IS NULL OR t.date >= $2::date)
+               AND ($3::date IS NULL OR t.date <= $3::date)
+           )
+        WHERE a.company_id = $1::uuid
           AND ($4::varchar IS NULL OR a.type = $4::varchar)
-        GROUP BY a.code, a.name_ar, a.type
+        GROUP BY a.code, a.name_ar, a.name_en, a.type, a.nature
         ORDER BY a.code`,
       [companyId, period.from || null, period.to || null, accountTypeFilter || null]
     );
@@ -65,7 +75,7 @@ export const TrialBalancePage: React.FC = () => {
     catch (e) { setError(e instanceof Error ? e.message : 'error'); setData(null); }
     finally { setIsLoading(false); }
   }, [queryFn]);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { void refresh(); }, [refresh, refreshKey]);
   
 
   const summary = useMemo(() => {
@@ -86,11 +96,11 @@ export const TrialBalancePage: React.FC = () => {
         <Input className="w-32" placeholder={t('reports.tb.toDate')} value={period.to} onChange={(e) => setPeriod({ ...period, to: e.target.value })} />
         <Select value={accountTypeFilter} onChange={(v) => setAccountTypeFilter(v)}>
           <option value="">{t('reports.tb.allTypes')}</option>
-          <option value="asset">{t('accounting.types.asset')}</option>
-          <option value="liability">{t('accounting.types.liability')}</option>
-          <option value="equity">{t('accounting.types.equity')}</option>
-          <option value="income">{t('accounting.types.income')}</option>
-          <option value="expense">{t('accounting.types.expense')}</option>
+          <option value="asset">{t('accounting.asset')}</option>
+          <option value="liability">{t('accounting.liability')}</option>
+          <option value="equity">{t('accounting.equity')}</option>
+          <option value="revenue">{t('accounting.revenue')}</option>
+          <option value="expense">{t('accounting.expense')}</option>
         </Select>
         <Button variant="outline" size="sm" onClick={() => setRefreshKey((k) => k + 1)}>{t('common.refresh')}</Button>
       </Card>
@@ -109,16 +119,15 @@ export const TrialBalancePage: React.FC = () => {
           <ReportTable
             title={t('reports.tb.title')}
             columns={[
-              { key: 'code', header: t('accounting.account.code'), width: 70, format: 'text' },
-              { key: 'name', header: t('accounting.account.name'), width: 220, format: 'text' },
-              { key: 'type', header: t('accounting.account.type'), width: 110, format: 'text' },
-              { key: 'debit', header: t('accounting.journal.debit'), width: 140, format: 'money' },
-              { key: 'credit', header: t('accounting.journal.credit'), width: 140, format: 'money' },
-              { key: 'balance', header: t('accounting.account.balance'), width: 140, format: 'money' },
+              { key: 'code', header: t('accounting.accountCode'), width: 70, format: 'text' },
+              { key: 'name', header: t('accounting.accountName'), width: 220, format: 'text' },
+              { key: 'type', header: t('accounting.accountType'), width: 110, format: 'text' },
+              { key: 'debit', header: t('accounting.debit'), width: 140, format: 'money' },
+              { key: 'credit', header: t('accounting.credit'), width: 140, format: 'money' },
+              { key: 'balance', header: t('accounting.balance'), width: 140, format: 'money' },
             ]}
             rows={data || []}
             totals={{ label: t('reports.tb.total'), values: { debit: summary.totalDebit, credit: summary.totalCredit, balance: summary.net } }}
-            maxRows={200}
             actions={<ReportExportButtons spec={buildSpec} />}
           />
         </>
@@ -130,16 +139,16 @@ export const TrialBalancePage: React.FC = () => {
     if (!data) return null;
     return {
       columns: [
-        { key: 'code', header: t('accounting.account.code'), width: 30 },
-        { key: 'name', header: t('accounting.account.name'), width: 120 },
-        { key: 'type', header: t('accounting.account.type'), width: 40 },
-        { key: 'debit', header: t('accounting.journal.debit'), width: 80, format: 'money' },
-        { key: 'credit', header: t('accounting.journal.credit'), width: 80, format: 'money' },
-        { key: 'balance', header: t('accounting.account.balance'), width: 80, format: 'money' },
+        { key: 'code', header: t('accounting.accountCode'), width: 30 },
+        { key: 'name', header: t('accounting.accountName'), width: 120 },
+        { key: 'type', header: t('accounting.accountType'), width: 40 },
+        { key: 'debit', header: t('accounting.debit'), width: 80, format: 'money' },
+        { key: 'credit', header: t('accounting.credit'), width: 80, format: 'money' },
+        { key: 'balance', header: t('accounting.balance'), width: 80, format: 'money' },
       ],
       rows: data,
-      meta: { title: t('reports.tb.title'), direction: 'rtl' },
-      branding: { companyName: companyId, currency: 'YER' },
+      meta: { title: t('reports.tb.title'), direction },
+      branding,
       filename: `TrialBalance_${companyId}`,
     };
   }

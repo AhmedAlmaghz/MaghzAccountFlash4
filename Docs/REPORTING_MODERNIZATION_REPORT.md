@@ -1,5 +1,5 @@
 ---
-version: "0.36.4"
+version: "0.36.5"
 ---
 
 # 📊 تقرير إصلاح وحدة التقارير — MaghzAccountFlash35 v0.35.2+

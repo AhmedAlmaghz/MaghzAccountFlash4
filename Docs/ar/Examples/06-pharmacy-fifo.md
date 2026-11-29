@@ -5,7 +5,7 @@ slug: "ar/Examples/06-pharmacy-fifo"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.36.4"
+version: "0.36.5"
 author: "Ahmed Almaghz"
 ---
 # مثال 06 — صيدلية الشفاء (FIFO ومردود وعجز وسداد)

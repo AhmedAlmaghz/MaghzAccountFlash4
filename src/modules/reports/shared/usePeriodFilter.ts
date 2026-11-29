@@ -24,12 +24,17 @@ export function usePeriodFilter() {
 
   const range = useMemo<PeriodFilterState>(() => {
     const today = new Date();
-    if (preset === 'all') return { preset, from: '', to: '' };
-    if (preset === '30') return { preset, from: toDateString(new Date(today.getTime() - 30 * 86400000)), to: todayLocal() };
-    if (preset === '90') return { preset, from: toDateString(new Date(today.getTime() - 90 * 86400000)), to: todayLocal() };
-    if (preset === '180') return { preset, from: toDateString(new Date(today.getTime() - 180 * 86400000)), to: todayLocal() };
-    return { preset, from: `${today.getFullYear()}-01-01`, to: todayLocal() };
-  }, [preset]);
+    let presetFrom = '';
+    let presetTo = '';
+    if (preset !== 'all') presetTo = todayLocal();
+    if (preset === '30') presetFrom = toDateString(new Date(today.getTime() - 30 * 86400000));
+    else if (preset === '90') presetFrom = toDateString(new Date(today.getTime() - 90 * 86400000));
+    else if (preset === '180') presetFrom = toDateString(new Date(today.getTime() - 180 * 86400000));
+    else if (preset === 'year') presetFrom = `${today.getFullYear()}-01-01`;
+    // Manual `from`/`to` (when set) override the preset bounds; previously
+    // `range` silently ignored `setFrom`/`setTo`.
+    return { preset, from: from || presetFrom, to: to || presetTo };
+  }, [preset, from, to]);
 
   const resetPreset = useCallback(() => {
     setPreset('90');
