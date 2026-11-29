@@ -5,7 +5,7 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.5"
+version: "0.36.6"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog

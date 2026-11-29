@@ -5,7 +5,7 @@ slug: "en/11-manufacturing/index"
 group: "Manufacturing"
 language: "en"
 created: 2026-09-13
-version: "0.36.5"
+version: "0.36.6"
 author: "Ahmed Almaghz"
 ---
 # Manufacturing — User Guide
