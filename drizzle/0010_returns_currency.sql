@@ -1,4 +1,4 @@
-﻿-- Phase 3 (IAS 21): *_returns carry currency metadata like invoices.
+-- Phase 3 (IAS 21): *_returns carry currency metadata like invoices.
 ALTER TABLE sales_returns    ADD COLUMN IF NOT EXISTS currency_code varchar(3) NOT NULL DEFAULT 'YER';
 ALTER TABLE sales_returns    ADD COLUMN IF NOT EXISTS exchange_rate numeric(18,6) NOT NULL DEFAULT 1;
 ALTER TABLE sales_returns    ADD COLUMN IF NOT EXISTS base_currency_amount numeric(18,4) NOT NULL DEFAULT 0;
