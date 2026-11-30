@@ -97,7 +97,7 @@ export function buildReportHtml(spec: ReportSpec): string {
 <style>
   :root { --accent: ${accent}; }
   * { box-sizing: border-box; }
-  body { font-family: 'Cairo', 'Segoe UI', Tahoma, sans-serif; color: #1e293b; margin: 0; padding: 32px; background: #fff; }
+  body { font-family: 'IBM Plex Sans Arabic', 'Cairo', 'Segoe UI', Tahoma, sans-serif; color: #1e293b; margin: 0; padding: 32px; background: #fff; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; padding-bottom: 20px; border-bottom: 3px solid var(--accent); margin-bottom: 20px; }
   .brand { display: flex; gap: 14px; align-items: center; }
   .logo { width: 72px; height: 72px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 12px; padding: 4px; }
@@ -118,11 +118,16 @@ export function buildReportHtml(spec: ReportSpec): string {
   tr.totals td { background: #eef2ff; font-weight: 800; border-top: 2px solid var(--accent); }
   td.empty { text-align: center; color: #94a3b8; padding: 32px; }
   .footer { margin-top: 22px; padding-top: 12px; border-top: 1px solid #e2e8f0; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; }
+  /* force colors/backgrounds when printing; keep rows intact */
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   @media print {
     body { padding: 0; }
     thead { display: table-header-group; }
     tr { break-inside: avoid; }
-    @page { size: A4; margin: 12mm; @bottom-center { content: counter(page); font-size: 10px; color: #94a3b8; } }
+    .footer { break-inside: avoid; }
+    /* NOTE: @page @bottom-center page-number margin boxes are NOT supported
+       by Chromium; use Electron printToPDF footerTemplate / browser footer. */
+    @page { size: A4; margin: 12mm; }
   }
 </style>
 </head>
