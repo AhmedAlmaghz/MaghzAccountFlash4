@@ -63,10 +63,9 @@ export const CustomerStatementReport: React.FC = () => {
                         UNION ALL
                         SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
                           FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
-      // Aging-as-of: never let a period filter drop `OPENING`; keep both bounds
-      // (`fromDate`/`toDate`) AND `asOfDate` reference consistent for buckets.
-      if (fromDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date >= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(fromDate); }
-      if (toDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(toDate); }
+      // Aging-as-of: reference = asOfDate. Age everything up to asOfDate; never
+      // drop `OPENING`. (fromDate/toDate no longer filter aging; asOfDate only.)
+      if (asOfDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(asOfDate); }
       const invResult = await adapter.query(invQuery, params);
       const rows = (invResult.rows || []) as Array<{ customer_id: string; invoice_number: string; date: string; due_date: string | null; outstanding: number }>;
       const aged = aggregateCustomerAging(
