@@ -4,6 +4,7 @@ export type {
   ReportCellFormat,
   ReportColumnDef,
   ReportMeta,
+  ReportPrintLabels,
   ReportSpec,
   ReportTotals,
 } from './types';
