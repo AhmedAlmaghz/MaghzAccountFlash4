@@ -70,16 +70,20 @@ function parseJsonAttachments(value: unknown): InvoiceAttachment[] {
 
 function buildArAging(rows: Record<string, unknown>[]): CustomerArAging[] {
   const map = new Map<string, CustomerArAging>();
+  // LOCAL calendar day as-of (not UTC toISOString); not-yet-due -> 'Current'.
   const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   for (const r of rows) {
     const cid = String(r.customer_id);
     const cname = String(r.customer_name);
     const due = Number(r.due_amount) || 0;
-    const date = new Date(String(r.aging_date));
-    const days = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-    const period = days <= 30 ? '0-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '>90';
+    const raw = new Date(String(r.aging_date)).getTime();
+    const days = Number.isFinite(raw) ? Math.floor((todayStart - raw) / (1000 * 60 * 60 * 24)) : 0;
+    const daysPast = Math.max(0, days); // negative (not-yet-due) -> Current
+    const period = days < 0 ? 'Current' : daysPast <= 30 ? '0-30' : daysPast <= 60 ? '31-60' : daysPast <= 90 ? '61-90' : '>90';
     if (!map.has(cid)) {
       map.set(cid, { customerId: cid, customerName: cname, totalDue: 0, buckets: [
+        { period: 'Current', amount: 0, count: 0 },
         { period: '0-30', amount: 0, count: 0 },
         { period: '31-60', amount: 0, count: 0 },
         { period: '61-90', amount: 0, count: 0 },
@@ -89,7 +93,7 @@ function buildArAging(rows: Record<string, unknown>[]): CustomerArAging[] {
     const entry = map.get(cid)!;
     entry.totalDue += due;
     const b = entry.buckets.find(x => x.period === period);
-    if (b) { b.amount += due; b.count += 1; }
+    if (b) { b.amount += due; b.count += due > 0 ? 1 : 0; } // count only positive due
   }
   return Array.from(map.values());
 }
