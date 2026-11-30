@@ -71,6 +71,13 @@
       "when": 1795700000000,
       "tag": "0009_paper_reference",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796050411346,
+      "tag": "0010_returns_currency",
+      "breakpoints": true
     }
   ]
 }

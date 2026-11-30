@@ -126,6 +126,10 @@ export const purchaseReturns = pgTable('purchase_returns', {
   subtotal: numeric('subtotal', { precision: 18, scale: 4 }).notNull().default('0'),
   vatAmount: numeric('vat_amount', { precision: 18, scale: 4 }).default('0'),
   totalAmount: numeric('total_amount', { precision: 18, scale: 4 }).notNull().default('0'),
+  /** IAS 21: return currency + FX + total in base currency. */
+  currencyCode: varchar('currency_code', { length: 3 }).notNull().default('YER'),
+  exchangeRate: numeric('exchange_rate', { precision: 18, scale: 6 }).notNull().default('1'),
+  baseCurrencyAmount: numeric('base_currency_amount', { precision: 18, scale: 4 }).notNull().default('0'),
   reason: text('reason'),
   status: varchar('status', { length: 20 }).default('draft'),
   paymentType: varchar('payment_type', { length: 10 }).notNull().default('credit'),

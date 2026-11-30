@@ -61,7 +61,7 @@ export const CustomerStatementReport: React.FC = () => {
                                -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
                           FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
-                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(total_amount, 0) AS outstanding
+                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
                           FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
       if (fromDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date >= $${params.length + 1}`; params.push(fromDate); }
       if (toDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1}`; params.push(toDate); }

@@ -5,7 +5,7 @@ slug: "en/04-settings/06-default-accounts"
 group: "Settings"
 language: "en"
 created: 2026-09-13
-version: "0.36.6"
+version: "0.36.7"
 author: "Ahmed Almaghz"
 ---
 # Default Accounts — User Guide

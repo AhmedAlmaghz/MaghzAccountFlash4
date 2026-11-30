@@ -182,7 +182,7 @@ const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS
                         SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
                           FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
-                        SELECT customer_id, date::text, NULL, -COALESCE(total_amount,0), 'RETURN'
+                        SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
                           FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
 
 const AR_AGGREGATE_SQL = `SELECT id, name, phone, balance
