@@ -9,9 +9,16 @@ const DEFAULT_CURRENCY = 'YER';
 
 const HIJRI_LOCALE = 'ar-SA-u-ca-islamic-umalqura';
 const GREGORIAN_LOCALE = 'ar-YE';
+const EN_LOCALE = 'en-US';
 
-function getCalendarLocale(calendar: 'gregorian' | 'hijri'): string {
-  return calendar === 'hijri' ? HIJRI_LOCALE : GREGORIAN_LOCALE;
+/**
+ * `Intl` locale = calendar + **app language**. Previously always Arabic
+ * (`ar-YE`/`ar-SA-islamic`), so English mode still rendered Arabic-Indic
+ * digits/currency/date. Hijri keeps Arabic calendar; gregorian + en -> en-US.
+ */
+function getCalendarLocale(calendar: 'gregorian' | 'hijri', isEnglish = false): string {
+  if (calendar === 'hijri') return HIJRI_LOCALE;
+  return isEnglish ? EN_LOCALE : GREGORIAN_LOCALE;
 }
 
 function normalizeDateFormat(format: string): string {
@@ -50,9 +57,10 @@ export function useFormatters(companyId?: string): Formatters {
   const decimalPlaces = activeCompany?.decimalPlaces ?? settings?.decimalPlaces ?? DEFAULT_DECIMAL_PLACES;
   const dateFormat = activeCompany?.dateFormat ?? settings?.dateFormat ?? DEFAULT_DATE_FORMAT;
   const calendar = activeCompany?.calendar ?? settings?.calendar ?? DEFAULT_CALENDAR;
+  const language = useAppStore((state) => state.language);
   const defaultCurrency = activeCompany?.currency ?? settings?.defaultCurrency ?? DEFAULT_CURRENCY;
 
-  const locale = useMemo(() => getCalendarLocale(calendar), [calendar]);
+  const locale = useMemo(() => getCalendarLocale(calendar, language === 'en'), [calendar, language]);
   const normalizedFormat = useMemo(() => normalizeDateFormat(dateFormat), [dateFormat]);
 
   const formatCurrency = useCallback((value: number | string, currencyCode?: string) => {
