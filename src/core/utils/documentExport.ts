@@ -96,13 +96,14 @@ function buildPrintData(d: EditorDocumentData): PrintDocumentData {
 }
 
 function exportColumns(t: PrintT): ExportColumn[] {
+  // {default} removed: keys exist in i18n (ar/en).
   return [
-    { key: 'productName', header: t('inventory.products.nameAr', { default: 'المنتج' }), width: 26 },
-    { key: 'productCode', header: t('inventory.product.code', { default: 'الكود' }), width: 14 },
-    { key: 'quantity', header: t('common.quantity', { default: 'الكمية' }), width: 10 },
-    { key: 'unitPrice', header: t('common.unitPrice', { default: 'سعر الوحدة' }), width: 14 },
-    { key: 'discountPercent', header: t('sales.discount', { default: 'الخصم' }), width: 10 },
-    { key: 'lineTotal', header: t('common.total', { default: 'الإجمالي' }), width: 14 },
+    { key: 'productName', header: t('inventory.products.nameAr'), width: 26 },
+    { key: 'productCode', header: t('inventory.product.code'), width: 14 },
+    { key: 'quantity', header: t('common.quantity'), width: 10 },
+    { key: 'unitPrice', header: t('common.unitPrice'), width: 14 },
+    { key: 'discountPercent', header: t('sales.discount'), width: 10 },
+    { key: 'lineTotal', header: t('common.total'), width: 14 },
   ];
 }
 

@@ -126,8 +126,9 @@ function escapeLineBreaks(value: string): string {
 export function generateHtml(data: PrintDocumentData, t?: PrintT): string {
   // Document labels follow the UI language when the caller passes its t();
   // without it every label falls back to the Arabic original (unchanged output).
+  // {default} removed: keys must exist in i18n (ar/en); fallback only when no t passed.
   const T = (key: string, fallback: string): string =>
-    t ? t(key, { default: fallback }) : fallback;
+    t ? t(key) : fallback;
   const color = typeColors[data.type];
   const title = T(typeTitleKeys[data.type] || 'print.docStatement', typeTitleFallbacks[data.type] || data.type);
   const isInvoice = data.type === 'sales-invoice' || data.type === 'purchase-invoice' || data.type === 'purchase-order' || data.type === 'purchase-return' || data.type === 'sales-return' || data.type === 'quotation';
