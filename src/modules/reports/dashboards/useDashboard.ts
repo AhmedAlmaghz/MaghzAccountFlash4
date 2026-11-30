@@ -167,13 +167,21 @@ export function invalidateDashboardCache(companyId?: string): void {
 // Phase 2 (IAS 21): aging aggregates in BASE currency — document-currency
 // sums across USD/YER/SAR invoices are meaningless. COALESCE keeps legacy
 // rows (base columns backfilled as 0/NULL) contributing their doc amounts.
+// Canonical non-double-counted aging (verified on PGlite): invoice in base NOT
+// minus paid + separate -receipt -return -opening; no NULL in arithmetic.
 const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS due_date,
-                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount)) AS outstanding,
-                              invoice_number
+                              COALESCE(base_currency_amount, total_amount) AS outstanding, invoice_number
                          FROM sales_invoices
-                        WHERE company_id = $1
-                          AND status NOT IN ('paid', 'cancelled')
-                          AND (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount)) > 0`;
+                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid')
+                        UNION ALL
+                        SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
+                          FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
+                        UNION ALL
+                        SELECT customer_id, date::text, NULL, -COALESCE(base_currency_amount, amount, 0), 'RECEIPT'
+                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
+                        UNION ALL
+                        SELECT customer_id, date::text, NULL, -COALESCE(total_amount,0), 'RETURN'
+                          FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
 
 const AR_AGGREGATE_SQL = `SELECT id, name, phone, balance
                             FROM customers

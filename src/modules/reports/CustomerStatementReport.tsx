@@ -39,12 +39,14 @@ export const CustomerStatementReport: React.FC = () => {
       // Phase 2 (IAS 21): invoice + receipt legs in BASE currency. Return
       // legs stay document-currency (returns carry no currency metadata —
       // Phase 3 gap, documented).
+      // Canonical non-double-counted aging (verified on PGlite): invoice in
+      // base NOT minus paid, then -receipt -return -opening separately. Summing
+      // (base-paid) AND -receipt double-counts applied receipts/payments.
       let invQuery = `SELECT customer_id, invoice_number, date, due_date,
-                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
+                              COALESCE(base_currency_amount, total_amount) AS outstanding
                          FROM sales_invoices
                         WHERE company_id = $1
                           AND status IN ('posted', 'partially_paid', 'paid')
-                          AND (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) > 0
                         UNION ALL
                         SELECT id AS customer_id, 'OPENING' AS invoice_number,
                                COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
