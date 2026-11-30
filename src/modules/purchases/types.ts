@@ -131,6 +131,10 @@ date: string;
 subtotal: number;
 vatAmount: number;
 totalAmount: number;
+/** IAS 21: return currency + FX + total in base currency. */
+currencyCode?: string;
+exchangeRate?: number;
+baseCurrencyAmount?: number;
 paymentType?: string;
 cashBoxId?: string;
 status: 'draft' | 'posted' | 'cancelled';

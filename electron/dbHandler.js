@@ -6545,8 +6545,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const cid = session.user.companyId;
       const uid = session.user.id;
-      const params = [cid, String(p.returnNumber || ''), p.invoiceId || null, String(p.customerId), p.date || null, Number(p.subtotal) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, p.reason || null, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null];
-      let sql = `WITH ret AS (INSERT INTO sales_returns (company_id, return_number, invoice_id, customer_id, date, subtotal, vat_amount, total_amount, reason, status, payment_type, cash_box_id, notes, created_by, updated_by, reference) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9, $10::varchar, $11, $12::uuid, $13, $14::uuid, $15::uuid, $16) RETURNING id)`;
+      const srRate = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
+      const srBase = p.baseCurrencyAmount !== undefined ? Number(p.baseCurrencyAmount) : (Number(p.totalAmount) || 0) * srRate;
+      const params = [cid, String(p.returnNumber || ''), p.invoiceId || null, String(p.customerId), p.date || null, Number(p.subtotal) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, p.reason || null, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, p.currencyCode || 'YER', srRate, srBase];
+      let sql = `WITH ret AS (INSERT INTO sales_returns (company_id, return_number, invoice_id, customer_id, date, subtotal, vat_amount, total_amount, reason, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, currency_code, exchange_rate, base_currency_amount) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9, $10::varchar, $11, $12::uuid, $13, $14::uuid, $15::uuid, $16, $17, $18::numeric, $19::numeric) RETURNING id)`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {

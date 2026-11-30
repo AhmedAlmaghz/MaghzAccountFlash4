@@ -153,6 +153,10 @@ export interface SalesReturn {
   subtotal: number;
   vatAmount: number;
   totalAmount: number;
+  /** IAS 21: return currency + FX + total in base currency. */
+  currencyCode?: string;
+  exchangeRate?: number;
+  baseCurrencyAmount?: number;
   reason: string;
   paymentType?: string;
   cashBoxId?: string;
