@@ -572,14 +572,18 @@ export function generateHtml(data: PrintDocumentData, t?: PrintT): string {
       font-size: 8px;
       color: #9ca3af;
     }
+    /* force colors/backgrounds + A4; hide app chrome + non-printable; keep blocks intact */
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     @media print {
       body { background: white; padding: 0; }
       .page { box-shadow: none; max-width: 100%; border-radius: 0; }
       .page-accent-bar { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
       table.items thead th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
       table.items tbody tr { break-inside: avoid; }
-      .print-btn { display: none !important; }
+      /* hide app chrome / non-printable controls */
+      .print-btn, .no-print, button, nav, aside, header.print-hide, [data-print-hide] { display: none !important; }
       .page-inner { padding: 12mm 15mm; }
+      .no-break, .totals-section, .signatures, .meta-card { break-inside: avoid; }
       @page { size: A4; margin: 10mm; }
     }
     @media screen and (max-width: 768px) {
