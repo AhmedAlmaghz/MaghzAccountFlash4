@@ -838,7 +838,7 @@ export const salesApi = {
     }
   },
 
-  async updateInvoice(id: string, companyId: string, data: Partial<Omit<SalesInvoice, 'id' | 'companyId' | 'lines'>> & { lines?: SalesInvoiceLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateInvoice(id: string, companyId: string, data: Partial<Omit<SalesInvoice, 'id' | 'companyId' | 'lines'>> & { lines?: SalesInvoiceLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -916,7 +916,7 @@ export const salesApi = {
           // is of type numeric but expression is of type text"). createInvoice
           // already carried these casts; the update path did not, which made
           // every draft line edit fail on the web engine.
-          return `($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::varchar, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::uuid)`;
+          return `($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::varchar, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::uuid, $${off + 10}::numeric, $${off + 11}::numeric)`;
         }).join(', ');
         const lineParams = data.lines.flatMap((line: typeof data.lines[0]) => {
           const lineCurrencyCode = line.currencyCode || data.currencyCode || YER_CODE;
@@ -936,7 +936,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1450,7 +1450,7 @@ export const salesApi = {
     }
   },
 
-  async updateQuotation(id: string, companyId: string, data: Partial<Omit<Quotation, 'id' | 'companyId' | 'lines'>> & { lines?: QuotationLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateQuotation(id: string, companyId: string, data: Partial<Omit<Quotation, 'id' | 'companyId' | 'lines'>> & { lines?: QuotationLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1504,7 +1504,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1780,7 +1780,7 @@ export const salesApi = {
     }
   },
 
-  async updateReturn(id: string, companyId: string, data: Partial<Omit<SalesReturn, 'id' | 'companyId' | 'lines'>> & { lines?: SalesReturnLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateReturn(id: string, companyId: string, data: Partial<Omit<SalesReturn, 'id' | 'companyId' | 'lines'>> & { lines?: SalesReturnLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1855,7 +1855,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
