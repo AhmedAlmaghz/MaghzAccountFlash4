@@ -227,8 +227,8 @@ describe('salesApi.getCustomerArAging', () => {
     await salesApi.getCustomerArAging(COMPANY_ID);
     const [sql, params] = adapter.query.mock.calls[0];
     expect(sql).toMatch(/c\.company_id = \$1/);
-    expect(sql).toMatch(/status IN \('posted', 'partially_paid'\)/);
-    expect(sql).toMatch(/total_amount - COALESCE\(i\.paid_amount,0\)\) > 0/);
+    expect(sql).toMatch(/status IN \('posted', 'partially_paid', 'paid'\)/);
+    expect(sql).toMatch(/COALESCE\(i\.base_currency_amount, i\.total_amount\) - COALESCE\(i\.base_currency_paid, i\.paid_amount, 0\)/);
     expect(params[0]).toBe(COMPANY_ID);
   });
 
@@ -241,9 +241,9 @@ describe('salesApi.getCustomerArAging', () => {
     // Opening-balance branch: undated (or explicitly dated) opening rows
     // always land in the oldest bucket via the 1900-01-01 fallback.
     expect(sql).toMatch(/UNION ALL/);
-    expect(sql).toMatch(/c\.opening_balance as due_amount/);
+    expect(sql).toMatch(/COALESCE\(c\.opening_balance, 0\) as due_amount/);
     expect(sql).toMatch(/COALESCE\(c\.opening_date, DATE '1900-01-01'\)/);
-    expect(sql).toMatch(/c\.opening_balance > 0/);
+    expect(sql).toMatch(/COALESCE\(c\.opening_balance, 0\) > 0/);
   });
 
   it('buckets an opening-balance row into >90', async () => {

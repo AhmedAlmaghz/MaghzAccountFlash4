@@ -5942,7 +5942,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getCustomerArAging — opening + invoices - receipts - returns
   registerRpc('sales.getCustomerArAging', {
     compose: (p, session) => ({
-      sql: `SELECT c.id as customer_id, c.name as customer_name, (i.total_amount - COALESCE(i.paid_amount,0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid') AND (i.total_amount - COALESCE(i.paid_amount,0)) > 0 AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, c.opening_balance as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND c.opening_balance > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -rv.amount as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -sr.total_amount as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
+      sql: `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
       params: [session.user.companyId],
     }),
     paramCount: 1,
@@ -6830,17 +6830,17 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // fallback query.
   registerRpc('purchases.getApAging', {
     compose: (p, session) => ({
-      sql: `SELECT COALESCE(due_date, date) AS aging_date, (total_amount - COALESCE(paid_amount,0)) AS due_amount
+      sql: `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
             FROM purchase_invoices
-            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount,0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
+            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
             UNION ALL
-            SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, opening_balance AS due_amount
-            FROM suppliers WHERE id = $1 AND company_id = $2 AND opening_balance > 0
+            SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
+            FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
             UNION ALL
-            SELECT date AS aging_date, -amount AS due_amount
+            SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
             FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
             UNION ALL
-            SELECT date AS aging_date, -total_amount AS due_amount
+            SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
             FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
       params: [String(p.supplierId), session.user.companyId],
     }),
@@ -6855,10 +6855,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // the fallback path, so both backends produce the same total.
   registerRpc('purchases.getApAgingTotal', {
     compose: (p, session) => ({
-      sql: `SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount, 0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
-             UNION ALL SELECT COALESCE(SUM(opening_balance),0) FROM suppliers WHERE company_id = $1 AND opening_balance > 0
-             UNION ALL SELECT -COALESCE(SUM(amount),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-             UNION ALL SELECT -COALESCE(SUM(total_amount),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+      sql: `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+             UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+             UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
+             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
       params: [session.user.companyId, session.user.companyId, session.user.companyId, session.user.companyId],
     }),
     paramCount: 4,

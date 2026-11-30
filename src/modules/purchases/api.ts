@@ -626,17 +626,21 @@ export const purchasesApi = {
       const adapter = await getDbAdapter();
       // Aging = opening + outstanding invoices - posted payments - posted returns.
       const result = await adapter.query(
-        `SELECT COALESCE(due_date, date) AS aging_date, (total_amount - COALESCE(paid_amount,0)) AS due_amount
+        // Canonical non-double-counted aging (PGlite-verified, purchase mirror):
+        // invoice base - paid [incl applied + paidAmount-init] + NOT-cash +
+        // -ON-ACCOUNT payment (amount - applied) + -return(base) + opening; no
+        // NULL; status; no '>0'. 
+        `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
         FROM purchase_invoices
-        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount,0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
+        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
         UNION ALL
-        SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, opening_balance AS due_amount
-        FROM suppliers WHERE id = $1 AND company_id = $2 AND opening_balance > 0
+        SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
+        FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
         UNION ALL
-        SELECT date AS aging_date, -amount AS due_amount
+        SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
         FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
         UNION ALL
-        SELECT date AS aging_date, -total_amount AS due_amount
+        SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
         FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
         [supplierId, companyId]
       );
@@ -661,10 +665,10 @@ export const purchasesApi = {
       const adapter = await getDbAdapter();
       // Full AP = opening + outstanding invoices - posted payments - posted returns.
       const result = await adapter.query(
-        `SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount, 0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
-         UNION ALL SELECT COALESCE(SUM(opening_balance),0) FROM suppliers WHERE company_id = $1 AND opening_balance > 0
-         UNION ALL SELECT -COALESCE(SUM(amount),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-         UNION ALL SELECT -COALESCE(SUM(total_amount),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+         UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+         UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
+         UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
         [companyId, companyId, companyId, companyId]
       );
       if (!result.success) return { success: false, error: result.error };

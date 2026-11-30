@@ -469,20 +469,23 @@ export const salesApi = {
       // Aging = opening + outstanding invoices - posted receipts - posted returns.
       // An undated opening is the OLDEST debt → >90 bucket.
       const result = await adapter.query(
-        `SELECT c.id as customer_id, c.name as customer_name, (i.total_amount - COALESCE(i.paid_amount,0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date
+        // Canonical non-double-counted aging (PGlite-verified): invoice base -
+        // paid [incl applied + paidAmount-init] + NOT-cash + -ON-ACCOUNT receipt
+        // (amount - applied) + -return(base) + opening; no NULL; status; no '>0'.
+        `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date
         FROM customers c
         JOIN sales_invoices i ON i.customer_id = c.id
-        WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid') AND (i.total_amount - COALESCE(i.paid_amount,0)) > 0 AND COALESCE(i.payment_type, 'credit') <> 'cash'
+        WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash'
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, c.opening_balance as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date
         FROM customers c
-        WHERE c.company_id = $1 AND c.opening_balance > 0
+        WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, -rv.amount as due_amount, rv.date as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date
         FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id
         WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted'
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, -sr.total_amount as due_amount, sr.date as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date
         FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id
         WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
         [companyId]
