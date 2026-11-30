@@ -293,19 +293,19 @@ export const ProfitAnalysisReport: React.FC = () => {
 
         const monthlyResult = await adapter.query(
           `WITH months AS (
-             SELECT EXTRACT(MONTH FROM d)::int AS m
+             SELECT to_char(d, 'YYYY-MM') AS ym
                FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
            ),
            rev AS (
-             SELECT EXTRACT(MONTH FROM date)::int AS m,
-                    COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue
+             SELECT to_char(date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue
                FROM sales_invoices
               WHERE company_id = $1 AND date >= $2 AND date <= $3
                 AND status IN ('posted','partially_paid','paid')
               GROUP BY 1
            ),
            cogs AS (
-             SELECT EXTRACT(MONTH FROM si.date)::int AS m,
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
                     COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
                FROM sales_invoice_lines sil
                JOIN sales_invoices si ON si.id = sil.invoice_id
@@ -314,7 +314,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               GROUP BY 1
            ),
            exp AS (
-             SELECT EXTRACT(MONTH FROM t.date)::int AS m,
+             SELECT to_char(t.date, 'YYYY-MM') AS ym,
                     COALESCE(SUM(je.debit - je.credit), 0) AS exp
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
@@ -327,15 +327,15 @@ export const ProfitAnalysisReport: React.FC = () => {
                 ${NOT_COGS_ACCOUNT}
               GROUP BY 1
            )
-           SELECT months.m,
+           SELECT months.ym,
                   COALESCE(rev.revenue, 0) AS revenue,
                   COALESCE(cogs.cogs, 0) AS cogs,
                   COALESCE(exp.exp, 0) AS exp
              FROM months
-             LEFT JOIN rev ON rev.m = months.m
-             LEFT JOIN cogs ON cogs.m = months.m
-             LEFT JOIN exp ON exp.m = months.m
-            ORDER BY months.m`,
+             LEFT JOIN rev ON rev.ym = months.ym
+             LEFT JOIN cogs ON cogs.ym = months.ym
+             LEFT JOIN exp ON exp.ym = months.ym
+            ORDER BY months.ym`,
           [companyId, fromD, toD],
         );
         const monthlyRows = (monthlyResult.rows || []) as Record<string, unknown>[];
@@ -343,9 +343,12 @@ export const ProfitAnalysisReport: React.FC = () => {
           const revenue = toNumber(r.revenue);
           const cogs = toNumber(r.cogs);
           const exp = toNumber(r.exp);
-          const monthIdx = Math.max(0, Math.min(11, toNumber(r.m) - 1));
+          const ym = String(r.ym ?? '');
+          const [year, monthNum] = ym.split('-').map(Number);
+          const monthIdx = Math.max(0, Math.min(11, (monthNum || 1) - 1));
+          const monthName = t(MONTHS_AR_KEYS[monthIdx]) || String(monthNum || '');
           return {
-            month: t(MONTHS_AR_KEYS[monthIdx]) || String(toNumber(r.m)),
+            month: `${monthName} ${year || ''}`.trim(),
             profit: revenue - cogs - exp,
           };
         });
