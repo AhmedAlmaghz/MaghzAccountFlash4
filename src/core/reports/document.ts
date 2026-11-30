@@ -25,6 +25,7 @@ export function buildReportHtml(spec: ReportSpec): string {
   const direction = spec.meta.direction ?? 'rtl';
   const lang = direction === 'rtl' ? 'ar' : 'en';
   const accent = spec.meta.accent ?? DEFAULT_REPORT_ACCENT;
+  const numLocale = direction === 'rtl' ? 'ar-YE' : 'en-US';
   const branding = spec.branding;
   const generatedAt = new Date().toLocaleString(direction === 'rtl' ? 'ar-YE' : 'en-US');
 
@@ -54,7 +55,7 @@ export function buildReportHtml(spec: ReportSpec): string {
           if (c.render) {
             text = c.render(raw, row);
           } else if (c.format === 'money' || c.format === 'number' || c.format === 'quantity') {
-            text = formatHumanNumber(raw, c.decimals);
+            text = formatHumanNumber(raw, c.decimals, numLocale);
           } else if (c.format === 'date' || c.format === 'datetime' || c.format === 'percent' || c.format === 'text' || !c.format) {
             const v = raw === null || raw === undefined ? '' : String(raw);
             text = escapeHtml(v);
@@ -77,7 +78,7 @@ export function buildReportHtml(spec: ReportSpec): string {
           const text = v === undefined || v === null || v === ''
             ? ''
             : typeof v === 'number' && isNumericColumn(c)
-              ? formatHumanNumber(v, c.decimals)
+              ? formatHumanNumber(v, c.decimals, numLocale)
               : escapeHtml(String(v));
           return `<td class="${isNumericColumn(c) ? 'num' : ''}">${text}</td>`;
         })
