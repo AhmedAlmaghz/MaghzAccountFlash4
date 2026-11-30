@@ -39,25 +39,29 @@ export const CustomerStatementReport: React.FC = () => {
       // Phase 2 (IAS 21): invoice + receipt legs in BASE currency. Return
       // legs stay document-currency (returns carry no currency metadata —
       // Phase 3 gap, documented).
-      // Canonical non-double-counted aging (verified on PGlite): invoice in
-      // base NOT minus paid, then -receipt -return -opening separately. Summing
-      // (base-paid) AND -receipt double-counts applied receipts/payments.
+      // Canonical non-double-counted aging (verified on PGlite matrix):
+      // invoice (base - paid) [paid already includes applied receipts + paidAmount-init]
+      // + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return + opening.
+      // NOT (base NOT minus paid AND -receipt) [double]; NOT (base-paid AND -full receipt) [over-subtract];
+      // cash invoices net to 0 / excluded. Known: *_returns carry no currency (base gap).
       let invQuery = `SELECT customer_id, invoice_number, date, due_date,
-                              COALESCE(base_currency_amount, total_amount) AS outstanding
+                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
                          FROM sales_invoices
                         WHERE company_id = $1
                           AND status IN ('posted', 'partially_paid', 'paid')
+                          AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id AS customer_id, 'OPENING' AS invoice_number,
                                COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
-                               opening_balance AS outstanding
+                               COALESCE(opening_balance, 0) AS outstanding
                           FROM customers
-                         WHERE company_id = $1 AND opening_balance > 0
+                         WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
                         UNION ALL
-                        SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date, -COALESCE(base_currency_amount, amount) AS outstanding
+                        SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date,
+                               -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
                           FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
-                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -total_amount AS outstanding
+                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(total_amount, 0) AS outstanding
                           FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
       if (fromDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date >= $${params.length + 1}`; params.push(fromDate); }
       if (toDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1}`; params.push(toDate); }

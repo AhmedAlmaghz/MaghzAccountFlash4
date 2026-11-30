@@ -38,25 +38,29 @@ export const SupplierStatementReport: React.FC = () => {
       const params: unknown[] = [companyId];
       // Phase 2 (IAS 21): invoice + payment legs in BASE currency (return
       // legs stay document-currency — no currency metadata, Phase 3 gap).
-      // Canonical non-double-counted aging (verified on PGlite): invoice in
-      // base NOT minus paid, then -payment -return -opening separately. Summing
-      // (base-paid) AND -payment double-counts applied payments.
+      // Canonical non-double-counted aging (verified on PGlite matrix):
+      // invoice (base - paid) [paid already includes applied payments + paidAmount-init]
+      // + NOT-cash + -ON-ACCOUNT payment (amount - applied) + -return + opening.
+      // NOT (base NOT minus paid AND -payment) [double]; NOT (base-paid AND -full payment) [over-subtract];
+      // cash invoices net to 0 / excluded. Known: *_returns carry no currency (base gap).
       let invQuery = `SELECT supplier_id, invoice_number, date, due_date,
-                              COALESCE(base_currency_amount, total_amount) AS outstanding
+                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
                          FROM purchase_invoices
                         WHERE company_id = $1
                           AND status IN ('posted', 'partially_paid', 'paid')
+                          AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id AS supplier_id, 'OPENING' AS invoice_number,
                                COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
-                               opening_balance AS outstanding
+                               COALESCE(opening_balance, 0) AS outstanding
                           FROM suppliers
-                         WHERE company_id = $1 AND opening_balance > 0
+                         WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
                         UNION ALL
-                        SELECT supplier_id, 'PAYMENT' AS invoice_number, date, NULL AS due_date, -COALESCE(base_currency_amount, amount) AS outstanding
+                        SELECT supplier_id, 'PAYMENT' AS invoice_number, date, NULL AS due_date,
+                               -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
                           FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
-                        SELECT supplier_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -total_amount AS outstanding
+                        SELECT supplier_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(total_amount, 0) AS outstanding
                           FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`;
       if (fromDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date >= $${params.length + 1}`; params.push(fromDate); }
       if (toDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1}`; params.push(toDate); }

@@ -167,17 +167,19 @@ export function invalidateDashboardCache(companyId?: string): void {
 // Phase 2 (IAS 21): aging aggregates in BASE currency — document-currency
 // sums across USD/YER/SAR invoices are meaningless. COALESCE keeps legacy
 // rows (base columns backfilled as 0/NULL) contributing their doc amounts.
-// Canonical non-double-counted aging (verified on PGlite): invoice in base NOT
-// minus paid + separate -receipt -return -opening; no NULL in arithmetic.
+// Canonical non-double-counted aging (verified on PGlite matrix): invoice
+// (base - paid) + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return
+// + opening; no NULL in arithmetic. (base NOT minus paid AND -receipt double;
+// base-paid AND -full receipt over-subtract.)
 const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS due_date,
-                              COALESCE(base_currency_amount, total_amount) AS outstanding, invoice_number
+                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
                          FROM sales_invoices
-                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid')
+                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
                           FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
                         UNION ALL
-                        SELECT customer_id, date::text, NULL, -COALESCE(base_currency_amount, amount, 0), 'RECEIPT'
+                        SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
                           FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
                         SELECT customer_id, date::text, NULL, -COALESCE(total_amount,0), 'RETURN'
