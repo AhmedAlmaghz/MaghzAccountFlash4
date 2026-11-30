@@ -17,3 +17,5 @@ declare module 'bidi-js' {
   const bidiFactory: () => Bidi;
   export default bidiFactory;
 }
+
+declare module '*.ttf?inline' { const content: string; export default content; }

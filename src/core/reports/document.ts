@@ -1,5 +1,9 @@
 import { escapeHtml } from '../utils/html';
 import { formatHumanNumber } from './formatters';
+// Bundled Arabic font embedded as data-URL so standalone printed/srcdoc HTML
+// is self-contained (does not inherit app CSS); Vite `?inline`.
+import arabicFontRegular from './fonts/IBMPlexSansArabic-Regular.ttf?inline';
+import arabicFontBold from './fonts/IBMPlexSansArabic-Bold.ttf?inline';
 import type { ReportAlign, ReportColumnDef, ReportSpec } from './types';
 
 /**
@@ -96,6 +100,8 @@ export function buildReportHtml(spec: ReportSpec): string {
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>${escapeHtml(spec.meta.title)}</title>
 <style>
+  @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 400; font-display: swap; src: url('${arabicFontRegular}') format('truetype'); }
+  @font-face { font-family: 'IBM Plex Sans Arabic'; font-style: normal; font-weight: 700; font-display: swap; src: url('${arabicFontBold}') format('truetype'); }
   :root { --accent: ${accent}; }
   * { box-sizing: border-box; }
   body { font-family: 'IBM Plex Sans Arabic', 'Cairo', 'Segoe UI', Tahoma, sans-serif; color: #1e293b; margin: 0; padding: 32px; background: #fff; }
