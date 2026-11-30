@@ -3642,7 +3642,8 @@
     "outstanding": "المستحق",
     "stockValue": "قيمة المخزون",
     "baseCurrency": "بالعملة الأساسية",
-    "glBalance": "رصيد دفتري"
+    "glBalance": "رصيد دفتري",
+    "agingBucketCurrent": "غير مستحق (حالي)"
   },
   "settings": {
     "pageTitle": "الإعدادات",

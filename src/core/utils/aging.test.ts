@@ -85,6 +85,18 @@ describe('aging', () => {
       expect(alice.lastInvoice).toBe('2026-05-01');
     });
 
+    it('buckets not-yet-due into Current, not 0-30', () => {
+      const rows = [
+        { customer_id: 'c1', invoice_number: 'INV-1', date: '2026-05-01', due_date: '2026-12-31', outstanding: 300 },
+        { customer_id: 'c1', invoice_number: 'INV-2', date: '2026-05-01', due_date: '2026-06-01', outstanding: 200 },
+      ];
+      const result = aggregateCustomerAging(rows, '2026-06-04', customers);
+      const alice = result.find((c) => c.customerId === 'c1')!;
+      expect(alice.bucketCurrent).toBe(300); // due 2026-12-31 not yet due
+      expect(alice.bucket0to30).toBe(200);   // due 2026-06-01 past due 3 days
+      expect(alice.totalOutstanding).toBe(500);
+    });
+
     it('uses date as fallback when due_date is null', () => {
       const rows = [
         { customer_id: 'c1', invoice_number: 'INV-1', date: '2026-05-15', due_date: null, outstanding: 100 },

@@ -3642,7 +3642,8 @@
     "outstanding": "Outstanding",
     "stockValue": "Stock value",
     "baseCurrency": "Base currency",
-    "glBalance": "GL balance"
+    "glBalance": "GL balance",
+    "agingBucketCurrent": "Current (not due)"
   },
   "settings": {
     "pageTitle": "Settings",

@@ -371,6 +371,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     })),
   );
   const arAging: DashboardData['arAging'] = [
+    { range: 'Current', amount: customerAgingList.reduce((s, c) => s + c.bucketCurrent, 0) },
     { range: '0-30', amount: customerAgingList.reduce((s, c) => s + c.bucket0to30, 0) },
     { range: '31-60', amount: customerAgingList.reduce((s, c) => s + c.bucket31to60, 0) },
     { range: '61-90', amount: customerAgingList.reduce((s, c) => s + c.bucket61to90, 0) },

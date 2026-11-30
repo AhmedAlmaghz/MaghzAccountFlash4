@@ -86,6 +86,7 @@ export const CustomerStatementReport: React.FC = () => {
     const columns: ReportColumnDef[] = [
       { key: 'customer', header: t('reports.customer') },
       { key: 'phone', header: t('reports.phone') },
+      { key: 'bucketCurrent', header: t('reports.agingBucketCurrent'), format: 'money' },
       { key: 'bucket0to30', header: t('reports.agingBucket0to30'), format: 'money' },
       { key: 'bucket31to60', header: t('reports.agingBucket31to60'), format: 'money' },
       { key: 'bucket61to90', header: t('reports.agingBucket61to90'), format: 'money' },
@@ -211,12 +212,19 @@ export const CustomerStatementReport: React.FC = () => {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-4">
         <Card>
           <div className="p-4 text-center">
             <p className="text-sm text-slate-500 dark:text-slate-400">{t('reports.totalOutstanding')}</p>
             <p className="text-2xl font-bold text-rose-600 dark:text-rose-400">{formatCurrency(totals.totalOutstanding)}</p>
             <p className="text-xs text-slate-400 mt-1">{totalInvoiced > 0 ? '' : ''}</p>
+          </div>
+        </Card>
+        <Card key="current">
+          <div className="p-4 text-center">
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('reports.agingBucketCurrent')}</p>
+            <p className="text-xl font-bold text-sky-600 dark:text-sky-400">{formatCurrency(totals.totalCurrent)}</p>
+            <p className="text-xs text-slate-400 mt-1">{totals.countCurrent} {t('reports.customerCount')}</p>
           </div>
         </Card>
         {AGING_BUCKETS.map((bucket, i) => {
