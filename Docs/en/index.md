@@ -5,7 +5,7 @@ slug: "en/index"
 group: "Complete User Guide"
 language: "en"
 created: 2026-09-13
-version: "0.36.11"
+version: "0.36.12"
 author: "Ahmed Almaghz"
 ---
 # Complete User Guide — MaghzAccountPro

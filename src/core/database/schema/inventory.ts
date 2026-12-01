@@ -169,7 +169,7 @@ export const stockAdjustments = pgTable('stock_adjustments', {
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   adjustmentNumber: varchar('adjustment_number', { length: 50 }),
   date: date('date').notNull(),
-  productId: uuid('product_id').notNull(),
+  productId: uuid('product_id'), // nullable when multi-line `stock_adjustment_lines` carries products
   warehouseId: uuid('warehouse_id'),
   systemQty: numeric('system_qty', { precision: 18, scale: 4 }).notNull().default('0'),
   actualQty: numeric('actual_qty', { precision: 18, scale: 4 }).notNull().default('0'),
@@ -184,4 +184,19 @@ export const stockAdjustments = pgTable('stock_adjustments', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+});
+
+// Multi-line stock adjustments (تسوية مخزنية بأكثر من صنف). Header + lines.
+export const stockAdjustmentLines = pgTable('stock_adjustment_lines', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  adjustmentId: uuid('adjustment_id').notNull().references(() => stockAdjustments.id, { onDelete: 'cascade' }),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  productId: uuid('product_id').notNull(),
+  warehouseId: uuid('warehouse_id'),
+  systemQty: numeric('system_qty', { precision: 18, scale: 4 }).notNull().default('0'),
+  actualQty: numeric('actual_qty', { precision: 18, scale: 4 }).notNull().default('0'),
+  difference: numeric('difference', { precision: 18, scale: 4 }).notNull().default('0'),
+  unitCost: numeric('unit_cost', { precision: 18, scale: 4 }),
+  reason: text('reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 });

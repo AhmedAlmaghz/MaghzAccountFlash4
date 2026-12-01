@@ -3093,7 +3093,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT sa.*, p.name_ar AS product_name, p.code AS product_code,
-                            w.name AS warehouse_name, u.username AS approved_by_name
+                            w.name AS warehouse_name, u.username AS approved_by_name,
+                            COALESCE((
+                              SELECT json_agg(json_build_object(
+                                'id', sal.id, 'productId', sal.product_id, 'warehouseId', sal.warehouse_id,
+                                'systemQty', sal.system_qty, 'actualQty', sal.actual_qty, 'difference', sal.difference,
+                                'unitCost', sal.unit_cost, 'reason', sal.reason
+                              ) ORDER BY sal.created_at)
+                              FROM stock_adjustment_lines sal WHERE sal.adjustment_id = sa.id
+                            ), '[]'::json) AS lines
                        FROM stock_adjustments sa
                        LEFT JOIN products p ON p.id = sa.product_id
                        LEFT JOIN warehouses w ON w.id = sa.warehouse_id
@@ -3410,6 +3418,31 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const whereIdx = idx;
       values.push(String(p.id));
       values.push(session.user.companyId);
+      // Multi-line `stock_adjustment_lines`: when `p.lines` provided, replace
+      // child rows atomically with the header update (single statement CTE).
+      const newLines = Array.isArray(p.lines) ? p.lines : null;
+      if (newLines) {
+        const clean = newLines.filter((l) => l && l.productId);
+        const headerSql = `UPDATE stock_adjustments SET ${fields.join(', ')} WHERE id = $${whereIdx}::uuid AND company_id = $${whereIdx + 1}::uuid`;
+        let sql = `WITH upd AS (${headerSql} RETURNING id), del AS (DELETE FROM stock_adjustment_lines WHERE adjustment_id = (SELECT id FROM upd) AND company_id = $${whereIdx + 1}::uuid RETURNING 1) SELECT id FROM upd`;
+        if (clean.length > 0) {
+          const off = values.length;
+          const valueRows = clean.map((_l, i) => {
+            const b = off + i * 7;
+            return `($${b + 1}::uuid, $${b + 2}::uuid, $${b + 3}::numeric, $${b + 4}::numeric, $${b + 5}::numeric, $${b + 6}::numeric, $${b + 7})`;
+          }).join(', ');
+          const lineParams = [...values];
+          for (const l of clean) {
+            const systemQty = Number(l.systemQty) || 0;
+            const actualQty = Number(l.actualQty) || 0;
+            const difference = l.difference !== undefined ? (Number(l.difference) || 0) : actualQty - systemQty;
+            lineParams.push(String(l.productId), l.warehouseId || null, systemQty, actualQty, difference, l.unitCost !== undefined ? (Number(l.unitCost) || 0) : null, l.reason ?? null);
+          }
+          sql = `WITH upd AS (${headerSql} RETURNING id), del AS (DELETE FROM stock_adjustment_lines WHERE adjustment_id = (SELECT id FROM upd) AND company_id = $${whereIdx + 1}::uuid RETURNING 1), ins AS (INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason) SELECT upd.id, $${whereIdx + 1}::uuid, v.product_id, v.warehouse_id, v.system_qty, v.actual_qty, v.difference, v.unit_cost, v.reason FROM upd CROSS JOIN (VALUES ${valueRows}) v(product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason) RETURNING 1) SELECT id FROM upd`;
+          return { sql, params: lineParams };
+        }
+        return { sql, params: values };
+      }
       const sql = `UPDATE stock_adjustments SET ${fields.join(', ')} WHERE id = $${whereIdx}::uuid AND company_id = $${whereIdx + 1}::uuid`;
       return { sql, params: values };
     },

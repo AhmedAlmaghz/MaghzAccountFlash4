@@ -5,7 +5,7 @@ slug: "ar/index"
 group: "دليل المستخدم الشامل"
 language: "ar"
 created: 2026-09-12
-version: "0.36.11"
+version: "0.36.12"
 author: "Ahmed Almaghz"
 ---
 # دليل المستخدم الشامل — MaghzAccountPro

@@ -642,6 +642,52 @@ export async function buildSalesReturnPostingStatements(
  *   found (actual > system) → Dr Inventory / Cr Surplus gain (41901)
  *   lost  (actual < system) → Dr Shortage loss (52901) / Cr Inventory
  */
+/**
+ * Multi-line stock adjustment JE (تسوية مخزنية بأكثر من صنف): ONE balanced
+ * entry. Dr inventory Σ surplus*unitCost / Cr inventory-surplus; Dr inventory-
+ * shortage Σ shortage*unitCost / Cr inventory. `reference ADJ-<id>`.
+ */
+export async function buildMultiStockAdjustmentPostingStatements(
+  companyId: string,
+  adj: { id: string; reason: string; date: string; lines: Array<{ productName?: string; product?: string; difference: number; unitCost?: number }> }
+): Promise<{ success: true; statements: TxStatement[] } | { success: false; error: string }> {
+  let totalSurplus = 0;
+  let totalShortage = 0;
+  for (const l of adj.lines) {
+    const amt = Math.round(Math.abs(Number(l.difference) || 0) * (Number(l.unitCost) || 0) * 100) / 100;
+    if (amt <= 0) continue;
+    if ((Number(l.difference) || 0) > 0) totalSurplus += amt; else totalShortage += amt;
+  }
+  totalSurplus = Math.round(totalSurplus * 100) / 100;
+  totalShortage = Math.round(totalShortage * 100) / 100;
+  if (totalSurplus <= 0 && totalShortage <= 0) return { success: true, statements: [] };
+  const resolved = await resolvePostingAccounts(companyId, ['default_inventory', 'default_inventory_shortage', 'default_inventory_surplus']);
+  if (!resolved.success) return resolved;
+  const { default_inventory: inventoryId, default_inventory_shortage: shortageId, default_inventory_surplus: surplusId } = resolved.ids;
+  const entries: JournalEntryLine[] = [];
+  if (totalSurplus > 0) {
+    entries.push({ accountId: inventoryId, debit: totalSurplus, credit: 0, memo: `عثور مخزون` });
+    entries.push({ accountId: surplusId, debit: 0, credit: totalSurplus, memo: `فائض مخزون` });
+  }
+  if (totalShortage > 0) {
+    entries.push({ accountId: shortageId, debit: totalShortage, credit: 0, memo: `فاقد مخزون` });
+    entries.push({ accountId: inventoryId, debit: 0, credit: totalShortage, memo: `عجز مخزون` });
+  }
+  const totalAmount = Math.round((totalSurplus + totalShortage) * 100) / 100;
+  return {
+    success: true,
+    statements: [
+      buildJournalEntryStatement(companyId, {
+        reference: `ADJ-${adj.id}`,
+        description: `قيد تلقائي - تسوية مخزون ${adj.id} - ${adj.reason}`,
+        date: adj.date,
+        totalAmount,
+        entries,
+      }),
+    ],
+  };
+}
+
 export async function buildStockAdjustmentPostingStatements(
   companyId: string,
   adj: { product: string; difference: number; reason: string; date: string; id: string; unitCost?: number }

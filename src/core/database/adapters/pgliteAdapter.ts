@@ -110,6 +110,7 @@ import schemaRemoveLineDiscountVat from '@root/drizzle/0007_remove_line_discount
 import schemaPosCheckoutRepair from '@root/drizzle/0008_pos_checkout_repair.sql?raw';
 import schemaPaperReference from '@root/drizzle/0009_paper_reference.sql?raw';
 import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
+import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -125,6 +126,7 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0008_pos_checkout_repair', sql: schemaPosCheckoutRepair },
   { name: '0009_paper_reference', sql: schemaPaperReference },
   { name: '0010_returns_currency', sql: schemaReturnsCurrency },
+  { name: '0011_stock_adjustment_lines', sql: schemaStockAdjustmentLines },
 ];
 
 /**

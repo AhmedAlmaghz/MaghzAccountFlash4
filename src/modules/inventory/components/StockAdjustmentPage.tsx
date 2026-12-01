@@ -14,7 +14,7 @@ import { logAudit } from '@/core/utils/auditLogger';
 import { useToastStore } from '@/core/store/toastStore';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
-import type { StockAdjustment } from '../types';
+import type { StockAdjustment, StockAdjustmentLine } from '../types';
 import { Can } from '@/core/ui/components/PermissionGate';
 
 export const StockAdjustmentPage: React.FC = () => {
@@ -31,6 +31,14 @@ export const StockAdjustmentPage: React.FC = () => {
     date: new Date().toISOString().split('T')[0],
     status: 'draft',
   });
+  // Multi-line (تسوية مخزنية بأكثر من صنف). `lines[]` drives stock + posting.
+  const [lines, setLines] = useState<StockAdjustmentLine[]>([]);
+  const emptyLine = (): StockAdjustmentLine => ({ productId: '', systemQty: 0, actualQty: 0, difference: 0 });
+  const updateLine = (idx: number, patch: Partial<StockAdjustmentLine>) => {
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)));
+  };
+  const addLine = () => setLines((prev) => [...prev, emptyLine()]);
+  const removeLine = (idx: number) => setLines((prev) => prev.filter((_, i) => i !== idx));
   const [editingId, setEditingId] = useState<string | null>(null);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -74,6 +82,7 @@ export const StockAdjustmentPage: React.FC = () => {
   const closeCreateModal = useCallback(() => {
     setIsOpen(false);
     resetForm();
+    setLines([]);
   }, [resetForm]);
 
   const closeEditModal = useCallback(() => {
@@ -83,30 +92,50 @@ export const StockAdjustmentPage: React.FC = () => {
   }, [resetForm]);
 
   const handleAdd = async () => {
-    if (!activeCompany || !form.productId) {
+    if (!activeCompany) return;
+    // Multi-line mode: `lines[]` (non-empty valid lines). Otherwise single-line.
+    const validLines = lines.filter((l) => l.productId);
+    const isMultiLine = validLines.length > 0;
+    if (!isMultiLine && !form.productId) {
       addToast('error', t('inventory.adjustment.selectProduct'));
       return;
     }
-    if (!form.warehouseId) {
+    if (!form.warehouseId && !validLines.some((l) => l.warehouseId)) {
       addToast('error', t('inventory.adjustment.selectWarehouse'));
       return;
     }
     setSaving(true);
     try {
+      const payloadLines = isMultiLine
+        ? validLines.map((l) => {
+            const sys = Number(l.systemQty) || 0;
+            const act = Number(l.actualQty) || 0;
+            return {
+              productId: l.productId,
+              warehouseId: l.warehouseId || form.warehouseId || undefined,
+              systemQty: sys,
+              actualQty: act,
+              difference: act - sys,
+              unitCost: Number(l.unitCost) || 0,
+              reason: l.reason || undefined,
+            };
+          })
+        : undefined;
       const sys = Number(form.systemQty) || 0;
       const act = Number(form.actualQty) || 0;
       const result = await create({
         companyId: activeCompany.id,
         date: form.date || new Date().toISOString().split('T')[0],
         adjustmentNumber: form.adjustmentNumber || '',
-        productId: form.productId,
-        warehouseId: form.warehouseId,
+        productId: isMultiLine ? undefined : form.productId,
+        warehouseId: form.warehouseId || undefined,
         systemQty: sys,
         actualQty: act,
         difference: act - sys,
         reason: form.reason || '',
         status: 'draft',
         unitCost: Number(form.unitCost) || 0,
+        lines: payloadLines,
       });
       if (result?.success) {
         addToast('success', t('inventory.adjustment.created'));
@@ -159,10 +188,11 @@ export const StockAdjustmentPage: React.FC = () => {
   };
 
   const handlePost = async (adj: StockAdjustment) => {
-    if (!activeCompany?.id || adj.difference === 0) {
-      addToast('error', t('inventory.adjustment.zeroDiff'));
+    if (!activeCompany?.id) {
       return;
     }
+    // `postStockAdjustment` re-reads `stock_adjustment_lines` (multi-line) and
+    // handles per-line zero differences; no client-side zero block.
     setPostingId(adj.id);
     try {
       // Phase 1 fix: post EXACTLY once through the atomic API (JE + stock
@@ -529,6 +559,24 @@ export const StockAdjustmentPage: React.FC = () => {
             </div>
           </div>
           <Input label={t('inventory.costPrice')} type="number" step="0.01" min="0" value={String(form.unitCost ?? '')} onChange={(e) => setForm((prev) => ({ ...prev, unitCost: Number(e.target.value) }))} />
+          {/* Multi-line (تسوية مخزنية بأكثر من صنف). When lines added, they drive stock + posting. */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-500">{t('inventory.adjustment.multiLine', { default: 'أصناف إضافية (تسوية بأكثر من صنف)' })}</span>
+              <Button size="sm" variant="secondary" leftIcon={<Plus size={13} />} onClick={addLine} type="button">{t('inventory.adjustment.addLine', { default: 'إضافة صنف' })}</Button>
+            </div>
+            {lines.map((l, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end border-t border-slate-100 dark:border-slate-800 pt-2">
+                <div className="sm:col-span-2">
+                  <ProductSelect companyId={activeCompany?.id || ''} value={l.productId || ''} onChange={(v) => updateLine(idx, { productId: typeof v === 'string' ? v : '' })} showBarcode module="inventory" />
+                </div>
+                <Input label={t('inventory.systemQty')} type="number" step="0.01" value={String(l.systemQty ?? '')} onChange={(e) => updateLine(idx, { systemQty: Number(e.target.value) })} />
+                <Input label={t('inventory.actualQty')} type="number" step="0.01" value={String(l.actualQty ?? '')} onChange={(e) => updateLine(idx, { actualQty: Number(e.target.value) })} />
+                <Input label={t('inventory.costPrice')} type="number" step="0.01" min="0" value={String(l.unitCost ?? '')} onChange={(e) => updateLine(idx, { unitCost: Number(e.target.value) })} />
+                <Button size="sm" variant="ghost" onClick={() => removeLine(idx)} type="button" title={t('delete')}><X size={14} className="text-rose-600" /></Button>
+              </div>
+            ))}
+          </div>
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1.5">{t('inventory.reason')}</label>
             <textarea value={form.reason || ''} onChange={(e) => setForm((prev) => ({ ...prev, reason: e.target.value }))} placeholder={t('inventory.adjustment.reasonPlaceholder')} rows={2} className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary-500/20 focus:border-primary-500 resize-none" />

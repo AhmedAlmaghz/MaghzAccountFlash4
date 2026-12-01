@@ -471,15 +471,29 @@ export const createStockTransferSchema = z.object({
 export const createStockAdjustmentSchema = z.object({
   companyId: companyIdSchema,
   date: dateSchema,
-  productId: uuidSchema,
-  warehouseId: uuidSchema,
+  productId: uuidSchema.optional(), // optional when multi-line `lines` provided
+  warehouseId: uuidSchema.optional(),
   systemQty: currencyAmountSchema.default(0),
   actualQty: currencyAmountSchema.default(0),
   difference: currencyAmountSchema.default(0),
   unitCost: currencyAmountSchema.optional(),
   reason: z.string().max(2000).optional(),
   status: z.enum(['draft', 'pending', 'approved', 'rejected', 'posted']).default('draft'),
-});
+  // Multi-line (تسوية مخزنية بأكثر من صنف). When `lines` non-empty, header
+  // product fields are optional; per-line product/warehouse/qty drive stock.
+  lines: z.array(z.object({
+    productId: uuidSchema,
+    warehouseId: uuidSchema.optional(),
+    systemQty: currencyAmountSchema.default(0),
+    actualQty: currencyAmountSchema.default(0),
+    difference: currencyAmountSchema.optional(),
+    unitCost: currencyAmountSchema.optional(),
+    reason: z.string().max(2000).optional(),
+  })).optional(),
+}).refine(
+  (d) => d.productId !== undefined || (Array.isArray(d.lines) && d.lines.length > 0),
+  { message: 'productId or at least one line is required', path: ['productId'] },
+);
 
 export const createInventoryTransactionSchema = z.object({
   companyId: companyIdSchema,
@@ -491,6 +505,24 @@ export const createInventoryTransactionSchema = z.object({
   quantity: currencyAmountSchema.positive(),
   reference: z.string().max(100).optional(),
   notes: z.string().max(2000).optional(),
+});
+
+// Multi-line inventory document (صرف/توريد بأكثر من صنف): header + lines,
+// one atomic transaction, one shared reference. `warehouseId` per line
+// falls back to the document `warehouseId`. Per-line `quantity` is base units.
+export const createInventoryTransactionsSchema = z.object({
+  companyId: companyIdSchema,
+  date: dateSchema,
+  type: z.enum(['in', 'out', 'adjustment', 'adjustment_in', 'adjustment_out', 'transfer']),
+  warehouseId: uuidSchema.optional(),
+  reference: z.string().max(100).optional(),
+  notes: z.string().max(2000).optional(),
+  lines: z.array(z.object({
+    productId: uuidSchema,
+    warehouseId: uuidSchema.optional(),
+    quantity: currencyAmountSchema.positive(),
+    notes: z.string().max(2000).optional(),
+  })).min(1),
 });
 
 export const createProductCategorySchema = z.object({

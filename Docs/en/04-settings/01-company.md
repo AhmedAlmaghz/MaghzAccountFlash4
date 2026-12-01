@@ -5,7 +5,7 @@ slug: "en/04-settings/01-company"
 group: "Settings"
 language: "en"
 created: 2026-09-13
-version: "0.36.11"
+version: "0.36.12"
 author: "Ahmed Almaghz"
 ---
 # Company Information — User Guide

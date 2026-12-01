@@ -5,7 +5,7 @@ slug: "ar/07-inventory/02-warehouses-stock"
 group: "المخازن"
 language: "ar"
 created: 2026-09-12
-version: "0.36.11"
+version: "0.36.12"
 author: "Ahmed Almaghz"
 ---
 # المستودعات والمخزون — دليل الاستخدام

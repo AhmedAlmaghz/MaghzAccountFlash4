@@ -3,7 +3,7 @@ import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { z } from 'zod';
-import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createProductSchema, createProductUnitSchema, updateProductUnitSchema, createWarehouseSchema, createStockTransferSchema, createStockAdjustmentSchema, createInventoryTransactionSchema, createProductCategorySchema } from '@/core/utils/validation';
+import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createProductSchema, createProductUnitSchema, updateProductUnitSchema, createWarehouseSchema, createStockTransferSchema, createStockAdjustmentSchema, createInventoryTransactionSchema, createInventoryTransactionsSchema, createProductCategorySchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
 import type { Product, ProductUnit, Warehouse, Stock, StockItem, StockTransfer, InventoryTransaction, StockAdjustment, ProductCategory } from './types';
 
@@ -1096,6 +1096,108 @@ export const inventoryApi = {
     }
   },
 
+  // ─── Multi-line inventory document (صرف/توريد بأكثر من صنف) ──────────────────
+  // Header + lines, ONE atomic transaction (no partial). Stock movements per
+  // line; stock updated grouped per (product, warehouse); shared `reference`.
+  // Per-line `quantity` is base units. `warehouseId` per line falls back to
+  // document `warehouseId`. `type` shared. Outflows respect negative-issue policy.
+  async createInventoryTransactions(
+    data: {
+      companyId: string;
+      date: string;
+      type: InventoryTransaction['type'];
+      warehouseId?: string;
+      reference?: string;
+      notes?: string;
+      lines: Array<{ productId: string; warehouseId?: string; quantity: number; notes?: string }>;
+    },
+    _userId?: string
+  ): Promise<{ success: boolean; id?: string; error?: string }> {
+    try {
+      const validation = validateInput(createInventoryTransactionsSchema, data);
+      if (!validation.success) return { success: false, error: validation.error };
+      const adapter = await getDbAdapter();
+      const { getStockPolicies, checkStockSufficiency, formatShortages } = await import('@/core/utils/stockPolicy');
+      const type = data.type;
+      const isOut = type === 'out' || type === 'adjustment_out';
+      const isTransfer = type === 'transfer';
+      const userId = safeUserId(_userId);
+      // Resolve per-line warehouse (doc fallback) + require one.
+      const lines = data.lines.map((l) => ({
+        productId: l.productId,
+        warehouseId: l.warehouseId || data.warehouseId || '',
+        quantity: Number(l.quantity) || 0,
+        notes: l.notes ?? null,
+      })).filter((l) => l.quantity > 0);
+      if (lines.length === 0) return { success: false, error: 'يجب إضافة صنف واحد على الأقل بكمية موجبة' };
+      if (lines.some((l) => !l.warehouseId)) return { success: false, error: 'المستودع مطلوب لكل صنف' };
+
+      // Atomic stock sufficiency for outflows (grouped per product+warehouse), no race.
+      if (isOut && lines.length > 0) {
+        const policies = await getStockPolicies(data.companyId, adapter);
+        // group per product+warehouse
+        const grouped = new Map<string, { productId: string; baseQty: number; warehouseId: string }>();
+        for (const l of lines) {
+          const key = `${l.productId}|${l.warehouseId}`;
+          const g = grouped.get(key);
+          if (g) g.baseQty += l.quantity; else grouped.set(key, { productId: l.productId, baseQty: l.quantity, warehouseId: l.warehouseId });
+        }
+        for (const g of grouped.values()) {
+          const gate = await checkStockSufficiency(data.companyId, [{ productId: g.productId, baseQty: g.baseQty }], adapter, g.warehouseId);
+          if (!gate.ok && !policies.allowNegativeIssue) {
+            return { success: false, error: `المخزون لا يكفي للصرف (${formatShortages(gate.shortages)})` };
+          }
+        }
+      }
+
+      // signed delta per line (matches createInventoryTransaction)
+      const deltaFor = (qty: number): number => {
+        if (type === 'out' || type === 'adjustment_out') return -qty;
+        return qty; // in, adjustment, adjustment_in, transfer (transfer stock not moved here)
+      };
+
+      const tx: Array<{ sql: string; params?: unknown[] }> = [];
+      for (const l of lines) {
+        tx.push({
+          sql: `INSERT INTO stock_movements (company_id, type, product_id, warehouse_id, quantity, reference, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::uuid)`,
+          params: [data.companyId, type, l.productId, l.warehouseId, l.quantity, data.reference ?? null, l.notes ?? data.notes ?? null, userId, userId],
+        });
+      }
+      if (!isTransfer) {
+        // Ensure stock rows exist for every (product, warehouse) in the doc.
+        const seen = new Set<string>();
+        for (const l of lines) {
+          const key = `${l.productId}|${l.warehouseId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          tx.push({
+            sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+            params: [data.companyId, l.productId, l.warehouseId],
+          });
+        }
+        // Grouped stock update per (product, warehouse).
+        const grouped = new Map<string, { productId: string; warehouseId: string; qty: number }>();
+        for (const l of lines) {
+          const key = `${l.productId}|${l.warehouseId}`;
+          const g = grouped.get(key);
+          if (g) g.qty += l.quantity; else grouped.set(key, { productId: l.productId, warehouseId: l.warehouseId, qty: l.quantity });
+        }
+        for (const g of grouped.values()) {
+          const delta = deltaFor(g.qty);
+          tx.push({
+            sql: `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+            params: [delta, data.companyId, g.productId, g.warehouseId],
+          });
+        }
+      }
+      const txRes = await adapter.transaction(tx);
+      if (!txRes.success) return { success: false, error: txRes.error };
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
   async deleteInventoryTransaction(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
@@ -1127,7 +1229,15 @@ export const inventoryApi = {
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         `SELECT sa.*, p.name_ar AS product_name, p.code AS product_code,
-                w.name AS warehouse_name, u.username AS approved_by_name
+                w.name AS warehouse_name, u.username AS approved_by_name,
+                COALESCE((
+                  SELECT json_agg(json_build_object(
+                    'id', sal.id, 'productId', sal.product_id, 'warehouseId', sal.warehouse_id,
+                    'systemQty', sal.system_qty, 'actualQty', sal.actual_qty, 'difference', sal.difference,
+                    'unitCost', sal.unit_cost, 'reason', sal.reason
+                  ) ORDER BY sal.created_at)
+                  FROM stock_adjustment_lines sal WHERE sal.adjustment_id = sa.id
+                ), '[]'::json) AS lines
            FROM stock_adjustments sa
            LEFT JOIN products p ON p.id = sa.product_id
            LEFT JOIN warehouses w ON w.id = sa.warehouse_id
@@ -1150,12 +1260,55 @@ export const inventoryApi = {
       const validation = validateInput(createStockAdjustmentSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
       const adapter = await getDbAdapter();
-      const result = await adapter.query(
-        `INSERT INTO stock_adjustments (company_id, date, adjustment_number, product_id, warehouse_id, system_qty, actual_qty, difference, reason, status, unit_cost, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
-        [data.companyId, data.date, data.adjustmentNumber ?? null, data.productId, data.warehouseId, data.systemQty, data.actualQty, data.difference, data.reason ?? null, data.status ?? 'draft', data.unitCost ?? null, safeUserId(_userId), safeUserId(_userId)]
-      );
+      const userId = safeUserId(_userId);
+      // Multi-line: `lines[]` (optional). Header `stock_adjustments` + child
+      // `stock_adjustment_lines`, one atomic transaction. Header totals = Σ lines.
+      const linesIn = Array.isArray((data as { lines?: Array<Record<string, unknown>> }).lines)
+        ? (data as { lines: Array<{ productId: string; warehouseId?: string; systemQty?: number; actualQty?: number; difference?: number; unitCost?: number; reason?: string }> }).lines
+        : [];
+      const computedLine = (l: { productId: string; warehouseId?: string; systemQty?: number; actualQty?: number; difference?: number; unitCost?: number; reason?: string }) => {
+        const systemQty = Number(l.systemQty) || 0;
+        const actualQty = Number(l.actualQty) || 0;
+        const difference = l.difference !== undefined ? Number(l.difference) || 0 : actualQty - systemQty;
+        return { productId: l.productId, warehouseId: l.warehouseId || data.warehouseId || null, systemQty, actualQty, difference, unitCost: l.unitCost !== undefined ? Number(l.unitCost) || 0 : null, reason: l.reason ?? null };
+      };
+      const lines = linesIn.map(computedLine).filter((l) => l.productId);
+      const headerProductId = lines.length > 0 ? (lines[0].productId) : (data.productId ?? null);
+      const headerWarehouseId = lines.length > 0 ? (lines[0].warehouseId ?? data.warehouseId ?? null) : (data.warehouseId ?? null);
+      const sumSystem = lines.reduce((s, l) => s + l.systemQty, 0);
+      const sumActual = lines.reduce((s, l) => s + l.actualQty, 0);
+      const sumDiff = lines.reduce((s, l) => s + l.difference, 0);
+      const headerSystemQty = lines.length > 0 ? sumSystem : (Number(data.systemQty) || 0);
+      const headerActualQty = lines.length > 0 ? sumActual : (Number(data.actualQty) || 0);
+      const headerDifference = lines.length > 0 ? sumDiff : (Number(data.difference) || 0);
+
+      // Single atomic statement: WITH ins AS (INSERT header RETURNING id),
+      // lines_ins AS (INSERT child lines SELECT ins.id, ... CROSS JOIN VALUES)
+      const headerParams: unknown[] = [data.companyId, data.date, data.adjustmentNumber ?? null, headerProductId, headerWarehouseId, headerSystemQty, headerActualQty, headerDifference, data.reason ?? null, data.status ?? 'draft', data.unitCost ?? null, userId, userId];
+      let sql: string;
+      const params: unknown[] = [...headerParams];
+      if (lines.length > 0) {
+        const off = headerParams.length;
+        const valueRows = lines.map((_l, i) => {
+          const b = off + i * 7;
+          return `($${b + 1}::uuid, $${b + 2}::uuid, $${b + 3}::numeric, $${b + 4}::numeric, $${b + 5}::numeric, $${b + 6}::numeric, $${b + 7})`;
+        }).join(', ');
+        for (const l of lines) params.push(l.productId, l.warehouseId, l.systemQty, l.actualQty, l.difference, l.unitCost, l.reason);
+        sql = `WITH ins AS (
+                 INSERT INTO stock_adjustments (company_id, date, adjustment_number, product_id, warehouse_id, system_qty, actual_qty, difference, reason, status, unit_cost, created_by, updated_by)
+                 VALUES ($1::uuid, $2::date, $3, $4::uuid, $5::uuid, $6::numeric, $7::numeric, $8::numeric, $9, $10, $11::numeric, $12::uuid, $13::uuid) RETURNING id
+               ), lines_ins AS (
+                 INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)
+                 SELECT ins.id, $1::uuid, v.product_id, v.warehouse_id, v.system_qty, v.actual_qty, v.difference, v.unit_cost, v.reason
+                 FROM ins CROSS JOIN (VALUES ${valueRows}) v(product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)
+                 RETURNING 1
+               ) SELECT id FROM ins`;
+      } else {
+        sql = `INSERT INTO stock_adjustments (company_id, date, adjustment_number, product_id, warehouse_id, system_qty, actual_qty, difference, reason, status, unit_cost, created_by, updated_by) VALUES ($1::uuid, $2::date, $3, $4::uuid, $5::uuid, $6::numeric, $7::numeric, $8::numeric, $9, $10, $11::numeric, $12::uuid, $13::uuid) RETURNING id`;
+      }
+      const result = await adapter.query(sql, params);
       if (result.success && result.rows?.[0]) {
-        return { success: true, id: result.rows[0].id };
+        return { success: true, id: String((result.rows[0] as { id: string }).id) };
       }
       return { success: false, error: result.error };
     } catch (e) {
@@ -1191,7 +1344,29 @@ export const inventoryApi = {
       fields.push(`updated_by = $${idx++}`);
       params.push(_updatedBy || null);
       fields.push('updated_at = NOW()');
-      if (fields.length === 0) return { success: true };
+      // Multi-line `stock_adjustment_lines`: when `lines` provided, replace
+      // child rows atomically with the header update (one transaction).
+      const newLines = Array.isArray(data.lines) ? data.lines : null;
+      if (newLines) {
+        const headerSql = `UPDATE stock_adjustments SET ${fields.join(', ')} WHERE id = $${idx++} AND company_id = $${idx}`;
+        const headerParams = [...params, id, companyId];
+        const tx: Array<{ sql: string; params?: unknown[] }> = [
+          { sql: headerSql, params: headerParams },
+          { sql: `DELETE FROM stock_adjustment_lines WHERE adjustment_id = $1::uuid AND company_id = $2::uuid`, params: [id, companyId] },
+        ];
+        const clean = newLines.filter((l) => l.productId);
+        for (const l of clean) {
+          const systemQty = Number(l.systemQty) || 0;
+          const actualQty = Number(l.actualQty) || 0;
+          const difference = l.difference !== undefined ? (Number(l.difference) || 0) : actualQty - systemQty;
+          tx.push({
+            sql: `INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::numeric, $6::numeric, $7::numeric, $8::numeric, $9)`,
+            params: [id, companyId, l.productId, l.warehouseId || null, systemQty, actualQty, difference, l.unitCost !== undefined ? (Number(l.unitCost) || 0) : null, l.reason ?? null],
+          });
+        }
+        const txRes = await adapter.transaction(tx);
+        return txRes.success ? { success: true } : { success: false, error: txRes.error };
+      }
       params.push(id);
       params.push(companyId);
       return adapter.query(
@@ -1239,12 +1414,52 @@ export const inventoryApi = {
       );
       if (!chk.success || !chk.rows?.[0]) return { success: false, error: 'Adjustment not found or not in draft/approved status' };
       const adj = chk.rows[0] as Record<string, unknown>;
-      const productId = String(adj.product_id);
-      const warehouseId = String(adj.warehouse_id);
-      const difference = Number(adj.difference) || 0;
-      const actualQty = Number(adj.actual_qty) || 0;
-      const productName = String(adj.product_name || productId);
+      const headerWarehouseId = adj.warehouse_id ? String(adj.warehouse_id) : '';
       const reason = String(adj.reason || '');
+      // Multi-line `stock_adjustment_lines` (fall back to header single line).
+      const linesRes = await adapter.query(
+        `SELECT sal.product_id, sal.warehouse_id, sal.system_qty, sal.actual_qty, sal.difference, sal.unit_cost, sal.reason, p.name_ar AS product_name, p.cost_price
+           FROM stock_adjustment_lines sal LEFT JOIN products p ON p.id = sal.product_id
+          WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
+          ORDER BY sal.created_at`,
+        [id, companyId]
+      );
+      const lineRows = linesRes.success ? (linesRes.rows as Record<string, unknown>[]) : [];
+      const unitCostOf = (stored: unknown, costPrice: unknown): number => {
+        const s = stored !== null && stored !== undefined && stored !== '' ? Number(stored) : NaN;
+        return !isNaN(s) && s > 0 ? s : (Number(costPrice) || 0);
+      };
+      const lines: Array<{ productId: string; warehouseId: string; actualQty: number; difference: number; unitCost: number; productName: string; reason: string }> =
+        lineRows.length > 0
+          ? lineRows.map((l) => {
+              const productId = String(l.product_id);
+              const systemQty = Number(l.system_qty) || 0;
+              const actualQty = Number(l.actual_qty) || 0;
+              const difference = l.difference !== null && l.difference !== undefined ? (Number(l.difference) || 0) : actualQty - systemQty;
+              return {
+                productId,
+                warehouseId: l.warehouse_id ? String(l.warehouse_id) : headerWarehouseId,
+                actualQty,
+                difference,
+                unitCost: unitCostOf(l.unit_cost, l.cost_price),
+                productName: String(l.product_name || productId),
+                reason: String(l.reason || reason || ''),
+              };
+            })
+          : [(() => {
+              const productId = String(adj.product_id);
+              const actualQty = Number(adj.actual_qty) || 0;
+              return {
+                productId,
+                warehouseId: headerWarehouseId,
+                actualQty,
+                difference: Number(adj.difference) || 0,
+                unitCost: unitCostOf(adj.unit_cost, adj.cost_price),
+                productName: String(adj.product_name || productId),
+                reason,
+              };
+            })()];
+      // `lines` is non-empty (header fallback always produces one line).
       // toDateString (never String()): raw pg DATE values are Date objects
       // whose locale format PG rejects as ::date (Phase 45 trap).
       const adjDate = toDateString(adj.date) || new Date().toISOString().split('T')[0];
@@ -1262,62 +1477,56 @@ export const inventoryApi = {
         return { success: false, error: `السنة المالية ${adjFiscalGate.period.year} مقفلة — لا يمكن ترحيل التسوية بتاريخ داخلها` };
       }
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
-      // Ensure stock row exists
-      tx.push({
-        sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
-        params: [companyId, productId, warehouseId],
-      });
-      // Movement — P1 fix: the old row stored type='adjustment' with
-      // quantity=ABS(difference) and NO direction, which made the
-      // product_ledger running balance (and any consumer) add shortage
-      // adjustments INSTEAD of subtracting them. Store the SIGNED direction
-      // explicitly: 'adjustment_in' (surplus found) vs 'adjustment_out'
-      // (shortage). Both keep the 'adjustment' family for the movement
-      // report grouping (LIKE 'adjustment%').
-      tx.push({
-        sql: `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6, $7, NOW())`,
-        params: [companyId, productId, warehouseId, difference >= 0 ? 'adjustment_in' : 'adjustment_out', Math.abs(difference), `ADJ-${id}`, reason || 'تسوية جرد'],
-      });
-      // Update stock to actual quantity
-      tx.push({
-        sql: `UPDATE stock SET quantity = $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
-        params: [actualQty, companyId, productId, warehouseId],
-      });
-      // Phase 1: FIFO layer bookkeeping for count variances (same batch).
-      // Surplus re-enters as a layer at counted cost; shortage consumes
-      // oldest layers (partial-tolerant — counted losses outrank layer gaps).
       const {
         getValuationMethod, allocateFifoOutflow, buildFifoConsumeStatements,
         buildFifoRestoreStatement,
       } = await import('@/core/utils/valuation');
-      const storedCost = adj.unit_cost !== null && adj.unit_cost !== undefined && adj.unit_cost !== '' ? Number(adj.unit_cost) : NaN;
-      const unitCost = !isNaN(storedCost) && storedCost > 0 ? storedCost : (Number(adj.cost_price) || 0);
-      if (difference !== 0 && (await getValuationMethod(companyId, adapter)) === 'fifo') {
-        if (difference > 0) {
-          const stmt = buildFifoRestoreStatement(companyId, {
-            productId, warehouseId, qty: difference, unitCost,
-            receivedDate: adjDate, sourceRef: `ADJ-${id}`,
-          });
-          if (stmt) tx.push({ sql: stmt.sql, params: stmt.params as unknown[] });
-        } else {
-          const alloc = await allocateFifoOutflow(
-            companyId, [{ productId, baseQty: Math.abs(difference) }], adapter, { partial: true }
-          );
-          if (alloc.success) {
-            for (const s of buildFifoConsumeStatements(companyId, alloc.consumptions)) {
-              tx.push({ sql: s.sql, params: (s.params ?? []) as unknown[] });
+      const isFifo = (await getValuationMethod(companyId, adapter)) === 'fifo';
+      for (const ln of lines) {
+        // Ensure stock row exists
+        tx.push({
+          sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          params: [companyId, ln.productId, ln.warehouseId],
+        });
+        // Signed direction: adjustment_in (surplus) vs adjustment_out (shortage).
+        tx.push({
+          sql: `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at) VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::numeric, $6, $7, NOW())`,
+          params: [companyId, ln.productId, ln.warehouseId, ln.difference >= 0 ? 'adjustment_in' : 'adjustment_out', Math.abs(ln.difference), `ADJ-${id}`, ln.reason || reason || 'تسوية جرد'],
+        });
+        // Update stock to actual quantity (per line)
+        tx.push({
+          sql: `UPDATE stock SET quantity = $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          params: [ln.actualQty, companyId, ln.productId, ln.warehouseId],
+        });
+        // FIFO per line (surplus layer / shortage consumption), partial-tolerant.
+        if (ln.difference !== 0 && isFifo) {
+          if (ln.difference > 0) {
+            const stmt = buildFifoRestoreStatement(companyId, {
+              productId: ln.productId, warehouseId: ln.warehouseId, qty: ln.difference, unitCost: ln.unitCost,
+              receivedDate: adjDate, sourceRef: `ADJ-${id}`,
+            });
+            if (stmt) tx.push({ sql: stmt.sql, params: stmt.params as unknown[] });
+          } else {
+            const alloc = await allocateFifoOutflow(
+              companyId, [{ productId: ln.productId, baseQty: Math.abs(ln.difference) }], adapter, { partial: true }
+            );
+            if (alloc.success) {
+              for (const s of buildFifoConsumeStatements(companyId, alloc.consumptions)) {
+                tx.push({ sql: s.sql, params: (s.params ?? []) as unknown[] });
+              }
             }
           }
         }
       }
-      // Journal entry if difference != 0 — Phase 1: valued at unit cost
-      // (stored on the adjustment, else current average), never the raw qty.
-      if (difference !== 0) {
-        const { buildStockAdjustmentPostingStatements } = await import('@/core/utils/journalEntryGenerator');
-        const je = await buildStockAdjustmentPostingStatements(companyId, { product: productName, difference, reason, date: adjDate, id, unitCost });
-        if (!je.success) return { success: false, error: je.error };
-        for (const s of je.statements) tx.push({ sql: s.sql, params: s.params as unknown[] });
-      }
+      // ONE aggregated balanced JE: Dr inventory Σ surplus / Cr surplus;
+      // Dr shortage Σ shortage / Cr inventory; reference ADJ-<id>.
+      const { buildMultiStockAdjustmentPostingStatements } = await import('@/core/utils/journalEntryGenerator');
+      const je = await buildMultiStockAdjustmentPostingStatements(companyId, {
+        id, reason, date: adjDate,
+        lines: lines.map((l) => ({ product: l.productName, productName: l.productName, difference: l.difference, unitCost: l.unitCost })),
+      });
+      if (!je.success) return { success: false, error: je.error };
+      for (const s of je.statements) tx.push({ sql: s.sql, params: s.params as unknown[] });
       // Flip status
       tx.push({
         sql: `UPDATE stock_adjustments SET status = 'posted', posted_at = NOW(), updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,

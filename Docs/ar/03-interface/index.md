@@ -5,7 +5,7 @@ slug: "ar/03-interface/index"
 group: "الواجهة العامة"
 language: "ar"
 created: 2026-09-12
-version: "0.36.11"
+version: "0.36.12"
 author: "Ahmed Almaghz"
 ---
 # الواجهة العامة — دليل الاستخدام

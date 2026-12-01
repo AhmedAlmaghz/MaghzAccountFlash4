@@ -78,6 +78,13 @@
       "when": 1796050411346,
       "tag": "0010_returns_currency",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796000000000,
+      "tag": "0011_stock_adjustment_lines",
+      "breakpoints": true
     }
   ]
 }
