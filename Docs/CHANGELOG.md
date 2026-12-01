@@ -5,12 +5,16 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.10"
+version: "0.36.11"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
 
 > تاريخ التوثيق مقابل إصدارات التطبيق (`package.json`). القاعدة: كل إصدار تطبيق يغيّر سلوكاً ظاهراً للمستخدم يستلزم إدخالاً هنا وتحديث الختم في `ar/README.md` و`en/README.md`.
+
+## v0.36.11 — إصلاح الاستاذ العام (ORDER BY created_at غير موجود بعد UNION) (2026-12-01)
+
+- **تقرير الاستاذ العام فارغ:** `accounting.getLedger` ينهي بـ `ORDER BY sort_type, date, created_at, id` بعد `UNION ALL` بينما `created_at` ليس عموداً في المخرجات → PostgreSQL `42703` → `success=false` → تقرير فارغ مهما تغيّر الحساب/التواريخ. الإصلاح `ORDER BY sort_type, date, id` في `electron/dbHandler.js`, `src/core/database/adapters/pgliteAdapter.ts`, `e2e/vite-e2e-plugin.ts`. يظهر فقط عند وجود قيود `posted`.
 
 ## v0.36.10 — إصلاح الاستاذ العام (ORDER BY created_at غير موجود بعد UNION) (2026-12-01)
 

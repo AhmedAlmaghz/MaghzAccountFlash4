@@ -495,7 +495,7 @@ export const accountingApi = {
         // normalize to null (the service path ignores memo by contract).
         memo: (entry as { memo?: unknown }).memo ?? null,
       }));
-      const date = toDateString(data.date) || new Date().toISOString().split('T')[0];
+      const date = toDateString(data.date) || (toDateString(new Date()) ?? '');
 
       const adapter = await getDbAdapter();
       const draft = await adapter.createTransaction({
@@ -1003,7 +1003,7 @@ export const accountingApi = {
       // timestamptz. Normalize through toDateString before any reuse.
       const common = {
         voucherNumber: String(v.voucher_number || ''),
-        date: toDateString(v.date) || new Date().toISOString().split('T')[0],
+        date: toDateString(v.date) || (toDateString(new Date()) ?? ''),
         amount,
         // Phase 2: the treasury moves base value (stored base wins, else
         // document amount — base-only vouchers post unchanged).
@@ -1076,7 +1076,7 @@ export const accountingApi = {
             : (fxDiff > 0 ? fxAcc : partyAcc);
           statements.push(...buildFxDifferenceStatements(companyId, {
             reference: String(v.voucher_number || ''),
-            date: typeof common.date === 'string' ? common.date : new Date().toISOString().split('T')[0],
+            date: typeof common.date === 'string' ? common.date : (toDateString(new Date()) ?? ''),
             memo: `فرق صرف محقق - سند ${String(v.voucher_number || '')}`,
             amount: Math.abs(fxDiff),
             debitAccount,
@@ -1677,7 +1677,7 @@ export const accountingApi = {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       const adapter = await getDbAdapter();
-      const revalDate = toDateString(date) || new Date().toISOString().split('T')[0];
+      const revalDate = toDateString(date) || (toDateString(new Date()) ?? '');
       // Phase 5: FX revaluation writes ONE JE, so it is a posting path like
       // any other — a closed fiscal year or a filed tax period must reject it
       // BEFORE any read, exactly as postVoucher/postTransaction do.
