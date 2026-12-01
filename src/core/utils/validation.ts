@@ -475,7 +475,8 @@ export const createStockAdjustmentSchema = z.object({
   warehouseId: uuidSchema.optional(),
   systemQty: currencyAmountSchema.default(0),
   actualQty: currencyAmountSchema.default(0),
-  difference: currencyAmountSchema.default(0),
+  // Adjustment variance is signed: negative = shortage, positive = surplus.
+  difference: z.number().default(0),
   unitCost: currencyAmountSchema.optional(),
   reason: z.string().max(2000).optional(),
   status: z.enum(['draft', 'pending', 'approved', 'rejected', 'posted']).default('draft'),
@@ -486,7 +487,8 @@ export const createStockAdjustmentSchema = z.object({
     warehouseId: uuidSchema.optional(),
     systemQty: currencyAmountSchema.default(0),
     actualQty: currencyAmountSchema.default(0),
-    difference: currencyAmountSchema.optional(),
+    // Signed variance: negative = shortage, positive = surplus.
+    difference: z.number().optional(),
     unitCost: currencyAmountSchema.optional(),
     reason: z.string().max(2000).optional(),
   })).optional(),

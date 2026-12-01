@@ -5,12 +5,19 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.13"
+version: "0.36.14"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
 
 > تاريخ التوثيق مقابل إصدارات التطبيق (`package.json`). القاعدة: كل إصدار تطبيق يغيّر سلوكاً ظاهراً للمستخدم يستلزم إدخالاً هنا وتحديث الختم في `ar/README.md` و`en/README.md`.
+
+## v0.36.14 — إصلاح فرق التسوية المخزنية (فرق بعلامة + منع Too small) (2026-12-02)
+
+- **فرق التسوية بعلامة:** `difference` و`lines.*.difference` أصبحا `z.number()` بدون `min(0)`، لأن `difference = actualQty - systemQty`: سالب = عجز، موجب = زيادة.
+- **إصلاح `difference: Too small: expected number to be >=0`** و`lines.N.difference`. `systemQty`, `actualQty`, `unitCost` تبقى غير سالبة.
+- **دقة:** `round4` لتقريب الفرق إلى 4 منازل عشرية لكل سطر وللرأس وللمجاميع وتجنب أخطاء الفاصلة العائمة.
+- اختبار انحدار `validation-stock-adjustment.test.ts`.
 
 ## v0.36.13 — تطوير شاشة التسوية المخزنية (كمية النظام والتكلفة تلقائياً + تسويات متعددة الأصناف) (2026-12-02)
 

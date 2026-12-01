@@ -29,6 +29,8 @@ const num = (value: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+const round4 = (value: number): number => Math.round(value * 10000) / 10000;
+
 const numOrNull = (value: unknown): number | null => {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
@@ -106,7 +108,7 @@ function syncLine(
     warehouseId: lineWarehouseId || undefined,
     systemQty,
     actualQty,
-    difference: actualQty - systemQty,
+    difference: round4(actualQty - systemQty),
     unitCost,
   };
 }
@@ -123,7 +125,7 @@ function adjustmentTotals(lines: StockAdjustmentLine[]) {
     lineCount: valid.length,
     systemQty: sumSystem,
     actualQty: sumActual,
-    difference: sumActual - sumSystem,
+    difference: round4(sumActual - sumSystem),
     surplusQty,
     shortageQty,
     surplusValue,
@@ -226,7 +228,7 @@ export const StockAdjustmentPage: React.FC = () => {
           ...merged,
           systemQty,
           actualQty,
-          difference: actualQty - systemQty,
+          difference: round4(actualQty - systemQty),
           unitCost: num(merged.unitCost),
         };
       })
@@ -346,7 +348,7 @@ export const StockAdjustmentPage: React.FC = () => {
           warehouseId: lineWarehouseId,
           systemQty: sys,
           actualQty: act,
-          difference: act - sys,
+          difference: round4(act - sys),
           unitCost: num(l.unitCost),
           reason: l.reason || undefined,
         };
@@ -370,7 +372,7 @@ export const StockAdjustmentPage: React.FC = () => {
     try {
       const sys = payloadLines.reduce((s, l) => s + l.systemQty, 0);
       const act = payloadLines.reduce((s, l) => s + l.actualQty, 0);
-      const diff = act - sys;
+      const diff = round4(act - sys);
       const result = await create({
         companyId: activeCompany.id,
         date: form.date || today(),
@@ -415,7 +417,7 @@ export const StockAdjustmentPage: React.FC = () => {
       const result = await update(editingId, {
         systemQty: sys,
         actualQty: act,
-        difference: act - sys,
+        difference: round4(act - sys),
         reason: form.reason,
         unitCost: payloadLines[0]?.unitCost ?? 0,
         warehouseId: warehouseId || payloadLines[0]?.warehouseId || undefined,
