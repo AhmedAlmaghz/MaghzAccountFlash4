@@ -5,7 +5,7 @@ slug: "en/06-accounting/04-financial-reports"
 group: "Accounting"
 language: "en"
 created: 2026-09-13
-version: "0.36.12"
+version: "0.36.13"
 author: "Ahmed Almaghz"
 ---
 # Financial Reports — User Guide

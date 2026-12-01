@@ -5,7 +5,7 @@ slug: "en/07-inventory/index"
 group: "Inventory"
 language: "en"
 created: 2026-09-13
-version: "0.36.12"
+version: "0.36.13"
 author: "Ahmed Almaghz"
 ---
 # Inventory — User Guide
