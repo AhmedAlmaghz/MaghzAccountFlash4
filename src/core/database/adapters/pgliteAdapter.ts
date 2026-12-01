@@ -1317,7 +1317,7 @@ export const pgliteAdapter: DbAdapter = {
                 NULL::numeric AS opening, 1 AS sort_type
          FROM movement m
        ) rows
-       ORDER BY sort_type, date, created_at, id`,
+       ORDER BY sort_type, date, id`,
       [
         String(payload.accountId),
         String(payload.companyId),

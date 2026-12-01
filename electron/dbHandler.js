@@ -1629,7 +1629,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                      NULL::numeric AS opening, 1 AS sort_type
               FROM movement m
             ) rows
-            ORDER BY sort_type, date, created_at, id`,
+            ORDER BY sort_type, date, id`,
       params: [
         String(p.accountId),
         session.user.companyId,

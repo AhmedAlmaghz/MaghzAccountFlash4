@@ -5,7 +5,7 @@ slug: "en/10-pos/02-shifts"
 group: "Point of Sale (POS)"
 language: "en"
 created: 2026-09-13
-version: "0.36.9"
+version: "0.36.10"
 author: "Ahmed Almaghz"
 ---
 # Shifts — User Guide
