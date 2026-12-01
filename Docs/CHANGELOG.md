@@ -5,12 +5,17 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.8"
+version: "0.36.9"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
 
 > تاريخ التوثيق مقابل إصدارات التطبيق (`package.json`). القاعدة: كل إصدار تطبيق يغيّر سلوكاً ظاهراً للمستخدم يستلزم إدخالاً هنا وتحديث الختم في `ar/README.md` و`en/README.md`.
+
+## v0.36.9 — تطبيق 0007 على قاعدة الإنتاج + الالتزام بـ no-per-line-discount (2026-12-01)
+
+- **انجراف المخطط:** الالتزام الكامل بـ `0007`. حذف `discount_percent`/`vat_percent` من `sales_invoice_lines` + `purchase_invoice_lines` (من Drizzle `salesInvoiceLines`/`purchaseInvoiceLines`، حالات INSERT/VALUES في `electron/dbHandler.js`, قراءات `json_build_object`, `purchaseLineJson`, `src/modules/pos`, بذور `seedDemoData`, والمُسَلِّمات). الخصم/الضريبة على رأس الفاتورة فقط. `quotation_lines`, `sales_return_lines`, `purchase_return_lines`, `purchase_order_lines` بلا تغيير.
+- تقارير مفصلة + حقل مرجع ورقي + أستاذ عام (من v0.36.4).
 
 ## v0.36.8 — إلغاء الخصم/الضريبة على مستوى الصنف (التزام بـ 0007) (2026-12-01)
 
