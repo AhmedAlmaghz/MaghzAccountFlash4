@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { useSettings } from './useSettings';
 import { useAppStore } from '@/core/store';
+import { formatHumanNumber } from '@/core/reports/formatters';
 
 const DEFAULT_DECIMAL_PLACES = 2;
 const DEFAULT_DATE_FORMAT = 'yyyy-MM-dd';
@@ -38,7 +39,8 @@ interface Formatters {
   formatCurrency: (value: number | string, currencyCode?: string) => string;
   formatDate: (date: Date | string) => string;
   formatDateTime: (date: Date | string) => string;
-  formatNumber: (value: number | string) => string;
+  formatNumber: (value: number | string, decimals?: number) => string;
+  formatHumanNumber: (value: number | string, decimals?: number) => string;
   decimalPlaces: number;
   dateFormat: string;
   calendar: 'gregorian' | 'hijri';
@@ -83,14 +85,15 @@ export function useFormatters(companyId?: string): Formatters {
     }
   }, [decimalPlaces, defaultCurrency, locale]);
 
-  const formatNumber = useCallback((value: number | string) => {
+  const formatHumanNumberValue = useCallback((value: number | string, decimals?: number) => {
     const num = typeof value === 'string' ? Number(value) : value;
-    if (isNaN(num)) return '-';
-    return new Intl.NumberFormat(locale, {
-      minimumFractionDigits: decimalPlaces,
-      maximumFractionDigits: decimalPlaces,
-    }).format(num);
+    if (!Number.isFinite(num)) return '-';
+    return formatHumanNumber(value, decimals ?? decimalPlaces, locale) || '-';
   }, [decimalPlaces, locale]);
+
+  // `formatNumber` kept as the app-facing alias; both route through
+  // `formatHumanNumber` with the company-aware locale + decimal places.
+  const formatNumber = formatHumanNumberValue;
 
   const formatParts = useCallback((date: Date, includeTime: boolean) => {
     const calendarConfig = calendar === 'hijri'
@@ -148,6 +151,7 @@ export function useFormatters(companyId?: string): Formatters {
     formatDate,
     formatDateTime,
     formatNumber,
+    formatHumanNumber: formatHumanNumberValue,
     decimalPlaces,
     dateFormat,
     calendar,
@@ -155,5 +159,7 @@ export function useFormatters(companyId?: string): Formatters {
     locale,
   };
 }
+
+export { formatHumanNumber } from '@/core/reports/formatters';
 
 export default useFormatters;

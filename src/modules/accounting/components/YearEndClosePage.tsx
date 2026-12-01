@@ -209,7 +209,7 @@ export const YearEndClosePage: React.FC = () => {
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:left" dir="ltr">${l.credit.toFixed(2)}</td>
       </tr>`).join('');
     w.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.yearEnd.reportTitle')} ${year}</title>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- local fonts only; no external Google Fonts -->
     <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}.tot{background:#f1f5f9;font-weight:bold}</style></head><body>
     <div class="page"><h2>${t('accounting.yearEnd.reportTitle')} ${year}</h2>
     <p><strong>${t('accounting.yearEnd.period')}:</strong> ${preview.startDate} — ${preview.endDate} &nbsp;•&nbsp; <strong>${t('accounting.yearEnd.status')}:</strong> ${isClosed ? t('accounting.yearEnd.closed') : t('accounting.yearEnd.open')}</p>

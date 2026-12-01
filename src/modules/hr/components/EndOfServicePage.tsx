@@ -406,7 +406,7 @@ export const EndOfServicePage: React.FC = () => {
 
 function generateEosPrintHtml(item: EndOfService, formatCurrency: (value: number | string) => string, t: (key: string) => string): string {
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('hr.eos.reportTitle')}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+  <!-- local fonts only; no external Google Fonts -->
   <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #e2e8f0}.total{font-weight:700;color:#1e40af;font-size:18px;text-align:left;margin-top:12px}</style></head><body>
   <div class="page"><h2>${t('hr.eos.totalLabel')}</h2>
   <div class="row"><span>${t('hr.eos.employeeLabel')}</span><strong>${item.employeeName || item.employeeId}</strong></div>

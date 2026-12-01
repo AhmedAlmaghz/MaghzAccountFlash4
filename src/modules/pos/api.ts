@@ -922,13 +922,13 @@ export const posApi = {
         // the single source of truth; costByProduct is legacy fallback handled
         // by posUnitCosts itself, so only one VALUES row per line.
         const lineUnitCost = posUnitCosts.get(String(line.productId)) || 0;
-        lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::numeric)`);
-        params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.discountPercent ?? 0, line.vatPercent ?? 0, line.lineTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity ?? line.quantity, lineUnitCost);
+        lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::uuid, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::numeric)`);
+        params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.lineTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity ?? line.quantity, lineUnitCost);
       }
       sql += `, lines_ins AS (INSERT INTO sales_invoice_lines
-        (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, unit_id, unit_factor, base_quantity, unit_cost)
-        SELECT v.invoice_id, v.product_id, v.quantity, v.unit_price, v.discount_percent, v.vat_percent, v.line_total, v.unit_id, v.unit_factor, v.base_quantity, v.unit_cost
-        FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, unit_id, unit_factor, base_quantity, unit_cost) ON true)`;
+        (invoice_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, unit_cost)
+        SELECT v.invoice_id, v.product_id, v.quantity, v.unit_price, v.line_total, v.unit_id, v.unit_factor, v.base_quantity, v.unit_cost
+        FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, unit_cost) ON true)`;
       sql += ' SELECT id FROM inv';
 
       // Guard TOCTOU: re-validate shift is still open INSIDE the atomic transaction

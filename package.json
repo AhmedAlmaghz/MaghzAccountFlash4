@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.36.7",
+  "version": "0.36.8",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -115,6 +115,9 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",
+    "@fontsource/cairo": "^5.3.0",
+    "@fontsource/ibm-plex-sans-arabic": "^5.3.0",
+    "@fontsource/inter": "^5.3.0",
     "@neondatabase/serverless": "^1.1.0",
     "@tailwindcss/postcss": "^4.3.0",
     "@tanstack/react-table": "^8.21.3",

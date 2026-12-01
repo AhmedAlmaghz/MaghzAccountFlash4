@@ -318,7 +318,7 @@ export const FixedAssetsPage: React.FC = () => {
         <td style="padding:8px;border:1px solid #e2e8f0">${a.custodian}</td>
       </tr>`).join('');
     w.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.fixedAssets.registerTitle')}</title>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- local fonts only; no external Google Fonts -->
     <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:297mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}</style></head><body>
     <div class="page"><h2>${t('accounting.fixedAssets.registerTitle')}</h2>
     <p><strong>${t('accounting.fixedAssets.count')}:</strong> ${total} &nbsp;•&nbsp; <strong>${t('accounting.fixedAssets.totalCost')}:</strong> ${kpis.cost.toFixed(2)} &nbsp;•&nbsp; <strong>${t('accounting.fixedAssets.totalNbv')}:</strong> ${kpis.nbv.toFixed(2)}</p>

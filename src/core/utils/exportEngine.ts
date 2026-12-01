@@ -171,7 +171,7 @@ function buildPdfHtml(
   const head = `
     <meta charset="utf-8">
     <title>${escape(options?.title || 'report')}</title>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
+    <!-- local fonts only; no external Google Fonts -->
     <style>
       @page { size: A4; margin: 14mm; }
       * { box-sizing: border-box; }

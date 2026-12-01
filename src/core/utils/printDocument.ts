@@ -229,7 +229,7 @@ export function generateHtml(data: PrintDocumentData, t?: PrintT): string {
 <head>
   <meta charset="UTF-8">
   <title>${escapeHtml(title)} - ${escapeHtml(data.docNumber)}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- local fonts only; no external Google Fonts -->
   <style>
     @page { margin: 15mm; size: A4; }
     * { box-sizing: border-box; margin: 0; padding: 0; }

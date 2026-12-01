@@ -866,8 +866,8 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
           const p = prodInfos[line.prodIdx];
           const lineTotal = parseFloat(p.price) * line.qty;
           await client.query(
-            `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_cost)
-             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, 0, 15, $5::numeric, 'YER', 1, $5::numeric, $6::numeric);`,
+            `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_cost)
+             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, $5::numeric, 'YER', 1, $5::numeric, $6::numeric);`,
             [invId, p.id, line.qty, p.price, lineTotal, p.cost]
           );
         }
@@ -939,8 +939,8 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
       if (piId) {
         for (const line of pi.lines) {
           await client.query(
-            `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total)
-             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, 0, 15, $5::numeric, 'YER', 1, $5::numeric);`,
+            `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total)
+             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, $5::numeric, 'YER', 1, $5::numeric);`,
             [piId, prodInfos[line.prodIdx].id, line.qty, line.price, line.qty * line.price]
           );
         }

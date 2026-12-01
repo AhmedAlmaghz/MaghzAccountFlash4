@@ -1,5 +1,8 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@fontsource/cairo/index.css';
+import '@fontsource/ibm-plex-sans-arabic/index.css';
+import '@fontsource/inter/index.css';
 import './index.css';
 import { AppRouter } from './app/router';
 import { OnboardingWizard } from './app/onboarding';
