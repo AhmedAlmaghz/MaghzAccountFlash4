@@ -5,7 +5,7 @@ slug: "en/09-purchases/01-suppliers"
 group: "Purchases"
 language: "en"
 created: 2026-09-13
-version: "0.36.14"
+version: "0.36.15"
 author: "Ahmed Almaghz"
 ---
 # Suppliers — User Guide

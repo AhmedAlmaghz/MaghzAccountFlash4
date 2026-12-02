@@ -5,7 +5,7 @@ slug: "en/04-settings/05-classifications"
 group: "Settings"
 language: "en"
 created: 2026-09-13
-version: "0.36.14"
+version: "0.36.15"
 author: "Ahmed Almaghz"
 ---
 # Classifications — User Guide

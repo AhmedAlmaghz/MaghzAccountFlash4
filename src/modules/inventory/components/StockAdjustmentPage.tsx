@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import {
   Plus, CheckSquare, BookOpen, Printer, Download, Pencil, Search, X,
   TrendingUp, TrendingDown, Layers, Package, ClipboardList,
   ArrowUpCircle, ArrowDownCircle, Clock, Calculator, Warehouse,
-  Sparkles, Save, Trash2, SlidersHorizontal,
+  Sparkles, Save, Trash2, SlidersHorizontal, Eye,
 } from 'lucide-react';
 import { Card, Button, Modal, Input, Table, PageHeader } from '@/core/ui/components';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
@@ -21,6 +21,7 @@ import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { readDocumentDraft } from '@/core/ui/components/document/useDocumentDraft';
 import type { Product, StockAdjustment, StockAdjustmentLine, StockItem } from '../types';
 import { Can } from '@/core/ui/components/PermissionGate';
 
@@ -134,6 +135,121 @@ function adjustmentTotals(lines: StockAdjustmentLine[]) {
   };
 }
 
+interface StockAdjustmentDraft {
+  form: Partial<StockAdjustment>;
+  lines: StockAdjustmentLine[];
+  savedAt?: string;
+}
+
+function buildPreviewAdjustment(
+  form: Partial<StockAdjustment>,
+  lines: StockAdjustmentLine[],
+  totals: ReturnType<typeof adjustmentTotals>,
+  companyId: string,
+  editingId: string | null,
+  productsById: Map<string, Product>
+): StockAdjustment {
+  const headerWarehouseId = form.warehouseId || '';
+  const validLines = lines.filter((l) => l.productId);
+  const first = validLines[0];
+  const firstProduct = first ? productsById.get(first.productId) : undefined;
+  return {
+    id: editingId || 'preview',
+    companyId,
+    date: form.date || today(),
+    adjustmentNumber: form.adjustmentNumber || '—',
+    productId: form.productId || first?.productId,
+    warehouseId: form.warehouseId || first?.warehouseId || undefined,
+    systemQty: totals.systemQty,
+    actualQty: totals.actualQty,
+    difference: totals.difference,
+    reason: form.reason || '',
+    status: form.status || 'draft',
+    unitCost: first?.unitCost ?? 0,
+    productName: first?.productName || firstProduct?.nameAr,
+    productCode: first?.productCode || firstProduct?.code,
+    warehouseName: form.warehouseId || undefined,
+    lines: validLines.map((l) => {
+      const systemQty = num(l.systemQty);
+      const actualQty = num(l.actualQty);
+      return {
+        ...l,
+        warehouseId: l.warehouseId || headerWarehouseId || undefined,
+        systemQty,
+        actualQty,
+        difference: round4(actualQty - systemQty),
+        unitCost: num(l.unitCost),
+      };
+    }),
+  };
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function printAdjustment(
+  adjustment: StockAdjustment,
+  companyName: string,
+  t: (key: string, params?: Record<string, string | number>) => string,
+  formatDate: (date: Date | string) => string,
+  formatNumber: (value: number | string, decimals?: number) => string,
+  formatCurrency: (value: number | string, currencyCode?: string) => string
+) {
+  const lines = adjustment.lines && adjustment.lines.length > 0
+    ? adjustment.lines
+    : [{
+        productId: adjustment.productId || '',
+        warehouseId: adjustment.warehouseId,
+        systemQty: adjustment.systemQty,
+        actualQty: adjustment.actualQty,
+        difference: adjustment.difference,
+        unitCost: adjustment.unitCost ?? 0,
+        reason: adjustment.reason,
+      }];
+  const totals = adjustmentTotals(lines as StockAdjustmentLine[]);
+  const rows = lines.map((l) => {
+    const systemQty = num(l.systemQty);
+    const actualQty = num(l.actualQty);
+    const difference = round4(actualQty - systemQty);
+    const unitCost = num(l.unitCost);
+    return `<tr>
+      <td>${escapeHtml(l.productName || l.productId || '')}${l.productCode ? `<div class="sub">${escapeHtml(l.productCode)}</div>` : ''}</td>
+      <td class="num">${formatNumber(systemQty)}</td>
+      <td class="num">${formatNumber(actualQty)}</td>
+      <td class="num ${difference > 0 ? 'pos' : difference < 0 ? 'neg' : ''}">${difference > 0 ? '+' : ''}${formatNumber(difference)}</td>
+      <td class="num">${formatCurrency(unitCost)}</td>
+      <td class="num">${formatCurrency(Math.abs(difference) * unitCost)}</td>
+      <td>${escapeHtml(l.reason || '-')}</td>
+    </tr>`;
+  }).join('');
+  const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${escapeHtml(t('inventory.adjustment.number'))}</title>
+<style>
+body{font-family:'Cairo',sans-serif;padding:24px;color:#1e293b;margin:0}
+.header{text-align:center;margin-bottom:16px}.header h1{font-size:18px;margin:0 0 6px;color:#4f46e5}.meta{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;font-size:12px;color:#475569;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;font-size:12px}th{background:#4f46e5;color:#fff;padding:8px;border:1px solid #4f46e5}td{border:1px solid #e2e8f0;padding:8px}.num{text-align:right}.sub{font-size:10px;color:#64748b}.pos{color:#047857}.neg{color:#be123c}
+.summary{margin-top:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}.summary div{border:1px solid #e2e8f0;border-radius:8px;padding:8px}.summary b{display:block}.summary span{font-size:11px;color:#64748b}
+@media print{button{display:none}}
+</style></head><body>
+<div class="header"><h1>${escapeHtml(t('inventory.adjustments'))}</h1></div>
+<div class="meta"><span>${escapeHtml(companyName)}</span><span>${escapeHtml(formatDate(adjustment.date))}</span><span>${escapeHtml(adjustment.adjustmentNumber)}</span><span>${escapeHtml(adjustment.warehouseName || '')}</span><span>${escapeHtml(adjustment.status)}</span></div>
+${adjustment.reason ? `<p><b>${escapeHtml(t('inventory.reason'))}:</b> ${escapeHtml(adjustment.reason)}</p>` : ''}
+<table><thead><tr><th>${escapeHtml(t('inventory.productName'))}</th><th>${escapeHtml(t('inventory.systemQty'))}</th><th>${escapeHtml(t('inventory.actualQty'))}</th><th>${escapeHtml(t('inventory.difference'))}</th><th>${escapeHtml(t('inventory.costPrice'))}</th><th>${escapeHtml(t('inventory.adjustment.value'))}</th><th>${escapeHtml(t('inventory.reason'))}</th></tr></thead><tbody>${rows}</tbody></table>
+<div class="summary">
+  <div><span>${escapeHtml(t('inventory.adjustment.totalSystemQty'))}</span><b>${formatNumber(totals.systemQty)}</b></div>
+  <div><span>${escapeHtml(t('inventory.adjustment.totalActualQty'))}</span><b>${formatNumber(totals.actualQty)}</b></div>
+  <div><span>${escapeHtml(t('inventory.adjustment.totalDifference'))}</span><b>${totals.difference > 0 ? '+' : ''}${formatNumber(totals.difference)}</b></div>
+  <div><span>${escapeHtml(t('inventory.adjustment.netVariance'))}</span><b>${formatCurrency(totals.netVarianceValue)}</b></div>
+</div>
+<script>window.print()</script></body></html>`;
+  const w = window.open('', '_blank');
+  if (w) { w.document.write(html); w.document.close(); }
+}
+
 export const StockAdjustmentPage: React.FC = () => {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
@@ -164,6 +280,13 @@ export const StockAdjustmentPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [saving, setSaving] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewAdjustment, setPreviewAdjustment] = useState<StockAdjustment | null>(null);
+  const [previewItems, setPreviewItems] = useState<StockAdjustment[]>([]);
+  const [lastAutosavedAt, setLastAutosavedAt] = useState<string | null>(null);
+
+  const autosaveDocKey = `stock-adjustment-new-${companyId}`;
+  const autosaveStorageKey = `maghzaccount-draft-${autosaveDocKey}`;
 
   const headerWarehouseId = form.warehouseId || '';
 
@@ -195,15 +318,41 @@ export const StockAdjustmentPage: React.FC = () => {
   const totals = useMemo(() => adjustmentTotals(lines), [lines]);
   const hasFilters = !!(search || statusFilter);
 
+  // Autosave in-progress document as a local draft (debounced).
+  useEffect(() => {
+    if (!isOpen || saving) return;
+    const timer = setTimeout(() => {
+      try {
+        const savedAt = new Date().toISOString();
+        const draft: StockAdjustmentDraft = { form, lines, savedAt };
+        localStorage.setItem(autosaveStorageKey, JSON.stringify(draft));
+        setLastAutosavedAt(savedAt);
+      } catch {
+        /* storage full/unavailable — ignore */
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [isOpen, saving, form, lines, autosaveStorageKey]);
+
   const resetForm = useCallback(() => {
     setForm({ date: today(), status: 'draft' });
   }, []);
+
+  const clearAutosavedDraft = useCallback(() => {
+    try {
+      localStorage.removeItem(autosaveStorageKey);
+    } catch {
+      /* best-effort */
+    }
+    setLastAutosavedAt(null);
+  }, [autosaveStorageKey]);
 
   const closeCreateModal = useCallback(() => {
     setIsOpen(false);
     resetForm();
     setLines([]);
-  }, [resetForm]);
+    clearAutosavedDraft();
+  }, [resetForm, clearAutosavedDraft]);
 
   const closeEditModal = useCallback(() => {
     setIsEditOpen(false);
@@ -282,14 +431,23 @@ export const StockAdjustmentPage: React.FC = () => {
 
   const openCreate = useCallback(async () => {
     if (!activeCompany) return;
-    resetForm();
-    setLines([emptyLine('')]);
-    if (activeCompany.id) {
+    const saved = readDocumentDraft<StockAdjustmentDraft>(autosaveDocKey);
+    if (saved && saved.form && Array.isArray(saved.lines)) {
+      setForm({ ...saved.form, status: 'draft' });
+      setLines(saved.lines.length > 0 ? saved.lines : [emptyLine(saved.form.warehouseId || '')]);
+      setLastAutosavedAt(saved.savedAt || null);
+      addToast('success', t('inventory.adjustment.restoredDraft'));
+    } else {
+      resetForm();
+      setLines([emptyLine('')]);
+      setLastAutosavedAt(null);
+    }
+    if (activeCompany.id && !saved?.form?.adjustmentNumber) {
       const seq = await getNextNumber('stock_adjustment', activeCompany.id);
       if (seq?.number) setForm((prev) => ({ ...prev, adjustmentNumber: seq.number }));
     }
     setIsOpen(true);
-  }, [activeCompany, getNextNumber, resetForm]);
+  }, [activeCompany, getNextNumber, resetForm, addToast, t, autosaveDocKey]);
 
   const openEdit = useCallback((adj: StockAdjustment) => {
     const headerWarehouse = adj.warehouseId || '';
@@ -509,6 +667,35 @@ export const StockAdjustmentPage: React.FC = () => {
     );
   };
 
+  const previewContent = previewAdjustment ? [previewAdjustment] : previewItems;
+
+  const handlePreviewAdjustment = (adjustment: StockAdjustment) => {
+    setPreviewAdjustment(adjustment);
+    setPreviewItems([]);
+    setPreviewOpen(true);
+  };
+
+  const handlePreviewList = () => {
+    setPreviewAdjustment(null);
+    setPreviewItems(filtered);
+    setPreviewOpen(true);
+  };
+
+  const handlePreviewCurrent = () => {
+    const preview = buildPreviewAdjustment(form, lines, totals, companyId, editingId, productsById);
+    setPreviewAdjustment(preview);
+    setPreviewItems([]);
+    setPreviewOpen(true);
+  };
+
+  const handlePrintAdjustment = (adjustment: StockAdjustment) => {
+    printAdjustment(adjustment, activeCompany?.name || '', t, formatDate, formatNumber, formatCurrency);
+  };
+
+  const handlePrintCurrent = () => {
+    handlePrintAdjustment(buildPreviewAdjustment(form, lines, totals, companyId, editingId, productsById));
+  };
+
   const handlePrint = () => {
     const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('inventory.adjustments')}</title>
 <style>body{font-family:'Cairo',sans-serif;padding:24px;color:#1e293b}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#4f46e5;color:#fff;padding:10px 12px;border:1px solid #4f46e5}td{border:1px solid #e2e8f0;padding:8px 12px}tr:nth-child(even){background:#f8fafc}.header{text-align:center;margin-bottom:16px}.header h1{font-size:18px;font-weight:700;color:#4f46e5}</style>
@@ -519,6 +706,11 @@ export const StockAdjustmentPage: React.FC = () => {
     if (w) { w.document.write(html); w.document.close(); }
   };
 
+  const handlePrintPreview = () => {
+    if (previewAdjustment) handlePrintAdjustment(previewAdjustment);
+    else handlePrint();
+  };
+
   return (
     <div className="space-y-5 animate-fade-in">
       <div className="flex flex-col gap-4">
@@ -527,11 +719,19 @@ export const StockAdjustmentPage: React.FC = () => {
           title={t('inventory.adjustments')}
           subtitle={t('inventory.page.subtitle')}
           actions={
-            <Can action="create" module="inventory">
-              <Button variant="primary" leftIcon={<Plus size={16} />} onClick={openCreate} className="shadow-sm">
-                {t('inventory.newAdjustment')}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="secondary" leftIcon={<Eye size={16} />} onClick={handlePreviewList}>
+                {t('inventory.adjustment.preview')}
               </Button>
-            </Can>
+              <Button variant="secondary" leftIcon={<Printer size={16} />} onClick={handlePrint}>
+                {t('inventory.adjustment.print')}
+              </Button>
+              <Can action="create" module="inventory">
+                <Button variant="primary" leftIcon={<Plus size={16} />} onClick={openCreate} className="shadow-sm">
+                  {t('inventory.newAdjustment')}
+                </Button>
+              </Can>
+            </div>
           }
         />
 
@@ -750,8 +950,11 @@ export const StockAdjustmentPage: React.FC = () => {
                         <BookOpen size={13} className="text-emerald-600" />
                       </Button>
                     )}
+                    <Button size="sm" variant="ghost" onClick={() => handlePreviewAdjustment(row)} title={t('inventory.adjustment.preview')} className="h-7 w-7 p-0">
+                      <Eye size={13} className="text-primary-600" />
+                    </Button>
                     <Can action="delete" module="inventory">
-                      <ActionButtons onView={undefined} onEdit={undefined} onDelete={() => setConfirmDelete(row.id)} showView={false} showEdit={false} showPrint={false} showExport={false} />
+                      <ActionButtons onView={undefined} onEdit={undefined} onPrint={() => handlePrintAdjustment(row)} onDelete={() => setConfirmDelete(row.id)} showView={false} showEdit={false} showPrint={true} showExport={false} />
                     </Can>
                   </div>
                 ),
@@ -772,8 +975,10 @@ export const StockAdjustmentPage: React.FC = () => {
         description={t('inventory.adjustment.createDesc')}
         size="4xl"
         footer={
-          <div className="flex gap-2 ml-auto">
+          <div className="flex flex-wrap gap-2 ml-auto">
             <Button variant="secondary" onClick={closeCreateModal} disabled={saving}>{t('cancel')}</Button>
+            <Button variant="secondary" leftIcon={<Eye size={16} />} onClick={handlePreviewCurrent} disabled={saving}>{t('inventory.adjustment.preview')}</Button>
+            <Button variant="secondary" leftIcon={<Printer size={16} />} onClick={handlePrintCurrent} disabled={saving}>{t('inventory.adjustment.print')}</Button>
             <Button variant="primary" onClick={handleAdd} leftIcon={<Save size={16} />} isLoading={saving} disabled={saving || totals.lineCount === 0}>
               {t('save')}
             </Button>
@@ -786,6 +991,10 @@ export const StockAdjustmentPage: React.FC = () => {
             <div className="flex items-center gap-2 mb-3">
               <SlidersHorizontal size={16} className="text-primary-600" />
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100">{t('inventory.adjustment.documentDetails')}</h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 mb-3 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1"><Save size={12} /> {t('inventory.adjustment.autosaveOn')}</span>
+              {lastAutosavedAt && <span className="text-emerald-600">{t('inventory.adjustment.autosaved')}</span>}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <Input
@@ -876,10 +1085,8 @@ export const StockAdjustmentPage: React.FC = () => {
                           step="0.01"
                           value={l.systemQty ?? 0}
                           readOnly
-                          helperText={t('inventory.adjustment.systemQtyReadOnly')}
                           className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed"
                         />
-                        <p className="hidden lg:block text-[10px] text-slate-400 mt-0.5">{t('inventory.adjustment.autoSystemQty')}</p>
                       </div>
 
                       {/* Actual qty (editable count) */}
@@ -904,10 +1111,8 @@ export const StockAdjustmentPage: React.FC = () => {
                           min="0"
                           value={l.unitCost ?? 0}
                           readOnly
-                          helperText={t('inventory.adjustment.costReadOnly')}
                           className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed"
                         />
-                        <p className="hidden lg:block text-[10px] text-slate-400 mt-0.5">{t('inventory.adjustment.autoCost')}</p>
                       </div>
 
                       {/* Difference + value (read-only auto) */}
@@ -993,8 +1198,10 @@ export const StockAdjustmentPage: React.FC = () => {
         description={t('inventory.adjustment.editDesc')}
         size="4xl"
         footer={
-          <div className="flex gap-2 ml-auto">
+          <div className="flex flex-wrap gap-2 ml-auto">
             <Button variant="secondary" onClick={closeEditModal} disabled={saving}>{t('cancel')}</Button>
+            <Button variant="secondary" leftIcon={<Eye size={16} />} onClick={handlePreviewCurrent} disabled={saving}>{t('inventory.adjustment.preview')}</Button>
+            <Button variant="secondary" leftIcon={<Printer size={16} />} onClick={handlePrintCurrent} disabled={saving}>{t('inventory.adjustment.print')}</Button>
             <Button variant="primary" onClick={handleUpdate} leftIcon={<Save size={16} />} isLoading={saving} disabled={saving || totals.lineCount === 0}>
               {t('save')}
             </Button>
@@ -1062,13 +1269,13 @@ export const StockAdjustmentPage: React.FC = () => {
                       </div>
 
                       <div className="lg:col-span-2">
-                        <Input label={t('inventory.systemQty')} type="number" step="0.01" value={l.systemQty ?? 0} readOnly helperText={t('inventory.adjustment.systemQtyReadOnly')} className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed" />
+                        <Input label={t('inventory.systemQty')} type="number" step="0.01" value={l.systemQty ?? 0} readOnly className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed" />
                       </div>
                       <div className="lg:col-span-2">
                         <Input label={t('inventory.adjustment.countedQty')} type="number" step="0.01" min="0" value={l.actualQty ?? 0} onChange={(e) => updateLine(idx, { actualQty: num(e.target.value) })} />
                       </div>
                       <div className="lg:col-span-2">
-                        <Input label={t('inventory.costPrice')} type="number" step="0.01" min="0" value={l.unitCost ?? 0} readOnly helperText={t('inventory.adjustment.costReadOnly')} className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed" />
+                        <Input label={t('inventory.costPrice')} type="number" step="0.01" min="0" value={l.unitCost ?? 0} readOnly className="[&_input]:bg-slate-50 dark:[&_input]:bg-slate-800/50 [&_input]:cursor-not-allowed" />
                       </div>
 
                       <div className="lg:col-span-2 flex flex-col gap-2">
@@ -1110,6 +1317,33 @@ export const StockAdjustmentPage: React.FC = () => {
         </div>
       </Modal>
 
+      <Modal
+        isOpen={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        title={t('inventory.adjustment.preview')}
+        description={t('inventory.adjustment.createDesc')}
+        size="4xl"
+        footer={
+          <div className="flex flex-wrap gap-2 ml-auto">
+            <Button variant="secondary" onClick={() => setPreviewOpen(false)}>{t('cancel')}</Button>
+            <Button variant="primary" leftIcon={<Printer size={16} />} onClick={handlePrintPreview}>{t('inventory.adjustment.print')}</Button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {previewContent.map((adjustment) => (
+            <AdjustmentPreview
+              key={adjustment.id}
+              adjustment={adjustment}
+              formatDate={formatDate}
+              formatNumber={formatNumber}
+              formatCurrency={formatCurrency}
+              t={t}
+            />
+          ))}
+        </div>
+      </Modal>
+
       <ConfirmDialog isOpen={!!confirmDelete} onClose={() => setConfirmDelete(null)} onConfirm={() => confirmDelete && handleDelete(confirmDelete)} title={t('delete')} message={t('inventory.deleteConfirm')} variant="danger" />
       <ConfirmDialog isOpen={!!confirmApprove} onClose={() => setConfirmApprove(null)} onConfirm={() => confirmApprove && handleApprove(confirmApprove)} title={t('inventory.approve')} message={t('inventory.approveConfirm')} variant="info" />
       <ConfirmDialog
@@ -1126,6 +1360,87 @@ export const StockAdjustmentPage: React.FC = () => {
     </div>
   );
 };
+
+function AdjustmentPreview({
+  adjustment,
+  formatDate,
+  formatNumber,
+  formatCurrency,
+  t,
+}: {
+  adjustment: StockAdjustment;
+  formatDate: (date: Date | string) => string;
+  formatNumber: (value: number | string, decimals?: number) => string;
+  formatCurrency: (value: number | string, currencyCode?: string) => string;
+  t: (key: string, params?: Record<string, string | number>) => string;
+}) {
+  const lines = adjustment.lines && adjustment.lines.length > 0
+    ? adjustment.lines
+    : [{
+        productId: adjustment.productId || '',
+        warehouseId: adjustment.warehouseId,
+        systemQty: adjustment.systemQty,
+        actualQty: adjustment.actualQty,
+        difference: adjustment.difference,
+        unitCost: adjustment.unitCost ?? 0,
+        reason: adjustment.reason,
+      } as StockAdjustmentLine];
+  const totals = adjustmentTotals(lines);
+
+  return (
+    <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div>
+          <h4 className="font-bold text-slate-900 dark:text-slate-100">{adjustment.adjustmentNumber}</h4>
+          <p className="text-xs text-slate-500">{formatDate(adjustment.date)} • {adjustment.warehouseName || ''}</p>
+        </div>
+        <StatusBadge status={adjustment.status} />
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm mb-3">
+        <div><span className="text-slate-500">{t('inventory.reason')}:</span> {adjustment.reason || '-'}</div>
+        <div><span className="text-slate-500">{t('inventory.adjustment.items')}:</span> {totals.lineCount}</div>
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+        <table className="w-full text-sm">
+          <thead className="bg-slate-50 dark:bg-slate-800/50">
+            <tr>
+              <th className="text-start p-2">{t('inventory.productName')}</th>
+              <th className="text-end p-2">{t('inventory.systemQty')}</th>
+              <th className="text-end p-2">{t('inventory.actualQty')}</th>
+              <th className="text-end p-2">{t('inventory.difference')}</th>
+              <th className="text-end p-2">{t('inventory.costPrice')}</th>
+              <th className="text-end p-2">{t('inventory.adjustment.value')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l, idx) => {
+              const systemQty = num(l.systemQty);
+              const actualQty = num(l.actualQty);
+              const difference = round4(actualQty - systemQty);
+              const unitCost = num(l.unitCost);
+              return (
+                <tr key={l.id || `${l.productId}-${idx}`} className="border-t border-slate-100 dark:border-slate-800">
+                  <td className="p-2">
+                    <div className="font-medium">{l.productName || l.productId}</div>
+                    {l.productCode ? <div className="text-xs text-slate-500">{l.productCode}</div> : null}
+                  </td>
+                  <td className="p-2 text-end tabular-nums">{formatNumber(systemQty)}</td>
+                  <td className="p-2 text-end tabular-nums">{formatNumber(actualQty)}</td>
+                  <td className={`p-2 text-end tabular-nums font-bold ${difference > 0 ? 'text-emerald-600' : difference < 0 ? 'text-rose-600' : ''}`}>{difference > 0 ? '+' : ''}{formatNumber(difference)}</td>
+                  <td className="p-2 text-end tabular-nums">{formatCurrency(unitCost)}</td>
+                  <td className="p-2 text-end tabular-nums">{formatCurrency(Math.abs(difference) * unitCost)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-3">
+        <SummaryStrip totals={totals} formatNumber={formatNumber} formatCurrency={formatCurrency} t={t} />
+      </div>
+    </div>
+  );
+}
 
 function SummaryStrip({
   totals,
