@@ -1313,18 +1313,21 @@ class ChatEngine {
     // tenant guard does not wipe it on the next send.
     this.scopedCompanyId = this.ctx.companyId || null;
 
-    // ترطيب خلفي غير متزامن: تفاصيل الدفعات (المنفَّذ فعلاً فقط يدخل حارس
+    // ترطيب غير متزامن: تفاصيل الدفعات (المنفَّذ فعلاً فقط يدخل حارس
     // التكرار) تُجلب من قاعدة البيانات وتُضاف إلى الذاكرة — best-effort.
     const persistedBatchIds = (messages ?? [])
       .map((m) => (m?.toolCall?.toolName === 'ai.enqueue_batch' ? m.toolCall.batchId : undefined))
       .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    // P1 batch DB reads: hydrate batches concurrently + await before
+    // rendering the ledger, then re-check epoch before mutating history[0].
+    const restoreEpoch = this.recoveryCount;
     if (persistedBatchIds.length > 0) {
-      void this.hydrateLedgerBatches(persistedBatchIds);
+      await this.hydrateLedgerBatches(persistedBatchIds);
+      if (restoreEpoch !== this.recoveryCount) return;
     }
 
     // Restore must inject pinned memory + fresh live context too, not rely
     // on the next send() to rebuild history[0]. Deadline-guarded + epoch-safe.
-    const restoreEpoch = this.recoveryCount;
     const companyId = this.ctx.companyId;
     const [memoryBlock, restoredLiveContext] = await Promise.all([
       deadlineOr(loadMemoryBlock(companyId), 3000, null, 'restore-memory').catch(() => null),
@@ -1351,15 +1354,19 @@ class ChatEngine {
    * المنفَّذة (done فقط) تدخل حارس التكرار، والفاشل يبقى قابلاً لإعادة الإنشاء.
    */
   private async hydrateLedgerBatches(batchIds: string[]): Promise<void> {
-    for (const batchId of batchIds.slice(0, 10)) {
-      try {
-        const got = await getBatch(batchId, { companyId: this.ctx.companyId, userId: this.ctx.userId });
-        if (got.success && got.data) {
-          this.ledger.recordFromBatchDetail(got.data);
-          this.ledger.registerCompletedKeys(completedKeysOf(got.data));
-        }
-      } catch { /* الذاكرة خدمة إضافية — لا تعيق الاستعادة أبداً */ }
-    }
+    // P1 batch DB reads: parallel reads (was sequential for..await), keep
+    // cap 10, best-effort per batch, shared Ledger mutations applied on completion.
+    await Promise.all(
+      batchIds.slice(0, 10).map(async (batchId) => {
+        try {
+          const got = await getBatch(batchId, { companyId: this.ctx.companyId, userId: this.ctx.userId });
+          if (got.success && got.data) {
+            this.ledger.recordFromBatchDetail(got.data);
+            this.ledger.registerCompletedKeys(completedKeysOf(got.data));
+          }
+        } catch { /* الذاكرة خدمة إضافية — لا تعيق الاستعادة أبداً */ }
+      })
+    );
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────
