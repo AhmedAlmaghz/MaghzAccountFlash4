@@ -5,10 +5,18 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.15"
+version: "0.36.16"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
+
+## v0.36.16 — تصليب وكيل الذكاء الاصطناعي (2026-12-02)
+
+- **P0-3 `summarizeDocLinesAsync`:** ملخص تأكيد مطابق للتنفيذ `getInvoiceTaxConfig` + `computeHeaderDiscount` + `resolveLineUnits`; `subtotal`/`headerDisc`/`netSubtotal`/`vatRate`/`vatAmount`/`totalAmount`/`baseCurrencyAmount`, `unitFactor`, `baseQuantity`, `unitName`, `priceMismatchNote`, `vatUnset`, `discountSkipped`. `summarizeArgs` sync/async + `ctx`. `summarizeDocLines` sync ما زال. مبيعات/مشتريات `create_invoice` + `create_and_post_*`.
+- **P0-9 `applyPaymentToInvoice`:** `safeUserId`, `updated_by`, `voucherId`, `amount_applied`, `invoice_id` no-op; سقف داخل `runTransaction` CTE `COALESCE+$1<=total` + `status NOT IN ('cancelled','paid')` + `rowCount`. ليس `ctx.idempotencyKey` DB-level لكل write + `UNIQUE` جديد.
+- **B-1 `doomedSeqs`:** multi-parent `afterSeq` + `{{ref}}/@ref` + `ref/seq`, transitive. `wavePartition` multi-parent. `doomed` DB + `batchClaim`.
+- **P2:** `thought_signature` `PendingToolCall.thoughtSignature`, pending, persisted `kind tool`, `restoreHistorySync`, safe-flatten. `evalHarness.summarizeArgs.async`.
+- **P1 `restoreHistorySync`:** async + `memoryBlock` + `liveContext` + `deadlineOr` + `recoveryCount`, `AiChatPage await`.
 
 > تاريخ التوثيق مقابل إصدارات التطبيق (`package.json`). القاعدة: كل إصدار تطبيق يغيّر سلوكاً ظاهراً للمستخدم يستلزم إدخالاً هنا وتحديث الختم في `ar/README.md` و`en/README.md`.
 

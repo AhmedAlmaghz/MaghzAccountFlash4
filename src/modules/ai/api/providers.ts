@@ -172,19 +172,9 @@ export function validateModelForProvider(
 // transiently (429/503/529/timeout). Non-transient failures (auth, model,
 // validation) fail fast — retrying them on another provider only burns
 // quota. Both transports (Electron main + browser bridge) implement the
-// same rule; the main-process copy is a 3-line duplicate (JS cannot import
-// this TS module) and points back here.
-
-/** HTTP statuses worth one failover attempt (mirrors the engine retry set). */
-export function isTransientProviderStatus(status: number): boolean {
-  return status === 429 || status === 503 || status === 529;
-}
-
-/** Classify an error message the same way (timeouts, overloads, quota). */
-export function isTransientProviderError(message: string | null | undefined): boolean {
-  if (!message) return false;
-  return /\b(429|503|529)\b/.test(message) || /انتهت مهلة|انتهت حصة|overloaded|timeout|مهلة الاتصال|مثقل/i.test(message);
-}
+// same rule; the main-process copy is a duplicate (JS cannot import
+// this TS module) and points back here. One source:
+export { isTransientProviderError, isTransientProviderStatus } from '../engine/transientProvider';
 
 export interface TripConfig {
   baseUrl: string;

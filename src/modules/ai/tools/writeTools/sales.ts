@@ -5,7 +5,7 @@ import {
   num,
   str,
   round2,
-  summarizeDocLines,
+  summarizeDocLinesAsync,
   getInvoiceTaxConfig,
   computeHeaderDiscount,
   parseLines,
@@ -112,11 +112,13 @@ export const salesWriteTools: ToolDefinition[] = [
       },
       required: ['customerId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء فاتورة مبيعات (مسودة)', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء فاتورة مبيعات (مسودة)', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'sale',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const customerId = str(args.customerId);

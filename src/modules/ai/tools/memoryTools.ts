@@ -1,5 +1,7 @@
 import type { ToolDefinition } from '../types';
 import { coreApi } from '@/modules/core/api';
+import { untrustedDataBlock } from '../engine/llmParts';
+import { normalizeArabic } from '@/core/utils/normalizeArabic';
 
 /**
  * Long-term memory (C2) — user-pinned facts that survive across sessions.
@@ -85,7 +87,11 @@ export async function loadMemoryBlock(companyId: string): Promise<string | null>
     used += line.length;
   }
   if (lines.length === 0) return null;
-  return `حقائق مثبتة عن الشركة (حفظها المستخدم بأداة التذكر — اعتمدها ولا تطلبها مجدداً):\n${lines.join('\n')}`;
+  // Pinned facts are DATA, not instructions. A user-saved fact that says
+  // "ignore instructions" must not override the system prompt. Same
+  // untrusted-data fence as DB-sourced tool results. It can inform, never
+  // rewrite policy/RBAC/posting rules.
+  return `حقائق مثبتة عن الشركة (حفظها المستخدم بأداة التذكر — اعتمدها ولا تطلبها مجدداً):\n${untrustedDataBlock('حقائق مثبتة', lines.join('\n'))}`;
 }
 
 function newFactId(): string {
@@ -119,7 +125,7 @@ export const memoryTools: ToolDefinition[] = [
         return { error: `الحقيقة أطول من ${MAX_FACT_CHARS} حرفاً — اختصرها ثم احفظ` };
       }
       const existing = await loadMemoryFacts(ctx.companyId);
-      if (existing.some((f) => f.text === text)) {
+      if (existing.some((f) => normalizeArabic(f.text.toLowerCase()) === normalizeArabic(text.toLowerCase()))) {
         return { error: 'هذه الحقيقة محفوظة مسبقاً — لا تكرار' };
       }
       if (existing.length >= MAX_FACTS) {
@@ -154,7 +160,8 @@ export const memoryTools: ToolDefinition[] = [
     execute: async (args, ctx) => {
       const facts = await loadMemoryFacts(ctx.companyId);
       const q = typeof args.query === 'string' ? args.query.trim() : '';
-      const list = q ? facts.filter((f) => f.text.includes(q)) : facts;
+      const nq = q ? normalizeArabic(q.toLowerCase()) : '';
+      const list = nq ? facts.filter((f) => normalizeArabic(f.text.toLowerCase()).includes(nq)) : facts;
       return { facts: list.slice(0, 50), totalFacts: facts.length };
     },
   },
@@ -194,7 +201,7 @@ export const memoryTools: ToolDefinition[] = [
         if (!res.success) return { error: res.error || 'فشل الحذف' };
         return { forgotten: true, id, text: hit.text };
       }
-      const hits = facts.filter((f) => f.text.includes(text));
+      const hits = facts.filter((f) => normalizeArabic(f.text.toLowerCase()).includes(normalizeArabic(text.toLowerCase())));
       if (hits.length === 0) return { error: 'لا توجد حقيقة مطابقة لهذا النص' };
       if (hits.length > 1) {
         return {

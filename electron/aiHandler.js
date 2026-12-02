@@ -181,9 +181,12 @@ async function resolveApiKey(companyId) {
 // buildFailoverPlan) — duplicated here because the main process cannot
 // import the renderer's TS module. Keep the two in sync: transient means
 // 429/503/529/timeout/overload ONLY; auth/model/validation fail fast.
+const TRANSIENT_TEXT_RE_MAIN =
+  /\b(429|503|529)\b|انتهت\s+مهلة|انتهت\s+المهلة|مهلة|timeout|timed\s*out|انتهت\s+حصة|انتهت\s+الحصة|overloaded|مهلة\s+الاتصال|مثقل|fetch\s+failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket\s+hang\s+up|network\s+error|Failed\s+to\s+fetch|temporarily\s+unavailable/i;
+
 function isTransientProviderErrorMain(message) {
   if (!message) return false;
-  return /\b(429|503|529)\b/.test(message) || /انتهت مهلة|انتهت حصة|overloaded|timeout|مهلة الاتصال|مثقل/i.test(message);
+  return TRANSIENT_TEXT_RE_MAIN.test(message);
 }
 
 /**

@@ -68,6 +68,17 @@ export async function runEvalHarness(): Promise<EvalReport> {
       },
     },
     {
+      id: 'summarizeArgs.async',
+      category: 'contract',
+      claim: 'async summarizeArgs is awaitable and returns string (sales.create_invoice + summarizeDocLinesAsync)',
+      run: async () => {
+        const t = byName.get('sales.create_invoice');
+        if (!t?.summarizeArgs) return { pass: false, detail: 'sales.create_invoice missing' };
+        const r = await Promise.resolve(t.summarizeArgs({ customerId: 'c', lines: [] }, { companyId: '', userId: '' }));
+        return { pass: typeof r === 'string', detail: String(r).slice(0, 80) };
+      },
+    },
+    {
       id: 'dialect.payment',
       category: 'dialect',
       claim: 'canonicalPaymentMethod maps Yemeni/gulf dialect to cash/bank',

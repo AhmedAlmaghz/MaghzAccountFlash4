@@ -35,6 +35,39 @@ export const BATCH_WAVE_CONCURRENCY = 3;
  * preserved inside each wave; a cycle (impossible — enqueue enforces
  * backward-only DAG) degrades to one sequential tail wave, never a hang.
  */
+export function doomedSeqs(items: JobBatchItem[], failedSeq: number): Set<number> {
+  const byRef = new Map<string, number>();
+  const bySeq = new Map<string, number>();
+  items.forEach((it) => {
+    if (it.ref) byRef.set(it.ref, it.seq);
+    bySeq.set(String(it.seq), it.seq);
+  });
+  const parentsOf = (it: JobBatchItem): Set<number> => {
+    const out = new Set<number>();
+    if (typeof it.afterSeq === 'number') out.add(it.afterSeq);
+    for (const name of extractRefNames(it.args ?? {})) {
+      let p: number | undefined;
+      if (byRef.has(name)) p = byRef.get(name);
+      else if (bySeq.has(name)) p = bySeq.get(name);
+      else if (/^\d+$/.test(name)) p = Number(name);
+      if (p !== undefined && p !== it.seq) out.add(p);
+    }
+    return out;
+  };
+  const doomed = new Set<number>([failedSeq]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const it of items) {
+      if (doomed.has(it.seq)) continue;
+      for (const p of parentsOf(it)) {
+        if (doomed.has(p)) { doomed.add(it.seq); changed = true; break; }
+      }
+    }
+  }
+  return doomed;
+}
+
 export function wavePartition(items: JobBatchItem[]): JobBatchItem[][] {
   if (items.length === 0) return [];
   const byRef = new Map<string, number>();

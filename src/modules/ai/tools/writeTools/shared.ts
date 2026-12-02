@@ -84,9 +84,15 @@ export { round2 };
  */
 export function summarizeDocLines(label: string, lines: unknown): string {
   const arr = Array.isArray(lines) ? (lines as Array<Record<string, unknown>>) : [];
+  // Estimated pre-VAT total must match execution: flexible number parsing
+  // (Arabic digits, thousands separators, currency words) + sanitized args,
+  // rounded to company precision. Never `Number(...)||0` which silently
+  // zeroes "1,000"/"١٠٠٠" while execution books 1000.
   const total = round2(
     arr.reduce(
-      (s, l) => s + (Number(l?.quantity) || 0) * (Number(l?.unitPrice) || 0),
+      (s, l) =>
+        s +
+        (num(l?.quantity) || 0) * (num(l?.unitPrice) || 0),
       0,
     ),
   );
@@ -98,11 +104,111 @@ export function summarizeDocLines(label: string, lines: unknown): string {
   const unitBits: string[] = [];
   for (const l of arr) {
     const un = l?.unitName || l?.unitId;
-    if (un) unitBits.push(`${Number(l?.quantity) || 0} × ${String(un)}${un === l?.unitId ? '' : ''}`);
+    if (un) unitBits.push(`${num(l?.quantity) || 0} × ${String(un)}`);
     if (unitBits.length >= 3) break;
   }
   const unitNote = unitBits.length > 0 ? ` — الوحدات: ${unitBits.join('، ')}` : '';
   return `${label} — ${arr.length} أصناف — الإجمالي قبل الضريبة ≈ ${totalStr} ${currencyCode}${unitNote}`;
+}
+
+/**
+ * Async confirmation summary for document tools that MUST match execution,
+ * not a rough pre-VAT estimate. Mirrors the invoice forms + API arithmetic
+ * exactly:
+ *   subtotal = Σ(quantity × unitPrice)                                  [chosen unit]
+ *   headerDisc = computeHeaderDiscount(subtotal, args, showDiscount)    [percent wins, capped]
+ *   netSubtotal = round2(subtotal − headerDisc)
+ *   vatRate = showVat ? vatRate : 0   (vatUnset ⇒ 0 + flag, never invented 15%)
+ *   vatAmount = round2(netSubtotal × vatRate / 100)
+ *   totalAmount = round2(netSubtotal + vatAmount)
+ *   baseCurrencyAmount = round2(totalAmount × exchangeRate)             [company base]
+ * Units are resolved via resolveLineUnits (unitFactor + baseQuantity + unitName)
+ * and material priceMismatchNote is surfaced. Lines that cannot be validated
+ * still render raw + the reason; execution re-checks. With no companyId it
+ * degrades to the synchronous summarizeDocLines pre-VAT estimate.
+ */
+export async function summarizeDocLinesAsync(
+  label: string,
+  lines: unknown,
+  opts: {
+    companyId?: string;
+    mode?: 'sale' | 'purchase';
+    args?: Record<string, unknown>;
+    currencyCode?: string;
+    exchangeRate?: number;
+    baseCurrency?: string;
+  } = {},
+): Promise<string> {
+  const arr = Array.isArray(lines) ? (lines as Array<Record<string, unknown>>) : [];
+  const dp = getCompanyDecimalPlaces();
+  const fmt = (n: number) =>
+    new Intl.NumberFormat('ar-YE', { minimumFractionDigits: dp, maximumFractionDigits: dp }).format(round2(n));
+  const baseCurrency = opts.baseCurrency ?? useAppStore.getState().activeCompany?.currency ?? 'YER';
+  const currencyCode = opts.currencyCode ?? baseCurrency;
+  const args = opts.args ?? {};
+  const mode = opts.mode ?? 'sale';
+  const companyId = opts.companyId;
+
+  const parsed = parseLines(lines);
+  const rawTotal = round2(arr.reduce((s, l) => s + (num(l?.quantity) || 0) * (num(l?.unitPrice) || 0), 0));
+
+  // No tenant context ⇒ cannot read settings/units ⇒ synchronous pre-VAT estimate.
+  if (!companyId || 'error' in parsed) {
+    const unitBits: string[] = [];
+    for (const l of arr) {
+      const un = l?.unitName || l?.unitId;
+      if (un) unitBits.push(`${num(l?.quantity) || 0} × ${String(un)}`);
+      if (unitBits.length >= 3) break;
+    }
+    const unitNote = unitBits.length > 0 ? ` — الوحدات: ${unitBits.join('، ')}` : '';
+    const problem = 'error' in parsed ? ` — ${parsed.error}` : '';
+    return `${label} — ${arr.length} أصناف — الإجمالي قبل الضريبة ≈ ${fmt(rawTotal)} ${currencyCode}${unitNote}${problem}`;
+  }
+
+  const fallbackTax: InvoiceTaxConfig = { vatRate: 0, showVat: true, showDiscount: true, vatUnset: true };
+  const [tax, resolved] = await Promise.all([
+    getInvoiceTaxConfig(companyId).catch(() => fallbackTax),
+    resolveLineUnits(companyId, mode, parsed).catch(
+      () => ({ error: 'تعذّر تحديد وحدات الصنف — سيُعاد الفحص عند التنفيذ' }) as { error: string },
+    ),
+  ]);
+
+  const totalLines = Array.isArray(resolved) ? resolved : parsed;
+  const subtotal = round2(totalLines.reduce((s, l) => s + (num(l?.quantity) || 0) * (num(l?.unitPrice) || 0), 0));
+  const { headerDisc, discountSkipped } = computeHeaderDiscount(subtotal, args, tax.showDiscount);
+  const netSubtotal = round2(subtotal - headerDisc);
+  const vatRate = tax.showVat ? tax.vatRate : 0;
+  const vatAmount = round2((netSubtotal * vatRate) / 100);
+  const totalAmount = round2(netSubtotal + vatAmount);
+  const exchangeRate = num(opts.exchangeRate ?? args.exchangeRate) || 1;
+  const baseCurrencyAmount = round2(totalAmount * exchangeRate);
+
+  const unitBits: string[] = [];
+  const notes: string[] = [];
+  if (Array.isArray(resolved)) {
+    for (const r of resolved) {
+      const un = r.unitName || r.unitId;
+      if (un) unitBits.push(`${num(r.quantity) || 0} × ${String(un)}`);
+      if (r.unitFactor && r.unitFactor !== 1) unitBits.push(`×${r.unitFactor}→${round2(r.baseQuantity)}`);
+      if (r.priceMismatchNote) notes.push(r.priceMismatchNote);
+      if (unitBits.length >= 3) break;
+    }
+  } else {
+    notes.push(resolved.error);
+  }
+  const unitNote = unitBits.length > 0 ? ` — الوحدات: ${unitBits.join('، ')}` : '';
+  if (tax.vatUnset) notes.push('الضريبة غير معروفة — سيُطلب التأكيد');
+  if (!tax.showVat) notes.push('الضريبة معطلة في الإعدادات');
+  if (discountSkipped) notes.push('الخصم معطل في الإعدادات');
+  const note = notes.length > 0 ? ` — ${notes.slice(0, 3).join(' — ')}` : '';
+  const discountBit = headerDisc > 0 ? ` − خصم ${fmt(headerDisc)}` : '';
+  const vatBit = vatAmount > 0 ? ` + ${vatRate}% ضريبة ${fmt(vatAmount)}` : '';
+  const baseBit =
+    currencyCode !== baseCurrency || exchangeRate !== 1
+      ? ` (المعادل ${fmt(baseCurrencyAmount)} ${baseCurrency} @${exchangeRate})`
+      : '';
+
+  return `${label} — ${totalLines.length} أصناف — المجموع الفرعي ${fmt(subtotal)}${discountBit}${vatBit} = ${fmt(totalAmount)} ${currencyCode}${baseBit}${unitNote}${note}`;
 }
 
 /**

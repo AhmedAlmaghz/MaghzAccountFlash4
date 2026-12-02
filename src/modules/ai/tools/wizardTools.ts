@@ -7,7 +7,7 @@ import { purchasesApi } from '@/modules/purchases/api';
 import { crmApi } from '@/modules/crm/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { getNextDocumentNumber } from '@/core/api';
-import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, summarizeDocLines, LINES_SCHEMA } from './writeTools/shared';
+import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, summarizeDocLinesAsync, LINES_SCHEMA } from './writeTools/shared';
 import { guardedQuery } from './reportCommon';
 
 // ─── Helpers (mirror writeTools.ts) ───────────────────────────────────────
@@ -70,11 +70,13 @@ export const wizardTools: ToolDefinition[] = [
       },
       required: ['customerId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء وترحيل فاتورة مبيعات', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء وترحيل فاتورة مبيعات', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'sale',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const customerId = str(args.customerId);
@@ -208,11 +210,13 @@ export const wizardTools: ToolDefinition[] = [
       },
       required: ['supplierId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء وترحيل فاتورة مشتريات', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء وترحيل فاتورة مشتريات', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'purchase',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const supplierId = str(args.supplierId);

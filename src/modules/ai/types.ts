@@ -176,6 +176,8 @@ export interface ToolContext {
   userId: string;
   /** Present on calls issued by the chat engine; absent in raw unit tests. */
   ledger?: ToolLedgerView;
+  /** Stable at-most-once key for writes; tools may forward to server idempotency. */
+  idempotencyKey?: string;
 }
 
 export type ToolDangerLevel = 'read' | 'write';
@@ -203,9 +205,9 @@ export interface ToolDefinition {
    * Human-readable summary of a call — shown on the confirmation card
    * before execution of write tools.
    */
-  summarizeArgs?: (args: Record<string, unknown>) => string;
+  summarizeArgs?: (args: Record<string, unknown>, ctx?: ToolContext) => string | Promise<string>;
   /** Executes the tool against module APIs. companyId/userId injected via ctx. */
-  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
+  execute: (args: Record<string, unknown>, ctx: ToolContext, signal?: AbortSignal) => Promise<unknown>;
 }
 
 // ─── UI chat messages ───────────────────────────────────────────────────────
@@ -225,6 +227,8 @@ export interface PendingToolCall {
   argsSummary?: string;
   status: ToolCallStatus;
   dangerLevel: ToolDangerLevel;
+  /** Gemini thought_signature — persisted + restored for thought-chaining. */
+  thoughtSignature?: string;
   /** Compact string summary of the execution result (success or error). */
   resultSummary?: string;
   /**

@@ -19,6 +19,9 @@
 
 import { classifyToolError } from './errorTaxonomy';
 import { extractLedgerEntity } from './taskLedger';
+import { sanitizeToolArgs } from './argNormalizers';
+import { stableStringify } from './stableStringify';
+export { stableStringify } from './stableStringify';
 
 export type BatchStatus = 'pending' | 'running' | 'paused' | 'done' | 'partial' | 'cancelled';
 
@@ -60,20 +63,7 @@ export function isTerminalBatchStatus(status: string): boolean {
   return TERMINAL_BATCH.has(status);
 }
 
-/** Recursive key-sorted stringify — key order never affects the output. */
-export function stableStringify(value: unknown): string {
-  if (value === null || value === undefined) return 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, v]) => v !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(',')}}`;
-  }
-  const json = JSON.stringify(value);
-  return json === undefined ? 'null' : json;
-}
-
+// stableStringify re-exported from ./stableStringify (single source).
 /** FNV-1a 32-bit hex — tiny, dependency-free, renderer-safe (no crypto). */
 export function fnv1aHex(text: string): string {
   let hash = 0x811c9dc5;
@@ -90,7 +80,8 @@ export function fnv1aHex(text: string): string {
  * UNIQUE(batch_id, idempotency_key) enforces it in the DB too.
  */
 export function buildIdempotencyKey(tool: string, args: Record<string, unknown>): string {
-  return `${tool}:${fnv1aHex(stableStringify(args))}`;
+  const clean = sanitizeToolArgs(args && typeof args === 'object' ? args : {}).args;
+  return `${tool}:${fnv1aHex(stableStringify(clean))}`;
 }
 
 /**
@@ -175,34 +166,52 @@ export function resolveBatchItems(inputs: BatchItemInput[]): ResolveResult {
   const afterSeq: Array<number | null> = new Array(workInputs.length).fill(null);
   for (let i = 0; i < workInputs.length; i++) {
     const after = workInputs[i].after;
-    if (after === undefined || after === null) continue;
-    let target: number;
-    if (typeof after === 'number') {
-      // Numeric after originally pointed to an old index; translate via oldToNew.
-      // We need the old index that corresponds to this filtered position's
-      // original after target. Since we filtered, `after` as a number is an
-      // old seq; map it through oldToNew to get the new seq.
-      const mapped = oldToNew.get(after);
-      if (mapped === undefined) {
+    if (after !== undefined && after !== null) {
+      let target: number;
+      if (typeof after === 'number') {
+        // Numeric after originally pointed to an old index; translate via oldToNew.
+        const mapped = oldToNew.get(after);
+        if (mapped === undefined) {
+          return { ok: false, error: `العنصر ${i}: الاعتماد على ${String(after)} خارج نطاق الدفعة` };
+        }
+        target = mapped;
+      } else if (typeof after === 'string') {
+        const found = refToSeq.get(after);
+        if (found === undefined) {
+          return { ok: false, error: `العنصر ${i}: المرجع "${after}" غير موجود في الدفعة` };
+        }
+        target = found;
+      } else {
+        return { ok: false, error: `العنصر ${i}: مرجع الاعتماد after يجب أن يكون رقماً أو اسماً` };
+      }
+      if (!Number.isInteger(target) || target < 0 || target >= workInputs.length) {
         return { ok: false, error: `العنصر ${i}: الاعتماد على ${String(after)} خارج نطاق الدفعة` };
       }
-      target = mapped;
-    } else if (typeof after === 'string') {
-      const found = refToSeq.get(after);
-      if (found === undefined) {
-        return { ok: false, error: `العنصر ${i}: المرجع "${after}" غير موجود في الدفعة` };
+      if (target >= i) {
+        return { ok: false, error: `العنصر ${i}: الاعتماد يجب أن يكون على عنصر سابق فقط (تسلسل أمامي مرفوض)` };
       }
-      target = found;
-    } else {
-      return { ok: false, error: `العنصر ${i}: مرجع الاعتماد after يجب أن يكون رقماً أو اسماً` };
+      afterSeq[i] = target;
     }
-    if (!Number.isInteger(target) || target < 0 || target >= workInputs.length) {
-      return { ok: false, error: `العنصر ${i}: الاعتماد على ${String(after)} خارج نطاق الدفعة` };
+    // Semantic refs inside args also imply a backward dependency. Without
+    // this, batchClaim/doomed (after_seq only) cannot order or cascade refs.
+    for (const name of extractRefNames(workInputs[i].args ?? {})) {
+      let target: number | undefined;
+      if (refToSeq.has(name)) target = refToSeq.get(name);
+      else if (/^\d+$/.test(name)) {
+        const n = Number(name);
+        if (n >= 0 && n < workInputs.length) target = n;
+      }
+      if (target === undefined) {
+        return { ok: false, error: `العنصر ${i}: المرجع "${name}" غير موجود في الدفعة` };
+      }
+      if (target === i) {
+        return { ok: false, error: `العنصر ${i}: لا يمكن الاعتماد على نفس العنصر` };
+      }
+      if (target >= i) {
+        return { ok: false, error: `العنصر ${i}: الاعتماد عبر مرجع يجب أن يكون على عنصر سابق فقط (تسلسل أمامي مرفوض)` };
+      }
+      if (afterSeq[i] === null) afterSeq[i] = target;
     }
-    if (target >= i) {
-      return { ok: false, error: `العنصر ${i}: الاعتماد يجب أن يكون على عنصر سابق فقط (تسلسل أمامي مرفوض)` };
-    }
-    afterSeq[i] = target;
   }
 
   // Defense-in-depth DFS cycle check (unreachable with backward-only edges,

@@ -2160,11 +2160,11 @@ export const accountingApi = {
     userId?: string | null
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      void voucherId;
-      void userId;
+      const safeUpdatedBy = safeUserId(userId);
       const table = voucherType === 'receipt' ? 'sales_invoices' : 'purchase_invoices';
       const partyTable = voucherType === 'receipt' ? 'customers' : 'suppliers';
       const partyIdColumn = voucherType === 'receipt' ? 'customer_id' : 'supplier_id';
+      const voucherTable = voucherType === 'receipt' ? 'receipt_vouchers' : 'payment_vouchers';
       // Phase 0 fix: a payment REDUCES what we owe the supplier, exactly as
       // it reduces what the customer owes us. The old `+amountApplied` for
       // payments inverted AP (every live path decrements supplier balance).
@@ -2173,6 +2173,20 @@ export const accountingApi = {
       // this a voucher could push paid_amount above total_amount and flip a
       // partially-paid invoice to "paid" while money is still due.
       const adapter = await getDbAdapter();
+      // P0-9 at-most-once: a voucher already applied to THIS invoice for at
+      // least amountApplied is a duplicate call — return success no-op, don't
+      // double-count paid_amount / party balance. (Best-effort read; the
+      // atomic in-CTE outstanding cap below is the hard guarantee.)
+      try {
+        const vRes = await adapter.query(
+          `SELECT amount_applied, invoice_id FROM ${voucherTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [voucherId, companyId]
+        );
+        const vRow = vRes.success ? (vRes.rows?.[0] as Record<string, unknown> | undefined) : undefined;
+        if (vRow && String(vRow.invoice_id) === invoiceId && (Number(vRow.amount_applied) || 0) >= amountApplied) {
+          return { success: true };
+        }
+      } catch { /* voucher pre-check is best-effort */ }
       const invCheck = await adapter.query(
         `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
                 COALESCE(exchange_rate, 0) AS exchange_rate,
@@ -2218,13 +2232,16 @@ export const accountingApi = {
                 THEN 'partially_paid'
                 ELSE i.status
               END,
-              updated_at = NOW()
+              updated_at = NOW(),
+              updated_by = COALESCE($6::uuid, i.updated_by)
             WHERE i.id = $3::uuid AND i.company_id = $4::uuid
+              AND i.status NOT IN ('cancelled', 'paid')
+              AND COALESCE(i.paid_amount, 0) + $1 <= i.total_amount
             RETURNING i.${partyIdColumn}
           )
           UPDATE ${partyTable} SET balance = COALESCE(balance, 0) + $5::numeric, updated_at = NOW()
           WHERE id = (SELECT ${partyIdColumn} FROM updated) AND company_id = $4::uuid`,
-          params: [amountApplied, baseCurrencyApplied, invoiceId, companyId, balanceDelta],
+          params: [amountApplied, baseCurrencyApplied, invoiceId, companyId, balanceDelta, safeUpdatedBy],
         },
       ]);
       if (!result.success) {

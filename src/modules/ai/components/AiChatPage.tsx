@@ -136,6 +136,10 @@ export default function AiChatPage() {
   }, [t]);
 
   const handleSelectSession = async (sid: string) => {
+    // Never switch sessions mid-cycle: reset() invalidates in-flight work,
+    // and loading another conversation while a write is running would let a
+    // late tool result land in the new session. Block while processing.
+    if (isProcessing) return;
     // Background save of the conversation we're leaving (snapshot is taken
     // synchronously inside the persistence layer) — never block the switch.
     void aiPersistence.saveCurrentSession();
@@ -147,7 +151,7 @@ export default function AiChatPage() {
     const loaded = await aiPersistence.loadSession(sid);
     if (!loaded) return;
     // Rebuild LLM history from persisted messages so the model has context
-    getChatEngine().restoreHistorySync(useAiStore.getState().messages);
+    await getChatEngine().restoreHistorySync(useAiStore.getState().messages);
   };
 
   const handleRenameSession = async (sid: string, newTitle: string) => {
@@ -156,6 +160,8 @@ export default function AiChatPage() {
   };
 
   const handleDeleteSession = async (sid: string) => {
+    // Same mid-cycle hazard as session switching — block while processing.
+    if (isProcessing) return;
     await aiPersistence.deleteSession(sid);
     if (sid === sessionId) getChatEngine().reset();
     setSessionsKey((k) => k + 1);

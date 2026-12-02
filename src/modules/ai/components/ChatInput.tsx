@@ -18,13 +18,11 @@ import {
   type AttachmentKind,
   type PreparedAttachment,
 } from '../attachments';
-// NOTE (Phase 77ب): the letter-level autocomplete (AutoCompleteDropdown +
-// per-keystroke searchEntities) was dead code — disabled by
-// AUTOCOMPLETE_ENABLED=false since 2026-07-31 and superseded by the chat
-// engine's own entity resolution (resolveEntitiesInText runs on every send,
-// corrects names in-place and shows the user what changed). The component,
-// its wiring and the flag were removed; re-introducing per-keystroke
-// suggestions should reuse searchEntities' RBAC-filtered API instead.
+// NOTE (Phase 77ب): letter-level autocomplete was dead code and removed.
+// The engine resolves entities once per send via `resolveEntities` (unified
+// `entityService`, NOT `resolveEntitiesInText`) and renders an authoritative
+// block. Re-introducing per-keystroke suggestions should reuse searchEntities'
+// RBAC-filtered API instead.
 
 interface ChatInputProps {
   onSend: (text: string, attachments: PreparedAttachment[]) => void;

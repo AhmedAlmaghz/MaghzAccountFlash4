@@ -6,6 +6,8 @@ import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
 import { classifyToolError, type ToolErrorClassification } from './errorTaxonomy';
 import type { ToolContext, ToolDefinition } from '../types';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
+import { stableStringify } from './stableStringify';
+import { buildIdempotencyKey } from './batchQueue';
 
 /**
  * Tool result cache — avoids redundant read queries within a session.
@@ -35,13 +37,7 @@ function cacheKey(namespace: string, name: string, args: Record<string, unknown>
   return `${namespace}:${name}:${stableStringify(args)}`;
 }
 
-/** Minimal stable stringify (sorted keys, recursive) — mirrors batchQueue. */
-function stableStringify(v: unknown): string {
-  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? '';
-  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(',')}}`;
-}
+// stableStringify imported from ./stableStringify (single source).
 
 export function getCachedToolResult(
   namespace: string,
@@ -234,7 +230,21 @@ export async function executeToolCall(
 
   try {
     const budget = tool.dangerLevel === 'write' ? WRITE_TIMEOUT_MS : TOOL_TIMEOUT_MS;
-    const result = await withTimeout(tool.execute(cleanArgs, ctx), budget, tool.labelAr, tool.dangerLevel);
+    const controller = new AbortController();
+    const execCtx: ToolContext =
+      tool.dangerLevel === 'write'
+        ? { ...ctx, idempotencyKey: buildIdempotencyKey(name, cleanArgs) }
+        : { ...ctx };
+    // Pass an abort signal to tools that support cancellation. Timeout still
+    // returns an honest error; adapters that cannot abort are NOT assumed to
+    // have rolled back, so we never auto-retry a write.
+    const result = await withTimeout(
+      tool.execute(cleanArgs, execCtx, controller.signal),
+      budget,
+      tool.labelAr,
+      tool.dangerLevel,
+      controller,
+    );
 
     // Honesty gate: tools signal failure by RETURNING { error } (not by
     // throwing) — every tool in the registry follows this convention. A
@@ -350,13 +360,14 @@ export function auditActionFor(toolName: string): 'create' | 'update' | 'delete'
  * the unhandled-rejection path is guarded by the .catch(() => {}) noop so a
  * late failure after timeout can never crash the renderer.
  */
-function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: 'read' | 'write'): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: 'read' | 'write', controller?: AbortController): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       const secs = Math.round(ms / 1000);
       const hint = dangerLevel === 'write'
         ? ` — إن تكرر، قسّم الدفعة لأجزاء أصغر أو أعد المحاولة لاحقاً`
         : ` — جرّب طلباً أصغر أو أعِد المحاولة`;
+      try { controller?.abort(); } catch { /* abort is best-effort */ }
       reject(new Error(`انتهت مهلة تنفيذ الأداة "${labelAr}" (${secs} ثانية) — قد يكون الاتصال بقاعدة البيانات بطيئاً${hint}.`));
     }, ms);
     p.then(

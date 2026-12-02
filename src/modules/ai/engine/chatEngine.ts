@@ -370,6 +370,7 @@ class ChatEngine {
     // Tenant guard: a company switch since the last send discards the old
     // tenant's LLM history before anything reads it.
     this.ensureCompanyScope(this.ctx.companyId);
+    const sendEpoch = this.recoveryCount;
 
     try {
       // P1 fix: setProcessing(true) lives INSIDE try — previously it ran
@@ -447,7 +448,12 @@ class ChatEngine {
           'entities',
         )
         : Promise.resolve(null);
+      this.touchProgress();
       const [liveContext, memoryBlock, resolved] = await Promise.all([liveP, memoryP, entitiesP]);
+      // reset/recoverStuck/ensureCompanyScope during the preamble invalidates
+      // this send: never write a late system prompt/user turn into new state.
+      if (sendEpoch !== this.recoveryCount) return;
+      this.touchProgress();
       if (wantsSearch && !resolved) {
         console.warn('[ai] entity resolution timed out — proceeding with raw text');
       }
@@ -566,6 +572,7 @@ class ChatEngine {
 
       await this.runLoop();
     } catch (e) {
+      if (sendEpoch !== this.recoveryCount) return;
       const errorText = e instanceof Error ? e.message : String(e);
       this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
     } finally {
@@ -672,6 +679,7 @@ class ChatEngine {
 
     store.setProcessing(true);
     this.touchProgress();
+    const myEpoch = this.recoveryCount;
 
     try {
       if (approved) {
@@ -684,6 +692,7 @@ class ChatEngine {
         if (isPostingGuardBlocked(postingCheck.result)) {
           const reason = `تم منع التنفيذ بواسطة JEV: ${postingCheck.result.reason}`;
           const badge = postingBadge(postingCheck.result);
+          if (myEpoch !== this.recoveryCount) return;
           const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
           store.updateToolCall(messageId, {
             status: 'error',
@@ -699,6 +708,7 @@ class ChatEngine {
           }
           return;
         }
+        if (myEpoch !== this.recoveryCount) return;
         const badge = postingBadge(postingCheck.result);
         if (badge) {
           const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
@@ -715,6 +725,7 @@ class ChatEngine {
       if (approved) {
 
         const outcome = await executeToolCall(pending.toolName, pending.args, this.ctx);
+        if (myEpoch !== this.recoveryCount) return;
 
         if (outcome.ok) {
           store.updateToolCall(messageId, {
@@ -788,6 +799,7 @@ class ChatEngine {
         await this.runLoop();
       }
     } catch (e) {
+      if (myEpoch !== this.recoveryCount) return;
       const errorText = e instanceof Error ? e.message : String(e);
       this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
     } finally {
@@ -1019,13 +1031,21 @@ class ChatEngine {
     clearAttachmentBlobs();
   }
 
-  /** Start a fresh conversation. */
+  /** Start a fresh conversation. Invalidates any in-flight async work. */
   reset(): void {
+    // Bump epoch FIRST so orphaned runLoop/resolveConfirmation/streams die.
+    this.recoveryCount++;
+    this.abortRequested = true;
     this.history = [];
     this.pendingWriteCalls = [];
     this.iterationCount = 0;
     this.successfulWritesThisSend.clear();
     this.failedWriteAttempts.clear();
+    this.readCallCache.clear();
+    this.writeCounter = 0;
+    this.zeroResultSearches = 0;
+    this.extraAdvertisedTools.clear();
+    this.fabricationRetries = 0;
     this.liveContextCache = null;
     this.scopedCompanyId = null;
     this.ledger.clear();
@@ -1033,7 +1053,9 @@ class ChatEngine {
     this.sessionUsage = emptyUsage();
     this.sessionTokenBudget = null;
     this.budgetWarned = false;
+    this.store().setProcessing(false);
     this.store().clearMessages();
+    this.touchProgress();
   }
 
   /**
@@ -1184,7 +1206,7 @@ class ChatEngine {
    * sequence from ChatMessages (UI store) and rely on buildMessages() to
    * flatten it safely when thought_signature is absent (Gemini-safe).
    */
-  restoreHistorySync(messages: ChatMessage[]): void {
+  async restoreHistorySync(messages: ChatMessage[]): Promise<void> {
     const history: LlmMessage[] = [];
 
     // سجل المهمة: يُعاد بناؤه من رسائل الجلسة المحفوظة قبل بناء البرومبت —
@@ -1255,6 +1277,7 @@ class ChatEngine {
               function: {
                 name: tc.toolName,
                 arguments: JSON.stringify(tc.args ?? {}),
+                ...(tc.thoughtSignature ? { thought_signature: tc.thoughtSignature } : {}),
               },
             },
           ],
@@ -1297,6 +1320,28 @@ class ChatEngine {
       .filter((id): id is string => typeof id === 'string' && id.length > 0);
     if (persistedBatchIds.length > 0) {
       void this.hydrateLedgerBatches(persistedBatchIds);
+    }
+
+    // Restore must inject pinned memory + fresh live context too, not rely
+    // on the next send() to rebuild history[0]. Deadline-guarded + epoch-safe.
+    const restoreEpoch = this.recoveryCount;
+    const companyId = this.ctx.companyId;
+    const [memoryBlock, restoredLiveContext] = await Promise.all([
+      deadlineOr(loadMemoryBlock(companyId), 3000, null, 'restore-memory').catch(() => null),
+      deadlineOr(this.fetchLiveContext(), 3000, this.liveContextCache?.data ?? {}, 'restore-live').catch(() => this.liveContextCache?.data ?? {}),
+    ]);
+    if (restoreEpoch !== this.recoveryCount) return;
+    if (this.history.length > 0 && this.history[0]?.role === 'system') {
+      this.history[0] = {
+        ...this.history[0],
+        content: buildSystemPrompt({
+          tools,
+          activeSkills,
+          liveContext: restoredLiveContext,
+          ledgerBlock: this.ledger.render(),
+          memoryBlock,
+        }),
+      };
     }
   }
 
@@ -1564,6 +1609,7 @@ class ChatEngine {
    */
   private async routeCycleToolsAsync(): Promise<LlmTool[]> {
     const start = Date.now();
+    this.touchProgress();
     let jevIntent: string | null = null;
     let jevConfidence: number | undefined;
     try {
@@ -1637,6 +1683,7 @@ class ChatEngine {
    * not the others (the swallowed-fallback-answer P1). One definition now.
    */
   private async completeFallback(llmTools: LlmTool[]): Promise<ProviderResponse> {
+    this.touchProgress();
     const response = await deadlineOr(
       aiApi.complete({
         companyId: this.ctx.companyId,
@@ -2173,7 +2220,7 @@ class ChatEngine {
       for (const tc of confirmable) {
         const tool = resolveTool(tc.name);
         const postingCheck = postingChecks.get(tc.id);
-        const baseSummary = tool?.summarizeArgs?.(tc.arguments);
+        const baseSummary = await Promise.resolve(tool?.summarizeArgs?.(tc.arguments, this.ctx)).catch(() => undefined);
         if (postingCheck && isPostingGuardBlocked(postingCheck.result)) {
           const reason = `تم منع التنفيذ بواسطة JEV: ${postingCheck.result.reason}`;
           const badge = postingBadge(postingCheck.result);
@@ -2207,6 +2254,7 @@ class ChatEngine {
           argsSummary: [baseSummary, badge].filter(Boolean).join(' — '),
           status: 'pending-confirmation',
           dangerLevel: 'write',
+          ...(tc.function?.thought_signature ? { thoughtSignature: String(tc.function.thought_signature) } : {}),
         };
         this.pendingWriteCalls.push(pending);
 
@@ -2263,7 +2311,9 @@ class ChatEngine {
       this.touchProgress();
 
       const llmTools = await this.routeCycleToolsAsync();
+      this.touchProgress();
       const stream = await this.drainStreaming(llmTools);
+      this.touchProgress();
       if (stream.outcome === 'stopped') return;
       const { response: firstResponse, streamingId, streamedContent } = stream;
 

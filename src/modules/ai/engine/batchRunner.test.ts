@@ -26,7 +26,7 @@ vi.mock('./toolExecutor', () => ({
 
 import { aiApi } from '../api/index';
 import { executeToolCall } from './toolExecutor';
-import { runBatch, extractResultRef, batchProgressLine, wavePartition, BATCH_WAVE_CONCURRENCY } from './batchRunner';
+import { runBatch, extractResultRef, batchProgressLine, wavePartition, doomedSeqs, BATCH_WAVE_CONCURRENCY } from './batchRunner';
 
 const mockedApi = vi.mocked(aiApi, true);
 const mockedExec = vi.mocked(executeToolCall);
@@ -548,6 +548,29 @@ describe('B1 wavePartition — producer→consumer order, independent side-by-si
     expect(waves).toHaveLength(2);
     expect(waves[0].map((i) => (i as { id: string }).id)).toEqual(['s']);
     expect(waves[1].map((i) => (i as { id: string }).id).sort()).toEqual(['v1', 'v2']);
+  });
+
+  it('doomedSeqs cascades transitively across ALL parents (multi-parent doomed)', () => {
+    const items = [
+      item({ id: 'a', seq: 0, ref: 'a' }),
+      item({ id: 'b', seq: 1, ref: 'b' }),
+      item({ id: 'c', seq: 2, ref: 'c', args: { x: '{{a}}', y: '@b' } }),
+      item({ id: 'd', seq: 3, args: { z: '{{c}}' } }),
+    ];
+    expect([...doomedSeqs(items, 0)].sort()).toEqual([0, 2, 3]);
+    expect([...doomedSeqs(items, 1)].sort()).toEqual([1, 2, 3]);
+    expect([...doomedSeqs(items, 2)].sort()).toEqual([2, 3]);
+  });
+
+  it('orders multi-parent consumers after ALL parents ({{a}} + {{b}})', () => {
+    const waves = wavePartition([
+      item({ id: 'a', seq: 0, ref: 'a' }),
+      item({ id: 'b', seq: 1, ref: 'b' }),
+      item({ id: 'c', seq: 2, args: { x: '{{a}}', y: '@b' } }),
+    ]);
+    expect(waves).toHaveLength(2);
+    expect(waves[0].map((i) => (i as { id: string }).id).sort()).toEqual(['a', 'b']);
+    expect(waves[1].map((i) => (i as { id: string }).id)).toEqual(['c']);
   });
 
   it('honors numeric after_seq edges inside the chunk', () => {

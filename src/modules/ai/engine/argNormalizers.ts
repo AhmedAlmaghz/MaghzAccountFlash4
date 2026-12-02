@@ -279,6 +279,17 @@ export function sanitizeToolArgs(args: Record<string, unknown>): SanitizedArgs {
         changed.push(key);
       }
     }
+    // Normalize invoice/document lines too: execution uses parseLines/num,
+    // and retry/idempotency keys must see the SAME values execution sees.
+    if (key === 'lines' && Array.isArray(out[key])) {
+      const cleaned = (out[key] as unknown[]).map((item) => {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          return sanitizeToolArgs(item as Record<string, unknown>).args;
+        }
+        return item;
+      });
+      out[key] = cleaned;
+    }
   }
 
   return { args: out, changed };

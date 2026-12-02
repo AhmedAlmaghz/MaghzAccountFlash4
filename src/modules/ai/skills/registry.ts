@@ -1,5 +1,6 @@
 import type { Skill } from './types';
 import type { ToolDefinition } from '../types';
+import { normalizeArabic } from '@/core/utils/normalizeArabic';
 
 /**
  * Skill Registry — central catalogue of all available skills.
@@ -47,10 +48,12 @@ export function getTriggeredSkills(
   userMessage: string,
   visibleTools: ToolDefinition[]
 ): Skill[] {
-  const msg = userMessage.toLowerCase();
+  // Arabic-fold + lowercase: triggers written "شركة"/"الأمان" match user
+  // "شركه"/"الامان"; no toLowerCase-only matching that misses Arabic variants.
+  const msg = normalizeArabic(userMessage.toLowerCase());
   return getAllSkills()
     .filter((s) => s.loadingMode === 'trigger')
-    .filter((s) => (s.triggers || []).some((t) => msg.includes(t.toLowerCase())))
+    .filter((s) => (s.triggers || []).some((t) => msg.includes(normalizeArabic(t.toLowerCase()))))
     .filter((s) => (s.appliesWithTools ? s.appliesWithTools(visibleTools) : true));
 }
 
