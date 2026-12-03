@@ -6,7 +6,7 @@ slug: "ar/CONVENTIONS"
 group: "دليل المستخدم الشامل"
 language: "ar"
 created: 2026-09-12
-version: "0.36.17"
+version: "0.36.18"
 author: "Ahmed Almaghz"
 ---
 
@@ -147,7 +147,7 @@ flowchart LR
 title: "اسم الوحدة — عنوان واضح"
 sidebarTitle: "اسم قصير"
 description: "جملة واحدة تظهر في نتائج البحث."
-version: "0.36.16"
+version: "0.36.17"
 ---
 
 # اسم الوحدة
@@ -256,7 +256,7 @@ flowchart LR
 
 <Steps>
   <Step title="الـfrontmatter مكتمل">
-    `title`، `sidebarTitle`، `description`، و`version: "0.36.16"`.
+    `title`، `sidebarTitle`، `description`، و`version: "0.36.17"`.
   </Step>
   <Step title="الصور موجودة فعلاً">
     تحقق من `Docs/ar/assets/<قسم>/` — لا تكتب مساراً من الذاكرة.

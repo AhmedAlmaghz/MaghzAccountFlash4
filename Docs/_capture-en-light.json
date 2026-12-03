@@ -2,28 +2,33 @@
   "lang": "en",
   "theme": "light",
   "dpr": 2,
-  "ok": 4,
+  "ok": 5,
   "failed": 0,
   "report": [
     {
-      "file": "users-roles/users-list.png",
+      "file": "getting-started/onboarding-01-welcome.png",
       "ok": true,
-      "ms": 5123
+      "ms": 3644
     },
     {
-      "file": "users-roles/user-modal.png",
+      "file": "getting-started/onboarding-02-database.png",
       "ok": true,
-      "ms": 6427
+      "ms": 3247
     },
     {
-      "file": "users-roles/roles-list.png",
+      "file": "getting-started/onboarding-03-company.png",
       "ok": true,
-      "ms": 5159
+      "ms": 3392
     },
     {
-      "file": "users-roles/audit-log.png",
+      "file": "getting-started/onboarding-04-seed.png",
       "ok": true,
-      "ms": 5151
+      "ms": 3134
+    },
+    {
+      "file": "getting-started/onboarding-05-complete.png",
+      "ok": true,
+      "ms": 3332
     }
   ]
 }

@@ -6,7 +6,7 @@ slug: "en/02-getting-started/02-first-run-wizard"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.17"
+version: "0.36.18"
 author: "Ahmed Almaghz"
 ---
 
@@ -35,30 +35,41 @@ flowchart LR
 
 <Steps>
   <Step title="Welcome — choose your language">
-    The welcome screen shows the language switch and quick facts about the system
-    (multi-currency, default data). Press **Start setup**.
+    The welcome screen shows the language switch (Arabic is pre-selected from your device language),
+    three quick facts about the system, and one primary button: **Start Setup**.
 
     <Note>
-    At the bottom of the screen is a **"Wipe all data and start over"** button — use it when rebuilding
-    a test environment. It requires explicit confirmation (a checkbox plus a confirmation) and cannot be undone.
+    At the bottom sits **"Clear All Data and Start Over"**. It is destructive and stays behind three
+    locks: an admin username, that admin's password, and a checkbox confirming the wipe. Useful when
+    rebuilding a test environment — never on a live database.
     </Note>
   </Step>
 
   <Step title="Database — choose your source">
     ![Database setup](../assets/getting-started/onboarding-02-database.png)
 
-    | Option | When to choose it |
-    |---|---|
-    | **Local PGlite** (default) | No server, no setup. Works immediately |
-    | **Local PostgreSQL** | A server on the same machine or network |
-    | **Neon / cloud** | Access from multiple machines, automatic backups |
+    Three cards, and the choice decides where your data lives:
 
-    You can paste a **full connection string** (`postgres://user:pass@host:5432/db`) and the fields
-    fill automatically, or enter them by hand. Press **Test connection** before continuing.
+    | Card | Where the data lives | When to choose it |
+    |---|---|---|
+    | **PGlite Local** (PostgreSQL WASM) | Inside this browser / on this device | No server to install. Works immediately |
+    | **PostgreSQL Server** | A central server on your network or in the cloud | Several users share one database |
+    | **Connect to an Existing Database** | A database that already has a company and users | You are migrating a live environment — no seeding |
+
+    With **PostgreSQL Server** selected, expand the connection form and either paste a **full connection
+    string** (`postgres://user:pass@host:5432/db`) — the host, port, database and user fields fill in
+    automatically — or type them by hand. Press **Test Connection** before continuing.
+
+    <Info>
+    Cloud providers such as **Neon** work through the PostgreSQL Server card: paste their connection
+    string. Use port **6543** for the pooled endpoint and **5432** for a direct connection, and keep
+    `?sslmode=require`.
+    </Info>
 
     <Warning>
-    In the **browser** you cannot paste a direct TCP connection. The options there are PGlite or Neon (HTTP).
-    The application guides you clearly if you pick a provider the browser does not support.
+    In the **browser** a direct TCP connection to an arbitrary host is not possible. The supported paths
+    there are **PGlite** or a cloud provider reachable over HTTP such as Neon. The wizard names the
+    problem instead of failing silently if you pick an unsupported provider.
     </Warning>
   </Step>
 
@@ -79,7 +90,7 @@ flowchart LR
   <Step title="Seed data — the most important decision">
     ![Seed data](../assets/getting-started/onboarding-04-seed.png)
 
-    Three options, and the difference between them is fundamental:
+    Four options, and the difference between them is fundamental:
 
     | Option | What the system gets | When to choose it |
     |---|---|---|

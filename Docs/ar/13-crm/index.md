@@ -6,7 +6,7 @@ slug: "ar/13-crm/index"
 group: "علاقات العملاء CRM"
 language: "ar"
 created: 2026-09-12
-version: "0.36.17"
+version: "0.36.18"
 author: "Ahmed Almaghz"
 ---
 

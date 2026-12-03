@@ -2,7 +2,7 @@
 title: "دليل المستخدم — MaghzAccountPro"
 sidebarTitle: "نظرة عامة"
 description: "الدليل الرسمي لنظام MaghzAccountPro v0.36.16 — نظام ERP محاسبي متكامل بواجهة عربية أولاً، ومحاسبة مزدوجة متوافقة مع IFRS، ووكيل ذكي ينفّذ المهام."
-version: "0.36.17"
+version: "0.36.18"
 ---
 
 # دليل المستخدم — MaghzAccountPro

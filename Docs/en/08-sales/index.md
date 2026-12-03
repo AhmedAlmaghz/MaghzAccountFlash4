@@ -6,7 +6,7 @@ slug: "en/08-sales/index"
 group: "Sales & Collections"
 language: "en"
 created: 2026-09-12
-version: "0.36.17"
+version: "0.36.18"
 author: "Ahmed Almaghz"
 ---
 

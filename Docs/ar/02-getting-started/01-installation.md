@@ -2,7 +2,7 @@
 title: "التثبيت والتشغيل"
 sidebarTitle: "التثبيت"
 description: "كيف تشغّل MaghzAccountPro على سطح المكتب أو المتصفح، ومتطلبات كل منصة."
-version: "0.36.17"
+version: "0.36.18"
 ---
 
 # التثبيت والتشغيل

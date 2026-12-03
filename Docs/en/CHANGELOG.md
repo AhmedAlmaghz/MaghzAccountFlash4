@@ -5,7 +5,7 @@ description: "How the system evolved from v0.15.18 to v0.36.16 — every change 
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.36.17"
+version: "0.36.18"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
