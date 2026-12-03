@@ -62,6 +62,9 @@ export const salesInvoices = pgTable('sales_invoices', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
   // Multi-user optimistic concurrency: expectedVersion on update (409 on mismatch).
   docVersion: integer('doc_version').notNull().default(1),
+  // P0-9 idempotency: AI tools forward ctx.idempotencyKey here; INSERT uses
+  // ON CONFLICT (idempotency_key) DO NOTHING so retries never duplicate.
+  idempotencyKey: varchar('idempotency_key', { length: 200 }),
 });
 
 // ─── Sales Invoice Lines ──────────────────────────────────────────────────────

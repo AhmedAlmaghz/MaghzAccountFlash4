@@ -173,6 +173,9 @@ export const salesWriteTools: ToolDefinition[] = [
         reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // P0-9 idempotency: forward ctx.idempotencyKey (computed in toolExecutor
+        // from tool + stable args) so retries never duplicate the invoice.
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
       const mismatchNotes = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);

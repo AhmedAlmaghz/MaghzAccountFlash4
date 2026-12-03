@@ -774,6 +774,10 @@ export const salesApi = {
       const invoiceId = crypto.randomUUID();
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.totalAmount * invoiceRate);
       const baseCurrencyPaid = data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * invoiceRate);
+      const idemKey = data.idempotencyKey;
+      const idemCol = idemKey ? ',idempotency_key' : '';
+      const idemVal = idemKey ? ',$24::varchar' : '';
+      const idemConflict = idemKey ? ' ON CONFLICT (company_id, idempotency_key) DO NOTHING' : '';
       const params: unknown[] = [
         invoiceId,
         data.companyId,
@@ -798,8 +802,9 @@ export const salesApi = {
         safeUserId(_userId),
         JSON.stringify(data.attachments ?? []),
         data.reference || null,
+        ...(idemKey ? [idemKey] : []),
       ];
-      let sql = `WITH inv AS (INSERT INTO sales_invoices (id,company_id,invoice_number,customer_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,attachments,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12::varchar,$13::numeric,$14::numeric,$15::numeric,$16::varchar,$17,$18::uuid,$19,$20::uuid,$21::uuid,$22::jsonb,$23) RETURNING id)`;
+      let sql = `WITH inv AS (INSERT INTO sales_invoices (id,company_id,invoice_number,customer_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,attachments,reference${idemCol}) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12::varchar,$13::numeric,$14::numeric,$15::numeric,$16::varchar,$17,$18::uuid,$19,$20::uuid,$21::uuid,$22::jsonb,$23${idemVal})${idemConflict} RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -832,7 +837,18 @@ export const salesApi = {
       if (result.success && result.rows?.[0]) {
         return { success: true, id: result.rows[0].id as string };
       }
-      return { success: false, error: result.error };
+      // ON CONFLICT DO NOTHING skipped the insert — if an idempotency key was
+      // used, fetch the existing invoice and return its id (idempotent retry).
+      if (data.idempotencyKey) {
+        const existing = await adapter.query(
+          'SELECT id FROM sales_invoices WHERE idempotency_key = $1::varchar AND company_id = $2::uuid',
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
+      return { success: false, error: result.error || 'Insert produced no row' };
     } catch (e) {
       return { success: false, error: String(e) };
     }

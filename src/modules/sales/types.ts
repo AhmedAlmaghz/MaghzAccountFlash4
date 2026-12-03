@@ -58,6 +58,8 @@ export interface SalesInvoice {
   paymentType?: string;
   cashBoxId?: string;
   docVersion?: number;
+  /** P0-9 idempotency key — forwarded by AI write tools; INSERT uses ON CONFLICT. */
+  idempotencyKey?: string;
   status: 'draft' | 'posted' | 'paid' | 'partially_paid' | 'cancelled';
   notes?: string;
   attachments?: InvoiceAttachment[];
