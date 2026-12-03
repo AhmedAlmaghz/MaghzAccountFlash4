@@ -89,6 +89,8 @@ export interface ReceiptVoucher {
   customerId: string;
   customerName: string;
   invoiceId?: string;
+  /** P0-9 idempotency key. */
+  idempotencyKey?: string;
   amount: number;
   amountApplied: number;
   currencyCode?: string;
@@ -140,6 +142,8 @@ export interface PaymentVoucher {
   supplierId?: string;
   supplierName?: string;
   invoiceId?: string;
+  /** P0-9 idempotency key. */
+  idempotencyKey?: string;
   expenseAccountId?: string;
   amount: number;
   amountApplied: number;

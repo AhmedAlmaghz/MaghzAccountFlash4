@@ -149,6 +149,8 @@ export const createReceiptVoucherSchema = z.object({
   voucherNumber: nonEmptyString,
   /** Optional paper voucher number (printed document reference). */
   reference: z.string().max(100).optional(),
+  /** P0-9 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   date: dateSchema,
   customerId: uuidSchema,
   invoiceId: uuidSchema.optional(),
@@ -171,6 +173,8 @@ export const createPaymentVoucherSchema = z.object({
   voucherNumber: nonEmptyString,
   /** Optional paper voucher number (printed document reference). */
   reference: z.string().max(100).optional(),
+  /** P0-9 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   date: dateSchema,
   supplierId: uuidSchema.optional(),
   invoiceId: uuidSchema.optional(),

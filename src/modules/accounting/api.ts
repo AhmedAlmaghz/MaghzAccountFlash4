@@ -832,6 +832,17 @@ export const accountingApi = {
 
   async createReceiptVoucher(data: Omit<ReceiptVoucher, 'id'>, userId: string): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
+      // P0-9 idempotency: fast-path return if this voucher was already created
+      if (data.idempotencyKey) {
+        const adapter = await getDbAdapter();
+        const existing = await adapter.query(
+          `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
       const validation = validateInput(createReceiptVoucherSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
       if ((data.amountApplied ?? 0) > data.amount) {
@@ -855,9 +866,9 @@ export const accountingApi = {
       // all commit together or roll back together.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null],
+          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + customer balance +
@@ -1386,6 +1397,17 @@ export const accountingApi = {
 
   async createPaymentVoucher(data: Omit<PaymentVoucher, 'id'>, userId: string): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
+      // P0-9 idempotency: fast-path return if this voucher was already created
+      if (data.idempotencyKey) {
+        const adapter = await getDbAdapter();
+        const existing = await adapter.query(
+          `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
       const validation = validateInput(createPaymentVoucherSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
       if (!data.supplierId && !data.expenseAccountId) {
@@ -1411,9 +1433,9 @@ export const accountingApi = {
       // JE + supplier balance — all or nothing.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null],
+          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + supplier balance +
