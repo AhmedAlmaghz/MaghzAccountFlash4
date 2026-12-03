@@ -129,6 +129,10 @@ export interface AiSaveSessionPayload {
   sessionId?: string | null;
   title: string | null;
   messages: ChatMessage[];
+  /** P1 append-only persistence: when true, only INSERT new messages
+   *  (skip DELETE + header UPDATE). Caller must filter `messages` to new
+   *  ones and preserve their original sort_order. */
+  appendOnly?: boolean;
 }
 
 // ─── Streaming ──────────────────────────────────────────────────────────────

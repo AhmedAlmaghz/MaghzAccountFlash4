@@ -676,14 +676,14 @@ function isValidChatMessages(messages: unknown): boolean {
 
 async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
   const adapter = await getDbAdapter();
-  const { companyId, userId, sessionId, title, messages } = payload;
+  const { companyId, userId, sessionId, title, messages, appendOnly = false } = payload;
   const safeTitle = typeof title === 'string' ? title.slice(0, 200) : null;
 
   let sid: string | null = sessionId || null;
   // Title is written on INSERT only: renameSession is the sole title writer
   // (autosaves always rewrite title from deriveTitle, so updating it here
   // would silently clobber every user rename on the next background save).
-  if (sid) {
+  if (sid && !appendOnly) {
     const upd = await adapter.query(
       `UPDATE ai_chat_sessions
           SET message_count = $3, updated_at = NOW()
@@ -703,7 +703,7 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
     );
     if (!ins.success || !ins.rows || ins.rows.length === 0) throw new Error(ins.error || 'Failed to create session');
     sid = String((ins.rows[0] as { id: unknown }).id);
-  } else {
+  } else if (!appendOnly) {
     await adapter.query(
       'DELETE FROM ai_chat_messages WHERE session_id = $1::uuid AND company_id = $2::uuid',
       [sid, companyId]

@@ -108,6 +108,9 @@ interface PersistenceSnapshot {
 }
 
 let lastSavedFingerprint: string | null = null;
+/** P1 append-only: highest sort_order persisted so far; only messages above
+ *  it are INSERTed on the next save (no DELETE + full rewrite). */
+let lastMaxSortOrder: number | null = null;
 let saveInFlight: Promise<boolean> | null = null;
 let saveRequestedWhileInFlight = false;
 let persistenceGeneration = 0;
@@ -119,7 +122,7 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
   if (!liveContext) return false;
   const store = useAiStore.getState();
   const messages = snapshot?.messages ?? store.messages;
-  const sessionId = snapshot ? snapshot.sessionId : store.sessionId;
+  let sessionId = snapshot ? snapshot.sessionId : store.sessionId;
   const ctx = snapshot
     ? { companyId: snapshot.companyId, userId: snapshot.userId }
     : liveContext;
@@ -130,14 +133,23 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
   const fingerprint = snapshotFingerprint(sessionId, messages);
   if (fingerprint === lastSavedFingerprint) return true;
 
-  const title = deriveTitle(messages);
+  // P1 append-only persistence: INSERT only messages newer than the last
+  // saved sort_order, skipping DELETE + header UPDATE. Falls back to full
+  // replace when only older messages changed (edits) so nothing is lost.
+  const lastSort = lastMaxSortOrder ?? -1;
+  const newMessages = messages.filter((m) => (m.createdAt ?? 0) > lastSort);
+  const saveMessages = newMessages.length > 0 ? newMessages : messages;
+  const appendOnly = newMessages.length > 0 && !!sessionId;
+
+  const title = deriveTitle(saveMessages);
 
   const res = await aiApi.saveSession({
     companyId: ctx.companyId,
     userId: ctx.userId,
     sessionId,
     title,
-    messages,
+    messages: saveMessages,
+    appendOnly,
   });
   if (!res.success) {
     // Surface instead of swallowing: an autosave that silently fails loses
@@ -154,9 +166,13 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
     // messages and overwrite its row — sessions silently merging/dying.
     if (useAiStore.getState().sessionId === sessionId) {
       setSessionId(res.data.sessionId);
-      lastSavedFingerprint = snapshotFingerprint(res.data.sessionId, messages);
+      // Track the highest persisted sort_order for append-only next time.
+      const maxSort = Math.max(...messages.map((m) => m.createdAt ?? 0), -1);
+      if (maxSort >= 0) lastMaxSortOrder = maxSort;
     }
+    sessionId = res.data.sessionId;
   }
+  lastSavedFingerprint = snapshotFingerprint(sessionId, messages);
   return true;
 }
 
