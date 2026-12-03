@@ -119,6 +119,8 @@ not Sales).
 | Customer statement | `/reports/customer-statement` | Customer balances with receivables aging 0-30 / 31-60 / 61-90 / 90+ |
 | Supplier statement | `/reports/supplier-statement` | Supplier balances with payables aging |
 
+![Trial balance — every account with its debit, credit, and balance](../assets/reports/trial-balance-report.png)
+
 ### Sales (4)
 
 | Report | Route | What it shows |
@@ -128,11 +130,15 @@ not Sales).
 | Commissions | `/reports/sales-commission` | Rep commissions computed from invoices |
 | Rep performance | `/reports/rep-performance` | Reps compared by revenue, count, and achievement rate |
 
+![Rep performance — reps compared by revenue, count, and achievement rate](../assets/reports/rep-performance.png)
+
 ### Purchases (1)
 
 | Report | Route | What it shows |
 |---|---|---|
 | Detailed purchases | `/reports/purchases-detailed` | Purchase invoice lines, suppliers, and prices |
+
+![Detailed purchases — purchase invoice lines, suppliers, and prices](../assets/reports/purchases-detailed.png)
 
 ### Inventory (7)
 
@@ -146,12 +152,16 @@ not Sales).
 | Item ledger | `/reports/inventory-item-ledger` | A single item's movement with a running balance |
 | Stock difference | `/reports/stock-diff` | Count differences between system quantity and actual quantity |
 
+![Stock movement — every in and out per item and warehouse](../assets/reports/stock-movement.png)
+
 ### Manufacturing (2)
 
 | Report | Route | What it shows |
 |---|---|---|
 | Production variance | `/reports/manufacturing-variance` | The gap between standard and actual cost for work orders |
 | Production cost | `/reports/production-cost` | A work order's cost split across materials, labour, and energy |
+
+![Production cost — materials, labour, and overhead per finished batch](../assets/reports/production-cost.png)
 
 ### Human resources (3)
 
@@ -161,12 +171,16 @@ not Sales).
 | Attendance | `/reports/attendance` | Check-in, check-out, and lateness for every employee |
 | End of service | `/reports/end-of-service` | Computed end-of-service entitlements |
 
+![Attendance report — presence, absence, and lateness per employee](../assets/reports/attendance-report.png)
+
 ### Customer relations (2)
 
 | Report | Route | What it shows |
 |---|---|---|
 | Lead conversion | `/reports/lead-conversion` | The rate of converting leads into opportunities |
 | Opportunity pipeline | `/reports/opportunity-pipeline` | The distribution of opportunities and values across sales stages |
+
+![Opportunity pipeline — open opportunities by stage and expected value](../assets/reports/opportunity-pipeline.png)
 
 ### Legal and custom (2)
 

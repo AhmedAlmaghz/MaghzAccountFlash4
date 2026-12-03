@@ -94,6 +94,8 @@ differ from this figure under FIFO or standard cost. Details in [Valuation metho
 
 ---
 
+![Detailed inventory — the full item list with quantities and values](../assets/reports/inventory-detailed.png)
+
 ## Transfers tab — atomic moves
 
 Moving goods from one warehouse to another with no sale and no purchase.
@@ -188,6 +190,8 @@ and a balance that says "not moved".
 </Warning>
 
 ---
+
+![Stock movement — every in and out per item and warehouse](../assets/reports/stock-movement.png)
 
 ## Numeric example — moving 5 cartons
 

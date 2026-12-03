@@ -62,6 +62,8 @@ is ink on paper.
 
 ---
 
+![Detailed purchases — purchase invoice lines, suppliers, and prices](../assets/reports/purchases-detailed.png)
+
 ## The invoice form
 
 | Part | Fields |

@@ -242,6 +242,8 @@ and status. The `DynamicTable` tools work on it: hide columns, sort, per-column 
 - **Export:** Excel and PDF from the toolbar, exporting what the screen shows with its filters.
 - **Print:** an official receipt with the logo, company name, party name, amount, and payment method.
 
+![Detailed vouchers — receipt and payment vouchers with their full details](../assets/reports/vouchers-detailed.png)
+
 ## Common errors
 
 | Message | Cause | Fix |

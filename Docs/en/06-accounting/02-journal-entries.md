@@ -87,6 +87,8 @@ The print button fetches lines from the server when they are not loaded in memor
 details. If you see a document with missing lines, reopen "Detail view" first.
 </Note>
 
+![Detailed journals — every journal line with account, debit, credit, and reference](../assets/reports/journal-detailed.png)
+
 ## The new entry editor
 
 ![Journal entry editor — multiple lines and live totals](../assets/accounting/journal-entry-editor.png)

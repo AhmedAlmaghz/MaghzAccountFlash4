@@ -142,6 +142,8 @@ flowchart LR
 
 ---
 
+![حول — الإصدار وقناة البناء وفحص التحديث اليدوي](../assets/settings/about.png)
+
 ## قواعد لا تُخالَف
 
 <AccordionGroup>

@@ -82,6 +82,8 @@ flowchart TB
 
 ---
 
+![تقرير الحضور — الحضور والغياب والتأخير لكل موظف](../assets/reports/attendance-report.png)
+
 ## قواعد مهمة
 
 <AccordionGroup>

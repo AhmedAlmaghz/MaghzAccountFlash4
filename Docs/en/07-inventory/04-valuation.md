@@ -47,6 +47,8 @@ flowchart LR
     E --> H["Always issue at standard"]
 ```
 
+![Stock valuation — quantity, unit cost, and value per item at a date](../assets/reports/stock-valuation.png)
+
 ---
 
 ## Affected accounts

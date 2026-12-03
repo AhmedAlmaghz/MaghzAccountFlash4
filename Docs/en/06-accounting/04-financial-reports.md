@@ -70,6 +70,8 @@ does not read the `accounts.balance` column — that is a display mirror that do
 Typical use: a bank reconciliation for one month, or reviewing a customer statement before calling them. It is also the
 **last diagnostic tool**: when you do not understand a balance in the trial balance, open its ledger and read the lines.
 
+![General ledger — every movement on the accounts with a running balance](../assets/reports/general-ledger.png)
+
 ## Trial balance — the snapshot of the books
 
 | Feature | Detail |
@@ -86,6 +88,8 @@ The trial balance shows **detail** accounts with their balances. Group accounts 
 their balance is the sum of their children, not of their own entries. If you see "a group at zero with its details
 carrying balances", the screen has not finished computing — reload.
 </Note>
+
+![Trial balance — every account with its debit, credit, and balance](../assets/reports/trial-balance-report.png)
 
 ## Balance sheet — the moment
 
@@ -122,6 +126,8 @@ The income statement reads **period movement**, not the cumulative balance. A re
 5,000,000 may show as zero in the income statement of an empty month. This is correct, not a fault — the period you choose
 governs.
 </Warning>
+
+![Profit analysis — profitability by product and period, built from actual invoices](../assets/reports/profit-analysis.png)
 
 ## Cash flow statement — explaining the gap
 

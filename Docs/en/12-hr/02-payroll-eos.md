@@ -52,6 +52,8 @@ client sends, which protects against tampering and fabrication.
 Net salary = base + allowances (earning components) − deductions (deduction/tax/insurance components) + overtime
 ```
 
+![Payroll report — the run summary with gross, deductions, and net per employee](../assets/reports/payroll-report.png)
+
 | Component | Calculation |
 |---|---|
 | Base | From the employee record (source of truth) |
@@ -168,6 +170,8 @@ ignored. If the gratuity computes to zero, the record is rejected.
 Gratuity = (first ≤5 years × first-years multiplier × monthly salary)
          + (years beyond 5 × beyond-5 multiplier × monthly salary)
 ```
+
+![End of service — the settlement computed for a leaving employee](../assets/reports/end-of-service-report.png)
 
 - Default multipliers are **0.5** for the first years and **1.0** beyond (`hr.eos.firstYearsMultiplier` / `hr.eos.beyondYearsMultiplier` — **configurable from HR policies** with no code change).
 - Years of service are shown to **two decimal places** (using 365.25 days per year).

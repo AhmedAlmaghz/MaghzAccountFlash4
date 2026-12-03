@@ -138,6 +138,8 @@ erDiagram
     }
 ```
 
+![Asset depreciation — the straight-line schedule under IAS 16](../assets/reports/fixed-assets-depreciation.png)
+
 ### Capitalisation — the moment of creation, not after
 
 Buying a delivery vehicle for **6,000,000** cash with a 60-month life and a straight-line instalment. When the funding

@@ -87,6 +87,8 @@ All open from the [Reports Hub](/en/14-reports/02-reports-hub) under `reports.vi
 
 ---
 
+![Attendance report — presence, absence, and lateness per employee](../assets/reports/attendance-report.png)
+
 ## Important rules
 
 <AccordionGroup>

@@ -22,6 +22,8 @@ const CHECKS = [
   ['Screenshot integrity', 'docs-images.mjs'],
   ['Screenshot pixel sanity', 'docs-pixels.mjs'],
   ['Onboarding screenshots', 'docs-onboarding-static.mjs'],
+  ['Unused screenshots', 'docs-orphans.mjs'],
+  ['Page weight', 'docs-weight.mjs'],
 ];
 
 let failed = 0;

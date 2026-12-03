@@ -41,6 +41,8 @@ author: "Ahmed Almaghz"
 
 ---
 
+![المبيعات المفصّلة — كل سطر فاتورة بالصنف والكمية والسعر والضريبة](../assets/reports/sales-detailed.png)
+
 ## محرر الفاتورة — ثلاثة أجزاء
 
 ![محرر فاتورة المبيعات](../assets/sales/invoice-editor.png)
@@ -216,6 +218,8 @@ stateDiagram-v2
   والمرفقات المرفوعة.
 
 ---
+
+![تفاصيل الفواتير — كشف على مستوى المستند لكل فاتورة](../assets/reports/doc-invoices.png)
 
 ## أخطاء شائعة وحلولها
 

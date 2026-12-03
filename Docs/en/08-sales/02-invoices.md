@@ -41,6 +41,8 @@ draft invoice changes nothing, and a posted invoice is not edited. Between those
 
 ---
 
+![Detailed sales — every invoice line with item, quantity, price, and tax](../assets/reports/sales-detailed.png)
+
 ## The invoice editor — three parts
 
 ![Sales invoice editor](../assets/sales/invoice-editor.png)
@@ -216,6 +218,8 @@ effect on the customer balance.*
   and uploaded attachments.
 
 ---
+
+![Invoice details — the document-level statement of every invoice](../assets/reports/doc-invoices.png)
 
 ## Common errors and fixes
 

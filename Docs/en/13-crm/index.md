@@ -120,6 +120,8 @@ duplicate creation.
 
 ---
 
+![Lead conversion — how many leads became opportunities, by source and rep](../assets/reports/lead-conversion.png)
+
 ## Opportunities
 
 ![Opportunities list and stages](../assets/crm/opportunities.png)
@@ -221,6 +223,8 @@ From the **Reports Hub**:
 | **Stale follow-ups** | Leads whose "last contact" is long past — an instant call list |
 
 ---
+
+![Opportunity pipeline — open opportunities by stage and expected value](../assets/reports/opportunity-pipeline.png)
 
 ## A full example
 

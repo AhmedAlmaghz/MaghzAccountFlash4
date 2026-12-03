@@ -152,6 +152,8 @@ from the Units tab — otherwise you sell the carton at an old price and the sys
 
 ---
 
+![Item ledger — one item’s movements with a running quantity and balance](../assets/reports/inventory-item-ledger.png)
+
 ## Product lifecycle
 
 | Status | Meaning | What you can do |

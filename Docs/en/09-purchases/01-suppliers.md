@@ -146,6 +146,8 @@ the supplier screen would have created a second route for the same movement — 
 
 ---
 
+![Supplier statement — balances with payables aging](../assets/reports/supplier-statement.png)
+
 ## Numeric example
 
 <Steps>

@@ -118,6 +118,8 @@ flowchart LR
 
 ---
 
+![تحويل العملاء المحتملين — كم عميلاً صار فرصة، بحسب المصدر والمندوب](../assets/reports/lead-conversion.png)
+
 ## الفرص (Opportunities)
 
 ![قائمة الفرص ومراحلها](../assets/crm/opportunities.png)
@@ -218,6 +220,8 @@ stateDiagram-v2
 | **المتابعات المتأخرة** | محتملون مرّ وقت طويل على «آخر تواصل» — قائمة اتصال فورية |
 
 ---
+
+![مسار الفرص — الفرص المفتوحة بحسب المرحلة والقيمة المتوقعة](../assets/reports/opportunity-pipeline.png)
 
 ## مثال كامل
 

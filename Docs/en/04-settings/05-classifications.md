@@ -174,6 +174,8 @@ flowchart LR
     E --> C
 ```
 
+![Detailed cash boxes — movement and balance for every cash box](../assets/reports/cash-boxes-detailed.png)
+
 ### Fields
 
 | Field | Description | Required/Optional |

@@ -131,6 +131,8 @@ flowchart LR
     F -->|Negative| H["Credit · green"]
 ```
 
+![Customer statement — balances with receivables aging 0-30 / 31-60 / 61-90 / 90+](../assets/reports/customer-statement.png)
+
 | Component | Effect |
 |---|---|
 | Opening balance | Plus |

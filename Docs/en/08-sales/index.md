@@ -91,6 +91,8 @@ but they do not see their colleagues' documents. This is deliberate isolation, n
 
 ---
 
+![Commissions — rep commissions computed from invoices](../assets/reports/sales-commission.png)
+
 ## Module structure
 
 ```mermaid
@@ -190,6 +192,8 @@ mindmap
 | **Sales profitability** | What is each invoice's margin after its frozen cost? |
 
 ---
+
+![Sales analysis — period revenue broken down by customer and product](../assets/reports/sales-analysis.png)
 
 ## Tips
 

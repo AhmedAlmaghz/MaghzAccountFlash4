@@ -204,6 +204,8 @@ An unbalanced entry is rejected. Debit and credit are computed before posting, a
 
 ---
 
+![Production cost — materials, labour, and overhead per finished batch](../assets/reports/production-cost.png)
+
 ## Cancellation
 
 - **From "Planned":** a clean state change — no stock and no entries.
@@ -230,6 +232,8 @@ completed order cannot be edited later, so variance is fixed history that does n
 </Note>
 
 ---
+
+![Manufacturing variance — the gap between standard cost and actual cost per work order](../assets/reports/manufacturing-variance.png)
 
 ## A full numeric example
 

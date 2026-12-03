@@ -147,6 +147,8 @@ and the audit log (`/audit-logs`) — in the [Users and Roles guide](/en/05-user
 
 ---
 
+![About — version, build channel, and the manual update check](../assets/settings/about.png)
+
 ## Rules you cannot break
 
 <AccordionGroup>

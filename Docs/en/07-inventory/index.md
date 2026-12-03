@@ -58,6 +58,8 @@ Under **Sidebar ← Reports hub** you find the inventory reports:
 | **Item Ledger** | Detailed movement statement for one item over a period |
 | **Stock Valuation** | Inventory value at cost: quantity × cost price — the three methods (average / FIFO / standard) are documented in `04-valuation.md` |
 
+![Low stock alert — items that fell to or below their reorder point](../assets/reports/low-stock-alert.png)
+
 ## Module structure
 
 ```

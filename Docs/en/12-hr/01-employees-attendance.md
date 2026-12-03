@@ -68,6 +68,8 @@ opening balance entries so the employee statement is consistent from day one.
 
 ---
 
+![Departments — the department tree that drives reporting and filtering](../assets/hr/departments.png)
+
 ## Attendance
 
 ![Attendance log screen](../assets/hr/attendance.png)
@@ -147,6 +149,8 @@ two periods overlap if `start of first ≤ end of second AND start of second ≤
 leaves appear in the **overlap report** so you can correct them before approving payroll.
 
 ---
+
+![Leave — requests with type, dates, and approval status](../assets/hr/leaves.png)
 
 ## Step-by-step workflow — an example
 

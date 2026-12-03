@@ -144,6 +144,8 @@ flowchart LR
 
 ---
 
+![كشف المورد — الأرصدة مع أعمار الدائنين](../assets/reports/supplier-statement.png)
+
 ## مثال رقمي
 
 <Steps>

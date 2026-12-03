@@ -198,6 +198,8 @@ when the accounts are reviewed months later, even if cost prices have changed.
 
 ---
 
+![Stock difference — the gap between system quantity and the counted quantity](../assets/reports/stock-diff.png)
+
 ## Key rules
 
 | Rule | Detail |
