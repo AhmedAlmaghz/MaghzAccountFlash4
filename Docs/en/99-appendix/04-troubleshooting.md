@@ -6,7 +6,7 @@ slug: "en/99-appendix/04-troubleshooting"
 group: "Appendices"
 language: "en"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

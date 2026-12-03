@@ -6,7 +6,7 @@ slug: "ar/10-pos/01-terminal"
 group: "نقاط البيع POS"
 language: "ar"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

@@ -6,7 +6,7 @@ slug: "ar/04-settings/04-document-sequences"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

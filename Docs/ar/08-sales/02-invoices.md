@@ -6,7 +6,7 @@ slug: "ar/08-sales/02-invoices"
 group: "المبيعات"
 language: "ar"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

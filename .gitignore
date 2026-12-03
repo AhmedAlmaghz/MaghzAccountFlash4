@@ -48,3 +48,5 @@ android/build/
 android/app/build/
 android/local.properties
 android/release.keystore
+# WorkBuddy project data (local notes, memory logs — never published)
+.workbuddy-ai/

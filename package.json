@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.36.18",
+  "version": "0.36.19",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -62,7 +62,11 @@
     "check:shim": "node scripts/check-shim-parse.mjs && node scripts/check-shim-params.mjs && node scripts/check-statement-labels.cjs && node scripts/check-shim-integrity.cjs",
     "check:encoding": "node scripts/check-encoding.mjs",
     "check:editors": "node scripts/check-editor-payloads.mjs",
-    "check:gates": "npm run check:encoding && npm run check:shim && npm run check:editors"
+    "check:gates": "npm run check:encoding && npm run check:shim && npm run check:editors",
+    "docs:stamp": "node scripts/docs-stamp-version.mjs",
+    "docs:check": "node scripts/docs-check-all.mjs",
+    "docs:shots": "node scripts/docs-capture.mjs",
+    "docs:verify:onboarding": "node scripts/docs-onboarding-verify.mjs"
   },
   "build": {
     "appId": "com.maghzaccount.pro",

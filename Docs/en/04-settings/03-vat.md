@@ -6,7 +6,7 @@ slug: "en/04-settings/03-vat"
 group: "Settings"
 language: "en"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

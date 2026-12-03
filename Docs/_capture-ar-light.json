@@ -8,27 +8,27 @@
     {
       "file": "getting-started/onboarding-01-welcome.png",
       "ok": true,
-      "ms": 6809
+      "ms": 59463
     },
     {
       "file": "getting-started/onboarding-02-database.png",
       "ok": true,
-      "ms": 5426
+      "ms": 4057
     },
     {
       "file": "getting-started/onboarding-03-company.png",
       "ok": true,
-      "ms": 5890
+      "ms": 9867
     },
     {
       "file": "getting-started/onboarding-04-seed.png",
       "ok": true,
-      "ms": 5446
+      "ms": 3234
     },
     {
       "file": "getting-started/onboarding-05-complete.png",
       "ok": true,
-      "ms": 4471
+      "ms": 2992
     }
   ]
 }

@@ -6,7 +6,7 @@ slug: "en/06-accounting/02-journal-entries"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 

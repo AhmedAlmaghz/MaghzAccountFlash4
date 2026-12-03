@@ -6,7 +6,7 @@ slug: "en/02-getting-started/01-installation"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 ---
 
@@ -25,8 +25,8 @@ interface, and database — only the place the engine runs differs.
 
     <Steps>
       <Step title="Download the installer">
-        From the releases page: `maghzERP-AI-Setup-0.36.15.exe` (installer) or
-        `maghzERP-AI-Portable-0.36.15.exe` (runs without installing — suitable for a flash drive).
+        From the releases page: `maghzERP-AI-Setup-0.36.19.exe` (installer) or
+        `maghzERP-AI-Portable-0.36.19.exe` (runs without installing — suitable for a flash drive).
       </Step>
       <Step title="Run the installer">
         The `NSIS` installer lets you choose the installation folder and create a desktop shortcut and a Start menu entry.
@@ -113,7 +113,7 @@ or a full backup. The schema is the same everywhere — no conversion and no los
 <AccordionGroup>
   <Accordion title="How do I confirm the build is correct?">
     Open **Settings ← About** (`/settings/about`). There you see:
-    - The current version number (must match `0.36.15`)
+    - The current version number (must match `0.36.18`)
     - The update channel (stable / beta)
     - A **Check now** button for a newer release
     - The type of database connected

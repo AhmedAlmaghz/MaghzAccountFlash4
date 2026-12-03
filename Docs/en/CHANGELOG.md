@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.36.16 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.36.19 to v0.36.19 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.36.18"
+version: "0.36.19"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,100 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.36.16`
+- **Current version:** `v0.36.19`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.36.19 — Batch claims honour reference dependencies
+
+<sub>2026-12-03</sub>
+
+A corrective release. `0.36.18` introduced multi-parent `batchClaim`, but the claim query still
+handed out items whose `{{ref}}`/`@ref` targets had not completed — a batch could pick up a line
+that had nothing to write yet, then fail or race. This closes that gap.
+
+| What improved | What you will notice |
+|---|---|
+| **Claims respect reference dependencies** | An item is only claimed once every document it references has finished, not just the ones listed in `after_seq` |
+| **Fewer spurious failures in mixed batches** | A batch that mixes `after_seq` ordering with `{{ref}}` references no longer starts a line too early |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — what changed in the code" icon="code">
+    `browserAiBridge`'s `batchClaim` SQL gained a `NOT EXISTS` guard that rejects an item when any
+    sibling in the same batch has a non-null `ref` that is still not `done` and whose token appears in
+    the item's arguments — matched against both `@ref` and `{{ref}}` forms:
+
+    ```sql
+    AND NOT EXISTS (
+      SELECT 1 FROM ai_job_items d
+      WHERE d.batch_id = $1::uuid AND d.company_id = $2::uuid
+        AND d.ref IS NOT NULL AND d.status <> 'done'
+        AND (i.args::text LIKE '%@' || d.ref || '%'
+          OR i.args::text LIKE '%{{' || d.ref || '%')
+    )
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## v0.36.18 — Retry-safe financial writes, and batches that stop waiting
+
+<sub>2026-12-03</sub>
+
+Nothing new on screen. This release makes the AI assistant's writes **safe to retry** — replaying the
+same request no longer creates a duplicate invoice or voucher — and stops a batch from hanging on a
+line that can never succeed.
+
+| What improved | What you will notice |
+|---|---|
+| **Idempotency keys** | Retrying after a dropped connection does not create a second sales invoice, receipt, payment, or expense voucher |
+| **Failure cascades to dependents** | When a line other lines depend on fails, those lines are marked failed immediately instead of waiting out the timeout |
+| **Stop crosses every wave** | Pressing **Stop** on a multi-wave batch halts the remaining waves instead of finishing them in the background |
+| **Append-only chat save** | A long conversation persists only its new messages, instead of rewriting the whole transcript each time |
+| **Parallel ledger hydration** | Restoring ledger context in large conversations is faster with an identical result |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — what changed in the code" icon="code">
+    **`drizzle/0012_idempotency_keys.sql`** adds `idempotency_key varchar(200)` and a partial unique
+    index `UNIQUE(company_id, idempotency_key) WHERE idempotency_key IS NOT NULL` to `sales_invoices`,
+    `receipt_vouchers`, and `payment_vouchers`. The key is `buildIdempotencyKey(toolName, args)`,
+    computed in `toolExecutor.ts` and forwarded as `ctx.idempotencyKey` through the write tool into
+    `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`.
+
+    **`batchRunner.ts`** adds `failDoomedDependents(failedSeq)`, which calls `doomedSeqs(detail.items,
+    failedSeq)` and marks every dependent (via `after_seq` and `{{ref}}`/`@ref`) failed. Each dependent
+    is best-effort so one database failure cannot abort the whole batch; `wavePartition` handles
+    multiple parents.
+
+    **`persistence.ts`** saves append-only: `lastMaxSortOrder` tracks the highest persisted
+    `sort_order` and only newer messages are sent with `appendOnly: true`, replacing the previous
+    `DELETE` + full rewrite. It falls back to a full replace when an older message was edited, so
+    nothing is lost.
+  </Accordion>
+</AccordionGroup>
+
+## v0.36.17 — Atomic writes, batch processing, parallel hydration
+
+<sub>2026-12-03</sub>
+
+| What improved | What you will notice |
+|---|---|
+| **Atomic writes** | Every write carries its own key; a retry never duplicates the document |
+| **Batch processing** | Resuming a batch re-runs only the failed items, not the successful ones |
+| **Parallel hydration** | Account context in long conversations loads in parallel batches (cap 10) |
+| **`thought_signature` preserved** | A pending tool call is restored exactly as it was when you reopen the conversation |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — what changed in the code" icon="code">
+    `ctx.idempotencyKey` is forwarded through every write tool. `applyPaymentToInvoice` uses an atomic
+    `WITH updated AS ... RETURNING` query with `safeUserId` for `updated_by`, returning
+    `voucherId`/`invoice_id`/`amount_applied`; re-applying an already-linked payment is a no-op. Each
+    write is bounded by a week (`writeAttemptKey`/`writeRetryLimit`). `hydrateLedgerBatches` runs
+    `getBatch` dates through `Promise.all` instead of sequentially.
+    `PendingToolCall.thoughtSignature` is persisted and restored.
+  </Accordion>
+</AccordionGroup>
 
 ## v0.36.16 — AI agent hardening
 
