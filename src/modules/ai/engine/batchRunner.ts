@@ -362,6 +362,32 @@ async function runBatchInner(
   // only fails EXPIRED (dead-worker) rows, never our in-flight items.
   const workerId = newWorkerId();
 
+  // B-1: when an item fails, transitively mark every dependent item
+  // (after_seq + {{ref}}/@ref) as failed/skipped so the batch doesn't spin
+  // waiting on deps that will never complete. Best-effort per dependent:
+  // one dependent's DB failure must not abort the whole batch.
+  const failDoomedDependents = async (failedSeq: number): Promise<void> => {
+    if (!detail) return;
+    const doomed = doomedSeqs(detail.items, failedSeq);
+    for (const seq of doomed) {
+      if (seq === failedSeq) continue;
+      const it = detail.items.find((i) => i.seq === seq);
+      if (!it || !it.id) continue;
+      try {
+        const failed = await aiApi.batchItemFail(
+          companyId, userId, batchId, it.id,
+          'عنصر معتمد فشل (doomed cascade)',
+          'DOOMED_DEPENDENT',
+          false,
+        );
+        if (failed.success && failed.data?.finalStatus) {
+          detail = (await refresh(companyId, userId, batchId)) ?? detail;
+          callbacks.onProgress?.(detail);
+        }
+      } catch { /* best-effort */ }
+    }
+  };
+
   const executeGuardedItem = async (
     toolName: string,
     args: Record<string, unknown>,
@@ -477,6 +503,7 @@ async function runBatchInner(
           chunkState.detail.failedCount += 1;
           chunkState.detail.skippedCount += failed.data?.skipped ?? 0;
           callbacks.onProgress?.(chunkState.detail);
+          await failDoomedDependents(item.seq);
         }
       } else {
         // P1 RATE_LIMIT fix: the 60/min write budget is shared by the whole
@@ -568,6 +595,7 @@ async function runBatchInner(
             chunkState.detail.failedCount += 1;
             chunkState.detail.skippedCount += failed.data?.skipped ?? 0;
             callbacks.onProgress?.(chunkState.detail);
+            await failDoomedDependents(item.seq);
           }
         }
       }
