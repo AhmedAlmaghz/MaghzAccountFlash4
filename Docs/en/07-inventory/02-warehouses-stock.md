@@ -1,192 +1,257 @@
 ---
-title: "Warehouses & Stock — User Guide"
+title: "Warehouses and Stock — Balances, Movements, and Transfers"
 sidebarTitle: "Warehouses & Stock"
+description: "Three connected screens: warehouse definitions linked to branches, real-time balances per product and warehouse, and goods moved by atomic, documented transfers."
 slug: "en/07-inventory/02-warehouses-stock"
 group: "Inventory"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Warehouses & Stock — User Guide
 
-> Define warehouses and link them to branches, read balances in real time, and move goods between warehouses with fully tracked transfers.
-
-## Overview
-
-This file covers three related screens: **Warehouses** (defining locations), **Stock** (balances per product × warehouse), and **Transfers** (moving goods with a full record). Access them from: **Sidebar ← Inventory ← Warehouses** or **← Stock**.
-
-## Access & Permissions
-
-| Action | Permission |
-|---|---|
-| View warehouses, balances, and transfers | `inventory.view` |
-| Add/edit a warehouse or transfer | `inventory.create` / `inventory.edit` |
-| Delete a warehouse or a draft transfer | `inventory.delete` |
-| Complete a transfer (moves stock) | `inventory.edit` |
-
-## Warehouses Screen
-
+# Warehouses and Stock — Balances, Movements, and Transfers
 
 ![Warehouses screen](../assets/inventory/warehouses.png)
-- **Access:** Sidebar ← Inventory ← Warehouses (`/inventory/warehouses`)
-- **Purpose:** Define storage locations and link them to branches
 
-### Warehouse Fields
+<Info>
+A balance is not one number — it is a **(product × warehouse) pair**. This distinction is what makes
+inventory counting possible and reports honest: goods in a branch are not goods in the main store, even
+when the product is the same. This page covers the three screens that guard this distinction:
+warehouses, balances, and transfers.
+</Info>
+
+- **Access:** Inventory ← **Warehouses** (`/inventory/warehouses`) or **Stock** (`/inventory/stock`)
+- **Permissions:** `inventory.view` to view, `inventory.create` / `inventory.edit` to add, edit, and transfer, `inventory.delete` to delete
+
+---
+
+## Map of the three screens
+
+```mermaid
+flowchart LR
+    A["Warehouses · location definitions"] --> B["Stock · balance per product × warehouse"]
+    B --> C["Transfers · move between two warehouses"]
+    B --> D["Stock movements · log of every movement"]
+    C -->|Complete| D
+    D -->|In / Out| B
+    E["Invoices, returns, and adjustments"] --> D
+```
+
+---
+
+## Warehouses screen
+
+**Purpose:** define storage locations and link them to branches. At least one warehouse must exist before any stock movement.
+
+### Warehouse fields
 
 | Field | Description | Required |
 |---|---|---|
 | **Name** | The warehouse name shown in all lists | Yes |
-| **Code** | A short code (such as `WH-MAIN`) | Optional |
-| **Branch** | Link the warehouse to one of the company's branches | Optional |
-| **Active** | An inactive warehouse disappears from new selection lists | Yes |
+| **Code** | A short code (e.g. `WH-MAIN`) | Optional |
+| **Branch** | Links the warehouse to one of the company's branches | Optional |
+| **Active** | An inactive warehouse disappears from new pick lists | Yes |
 
-### Buttons & Actions
+### Buttons and KPI panel
 
-- **View Stock** per warehouse: a dialog showing all items in that specific warehouse (product, quantity, unit, cost) with the total inventory value.
-- Edit / Delete — deletion is blocked if the warehouse has balances or movements.
-- **KPIs at the top of the screen:** total warehouses, active ones, the number of linked branches, and the total inventory value.
+- **"View stock"** on each card: a window showing every item in that warehouse specifically
+  (product, quantity, unit, cost) plus the total stock value.
+- Edit / delete — **deletion is blocked** if the warehouse holds balances or movements.
+- **KPIs at the top:** total warehouses, active ones, linked branches, total stock value.
 
-## Stock Screen (Balances)
+---
 
+## Stock screen — live balances
 
-![Stock balances by warehouse screen](../assets/inventory/stock.png)
-- **Access:** Sidebar ← Inventory ← Stock (`/inventory/stock`)
-- **Purpose:** Read live balances for each (product × warehouse)
+![Stock balance screen by warehouse](../assets/inventory/stock.png)
 
-### What It Shows
+**Purpose:** read each (product × warehouse) balance as it stands now, not as it stood in the monthly report.
+
+### Columns
 
 | Column | Description |
 |---|---|
 | Product | Name and code |
 | Warehouse | Where the balance sits |
-| Quantity | In the Base Unit |
-| Unit | The Base Unit's name |
+| Quantity | In the base unit |
+| Unit | The name of the base unit |
 | Cost | Product cost price × quantity = line value |
-| Alert | A warning icon if the balance dropped below the **minimum** (`min_stock_alert`) |
+| Alert | A warning icon if the balance fell below the **minimum** (`min_stock_alert`) |
 
-### Filters & KPIs
+### Filters and KPIs
 
-- **Search** by product name or code, a **warehouse filter**, and a **"show low stock only"** filter that displays items below the minimum.
-- **KPIs:** number of balance rows, total quantities, the **number of low-stock items** (with a "needs ordering" badge), and the inventory value.
+- **Search** by product name or code, a **warehouse filter**, and a **"show low only" filter**.
+- **KPIs:** balance line count, total quantities, **number of low items** (with a "needs order" badge),
+  and stock value.
 - **Excel/PDF export** of the displayed balances.
 
-## Transfers Tab
+<Note>
+The stock value on this screen is **card cost price × quantity** — a quick operational read. The actual
+accounting value depends on the valuation method and comes from the stock valuation report, and it may
+differ from this figure under FIFO or standard cost. Details in [Valuation methods](/en/07-inventory/04-valuation).
+</Note>
 
-Move goods from one warehouse to another without a sale or purchase.
+---
 
-### Creating a Transfer
+## Transfers tab — atomic moves
 
-- **Access:** Stock screen ← the **Transfers** tab ← the **New Transfer** button
-- **Purpose:** Document a goods movement and execute it physically
+Moving goods from one warehouse to another with no sale and no purchase.
+
+### Creating a transfer
 
 | Field | Description | Required |
 |---|---|---|
-| **Transfer Number** | Auto-numbered with the `TRF-` prefix from document sequences (generation can be disabled) | Auto |
-| **Product** | Select the product | Yes |
-| **Unit** | The unit of the transferred quantity — converted internally to the Base Unit | Yes |
-| **From Warehouse** | The source of the outbound | Yes |
-| **To Warehouse** | The inbound destination — **the same warehouse is blocked** from the list | Yes |
-| **Quantity** | The quantity to move | Yes |
-| **Reference / Notes** | Optional documentation | Optional |
+| **Transfer number** | Auto-numbered with the `TRF-` prefix from document sequences (generation can be disabled) | Automatic |
+| **Product** | The item being moved | Yes |
+| **Unit** | The unit of the moved quantity — converted internally to the base unit | Yes |
+| **From warehouse** | The source of the outflow | Yes |
+| **To warehouse** | The destination of the inflow — **the same warehouse is excluded** from the list | Yes |
+| **Quantity** | The moved quantity | Yes |
+| **Reference / notes** | Optional documentation — the `reference` field for paper documents | Optional |
 
-### Transfer Lifecycle
+### Transfer lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> Completed: Complete button
+    Draft --> Cancelled: delete/cancel
+    Completed --> [*]
+    Cancelled --> [*]
+    note right of Draft : No stock movement — editing and deletion allowed
+    note right of Completed : Out and in movements — fixed record
+```
 
 | Status | Meaning | What you can do |
 |---|---|---|
-| **Draft / Pending** | Documented only — **no stock has moved yet** | Edit, delete, **Complete** |
-| **Completed** | Physically executed: out/in movements + balances updated | Read-only |
-| **Cancelled** | Cancelled before execution | Read-only |
+| **Draft** | Documented only — **stock has not moved yet** | Edit, delete, **complete** |
+| **Completed** | Actually executed: out/in movements + updated balances | Read only |
+| **Cancelled** | Cancelled before execution | Read only |
 
-### The "Complete" Button — Atomic Execution
+### The Complete button — a single transaction
 
-When you click **Complete**, the system executes a single database transaction that:
+<Steps>
+  <Step title="Sufficiency check inside the database">
+    If any line exceeds the source balance, the **whole** transaction fails — nothing moves partially and the transfer is never left half executed.
+  </Step>
+  <Step title="Create both movements">
+    An outflow movement from the source and an inflow movement to the destination, both of type `transfer`.
+  </Step>
+  <Step title="Update both balances">
+    Deduct from the source balance and add to the destination balance — a balance row is created for the destination if it does not exist.
+  </Step>
+  <Step title="Flip the status to Completed">
+    The transfer becomes a fixed accounting record that cannot be deleted.
+  </Step>
+</Steps>
 
-1. **Checks sufficiency at the database level:** if any line exceeds the source balance, everything fails — no partial movement and no half-executed transfer remains.
-2. Creates an **out movement** from the source warehouse and an **in movement** to the destination warehouse (movement type `transfer`).
-3. Deducts the quantity from the source balance and adds it to the destination balance (a balance row is created for the destination if none exists).
-4. Flips the status to **Completed**.
+<Warning>
+The sufficiency check runs **inside** the transaction, not before it. A pre-check in the UI alone is a race:
+two simultaneous transfers read the same balance and then both write, leaving stock negative. The system
+prevents this with an atomic check — so a transfer whose balance looked sufficient when opened may be rejected.
+</Warning>
 
-- **Only drafts can be deleted** — a completed transfer is a fixed accounting record and cannot be deleted.
+---
 
-## Stock Movements Screen
+## Stock movements screen
 
-- **Access:** Sidebar ← Inventory ← Movements (`/inventory/transactions`)
-- **Purpose:** A mostly read-only log of everything that moved in stock
+![Stock movement log](../assets/inventory/transactions.png)
 
-### What It Shows
+**Purpose:** a read-mostly log of everything that moved in stock, with its documentary source.
 
 | Column | Description |
 |---|---|
-| Date | Movement date/time |
-| Type | A colored badge: `in` (green) / `out` (red) / `adjustment` (amber) / `transfer` (blue) |
+| Date | The date/time of the movement |
+| Type | `in` / `out` / `adjustment_in` (surplus) / `adjustment_out` (shortage) / `transfer` |
 | Product | Name and code |
-| Warehouse | Where the movement occurred |
-| Quantity | In the Base Unit |
-| Reference Document | The invoice/transfer/adjustment number that generated the movement |
+| Warehouse | Where the movement happened |
+| Quantity | In the base unit |
+| Source document | The invoice/transfer/adjustment number that generated the movement |
 
-### Filters & KPIs
+### Filters and KPIs
 
-- **Type filter** (in/out/adjustment/transfer), **date**, **product**, **warehouse**, and a text search on the reference.
-- **KPIs:** the number of movements per type (in, out, adjustment, transfer) + the total.
-- **Excel/PDF export** of the displayed results.
+- **Type filter**, date, product, and warehouse, plus a text search on the reference.
+- **KPIs:** movement count per type + the total.
+- **Excel/PDF export**.
 
-### Manual Entry of Simple Movements
+### Manual entry of simple movements
 
-The **New Movement** button opens a simplified form for small corrections and external inbound goods:
+The **"New movement"** button opens a simplified form: type (in/out/transfer/adjustment), product, warehouse,
+quantity, and reference. An inflow movement **increases** the balance and an outflow **decreases** it, atomically,
+creating the balance row if it does not exist.
 
-| Field | Description |
-|---|---|
-| Type | In (`in`), out (`out`), transfer, or adjustment |
-| Product, warehouse, and quantity | The basis of the movement |
-| Reference and notes | Free-form documentation |
+<Warning>
+A manually recorded `transfer` movement writes the line to the log **without moving the balances**. For an
+actual move, use the Transfers tab and then **Complete**. Mixing the two creates a log that says "moved"
+and a balance that says "not moved".
+</Warning>
 
-- An inbound movement **increases** the balance and an outbound movement **decreases** it — executed atomically, creating the balance row if none exists.
-- Manually recorded movements of type `transfer` record the log line only without moving balances — use the Transfers tab for an actual move.
+---
 
-## Step-by-Step Workflow — Numeric Example
+## Numeric example — moving 5 cartons
 
-Moving 5 cartons (factor 12) from the Main Warehouse to the Branch Warehouse:
+<Steps>
+  <Step title="Open the transfer">
+    Stock screen ← **Transfers** tab ← **New transfer**. The number is `TRF-00007`.
+  </Step>
+  <Step title="Fill the line">
+    Product "Orange Juice", unit **carton** (factor 12), quantity `5`.
+  </Step>
+  <Step title="Set both sides">
+    From **Main Warehouse** (balance 240 pieces) to **Branch Warehouse**.
+  </Step>
+  <Step title="Save as draft">
+    Nothing has changed in the balances yet — this is the correct behavior.
+  </Step>
+  <Step title="Complete the transfer">
+    Review the line, then press **Complete**.
+  </Step>
+</Steps>
 
-1. Stock screen ← the **Transfers** tab ← **New Transfer**.
-2. The transfer number appears automatically: `TRF-00007`.
-3. Product: "Orange Juice". Unit: **Carton**. Quantity: `5`.
-4. From warehouse: **Main Warehouse** (balance 240 pieces). To warehouse: **Branch Warehouse**.
-5. **Save** — the transfer is a draft; nothing has changed in balances yet.
-6. Review the line, then click **Complete**.
-7. The result is immediate:
-
-| Warehouse | Before (base pieces) | After (base pieces) |
+| Warehouse | Before (base unit) | After (base unit) |
 |---|---:|---:|
 | Main Warehouse | 240 | 240 − 60 = **180** |
 | Branch Warehouse | 0 | **60** |
 
-8. Two movements appear in the movement log: a "transfer out" from Main and a "transfer in" to Branch, both referencing `TRF-00007`.
+Two movements appear in the log: "transfer out" from Main and "transfer in" to Branch, both referencing `TRF-00007`.
 
-## Important Rules
+---
 
-| Rule | Details |
-|---|---|
-| The same warehouse is blocked | You cannot select the same warehouse in "From" and "To" |
-| Sufficiency is checked at execution | An atomic check inside the transaction — no negative balances and no partial execution |
-| A draft moves nothing | Balances change only at the moment of "Complete" |
-| Movements are an accounting record | Invoice and document movements are generated automatically — do not enter them manually as duplicates |
-| All movements are in the Base Unit | Selecting the carton is converted internally (5 × 12 = 60) |
+## Common errors and fixes
 
-## Common Errors & Fixes
-
-| Message | Cause | Solution |
+| Message / symptom | Cause | Fix |
 |---|---|---|
-| "Transfer not found or not in draft status" | You clicked "Complete" on a completed transfer | The transfer was already executed — check the movement log |
-| Completion failed due to insufficient balance | The source balance is lower than the quantity (competing concurrent transfers) | Reduce the quantity or record an inbound receipt first |
-| "You must add at least one product" | Saving a transfer with no lines | Add a product and a quantity |
-| The warehouse does not appear in the "To" list | It is the same as the source warehouse | Choose a different warehouse |
-| A manual transfer movement did not change balances | A manual `transfer` type records the log only | Use the Transfers tab, then "Complete" |
+| "Transfer not found or not in draft status" | You pressed Complete on a completed transfer | The transfer is already executed — check the movements log |
+| Completion failed for insufficient balance | The source balance is below the quantity (concurrent transfer or an undelivered receipt) | Reduce the quantity or post a receipt first |
+| "At least one product must be added" | Saving a transfer with no lines | Add a product and a quantity |
+| The warehouse is missing from the "To" list | It is the same as the source warehouse | Choose a different warehouse |
+| A manual transfer movement did not change balances | A manual `transfer` type only writes the log | Use the Transfers tab, then **Complete** |
+| Cannot delete a warehouse | It has balances or linked movements | Deactivate it instead of deleting |
+
+---
 
 ## Tips
 
-- Create a warehouse for each actual branch — balance and variance reports are built on it.
-- Use the "View Stock" button on the warehouse card as a quick count before an actual count session.
-- Make the movement log a daily review habit: an "out" filter with today's date reveals everything that left.
-- Never pass goods between warehouses informally — a documented transfer protects you from phantom count differences.
-- Export balances weekly to Excel for a quick external archive.
+- **One warehouse per physical branch** — every balance and variance report builds on this split.
+- **"View stock"** on a warehouse card is a quick count before a session, cheaper than a full report.
+- **Make the movements log a daily habit:** filter type `out` for today and you see everything that actually left.
+- **Never move goods "verbally"** between warehouses — the documented transfer is what protects you from phantom variances.
+- **Export balances weekly** to Excel as a fast external archive that works even if the database goes down.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Products" icon="box" href="/en/07-inventory/01-products">
+    The base unit and factors that determine how every quantity here is read.
+  </Card>
+  <Card title="Stock adjustments" icon="arrows-rotate" href="/en/07-inventory/03-adjustments">
+    When a physical count reveals a difference from the book balance.
+  </Card>
+  <Card title="Inventory valuation methods" icon="calculator" href="/en/07-inventory/04-valuation">
+    How the quantity you see on the balances screen is priced.
+  </Card>
+  <Card title="Inventory reports hub" icon="chart-line" href="/en/14-reports/index">
+    The item ledger, stock valuation, and low stock alert reports.
+  </Card>
+</CardGroup>

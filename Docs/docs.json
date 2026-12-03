@@ -2,15 +2,37 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "mint",
   "name": "MaghzAccountPro",
-  "description": "الدليل الرسمي لنظام MaghzAccountPro — نظام ERP محاسبي متكامل للمنشآت الصغيرة والمتوسطة | Official user guide for MaghzAccountPro — integrated ERP accounting system for SMEs (v0.26.1)",
+  "description": "الدليل الرسمي لنظام MaghzAccountPro — نظام ERP محاسبي متكامل للمنشآت الصغيرة والمتوسطة | Official user guide for MaghzAccountPro — integrated ERP accounting system for SMEs (v0.36.16)",
   "colors": {
     "primary": "#0B7A5E",
     "light": "#0B7A5E",
     "dark": "#0B7A5E"
   },
+  "logo": {
+    "light": "/logo/light.svg",
+    "dark": "/logo/dark.svg"
+  },
   "favicon": "/favicon.svg",
   "icons": {
     "library": "lucide"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Cairo",
+      "weight": 700
+    },
+    "body": {
+      "family": "IBM Plex Sans Arabic",
+      "weight": 400
+    }
+  },
+  "styling": {
+    "codeblocks": {
+      "theme": {
+        "light": "github-light",
+        "dark": "github-dark"
+      }
+    }
   },
   "languages": [
     {
@@ -29,18 +51,20 @@
         "tab": "العربية",
         "groups": [
           {
-            "group": "البدء السريع",
+            "group": "ابدأ من هنا",
             "pages": [
               "ar/index",
-              "ar/03-interface/index"
-              "ar/01-introduction/index"
+              "ar/01-introduction/index",
               "ar/02-getting-started/01-installation",
               "ar/02-getting-started/02-first-run-wizard",
               "ar/02-getting-started/03-login",
               "ar/02-getting-started/04-quick-start"
             ]
           },
-         
+          {
+            "group": "الواجهة والتنقل",
+            "pages": ["ar/03-interface/index"]
+          },
           {
             "group": "الإعدادات",
             "root": "ar/04-settings/index",
@@ -56,13 +80,11 @@
             ]
           },
           {
-            "group": "المستخدمون والأدوار",
-            "pages": [
-              "ar/05-users-roles/index"
-            ]
+            "group": "المستخدمون والصلاحيات",
+            "pages": ["ar/05-users-roles/index"]
           },
           {
-            "group": "المحاسبة",
+            "group": "المحاسبة والمالية",
             "root": "ar/06-accounting/index",
             "pages": [
               "ar/06-accounting/01-chart-of-accounts",
@@ -85,7 +107,7 @@
             ]
           },
           {
-            "group": "المبيعات",
+            "group": "المبيعات والتحصيل",
             "root": "ar/08-sales/index",
             "pages": [
               "ar/08-sales/01-customers",
@@ -95,7 +117,8 @@
             ]
           },
           {
-            "group": "المشتريات",
+            "group": "المشتريات والموردون",
+            "root": "ar/09-purchases/index",
             "pages": [
               "ar/09-purchases/01-suppliers",
               "ar/09-purchases/02-invoices-orders",
@@ -113,12 +136,11 @@
           },
           {
             "group": "التصنيع",
-            "pages": [
-              "ar/11-manufacturing/index"
-            ]
+            "pages": ["ar/11-manufacturing/index"]
           },
           {
-            "group": "الموظفون",
+            "group": "الموارد البشرية",
+            "root": "ar/12-hr/index",
             "pages": [
               "ar/12-hr/01-employees-attendance",
               "ar/12-hr/02-payroll-eos"
@@ -126,12 +148,11 @@
           },
           {
             "group": "علاقات العملاء CRM",
-            "pages": [
-              "ar/13-crm/index"
-            ]
+            "pages": ["ar/13-crm/index"]
           },
           {
-            "group": "التقارير",
+            "group": "التقارير والتحليلات",
+            "root": "ar/14-reports/index",
             "pages": [
               "ar/14-reports/01-dashboard",
               "ar/14-reports/02-reports-hub"
@@ -139,22 +160,16 @@
           },
           {
             "group": "الوكيل الذكي «مغزى»",
-            "pages": [
-              "ar/15-ai-assistant/index"
-            ]
+            "pages": ["ar/15-ai-assistant/index"]
           },
           {
             "group": "العملات المتعددة",
             "root": "ar/16-multicurrency/index",
-            "pages": [
-              "ar/16-multicurrency/02-fx-revaluation"
-            ]
+            "pages": ["ar/16-multicurrency/02-fx-revaluation"]
           },
           {
             "group": "الولايات الضريبية",
-            "pages": [
-              "ar/17-tax-jurisdictions/index"
-            ]
+            "pages": ["ar/17-tax-jurisdictions/index"]
           },
           {
             "group": "أمثلة تدريبية محلولة",
@@ -174,38 +189,26 @@
           },
           {
             "group": "الملاحق",
-              "pages": [
-              "ar/CONVENTIONS"
+            "pages": [
               "ar/99-appendix/01-glossary",
               "ar/99-appendix/02-permissions-matrix",
               "ar/99-appendix/03-shortcuts",
               "ar/99-appendix/04-troubleshooting",
-              "ar/99-appendix/05-faq"
-              "./CHANGELOG"
+              "ar/99-appendix/05-faq",
+              "ar/CONVENTIONS",
+              "ar/CHANGELOG"
             ]
-          },
-          
+          }
         ]
       },
       {
         "tab": "English",
         "groups": [
           {
-            "group": "Complete User Guide",
-            "root": "en/index",
+            "group": "Start Here",
             "pages": [
-              "en/CONVENTIONS"
-            ]
-          },
-          {
-            "group": "System Introduction",
-            "pages": [
-              "en/01-introduction/index"
-            ]
-          },
-          {
-            "group": "Getting Started",
-            "pages": [
+              "en/index",
+              "en/01-introduction/index",
               "en/02-getting-started/01-installation",
               "en/02-getting-started/02-first-run-wizard",
               "en/02-getting-started/03-login",
@@ -213,10 +216,8 @@
             ]
           },
           {
-            "group": "The Interface",
-            "pages": [
-              "en/03-interface/index"
-            ]
+            "group": "Interface & Navigation",
+            "pages": ["en/03-interface/index"]
           },
           {
             "group": "Settings",
@@ -233,13 +234,11 @@
             ]
           },
           {
-            "group": "Users & Roles",
-            "pages": [
-              "en/05-users-roles/index"
-            ]
+            "group": "Users & Permissions",
+            "pages": ["en/05-users-roles/index"]
           },
           {
-            "group": "Accounting",
+            "group": "Accounting & Finance",
             "root": "en/06-accounting/index",
             "pages": [
               "en/06-accounting/01-chart-of-accounts",
@@ -262,7 +261,7 @@
             ]
           },
           {
-            "group": "Sales",
+            "group": "Sales & Collections",
             "root": "en/08-sales/index",
             "pages": [
               "en/08-sales/01-customers",
@@ -272,7 +271,8 @@
             ]
           },
           {
-            "group": "Purchases",
+            "group": "Purchases & Suppliers",
+            "root": "en/09-purchases/index",
             "pages": [
               "en/09-purchases/01-suppliers",
               "en/09-purchases/02-invoices-orders",
@@ -290,12 +290,11 @@
           },
           {
             "group": "Manufacturing",
-            "pages": [
-              "en/11-manufacturing/index"
-            ]
+            "pages": ["en/11-manufacturing/index"]
           },
           {
             "group": "Human Resources",
+            "root": "en/12-hr/index",
             "pages": [
               "en/12-hr/01-employees-attendance",
               "en/12-hr/02-payroll-eos"
@@ -303,12 +302,11 @@
           },
           {
             "group": "CRM",
-            "pages": [
-              "en/13-crm/index"
-            ]
+            "pages": ["en/13-crm/index"]
           },
           {
-            "group": "Reports",
+            "group": "Reports & Analytics",
+            "root": "en/14-reports/index",
             "pages": [
               "en/14-reports/01-dashboard",
               "en/14-reports/02-reports-hub"
@@ -316,22 +314,16 @@
           },
           {
             "group": "\"Maghz\" AI Assistant",
-            "pages": [
-              "en/15-ai-assistant/index"
-            ]
+            "pages": ["en/15-ai-assistant/index"]
           },
           {
             "group": "Multi-Currency",
             "root": "en/16-multicurrency/index",
-            "pages": [
-              "en/16-multicurrency/02-fx-revaluation"
-            ]
+            "pages": ["en/16-multicurrency/02-fx-revaluation"]
           },
           {
             "group": "Tax Jurisdictions",
-            "pages": [
-              "en/17-tax-jurisdictions/index"
-            ]
+            "pages": ["en/17-tax-jurisdictions/index"]
           },
           {
             "group": "Solved Training Examples",
@@ -356,14 +348,9 @@
               "en/99-appendix/02-permissions-matrix",
               "en/99-appendix/03-shortcuts",
               "en/99-appendix/04-troubleshooting",
-              "en/99-appendix/05-faq"
-            ]
-          },
-          {
-            "group": "Video Scripts & Changelog",
-            "pages": [
-              "videos/en/scripts/15-19-batch-scripts",
-              "CHANGELOG"
+              "en/99-appendix/05-faq",
+              "en/CONVENTIONS",
+              "en/CHANGELOG"
             ]
           }
         ]

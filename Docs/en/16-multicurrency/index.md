@@ -1,145 +1,267 @@
 ---
-title: "Multi-Currency — User Guide"
+title: "Multi-Currency"
 sidebarTitle: "Multi-Currency"
+description: "Working in more than one currency: defining currencies and rates, using them in invoices and vouchers, and reading them consolidated in the base currency in reports."
 slug: "en/16-multicurrency/index"
 group: "Multi-Currency"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Multi-Currency — User Guide
 
-> Working with more than one currency: defining them, their exchange rates, using them in invoices and vouchers, and reading them in reports.
+# Multi-Currency
 
-## Overview
+![Currency management and exchange rates](../assets/settings/currencies.png)
 
-**MaghzAccountPro** supports working with multiple currencies, with the **Base Currency (YER by default)** as the single reference for all totals and reports. You issue an invoice in USD or SAR, it is stored with its YER equivalent, and it appears in reports with a currency breakdown card showing each currency's share.
+<Info>
+The system separates **the currency you trade in** from **the currency the books are kept in**. You
+issue an invoice in dollars, print and display it in dollars, but its accounting entry posts in the base
+currency (YER by default). That separation is what makes reports addable: summing 100 dollars with
+200,000 riyals means nothing, but summing their equivalents means a great deal.
+</Info>
 
-- **Administration access:** Sidebar ← Settings ← Currencies (`/settings/currencies`)
-- **Usage access:** every invoice and voucher screen (Sales, Purchases, Receipt Voucher, Payment Voucher)
-- **Permissions:** managing currencies falls under `settings.*`; using currencies in documents falls under each module's own permissions (`sales.*`, `purchases.*`, `accounting.*`)
+- **Currency management:** Sidebar ← Settings ← Currencies (`/settings/currencies`)
+- **Use:** Every invoice and voucher screen (sales, purchases, receipts, payments)
+- **Permissions:** Management under `settings.view` and `settings.edit`; use under the module permissions (`sales.*`, `purchases.*`, `accounting.*`)
 
-## 1. Managing Currencies
+---
 
-![Managing currencies and exchange rates](../assets/settings/currencies.png)
+## The foreign document path
 
-Everything about adding and editing currencies is documented in `04-settings/02-branches-currencies.md`. Summary:
+```mermaid
+flowchart LR
+    A["Currency setup — USD = 1500"] --> B["Invoice in 100 USD"]
+    B --> C{"Select the currency"}
+    C --> D["Rate pulled automatically"]
+    D --> E["Live equivalent preview"]
+    E --> F["Save — the server computes basic_amount"]
+    F --> G["Entry in the base currency"]
+    G --> H["Reports consolidated in base"]
+    F --> I["The document displays in dollars"]
+```
+
+<Note>
+The rate is pulled automatically when you select a currency, but it is **editable** at creation time.
+The edit is deliberate: you may have a rate agreed with a particular customer. The accounting
+equivalent, however, is always computed on the server, so it never depends on a value in the browser.
+</Note>
+
+---
+
+## Currency management
+
+Everything about adding and editing is documented in [Branches and currencies](/en/04-settings/02-branches-currencies). In summary:
 
 | Element | Rule |
 |---|---|
-| Code | 3 mandatory Latin characters (`YER`, `USD`, `SAR`) |
-| Exchange Rate | How much of the base currency equals 1 of this currency: `rate(USD) = 1500` means 1 USD = 1500 YER |
-| Base Currency | Marked with the star; its rate is always 1 and it cannot be deleted |
+| Code | 3 Latin characters, mandatory (`YER`, `USD`, `SAR`) |
+| Exchange rate | How much of the base equals one unit of the currency: `rate(USD) = 1500` means 1 dollar = 1500 riyals |
+| Base currency | Marked with the star; its rate is always 1, and it cannot be deleted |
 | Enabled | Disabled currencies do not appear in document lists |
 
-## 2. The Exchange Rate and Conversion Rule
+<Warning>
+Enter the rate in the correct direction: **how much of the base per foreign unit**. Entering `0.00067`
+instead of `1500` inverts every number. If an equivalent looks strange or zero, check this first.
+</Warning>
 
+---
+
+## The conversion rule
+
+```text
+Converted value = Value × source rate ÷ target rate
 ```
-Converted value = Value × Source rate ÷ Target rate
-```
 
-**Examples** (base YER, `USD = 1500`, `SAR = 400`):
+With YER as base, `USD = 1500`, and `SAR = 400`:
 
-| From → To | Calculation | Result |
+| From → to | Calculation | Result |
 |---|---|---|
 | 100 USD → YER | 100 × 1500 ÷ 1 | 150,000 YER |
 | 2,000 SAR → YER | 2000 × 400 ÷ 1 | 800,000 YER |
 | 375 SAR → USD | 375 × 400 ÷ 1500 | 100 USD |
 
-## 3. In Invoice and Voucher Forms
+---
 
-When creating or editing a sales invoice, purchase invoice, Receipt Voucher, or Payment Voucher, three fields appear side by side at the top of the form:
+## In invoice and voucher forms
+
+Three fields side by side in the form header:
 
 | Field | Function |
 |---|---|
-| **Currency** | A dropdown of the active currencies (indexed by code). **Changing the currency automatically pulls its saved exchange rate** from the currencies page |
-| **Exchange Rate** | Manually editable at creation time (for example, for a special rate negotiated with the customer). Step: 0.0001 |
-| **Base Currency Amount** | A live, read-only display of the document total converted to the base currency; it updates instantly with every change to the amounts or the rate |
+| **Currency** | A list of active currencies indexed by code; changing it pulls its saved rate immediately |
+| **Exchange rate** | Manually editable to a precision of 0.0001 |
+| **Base equivalent** | A live, read-only display that updates with every change to the amount or the rate |
 
-### A Full Calculation Example
-
-A sales invoice in USD, with YER as the base currency:
+### A full worked example
 
 | Item | Value |
 |---|---|
-| Amount entered on the invoice | 100 USD |
-| Exchange rate (pulled automatically when USD is selected) | 1500 |
-| Total in the currency | 100 USD |
-| **Base Currency Amount (live read)** | `100 × 1500 ÷ 1 = 150,000 YER` |
+| Amount on the invoice | 100 USD |
+| Rate pulled | 1500 |
+| **Base equivalent** | `100 × 1500 ÷ 1 = 150,000 YER` |
 
-If you change the rate to 1600 before saving, the live read changes instantly to `100 × 1600 = 160,000 YER`.
+If you change the rate to 1600 before saving, the live read becomes `160,000 YER` immediately — and the
+new value is saved, not the old one.
 
-### What Is Stored on Save
+### What is stored on save
 
 | Stored | Note |
 |---|---|
-| Currency (e.g. USD) | The selected currency code |
-| The exchange rate at creation time | Remains historical even if the rate changes in Settings later |
-| **Base Currency Amount** | **Always computed server-side** on save — the client (browser) value is not relied upon for the final rounding, so reports stay consistent for all users |
+| Currency code (USD) | The selected currency |
+| The rate at creation time | Stays historical even if the rate changes in settings later |
+| Base equivalent | **Computed on the server** at save — no reliance on browser rounding |
 
-After saving: the invoice view and details show the Base Currency Amount next to the total in the original currency, and the currency column appears in the invoices table with a small badge if it differs from the base.
+After saving, the invoice page shows the base equivalent next to the original total, and the currency
+column in the invoice table carries a small badge when it differs from the base.
 
-## 4. Multi-Currency Reports
+---
 
-Financial reports (Sales Analysis, Profit Analysis, and others) display the **currency breakdown card** under the totals:
+## Multi-currency reports
+
+Financial reports (sales analysis, profit analysis, and others) show a **currency breakdown card**
+beneath the totals:
 
 | Column | Content |
 |---|---|
-| Currency | The currency code with a mono badge + its symbol (e.g. `USD $`) |
+| Currency | The code with its symbol (`USD $`) |
 | Amount | The sum of documents in that currency, formatted with its symbol |
-| Base Currency Amount | The same amount converted to YER at its stored rate (shown only when multiple currencies exist) |
-| Percentage % | The currency's share of the base-currency total, with a visual progress bar |
+| Base equivalent | The same amount converted at its stored rate (shown when multiple currencies exist) |
+| Share % | The currency's portion of the base total, with a progress bar |
 
-Additional card elements:
+Additional elements:
 
-| Element | When It Appears |
+| Element | When it appears |
 |---|---|
-| **Multi-Currency** badge (amber) | Only if the period contains two or more currencies |
-| A **Total in Base Currency** row | In the card footer when multiple currencies exist — the sum of all base-currency equivalents |
+| A "Multi-currency" badge (amber) | If the period contains two or more currencies |
+| A "Total in base" row | In the card footer when multiple currencies exist |
 
-**Example:** a period containing a 100 USD invoice at rate 1500 and a 200,000 YER invoice:
+**Example**: a period containing a 100 USD invoice at 1500 and a 200,000 YER invoice:
 
-| Currency | Amount | Base Currency Amount | Share |
+| Currency | Amount | Base equivalent | Share |
 |---|---|---|---|
-| YER ري.ي | 200,000 | 200,000 | 57% |
-| USD $ | 100 | 150,000 | 43% |
-| **Total in Base Currency** | | **350,000 YER** | 100% |
+| YER | 200,000 | 200,000 | 57% |
+| USD | 100 | 150,000 | 43% |
+| **Total in base** | | **350,000 YER** | 100% |
 
-## 5. Exchange Differences & Revaluation
+<Warning>
+A party's raw balance (`balance` on the customer record) adds different currencies numerically — it is
+**a quick indicator, not an accounting figure**. The authoritative number is the ledger balance in the
+base currency, or the aging statement computed in base. Never settle with a customer on a mixed-currency
+raw balance.
+</Warning>
 
-Realized differences when a voucher links to an invoice at two different rates, and unrealized ones via periodic revaluation anchored by `last_reval_rate` — fully documented with examples in [`02-fx-revaluation.md`](./02-fx-revaluation.md).
+---
 
-## 6. Step-by-Step Workflow
+## Currency handling by document
 
-1. **Define your currencies:** Settings ← Currencies ← add USD at 1500 and SAR at 400 (see `04-settings/02-branches-currencies.md`).
-2. **Update the rate daily with the market:** edit the exchange rates on the currencies page whenever the price changes — new documents pull the new rate automatically.
-3. **Issue an invoice in a non-base currency:** Sales ← Invoices ← New Invoice ← select the USD currency ← the rate is pulled automatically (edit it if needed) ← watch the Base Currency Amount readout update instantly.
-4. **Collect in the same currency:** from the Receipt Voucher, select the same currency and the agreed rate — the equivalent is computed server-side and deducted from the customer's balance.
-5. **Read the reports:** Reports Hub ← Sales Analysis ← review the currency breakdown card, the Multi-Currency badge, and the total in base currency.
+| Document | What it captures from the currency |
+|---|---|
+| Sales invoice | Currency, rate, and equivalent at creation |
+| Purchase invoice | The same — the purchase cost is booked in base |
+| Receipt voucher | Currency and rate at the moment of collection |
+| Payment voucher | Currency and rate at the moment of payment |
+| Financial reports | Always consolidated in base |
 
-## Important Rules
+---
 
-- **The exchange rate is captured at creation time** and stored with the document: changing the rate later does not modify old documents — historical reports stay fixed.
-- **The Base Currency Amount is always computed server-side:** what you see live in the form is a preview; the authoritative value is built on the server at save.
-- **All aggregated totals** (aging, profits, cash flows) are built in the base currency.
-- If a currency is not enabled, it will not appear in document lists, even if it is defined.
-- Currency management itself is governed by the `settings.*` permissions and the Audit Log — documented in `04-settings/02-branches-currencies.md`.
+## Exchange differences and revaluation
 
-## Common Errors & Fixes
+The difference between the invoice rate and the collection rate is a **realized** difference posted as
+its own entry, and the valuation of open balances at period end is an **unrealized** difference driven
+by the `last_reval_rate` anchor. The full detail with numeric examples is in
+[Exchange differences and revaluation](/en/16-multicurrency/02-fx-revaluation).
 
-| Message / Behavior | Cause | Solution |
+<Note>
+The two rules differ: an invoice **accrues at its own rate** always, and revaluation is **incremental**
+against an anchor. Mixing the two is the most common cause of doubled exchange differences in the books.
+</Note>
+
+---
+
+## Step-by-step workflow
+
+<Steps>
+  <Step title="Define your currencies">
+    Settings ← Currencies ← add USD at 1500 and SAR at 400, and enable what you need.
+  </Step>
+  <Step title="Update rates daily">
+    Edit the rate whenever it changes — new documents pull the new rate automatically.
+  </Step>
+  <Step title="Issue an invoice in a foreign currency">
+    Sales ← Invoices ← New invoice ← select USD ← watch the live equivalent.
+  </Step>
+  <Step title="Collect in the same currency">
+    From the receipt voucher, select the currency and the agreed rate; the equivalent is computed on
+    the server and deducted from the balance.
+  </Step>
+  <Step title="Read the reports">
+    Reports hub ← Sales analysis ← review the currency breakdown card and the total in base.
+  </Step>
+</Steps>
+
+---
+
+## Common errors
+
+| Situation | Cause | Fix |
 |---|---|---|
-| The currency does not appear in the invoice dropdown | It is not enabled on the currencies page | Enable it from Settings ← Currencies |
-| The Base Currency Amount is zero or strange | The exchange rate is zero or entered inverted | Fix the rate: 1 USD = 1500 YER means the rate is 1500, not 0.00067 |
-| The old invoice does not change after updating the rate | Working as designed — the rate is stored historically | This is intentional; edit the invoice itself if you want it to carry its own rate |
-| The currency breakdown card shows no Base Currency Amount | Only one currency exists in the period | The detailed columns appear only when multiple currencies exist |
-| The report total does not equal the sum of my invoices | Some invoices are in different currencies — the total is in base currency | Check the currency breakdown card: each currency with its equivalent, then the base-currency total |
-| I cannot edit the exchange rate on an old voucher | The rate is fixed at creation time | Create a new voucher at the current rate |
+| The currency does not appear on the invoice | It is not enabled | Enable it in Settings ← Currencies |
+| The equivalent is zero or strange | The rate is zero or entered inverted | Fix the rate: 1 USD = 1500 YER, not 0.00067 |
+| An old invoice does not change after a rate update | The rate is stored historically — by design | Edit that invoice if you want a rate specific to it |
+| The breakdown card has no base equivalent | Only one currency in the period | The detailed columns appear with multiple currencies |
+| The total does not equal the sum of my invoices | Some are in different currencies and the total is in base | Read the breakdown: each currency with its equivalent, then the total |
+| I cannot edit the rate on an old voucher | The rate is fixed at creation | Create a new voucher at the current rate |
+
+<AccordionGroup>
+  <Accordion title="Why is the equivalent computed on the server, not in the browser?" icon="database">
+    Because floating-point rounding differs between browser and server. Server-side computation
+    guarantees every user sees the same number in the same report — otherwise total revenue would
+    differ between two machines.
+  </Accordion>
+
+  <Accordion title="Can the base currency be changed?" icon="coins">
+    It is set with the star on the currencies page. Changing it after movement exists is a major
+    accounting decision: it reprices every balance. Set it before you start trading, not after a year of
+    invoices.
+  </Accordion>
+
+  <Accordion title="Where do exchange differences appear in the financial statements?" icon="chart-line">
+    On the exchange differences account `52902` — credit for gains, debit for losses. It appears in the
+    income statement under other items, not in operating revenue.
+  </Accordion>
+
+  <Accordion title="Does a rate change affect aging statements?" icon="filter">
+    Aging statements are built in base at each document's own rate, so they do not change with the
+    current rate. Revaluation is what restates an open balance at the period-end rate.
+  </Accordion>
+</AccordionGroup>
+
+---
 
 ## Tips
 
-- Update exchange rates at the start of every business day — one minute that guarantees the accuracy of all of the day's documents.
-- Leave the exchange rate as pulled automatically unless you actually have a rate agreed with the other party.
-- Watch for the Multi-Currency badge in reports: its presence means part of your revenue is exposed to exchange-rate movement between the moment of invoicing and the moment of collection.
-- For a detailed look at the currency screen fields and the "default currency cannot be deleted" rule, see `04-settings/02-branches-currencies.md`.
+- **Update rates at the start of the working day** — a minute that keeps every document of the day accurate.
+- **Leave the pulled rate alone** unless you have an actual price agreement with the other party.
+- **Watch the multi-currency badge**: its presence means part of your revenue is exposed to rate
+  movement between invoice and collection.
+- **Revalue at month end, before closing the tax period** — not after the close.
+- **Never fix an exchange difference by editing a posted invoice's rate** — the `-FX` entry is the
+  correct tool.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Exchange differences and revaluation" icon="arrows-rotate" href="/en/16-multicurrency/02-fx-revaluation">
+    Realized and unrealized differences, and the anchor that prevents duplication.
+  </Card>
+  <Card title="Branches and currencies" icon="building" href="/en/04-settings/02-branches-currencies">
+    The fields on the currency screen and the rule that the base cannot be deleted.
+  </Card>
+  <Card title="Tax settings" icon="percent" href="/en/04-settings/03-vat">
+    Tax is computed in the document's own currency and converted with it.
+  </Card>
+  <Card title="Tax jurisdictions" icon="sitemap" href="/en/17-tax-jurisdictions/index">
+    The rate follows the company's country, not the invoice's currency.
+  </Card>
+</CardGroup>

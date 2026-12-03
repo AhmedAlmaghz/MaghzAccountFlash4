@@ -1,94 +1,99 @@
 ---
 title: "Inventory — User Guide"
 sidebarTitle: "Inventory"
+description: "Full control of the goods cycle: products and units, warehouses, balances, movements, transfers, and stock adjustments."
 slug: "en/07-inventory/index"
 group: "Inventory"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
+
 # Inventory — User Guide
 
-> Complete management of the goods cycle: products and units, warehouses, balances, movements, transfers, and stock adjustments.
+<Info>
+Full control of the goods cycle: products and units, warehouses, balances, movements, transfers, and stock
+adjustments. Every balance you see here was produced by a posted document — none of it was typed by hand.
+</Info>
 
 ## Overview
 
-The Inventory module is the heart of the system's perpetual inventory: every posted sales invoice ships goods out, every posted purchase invoice brings goods in, and every stock adjustment corrects the differences — all automatically and with an accompanying journal entry.
+Inventory is the heart of perpetual inventory in the system: every posted sales invoice takes goods out, every posted purchase invoice brings them in, and every stock adjustment corrects a difference — all of it automatic, each movement paired with a journal entry.
 
-Access the module from: **Sidebar ← Inventory** (`/inventory`). The hub page shows navigation cards with live counters.
+Open the module from **Sidebar ← Inventory** (`/inventory`). The hub page shows navigation cards with live counters.
 
-## Access & Permissions
+## Access and permissions
 
 | Action | Permission |
 |---|---|
 | View products, warehouses, balances, and movements | `inventory.view` |
-| Add/edit a product, warehouse, transfer, or adjustment | `inventory.create` / `inventory.edit` |
+| Add or edit a product, warehouse, transfer, or adjustment | `inventory.create` / `inventory.edit` |
 | Delete | `inventory.delete` |
-| Post a stock adjustment | `inventory.edit` (after prior approval) |
+| Post a stock adjustment | `inventory.edit` (with prior approval) |
 
-- All data is isolated per company (`company_id`) — you only see data for your active company.
+- All data is isolated per company (`company_id`) — you only see the active company's data.
 - The `viewer` role is read-only, with no add or edit buttons.
 
-## Inventory Hub Page
+## Inventory hub page
 
-When you open `/inventory` you find main navigation cards, each showing a live counter:
+Opening `/inventory` shows the main navigation cards, each with a live counter:
 
-| Card | Path | Live counter | Description |
+| Card | Route | Live counter | Description |
 |---|---|---|---|
 | **Products** | `/inventory/products` | Total products | Manage products, categories, and prices |
-| **Warehouses** | `/inventory/warehouses` | Number of warehouses | Warehouses and their branch links |
-| **Stock** | `/inventory/stock` | Number of balance rows | Stock balances and transfers between warehouses |
-| **Movements** | `/inventory/transactions` | Total quantity moved | In / out / adjustment / transfer movements |
+| **Warehouses** | `/inventory/warehouses` | Warehouse count | Warehouses and their link to branches |
+| **Stock** | `/inventory/stock` | Balance line count | Stock balances and inter-warehouse transfers |
+| **Movements** | `/inventory/transactions` | Total quantity moved | In, out, adjustment, and transfer movements |
 | **Adjustments** | `/inventory/adjustments` | — | Stock counts and differences |
-| **Low Stock Alert** | `/reports/low-stock-alert` | Number of low items | Report of items below the minimum threshold |
+| **Low stock alert** | `/reports/low-stock-alert` | Items below minimum | Report of items under the minimum level |
 
-## Related Reports
+## Related reports
 
-From **Sidebar ← Reports Hub** you find the inventory reports:
+Under **Sidebar ← Reports hub** you find the inventory reports:
 
 | Report | Purpose |
 |---|---|
-| **Low Stock Alert** | Items whose balance has reached the minimum threshold or reorder point |
-| **Item Ledger** | Detailed statement of a single item's movements over a period |
-| **Stock Valuation** | The value of the entire inventory at cost: quantity × cost price — the three methods (average/FIFO/standard) are documented in `04-valuation.md` |
+| **Low Stock Alert** | Items whose balance reached the minimum or the reorder point |
+| **Item Ledger** | Detailed movement statement for one item over a period |
+| **Stock Valuation** | Inventory value at cost: quantity × cost price — the three methods (average / FIFO / standard) are documented in `04-valuation.md` |
 
-## Module Structure
+## Module structure
 
 ```
 Inventory
-├── Products            ← Product card + multi-units + opening balance
-├── Warehouses          ← Define warehouses + view each warehouse's stock
-├── Stock               ← Balances + Transfers tab (TRF-)
-├── Stock Movements     ← Log of all movements (in / out / adjustment / transfer)
-├── Stock Adjustments   ← Stock counts and the approve/post cycle (ADJ-)
-└── Valuation Methods   ← Moving average / FIFO / Standard + layers (`04-valuation.md`)
+├── Products          ← product card + multiple units + opening balance
+├── Warehouses        ← warehouse definitions + per-warehouse stock view
+├── Stock             ← balances + Transfers tab (TRF-)
+├── Stock movements   ← log of every movement (in / out / adjustment / transfer)
+├── Adjustments       ← stock count and the approve/post cycle (ADJ-)
+└── Valuation methods ← weighted average / FIFO / standard + layers (04-valuation.md)
 ```
 
-## Important Rules
+## Key rules
 
-| Rule | Details |
+| Rule | Detail |
 |---|---|
-| Stock is in the Base Unit | All balances and movements are stored **in the Base Unit** — documents lock the conversion factor at creation time |
-| Posting moves stock | Nothing changes in balances until the document is **posted** — drafts have no effect |
-| Every movement has a journal entry | Posting automatically generates a **Journal Entry** (inventory / cost / count difference) |
-| Balances cannot be edited manually | The balance changes only through a document: an invoice, a return, a transfer, an adjustment, or a simple manual movement |
+| Stock is held in the base unit | All balances and movements are stored **in the base unit** — documents freeze the conversion factor at creation time |
+| Posting moves stock | Nothing changes in the balances until the document is **posted** — drafts have no effect |
+| One entry per movement | Posting generates the **journal entry** automatically (inventory / cost / count difference) |
+| Balances are not editable by hand | A balance changes only through a document: invoice, return, transfer, adjustment, or a simple manual movement |
 | Isolated per warehouse | The balance is tracked for each (product × warehouse) pair separately |
 
-## Common Errors & Fixes
+## Common errors and fixes
 
-| Message/Observation | Cause | Solution |
+| Message / symptom | Cause | Fix |
 |---|---|---|
-| The balance does not change after saving an invoice | The invoice is still a **Draft** | Post the invoice so stock moves and the journal entry is issued |
-| The quantity appeared in the Base Unit although sold by the carton | Stock is always in the Base Unit | Normal — 2 cartons deduct 24 base units |
-| Cannot delete the product's only unit | Every product must keep at least one Base Unit | Add another unit first, then delete |
-| The transfer's "Complete" button is disabled | The transfer is complete or not a draft | Create a new transfer |
-| Cannot post an adjustment | The difference is zero or the adjustment was not approved | Approve it first; a zero difference cannot be posted at all |
+| Balance unchanged after saving an invoice | The invoice is still a **draft** | Post the invoice to move stock and issue the entry |
+| Quantity appeared in the base unit although you sold by the carton | Stock is always in the base unit | Expected — 2 cartons deduct 24 base units |
+| Cannot delete the product's only unit | Every product must keep at least one base unit | Add another unit first, then delete |
+| The transfer's **Complete** button is disabled | The transfer is completed or is not a draft | Create a new transfer |
+| Cannot post an adjustment | The difference is zero or it was not approved | Approve it first; a zero difference is not posted at all |
 
 ## Tips
 
-- Start by defining **warehouses**, then **units** (in Settings), then **products** — the right order saves you rework.
-- Enter the **Opening Balance** for each product once, at creation; it cannot be entered later from the same dialog.
-- Check the **Low Stock Alert** card daily — the live counter reveals what needs a purchase order immediately.
+- Define **warehouses** first, then **units** (in Settings), then **products** — that order saves rework.
+- Enter each product's **opening balance** once, at creation; you cannot enter it later from the same window.
+- Check the **Low stock alert** card daily — the live counter reveals what needs a purchase order now.
 - Use **transfers** to move goods between warehouses instead of adjustments — a transfer tracks both sides.
-- Treat the **adjustment** as the last resort: for physical counts and counting errors, not for correcting document mistakes.
+- Make **adjustment** your last resort: for physical counts and counting errors, not for fixing document mistakes.

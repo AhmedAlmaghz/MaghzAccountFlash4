@@ -1,103 +1,204 @@
 ---
-title: "Keyboard Shortcuts"
+title: "Keyboard Shortcuts — the Keyboard Is Enough"
 sidebarTitle: "Keyboard Shortcuts"
+description: "Every shortcut in MaghzAccount v0.36.16: the command palette, the AI assistant chat, and completing a POS sale — with the conflict and protection rules."
 slug: "en/99-appendix/03-shortcuts"
 group: "Appendices"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Keyboard Shortcuts
 
-> A complete reference for the shortcuts available in the system — designed for fast keyboard-only work without the mouse, especially in POS.
+# Keyboard Shortcuts — the Keyboard Is Enough
 
-## Quick Summary
+<Info>
+The shortcuts serve one goal: never lift your hand off the keyboard during repetitive work. Three of them carry most of the value — `Ctrl + K` for navigation, `F2`/`F9` at the till, and `Ctrl + Shift + K` to ask "Maghz". Learn those first, then add the rest. Till shortcuts work inside the point-of-sale screen only; search and chat work from any page.
+</Info>
+
+## Quick summary
 
 | Shortcut | Context | Function |
 |---|---|---|
-| `Ctrl + K` | All pages | Open/close the Command Palette |
-| `Ctrl + Shift + K` | All pages | Open/close the "Maghz" AI Assistant floating chat |
-| `F2` | POS screen | Focus the search/barcode field and select its text |
-| `F9` | POS screen | Open the payment screen (complete the sale) |
-| `F10` | POS screen | Hold the current cart as a draft with a time-stamped name |
-| `Enter` | Search fields | Execute the search / add the selected item |
-| `↑` / `↓` | Command Palette | Navigate between results |
-| `Enter` | Command Palette | Open the selected page/option |
-| `Escape` | Windows and menus | Close the open window/menu/chat |
+| `Ctrl + K` or `Cmd + K` | All pages | Open or close the command palette and global search |
+| `Ctrl + Shift + K` or `Cmd + Shift + K` | All pages | Open or close the "Maghz" AI assistant chat |
+| `F2` | Point of sale | Focus the search or barcode field and select its text |
+| `F9` | Point of sale | Open the payment screen |
+| `F10` | Point of sale | Hold the current cart |
+| `Enter` | Till search field | Add the matching item to the cart |
+| `↑` / `↓` | Command palette | Move between results |
+| `Enter` | Command palette | Open the selected page |
+| `Escape` | Dialogs, menus, panels | Close the open element |
 
-## POS (Cashier Screen)
+```mermaid
+flowchart LR
+    K["Ctrl + K"] --> P["Command palette"]
+    SK["Ctrl + Shift + K"] --> C["Maghz chat"]
+    ESC["Escape"] --> X["Close the open layer"]
+    P --> NAV["Navigate every permitted page"]
+    C --> ASK["Ask a question or run an action"]
+    POS["F2 / F9 / F10"] --> CASH["Till only"]
+```
 
-POS is the most shortcut-rich screen, because it is designed for one-handed cashier work on the keyboard:
+## The command palette — the fastest route to any screen
 
-| Shortcut | Function | Details |
+`Ctrl + K` from any page opens a panel listing every page of the system grouped by navigation group, and also shows instant search results for customers, suppliers, and items.
+
+<Steps>
+  <Step title="Open the palette">
+    Press `Ctrl + K` — a search field appears with the cursor already in it. Pressing it again closes the palette.
+  </Step>
+  <Step title="Type what you need">
+    Type "invoice", "tax", or a customer name — matching pages and entities appear ranked.
+  </Step>
+  <Step title="Move with the keyboard">
+    `↑` and `↓` move between results, and `Enter` opens the selected one.
+  </Step>
+  <Step title="Close without opening">
+    `Escape` closes the palette and returns you to your page as it was.
+  </Step>
+</Steps>
+
+<Note>
+The palette lists only pages your role may see. If you search for a module and it does not appear, the cause is a permission, not search — check the permissions matrix.
+</Note>
+
+<Tip>
+The command palette searches **everything**: pages, groups, customers, suppliers, and items. Do not open the inventory list to hunt for an item — press `Ctrl + K` and type the name.
+</Tip>
+
+## Point of sale — one-handed till work
+
+The till screen is the richest in shortcuts because it is built for a fast, repetitive rhythm in front of a queue.
+
+| Shortcut | Function | Detail |
 |---|---|---|
-| `F2` | **Focus the search** | Jumps you straight to the search/barcode field and selects the previous text — type the barcode or product name immediately |
-| `F9` | **Payment** | Opens the payment screen to complete the sale (cash/credit/mixed) |
-| `F10` | **Hold the cart** | Holds the current cart as a draft with an automatic name such as «سلة 14:32» ("Cart 14:32") — useful when a customer is waiting and you start serving another; restore it from the held carts list |
-| `Enter` (in the search field) | **Scan a barcode** | Adds the matching item to the cart directly — a barcode scanner behaves as if it types the code and ends with Enter |
+| `F2` | Focus search | Jumps to the barcode field **and selects the previous text**, so you type straight over it |
+| `F9` | Pay | Opens the payment screen (cash, credit, mixed) — does nothing on an empty cart |
+| `F10` | Hold cart | Parks the current cart under an automatic time-based name, such as "Cart 14:32" |
+| `Enter` | Add item | In the search field: adds the match to the cart and clears the field for the next barcode |
 
-A full cashier scenario without a mouse:
+A full till run with no mouse:
 
-1. `F2` ← scan the barcode (or type the name and press Enter) — repeat for every item.
-2. `F9` ← enter the amount received and confirm the payment.
-3. After printing: `F2` again for the next customer. When it gets crowded, use `F10` to hold the waiting customers' carts.
+```mermaid
+flowchart LR
+    A["F2 — focus search"] --> B["Scan the barcode"]
+    B --> C["Enter — add to cart"]
+    C --> D{"Another customer waiting?"}
+    D -->|"Yes"| E["F10 — hold the cart"]
+    D -->|"No"| F["F9 — pay"]
+    E --> G["Restore the cart later"]
+    F --> H["Collect and print the receipt"]
+```
 
-## Command Palette
+<Warning>
+`F10` holds the cart **without deleting it**: held carts are stored on the device and restored from the held-carts list in the till screen. Do not re-enter the items from scratch thinking the cart was lost.
+</Warning>
 
-The fastest way to reach any page in the system:
+<AccordionGroup>
+  <Accordion title="Why does F9 not work before scanning an item?" icon="cash-register">
+    Because `F9` opens the payment screen, and paying for an empty cart is meaningless — the system blocks the move deliberately. Scan at least one item, then press `F9`.
+  </Accordion>
+  <Accordion title="Can I hold more than one cart?" icon="box">
+    Yes. Each `F10` press holds the current cart under its own time-based name, and any cart is restored from the list by that name. There is no practical limit within one shift.
+  </Accordion>
+</AccordionGroup>
 
-| Key | Function |
-|---|---|
-| `Ctrl + K` (or `Cmd + K` on Mac) | Open the palette from any page — pressing it again closes it |
-| `↑` / `↓` | Navigate the suggested pages (results ranked by the text typed) |
-| `Enter` | Open the selected page |
-| `Escape` | Close the palette |
-
-For example, type «فواتير» ("invoices") and the relevant invoice pages are suggested — the palette contains every system page grouped by its section, and it is also an excellent way to discover pages you did not know existed.
-
-## The "Maghz" AI Assistant
-
-| Key | Function |
-|---|---|
-| `Ctrl + Shift + K` | Open/close the floating chat over the current page |
-| `Escape` | Close the floating chat (unless the cursor is inside the text field — so you do not lose your draft) |
-| `Enter` (in the chat field) | Send the message |
-
-> Note the difference: `Ctrl + K` is for the Command Palette, while the floating chat requires adding `Shift` — the intent is to keep the two tools separate so they do not both spring open together.
-
-## Popups and Menus
+## The "Maghz" chat
 
 | Key | Function |
 |---|---|
-| `Escape` | Close any open popup (modal) — one window only, the deepest first |
-| `Escape` | Close dropdown action menus (such as the print/export buttons menu) |
-| `Escape` | Close the floating panel or the Command Palette, whichever is open |
+| `Ctrl + Shift + K` | Open or close the floating chat over the current page |
+| `Enter` | Send the message from the chat field |
+| `Escape` | Close the chat — **except** when the cursor is inside the input field, so you do not lose your draft |
 
-## Conflict & Protection Rules
+<Note>
+`Ctrl + K` is the command palette, `Ctrl + Shift + K` is the chat — the split is deliberate. Using one key for both would open them together and stack two layers over the screen.
+</Note>
 
-- The POS shortcuts (`F2`/`F9`/`F10`) work only inside the cashier screen — they have no effect outside it.
-- `Ctrl + K` and `Ctrl + Shift + K` are deliberately separate: pressing one does not open the other, so layers never pile up on top of each other.
-- The Command Palette and the floating chat are never open together — pressing the second shortcut is handled by single-toggle logic.
-- Inside multi-line text fields (such as the chat), typing comes first: `Enter` sends, while `Escape` does not clear what you wrote.
+## Closing with Escape
 
-## General Notes
+`Escape` follows a **one layer per press** rule, from the top down:
 
-- The shortcuts work in both web and desktop modes alike, and are written in Windows/Linux style (`Ctrl`) — on Mac use `Cmd` instead of `Ctrl`.
-- The `F9`/`F10` shortcuts may conflict with operating system functions on some laptops (such as brightness or volume controls) — enable "Fn Lock" or use the equivalent on-screen buttons.
-- All shortcuts work identically with an Arabic or English keyboard layout, because they are function keys, not letters.
-
-## Quick Questions
-
-| Question | Answer |
+| What is open | What `Escape` does |
 |---|---|
-| Pressed `Ctrl + K` and the chat did not open? | This is correct behavior — `Ctrl + K` is for the Command Palette; the chat opens with `Ctrl + Shift + K` |
-| Focus was lost on the cashier screen after a popup? | Press `Escape` to close it, then `F2` to return to the search field |
-| `F10` held a cart and now I cannot see it? | Open the held carts list on the cashier screen and restore it — it is not deleted automatically |
-| Are there shortcuts for barcode entry? | No special shortcut is needed: the scanner types into the search field and ends with `Enter` automatically |
+| A modal dialog | Closes it and returns you to the background |
+| An actions menu (print, export) | Closes it without running anything |
+| The command palette | Closes the palette |
+| The "Maghz" chat | Closes it if the cursor is not in the input field |
+| A SmartSelect dropdown | Closes it and returns focus to the field |
+
+## Conflicts and protection
+
+- Till shortcuts (`F2`, `F9`, `F10`) work **inside the point-of-sale screen only** — they have no effect elsewhere.
+- `Ctrl + K` and `Ctrl + Shift + K` are fully independent: pressing one does not open the other.
+- Inside multi-line text fields the system protects typing first: `Enter` sends, and `Escape` does not erase what you wrote.
+- `Escape` never closes more than one layer, so you do not lose a form open underneath.
+
+```mermaid
+flowchart TB
+    E["Escape press"] --> C1{"Which layer is on top?"}
+    C1 -->|"Dialog"| A1["Close the dialog"]
+    C1 -->|"Actions menu"| A2["Close without running anything"]
+    C1 -->|"Command palette"| A3["Close the palette"]
+    C1 -->|"Chat, cursor outside the field"| A4["Close the chat"]
+    C1 -->|"Chat, cursor inside the field"| A5["Nothing — draft protected"]
+```
+
+<Tip>
+On keyboards that make `F9`/`F10` media keys (brightness or volume), enable `Fn Lock` or use the on-screen equivalents. The shortcuts themselves work in Arabic and English because they are function keys, not letters.
+</Tip>
+
+<AccordionGroup>
+  <Accordion title="I pressed Ctrl + K and the chat did not open — is something broken?" icon="keyboard">
+    No. `Ctrl + K` opens the command palette, and the chat needs `Ctrl + Shift + K`. The split exists to stop layers stacking.
+  </Accordion>
+  <Accordion title="I lost focus at the till after a dialog" icon="magnifying-glass">
+    Press `Escape` to close the remaining dialog, then `F2` to return to the search field. No mouse needed.
+  </Accordion>
+  <Accordion title="I held a cart with F10 and cannot find it" icon="box">
+    Open the held-carts list in the till screen and restore it by its time-based name. The cart is not deleted automatically.
+  </Accordion>
+  <Accordion title="Do I need a special shortcut for the barcode?" icon="tag">
+    No. The scanner types its digits into the search field and sends `Enter` automatically, so the item is added exactly as if you typed it.
+  </Accordion>
+  <Accordion title="Why do F9/F10 not work on my laptop?" icon="triangle-exclamation">
+    Usually because the `F` keys are set to media functions. Enable `Fn Lock` or press `Fn` with the key, or use the on-screen pay and hold buttons.
+  </Accordion>
+</AccordionGroup>
+
+## Decision table
+
+| Your need | Shortcut |
+|---|---|
+| Jump to any page quickly | `Ctrl + K`, type the name, `Enter` |
+| Find a customer or item | `Ctrl + K`, then the entity name |
+| Ask "Maghz" about a figure or screen | `Ctrl + Shift + K`, then `Enter` |
+| Start a quick sale | `F2`, scan, `Enter` |
+| Complete a payment | `F9` with a non-empty cart |
+| Defer a customer | `F10` |
+| Leave any layer | `Escape` — once per layer |
 
 ## Tips
 
-- Memorize just three to stay fast: `Ctrl + K` for navigation, `F2`/`F9` at the cashier, and `Ctrl + Shift + K` to ask "Maghz".
-- Train a new cashier on the "scan ← F9 ← confirm" path before their first independent shift.
-- Make `Ctrl + K` your first habit: it is faster than navigating menus, and it introduces you to every page in the system.
+- **Train the cashier on one path** before the first shift: `F2`, scan, `Enter`, `F9`, confirm. Repetition builds the habit faster than memorizing a table.
+- **Make `Ctrl + K` your first habit**: faster than navigating menus, and it introduces you to screens you did not know existed.
+- **Print the quick summary** and pin it by the till; three lines are enough.
+- **Do not invent shortcuts**: if it is not on this page, it does not exist. Search the command palette instead of trying random combinations.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Point of sale" icon="cash-register" href="/en/10-pos/01-terminal">
+    A full walkthrough of the till screen where the F2/F9/F10 shortcuts work.
+  </Card>
+  <Card title="Maghz AI assistant" icon="robot" href="/en/15-ai-assistant/index">
+    How to use the floating chat and the confirmation cards.
+  </Card>
+  <Card title="The interface" icon="columns" href="/en/03-interface/index">
+    The sidebar and header, and where global search lives.
+  </Card>
+  <Card title="Troubleshooting" icon="triangle-exclamation" href="/en/99-appendix/04-troubleshooting">
+    When a shortcut stops working or a button you used disappears.
+  </Card>
+</CardGroup>

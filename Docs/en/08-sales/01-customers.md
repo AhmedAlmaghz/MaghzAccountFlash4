@@ -1,149 +1,251 @@
 ---
-title: "Customers — User Guide"
+title: "Customers — The File, Opening Balance, and Statement"
 sidebarTitle: "Customers"
+description: "The full customer register: contact data and credit limits, an opening debit balance posted once, and a customer card with three tabs — details, statement of account, and receivables aging."
 slug: "en/08-sales/01-customers"
-group: "Sales"
+group: "Sales & Collections"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Customers — User Guide
 
-> The complete customer registry: data, credit limit, a one-time posting opening balance, and a customer card with three tabs (Details / Statement / Aging).
+# Customers — The File, Opening Balance, and Statement
 
-## Overview
+![Customer list](../assets/sales/customers.png)
 
-The customer is the party on whom sales invoices and their receivables are built. Access the screen from: **Sidebar ← Sales ← Customers** (`/sales/customers`).
+<Info>
+Accounts receivable are **a debit balance by nature**: a number representing what the customer owes you, not
+what you own. Every line in a customer's statement must be explainable from at least one document — an invoice,
+a receipt voucher, or a return. This page explains how that number is built, from which documents, and how an
+old balance is opened once without becoming a back door for editing balances.
+</Info>
 
-## Access & Permissions
+- **Access:** Sales ← Customers (`/sales/customers`)
+- **Permissions:** `sales.view` to view, `sales.create` / `sales.edit` to add and edit, `sales.delete` to delete
+- **Global search:** `Ctrl+K` reaches the customer by name, phone, or code
 
-| Action | Permission |
+---
+
+## Customer list
+
+| Column | Description |
 |---|---|
-| View the list, the card, and the statements | `sales.view` |
-| Add/edit a customer | `sales.create` / `sales.edit` |
-| Delete a customer | `sales.delete` — blocked when invoices or returns exist |
+| Code | `CUS-` prefix from document sequences |
+| Name | The customer or organization name |
+| Phone | The primary contact number |
+| **Balance** | Debit is colored amber, credit green |
+| Status | Active / inactive |
 
-## Customers List
+- **Search** by name, phone, and code, an **active filter**, and server-side **pagination**.
+- **KPIs:** total customers, active ones, total balances (debit and credit separately).
+- **Add new customer** is protected by `sales.create`.
 
+---
 
-![Customers list](../assets/sales/customers.png)
-A table showing: code, name, phone, **balance** (colored: amber for debit / green for credit), active status, and action buttons.
-
-- **Search** by name, phone, and code + an **active filter** + **server-side pagination**.
-- **KPIs:** total customers, active ones, total balances (debit and credit shown separately).
-- **Add New Customer** is protected by the `sales.create` permission.
-
-## New Customer Screen
-
-- **Access:** Sidebar ← Sales ← Customers ← the **New Customer** button
-- **Purpose:** Open a customer file
+## New customer screen
 
 ### Fields
 
 | Field | Description | Required |
 |---|---|---|
-| **Code** | Generated automatically with the `CUS-` prefix from document sequences; can be typed manually | Auto |
-| **Name** | The customer's or company's name | Yes |
+| **Code** | Auto-generated with the `CUS-` prefix; can be typed manually | Automatic |
+| **Name** | The customer or organization name | Yes |
 | **Phone** | The primary contact number | Optional |
 | **Email** | For e-invoicing and correspondence | Optional |
 | **Address** | Appears in the printed invoice header | Optional |
-| **Tax Number** | Appears on the official invoice and in VAT reports | Optional |
-| **Credit Limit** | The permitted ceiling of receivables for this customer | Optional |
-| **Active** | An inactive customer disappears from new invoice lists | Yes |
+| **Tax number** | Appears on the official invoice and in tax reports | Optional |
+| **Credit limit** | The ceiling allowed for receivables on this customer | Optional |
+| **Active** | An inactive customer disappears from new invoice pick lists | Yes |
 
-### Debit Opening Balance
+<Note>
+The credit limit is **advisory** — it is shown on the card and does not block saving when exceeded. If you want
+a hard block, the sales policy needs a human review step for large credit sales, not an automatic lock that
+stops work.
+</Note>
+
+### Opening debit balance
 
 | Field | Description |
 |---|---|
-| **Opening Balance** | The debit amount (what the customer owes you) before you started using the system |
-| **Opening Date** | Orders the opening line in the statement and the Aging |
+| **Opening balance** | The debit amount (what the customer owes you) before you started using the system |
+| **Opening date** | Orders the opening line in the statement and receivables aging |
 
-**How it posts:** on save, a **Journal Entry** is created once: debit Accounts Receivable × the amount / credit the Opening Equity account. The field then **locks** — the opening balance does not post a second time even if you edit the customer's data. An opening balance without a date is treated as the oldest debt (the 90+ bucket in Aging).
+On save, **a single journal entry** is created:
 
-## Customer Card — Three Tabs
+| Account | Debit | Credit |
+|---|---|---|
+| Accounts receivable `11201` | The amount | |
+| Opening equity | | The amount |
 
-Click any customer to open the card:
+The field is then **locked** — the opening balance is never posted twice, even if you edit the customer's data.
+
+<Warning>
+The opening balance is not an adjustment tool. If you got the amount wrong, do not edit it — it is posted in an
+entry. Correct it with an accounting entry in the Accounting module (a receipt voucher or an adjustment entry),
+otherwise the statement balance stops matching the general ledger.
+</Warning>
+
+---
+
+## Customer card — three tabs
 
 ### 1) Details
 
-All card data + a balance and credit limit summary — the same add form in read/edit mode.
+All card data plus a balance summary and the credit limit — the same form as the add screen in read/edit mode.
 
-### 2) Statement
+### 2) Statement of account
 
-A complete **Account Ledger** with time-ordered lines and a **running balance**:
+A full account ledger with lines ordered by date and a **running balance**:
 
 | Line type | Debit | Credit |
 |---|---|---|
-| **Opening balance** | The opening debit amount | (if credit) |
-| **Invoice** (not cancelled) | The invoice total | |
+| **Opening balance** | The opening debit amount | (if it is a credit) |
+| **Invoice** (not cancelled, not cash) | The invoice total | |
 | **Return** (posted) | | The return total |
-| **Receipt Voucher** (posted) | | The collected amount |
+| **Receipt voucher** (posted) | | The collected amount |
 
-- The running balance is computed line by line (debit increases it, credit decreases it).
-- **Printable** — the print button produces an official statement with the company letterhead to send to the customer.
+- The running balance is computed line by line: debits increase it, credits decrease it.
+- **Printable** — an official statement with company letterhead to send to the customer.
 
-### 3) Aging
+### 3) Receivables aging
 
-Splits the amount the customer owes into **0-30 / 31-60 / 61-90 / 90+ day buckets** by due date, with the number of invoices in each bucket and the total due. It is based on: unpaid posted invoices + the opening balance − payments − returns.
+Splits the outstanding amount into buckets of **0-30 / 31-60 / 61-90 / 90+** by due date, with the invoice
+count in each bucket and the total outstanding. It relies on posted unpaid invoices + the opening balance −
+payments − returns.
 
-## Displayed Balance Formula
+---
 
-The balance in the list and on the card is computed **directly from the documents**:
+## The balance equation
 
+The balance in the list and on the card is computed **from the documents directly**, not from a stored column:
+
+```mermaid
+flowchart LR
+    A["Opening balance"] --> E["Customer balance"]
+    B["Posted sales invoices · not cancelled and not cash"] --> E
+    C["Posted receipt vouchers"] -->|Minus| E
+    D["Posted sales returns"] -->|Minus| E
+    E --> F{"Sign"}
+    F -->|Positive| G["Receivable · amber"]
+    F -->|Negative| H["Credit · green"]
 ```
-Balance = Opening Balance
- + Σ posted sales invoices (excluding cancelled)
- − Σ posted Receipt Vouchers
- − Σ posted sales returns
-```
 
-- A positive balance = **Accounts Receivable** (the customer owes you) — colored amber.
-- A negative balance = credit (an advance payment or a return without an invoice) — colored green.
+| Component | Effect |
+|---|---|
+| Opening balance | Plus |
+| Σ posted sales invoices (not cancelled, not cash) | Plus |
+| Σ posted receipt vouchers | Minus |
+| Σ cash POS payments against credit invoices | Minus |
+| Σ posted sales returns | Minus |
 
-## Step-by-Step Workflow — Numeric Example
+<Note>
+The same rule is applied to every customer in the list at once, computed inside the query rather than in the UI.
+That is why no customer's balance lags behind its documents, and why you never need a "recalculate balances"
+step after posting.
+</Note>
 
-Opening a new customer with an opening balance:
+<Note>
+A **cash** invoice does not enter the equation: the sale itself is the collection, so no receivable arises.
+That is why you do not see a cash invoice in the customer statement — correct behavior, not missing data.
+</Note>
 
-1. Sidebar ← Sales ← Customers ← **New Customer**.
-2. The code appears automatically: `CUS-00014`. Name: "Al-Noor Trading Est."
-3. Phone: `777123456`. Tax number: `3001234567`. Credit limit: `2,000,000` YER.
-4. Opening balance: `350,000` YER, opening date: `2026-09-01`.
-5. **Save** — the opening entry posts once:
+---
+
+## Full numeric example
+
+<Steps>
+  <Step title="Open a new customer">
+    Sales ← Customers ← **New customer**. The code appears as `CUS-00014`.
+  </Step>
+  <Step title="Enter the data">
+    Name "Al-Noor Trading Est.", phone `777123456`, tax number `3001234567`,
+    credit limit `2,000,000` YER.
+  </Step>
+  <Step title="Enter the opening balance">
+    `350,000` YER dated `2026-09-01`.
+  </Step>
+  <Step title="Save and review the entry">
+    The opening entry is posted once and the field is locked.
+  </Step>
+  <Step title="Sell a credit invoice">
+    Invoice `INV-00052` for `120,000` YER. After posting, the balance becomes `470,000`.
+  </Step>
+  <Step title="Collect">
+    A receipt voucher for `200,000` YER. The balance drops to `270,000` and reflects in receivables aging.
+  </Step>
+</Steps>
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
-| Accounts Receivable (Customers) | 350,000 | |
-| Opening Equity | | 350,000 |
+| Accounts receivable — Al-Noor | 350,000 | |
+| Opening equity | | 350,000 |
 
-6. Open the card ← the **Statement** tab: the first line is "Opening balance — debit 350,000 — running balance 350,000".
-7. You then sell invoice `INV-00052` for 120,000 and post it: a new debit line of 120,000 → the balance is **470,000**.
-8. You collect 200,000 with a Receipt Voucher: a credit line → the balance is **270,000** — reflected in the Aging tab by due dates.
+| Event | Effect on balance | Balance |
+|---|---:|---:|
+| Opening balance | +350,000 | 350,000 |
+| Posted invoice `INV-00052` | +120,000 | 470,000 |
+| Receipt voucher `200,000` | −200,000 | **270,000** |
 
-## Important Rules
+### Reading receivables aging on this example
 
-| Rule | Details |
-|---|---|
-| The opening balance is one-time | It posts at creation only, then the field locks |
-| The statement shows posted documents only | Draft invoices, returns, and vouchers do not appear in the statement |
-| Cancelled invoices are excluded | They enter neither the balance nor the statement |
-| The credit limit is advisory | It appears on the card for review when selling on credit |
-| Deletion is protected | A customer with invoices cannot be deleted — deactivate instead |
+If the report date were `2026-10-15`, and the invoice's remaining `120,000` fell due on `2026-10-12`, the
+distribution would be:
 
-## Common Errors & Fixes
+| Bucket | Amount | Why |
+|---|---:|---|
+| 0-30 days | 0 | The delay has not set in yet |
+| 31-60 days | 0 | — |
+| 61-90 days | 0 | — |
+| 90+ days | 120,000 | An opening balance with no date is treated as the oldest debt |
 
-| Message | Cause | Solution |
+The figure in each bucket is the **remaining** amount, not the invoice total: any partial collection reduces the
+bucket in which the remainder falls due. That is why one invoice can appear split across two buckets if part of
+it was settled late.
+
+<Warning>
+Receivables aging relies on the **due date**, not the invoice date. An invoice dated long ago with a distant due
+date appears in a recent bucket — and that is correct accounting: the debt is not yet due. Do not base a
+collection decision on the issue date alone.
+</Warning>
+
+---
+
+## Common errors and fixes
+
+| Message / symptom | Cause | Fix |
 |---|---|---|
 | "Cannot delete customer with existing invoices…" | The customer has invoices, quotations, or returns | Deactivate the customer instead of deleting |
-| The opening balance field is locked | The opening balance posted at creation | Correct with journal entries or an adjustment from the Accounting module |
+| The opening balance field is locked | The opening balance was posted at creation | Correct with entries or a receipt voucher from the Accounting module |
 | The balance does not include a new invoice | The invoice is still a draft | Post the invoice so it enters the balance and the statement |
-| The opening line sits in the "90+" bucket | An opening balance with no date | Normal — a dated opening balance would appear in its own bucket |
-| The customer does not appear in the invoice list | The customer is inactive | Activate them from their card |
+| The opening line sits in the 90+ bucket | An opening balance with no date, so it is treated as the oldest debt | Expected — a dated opening balance would have appeared in its own bucket |
+| The customer does not appear in the invoice list | The customer is inactive | Activate it from its card |
+| A negative balance although invoices are open | A collection or return exceeds the invoices | Review the statement line by line — a negative balance is an advance collection or a return with no invoice |
+
+---
 
 ## Tips
 
-- Fill in the **Tax Number** from day one — the official invoice and VAT reports need it.
-- Review the **Aging** tab weekly: anything over 90 days needs an immediate collection plan.
-- Print the account statement and send it to the customer with every major collection — it prevents most disputes.
-- Use the credit limit as a sales policy: review it before any large credit sale.
-- Do not create a new customer for every cash invoice — use the default Walk-in Customer or POS.
+- **Fill the tax number from day one** — the official invoice and tax reports need it, and editing it later does
+  not reissue old invoices.
+- **Review the receivables aging tab weekly.** Anything beyond 90 days needs a collection plan, not patience.
+- **Print the statement with every large collection** — it prevents most disputes before they start.
+- **Use the credit limit as a human policy.** Review it before a large credit sale, not after it becomes overdue debt.
+- **Do not create a customer per cash invoice** — use a default cash customer or POS.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Sales invoices" icon="receipt" href="/en/08-sales/02-invoices">
+    The document that increases the customer balance when posted.
+  </Card>
+  <Card title="Sales returns" icon="arrows-rotate" href="/en/08-sales/04-sales-returns">
+    How a return reduces the customer balance and puts the goods back in stock.
+  </Card>
+  <Card title="Receipt vouchers" icon="cash-register" href="/en/06-accounting/03-vouchers">
+    The collection that lowers receivables and flips the invoice status.
+  </Card>
+  <Card title="Quotations" icon="tag" href="/en/08-sales/03-quotations">
+    The step before the invoice for a new customer.
+  </Card>
+</CardGroup>

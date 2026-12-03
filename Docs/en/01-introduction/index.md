@@ -1,142 +1,195 @@
 ---
-title: "System Overview — MaghzAccountPro"
-sidebarTitle: "System Overview"
+title: "System Overview"
+sidebarTitle: "System Introduction"
+description: "What MaghzAccountPro is, how to think about it, and the four accounting concepts you need as a non-accountant."
 slug: "en/01-introduction/index"
-group: "System Introduction"
+group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# System Overview — MaghzAccountPro
 
-> A complete ERP accounting system for small and medium businesses in the Arab world, running on the desktop with an Arabic-first interface.
+# System Overview
 
-## What is MaghzAccountPro?
+<Info>
+**MaghzAccountPro** is an enterprise resource planning system covering the full accounting and commercial cycle: from the
+sales invoice to the statement of financial position. It targets small and medium businesses in the Arab world, with an interface
+built **Arabic-first** and running fully right-to-left.
+</Info>
 
-MaghzAccountPro is an Enterprise Resource Planning (ERP) system that covers the full accounting and business cycle: from the sales invoice to the financial statements. It is designed specifically for small and medium businesses in the Arab world, and provides:
+## Why this system in particular?
 
-- **IFRS-compliant double-entry accounting:** every transaction automatically creates a balanced Journal Entry.
-- **Value Added Tax (VAT):** a flexible rate adjustable from Settings, calculated automatically on invoices.
-- **Multi-currency:** the Base Currency is the Yemeni Rial (YER) by default, with support for other currencies (SAR / USD / AED / KWD / QAR).
-- **Ready-made Chart of Accounts:** you don't need to build the tree from scratch — the system provides it during setup.
-- **Smart reports:** Trial Balance, Balance Sheet (Statement of Financial Position), Income Statement, Cash Flow Statement, and analytics for every module.
-- **Security and permissions:** a role-based access control (RBAC) system that governs what each user sees.
+Four design decisions explain everything you will see on screen:
 
-## The Thirteen Modules
+| Decision | What it means in practice |
+|---|---|
+| **One real database** | PostgreSQL (server) or PGlite (embedded) — same schema and same queries |
+| **Posting is the event** | Nothing affects accounts or inventory before posting. A draft is always safe |
+| **Protection at the route level** | Hiding a menu item is not security. Every page checks its permission even if you type the address |
+| **Arabic is not a translation** | The interface is RTL from the ground up: numbers, tables, charts, printing, PDF |
 
-| # | Module | What it gives you |
-|---|--------|----------------|
-| 1 | **Core** | System setup, company data, backups, database settings |
-| 2 | **Authentication** | Users, roles, permissions, Audit Log |
-| 3 | **Settings** | Company data, themes, currencies, VAT, branches, document sequences, default accounts |
-| 4 | **Accounting** | Chart of Accounts, Journal Entries, Receipt Vouchers and Payment Vouchers, financial statements |
-| 5 | **Inventory** | Products, warehouses, stock movements, adjustments, inventory valuation |
-| 6 | **Sales** | Sales invoices, customers, quotations, sales returns |
-| 7 | **Purchases** | Purchase invoices, suppliers, purchase orders, purchase returns |
-| 8 | **Manufacturing** | BOM (Bill of Materials), Work Orders, cost and variance analysis |
-| 9 | **HR** | Employees, attendance, payroll, leave, end of service |
-| 10 | **CRM** | Leads, opportunities, tasks, activities |
-| 11 | **Reports** | Reports Hub and sales, inventory, and profit analytics |
-| 12 | **"Maghz" AI Assistant** | A smart assistant that answers your questions and performs tasks inside the system |
-| 13 | **POS (Point of Sale)** | A fast cashier screen, Shifts (open/close/Z Report), cash, credit, and mixed payment |
+---
 
-## Essential Accounting Concepts (For Non-Accountants)
+## The fourteen modules
 
-You don't need to be an accountant to use the system, but understanding these four concepts will make you confident on every screen.
+<CardGroup cols={2}>
+  <Card title="Accounting" icon="calculator" href="/en/06-accounting/index">
+    Ready IFRS chart of accounts, journal entries, receipt and payment vouchers, four financial statements, fixed assets, year-end closing.
+  </Card>
+  <Card title="Sales and Purchases" icon="shopping-cart" href="/en/08-sales/index">
+    Invoices, quotations, returns, purchase orders — with atomic inventory and accounting effect at posting.
+  </Card>
+  <Card title="Inventory" icon="package" href="/en/07-inventory/index">
+    Products with multiple units, warehouses, movements, multi-item adjustments, three valuation methods.
+  </Card>
+  <Card title="Point of Sale" icon="scan-barcode" href="/en/10-pos/index">
+    Full-screen cashier, barcode and touch, shifts and Z report, cash, credit, and split payment.
+  </Card>
+  <Card title="Manufacturing" icon="factory" href="/en/11-manufacturing/index">
+    Bills of materials, work orders, moving weighted average, production cost variance analysis.
+  </Card>
+  <Card title="Human Resources" icon="users" href="/en/12-hr/index">
+    Departments, employees, attendance, leave, payroll with configurable components, end of service.
+  </Card>
+  <Card title="Customer Relations" icon="heart-handshake" href="/en/13-crm/index">
+    Leads, opportunities with stages, tasks and activities, conversion and pipeline reports.
+  </Card>
+  <Card title="The Maghz AI Agent" icon="bot" href="/en/15-ai-assistant/index">
+    Ask in Arabic and let it execute — every write passes a confirmation card before it runs.
+  </Card>
+</CardGroup>
 
-### 1. Double-Entry
+---
 
-Every financial transaction in the system has two always-equal sides: **Debit** and **Credit**. Picture a two-pan scale — whatever goes on one pan must be balanced by something on the other.
+## Four concepts that make you confident
 
-Example: when you sell goods worth 17,250 rials, two things happen at the same time:
-- Your receivable from the customer (Accounts Receivable) increases by 17,250
-- Sales revenue of 15,000 + VAT payable of 2,250 is recognized
+You do not need to be an accountant. These four concepts alone are enough to understand every screen.
 
-Total Debit = Total Credit = 17,250, always. This is why an amount can never "get lost" between screens — if the balance breaks, the system refuses to post.
+### 1. Double-entry
 
-### 2. Debit and Credit — In Simple Terms
+Every financial transaction has two sides that are always equal: **debit** and **credit**. Picture a two-pan scale — whatever goes on one pan must be balanced by something on the other.
 
-The words "Debit" and "Credit" do not mean "increase" and "decrease"; their meaning depends on the account type:
+```mermaid
+flowchart TB
+    S["Sales invoice 17,250 YER"] --> D["Debit: receivables 17,250"]
+    S --> C["Credit: sales revenue 15,000"]
+    S --> V["Credit: tax payable 2,250"]
+    D --> B{"Debit = credit?"}
+    C --> B
+    V --> B
+    B -->|"Yes"| OK["Posting accepted"]
+    B -->|"No"| NO["System refuses"]
+    style OK fill:#d1fae5,stroke:#0b7a5e,color:#064e3b
+    style NO fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+```
 
-| Account type | Examples | When does it increase? (Debit) | When does it decrease? (Credit) |
+Total debit = total credit = **17,250, always**. That is why an amount can never "disappear" between screens.
+
+### 2. Debit and credit — without memorizing
+
+The words "debit" and "credit" do not mean "increase" and "decrease"; their meaning depends on the **account type**:
+
+| Account type | Examples | When does it increase? | When does it decrease? |
 |---|---|---|---|
-| **Assets** | Cash, Accounts Receivable, inventory | When something enters it (cash received, a customer owes you) | When something leaves it (cash paid out, collecting from a customer) |
-| **Liabilities** | Accounts Payable, VAT payable | When they decrease (paying a supplier) | When they increase (credit purchase, VAT on an invoice) |
-| **Revenue** | Sales | Returns and corrections | When revenue is earned (a sales invoice) |
-| **Expenses** | Salaries, rent, electricity | When an expense is incurred | Corrections and returns |
+| **Assets** | Cash, receivables, inventory | Debit (something comes in) | Credit (something goes out) |
+| **Liabilities** | Payables, tax payable | Credit (it grows) | Debit (we pay) |
+| **Revenue** | Sales | Credit (we sell) | Debit (a return) |
+| **Expenses** | Salaries, rent, electricity | Debit (we incur) | Credit (a correction) |
 
-A practical rule: **Assets and Expenses increase with Debit; Liabilities and Revenue increase with Credit.** The system applies this automatically when posting documents — you will rarely need to write a Journal Entry manually except for adjustments.
+<Tip>
+**One practical rule is enough:** assets and expenses increase with debit; liabilities and revenue increase with credit.
+The system applies this automatically at posting — you only write a manual entry for adjustments.
+</Tip>
 
-### 3. Draft vs Post
+### 3. Draft versus posted
 
-| Status | Meaning | What can you do? |
+| State | Meaning | What can you do? |
 |---|---|---|
-| **Draft** | The document is saved but **not yet recorded in the books** — it has no effect on accounts or inventory | Edit everything, delete, then post |
-| **Posted** | The document is officially recorded — the Journal Entry is created and inventory is moved | No editing of amounts — correction is done with a reversing document (such as a return) |
+| **Draft** | Saved but **not recorded in the books** — no effect on accounts or inventory | Edit everything, delete, then post |
+| **Posted** | Officially recorded — the journal entry exists and inventory has moved | No editing of amounts — correct with a reversing document |
 
-The golden rule: **Posting (Post) is what creates the accounting entry.** An invoice in Draft does not appear in the Trial Balance, does not affect the customer's balance, and does not remove quantity from inventory.
+<Warning>
+**Posting is what creates the accounting entry.** An invoice in draft does not appear in the trial balance, does not affect the customer balance, and does not take quantity out of inventory.
+</Warning>
 
-### 4. Cash vs Credit Payment
+### 4. Cash, credit, and split
 
-| Payment type | What happens instantly? | Its effect later |
+| Payment type | Immediately | Later |
 |---|---|---|
-| **Cash** | The amount enters the cash box immediately with the invoice | No outstanding balance on the customer |
-| **Credit** | The invoice increases the customer's balance in the **Accounts Receivable** account | You collect the amount later with a **Receipt Voucher** |
-| **Mixed** (partial payments) | Part enters the cash box and the rest increases the customer's balance | You collect the remainder with a Receipt Voucher |
+| **Cash** | Enters the cash box with the invoice | No outstanding balance on the customer |
+| **Credit** | Increases the customer balance in **receivables** | Collected with a **receipt voucher** |
+| **Split** | Part in cash, the rest on the customer balance | The remainder is collected with a receipt voucher |
 
-A **Receipt Voucher** is the document that records your collection of an amount from a customer, and a **Payment Voucher** records paying an amount to a supplier or for an expense. Each creates a Journal Entry when posted.
+A **receipt voucher** records your collection from a customer, and a **payment voucher** records your payment to a supplier or for an expense. Both create a journal entry when posted.
 
-## "Where Do I Find It?" Table
+---
 
-| Daily task | Module | Path |
-|---|---|---|
-| I sell over the counter and want to issue a quick invoice | POS | Sidebar ← POS ← Cashier screen |
-| I issue a credit sales invoice | Sales | Sidebar ← Sales ← Sales Invoices |
-| I collected an amount from a customer | Accounting | Sidebar ← Accounting ← Receipt Vouchers |
-| I paid a supplier or settled an expense | Accounting | Sidebar ← Accounting ← Payment Vouchers |
-| I bought goods and want to enter them into inventory | Purchases | Sidebar ← Purchases ← Purchase Invoices |
-| I added a new product | Inventory | Sidebar ← Inventory ← Products |
-| I want to know a product's stock balance | Inventory | Sidebar ← Inventory ← Stock |
-| I want to know who hasn't paid me | Reports | Sidebar ← Reports ← Customer Statement |
-| I want to know who I owe | Reports | Sidebar ← Reports ← Supplier Statement |
-| I want this month's profitability | Accounting | Sidebar ← Accounting ← Income Statement |
-| I want to set an employee's salary | HR | Sidebar ← HR ← Payroll |
-| I added a new user or edited permissions | Settings | Sidebar ← Settings ← Users / Roles |
-| I changed the tax rate | Settings | Sidebar ← Settings ← Value Added Tax |
-| I want a backup | Core | Sidebar ← Settings ← Backup |
+## "Where do I find it?" table
 
-## The Document Lifecycle in Two Lines
+| Daily task | Full path |
+|---|---|
+| I sell and want a fast invoice | Sidebar ← **Point of Sale** ← Cashier screen |
+| Credit sales invoice | Sidebar ← **Sales** ← Sales invoices |
+| I collected from a customer | Sidebar ← **Accounting** ← Receipt vouchers |
+| I paid a supplier or an expense | Sidebar ← **Accounting** ← Payment vouchers |
+| I bought goods | Sidebar ← **Purchases** ← Purchase invoices |
+| I added a product | Sidebar ← **Inventory** ← Products |
+| Stock balance of an item | Sidebar ← **Inventory** ← Stock |
+| Who has not paid me? | Sidebar ← **Reports** ← Customer statement |
+| Who do I owe? | Sidebar ← **Reports** ← Supplier statement |
+| Monthly profitability | Sidebar ← **Accounting** ← Income statement |
+| An employee salary | Sidebar ← **HR** ← Payroll |
+| A new user or permissions | Sidebar ← **Settings** ← Users / Roles |
+| I changed the tax rate | Sidebar ← **Settings** ← Value added tax |
+| A backup | Sidebar ← **Settings** ← Backup |
+| Physical count of a warehouse | Sidebar ← **Inventory** ← Adjustments |
 
-Every financial document in the system (invoice, voucher, purchase order, ...) follows one path:
+---
 
-```
-Draft  ←→  Edit and delete freely, with no accounting effect
-      │  Click "Post"
-      ▼
-Posted  ←→  Journal Entry created + inventory moved + balances updated, no editing
-```
-
-This is why you don't need to keep a copy of the "final invoice" — the **Posted** status is the proof of record, and the Audit Log keeps track of who did what and when.
-
-## Security and Data Isolation
+## Security and data isolation
 
 | Principle | What it means for you |
 |---|---|
-| **Company isolation** | All data is tied to your active company — no data flows from one business to another |
-| **Permissions (RBAC)** | Every sensitive operation is checked before execution: create, edit, post, delete, export |
-| **Audit Log** | Logins, logouts, and sensitive operations are recorded in a reviewable Audit Log |
-| **Automatic logout** | The session ends automatically after 30 minutes of inactivity |
+| **Company isolation** | Every query is scoped to your active company — data from one business never crosses into another |
+| **Permissions (RBAC)** | Every operation is checked before it runs: view, create, edit, post, delete, export |
+| **Audit log** | Sign-in, sign-out, and sensitive operations are recorded with old and new values |
+| **Managed sessions** | Every session has a token and an expiry — an administrator can view active sessions and end them |
+| **Automatic sign-out** | The session expires after a set idle period |
 
-## Language and Design
+---
 
-- **Arabic-first:** the interface is fully right-to-left (RTL), with the option to switch to English from the user menu.
-- **Light and dark mode:** toggled from the user menu in the header.
-- **Fonts:** Cairo for Arabic and Inter for English, with the option to create a custom color theme from the Themes page.
-- **Document numbers:** every document has a standard prefix for easy identification: `INV-` sales invoice, `PINV-` purchase invoice, `SR-` sales return, `POS-` POS Receipt — the full table is in the glossary appendix.
+## Language and design
 
-## Where to Go Next?
+- **Arabic-first:** the interface is fully RTL, with instant switching to English from the user menu.
+- **Light and dark mode:** toggled from the header and saved per user.
+- **Fonts:** Cairo for Arabic and Inter for English, with an optional custom theme.
+- **Document numbers:** consistent prefixes make documents easy to tell apart — the full table is in [Documentation conventions](/en/CONVENTIONS).
 
-1. **Installation:** `02-getting-started/01-installation.md`
-2. **The First-Run Setup Wizard:** `02-getting-started/02-first-run-wizard.md`
-3. **Your first complete workflow:** `02-getting-started/04-quick-start.md`
+| Prefix | Document | Prefix | Document |
+|---|---|---|---|
+| `INV-` | Sales invoice | `POS-` | POS receipt |
+| `PINV-` | Purchase invoice | `WO-` | Work order |
+| `QOT-` | Quotation | `ADJ-` | Stock adjustment |
+| `PO-` | Purchase order | `TRF-` | Stock transfer |
+| `SR-` | Sales return | `CUS-` | Customer |
+| `PR-` | Purchase return | `PRD-` | Product |
+
+---
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Installation" icon="download" href="/en/02-getting-started/01-installation">
+    Runtime requirements on desktop and in the browser.
+  </Card>
+  <Card title="First-run wizard" icon="wand-2" href="/en/02-getting-started/02-first-run-wizard">
+    From an empty database to a ready company in four steps.
+  </Card>
+  <Card title="Your first complete cycle" icon="play" href="/en/02-getting-started/04-quick-start">
+    Invoice → posting → entry → financial statement.
+  </Card>
+  <Card title="The general interface" icon="layout-dashboard" href="/en/03-interface/index">
+    Sidebar, global search, appearance, keyboard shortcuts.
+  </Card>
+</CardGroup>

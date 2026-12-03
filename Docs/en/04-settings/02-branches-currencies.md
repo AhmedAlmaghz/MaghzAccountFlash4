@@ -1,158 +1,222 @@
 ---
-title: "Branches & Currencies — User Guide"
-sidebarTitle: "Branches & Currencies"
+title: "Branches and Currencies"
+sidebarTitle: "Branches and Currencies"
+description: "Register company branches, define currencies and exchange rates against the base currency, and the conversion rules between them."
 slug: "en/04-settings/02-branches-currencies"
 group: "Settings"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Branches & Currencies — User Guide
 
-> Define the organization's branches, and manage currencies, exchange rates, and the base currency.
-
-## Overview
-
-This page documents two sections of the settings: **Branches** (the organization's operating locations) and **Currencies** (the base currency plus the working currencies with their exchange rates). Currencies are the backbone of any multi-currency handling in invoices, vouchers, and reports — see also `16-multicurrency/index.md`.
-
----
-
-## Section One: Branches
-
+# Branches and Currencies
 
 ![Branch management screen](../assets/settings/branches.png)
-### Branches Screen
 
-- **Access:** Sidebar ← Settings ← Branches
-- **Purpose:** Record the organization's locations (the main branch and other branches) and link transactions to them.
+<Info>
+This page combines two connected sections: **branches** (the organization's activity locations that transactions and
+cash boxes are tied to) and **currencies** (the base currency and the transaction currencies with their exchange rates).
+The connection is practical, not organizational: company data needs a default currency, invoices need an exchange rate,
+and every aggregated report needs a single base currency everything converts into. Exchange rate mistakes here show up
+later as differences in every financial report.
+</Info>
 
-#### Fields
+- **Branches:** Settings ← Branches — route `/settings/branches`
+- **Currencies:** Settings ← Currencies — route `/settings/currencies`
+
+```mermaid
+flowchart LR
+    A["Base currency — rate 1"] --> B["Transaction currencies — rate against base"]
+    B --> C["Document in a foreign currency"]
+    C --> D["Rate captured at creation"]
+    D --> E["Base equivalent — computed on the server"]
+    E --> F["Reports aggregated in one currency"]
+```
+
+## Part one: branches
+
+- **Purpose:** register the organization's locations (head office and branches) and tie transactions to them.
+- **Default branch:** the first **active** branch by creation date is the one proposed automatically on new documents.
+  Order branch creation with that in mind.
+
+### Branch fields
 
 | Field | Description | Required/Optional |
 |---|---|---|
 | Name | The branch name as it appears on screens and documents | Required |
-| Code | A short code for the branch (e.g. `SNA` for the Sana'a main branch) | Optional |
-| City | The city where the branch is located | Optional |
+| Code | A short code for the branch (for example `SNA` for the Sana'a head office) | Optional |
+| City | The city the branch is in | Optional |
 | Phone | The branch contact phone | Optional |
-| Active | An active branch appears in branch selection lists; a disabled branch stays saved but unused | Optional (defaults to active) |
+| Active | Active branches appear in branch pickers; inactive ones stay saved but unused | Optional (default active) |
 
-#### Buttons & Actions
+### Branch buttons
 
 | Button | Function |
 |---|---|
-| **New Branch** | Opens the add form above the table |
-| **Save** | Saves the new branch or the edit and records it in the Audit Log |
-| **Edit** (pencil) | Fills the form with the branch's data for editing |
-| **Delete** (trash) | Asks for **explicit confirmation** in a dialog before deleting; deletion is permanent and is recorded in the Audit Log |
+| **New branch** | Opens the add form above the table |
+| **Save** | Saves the new branch or edit and writes it to the audit log |
+| **Edit** (pencil) | Fills the form with the branch data for editing |
+| **Delete** (trash) | Requires **explicit confirmation** before final deletion, and is written to the audit log |
 
-#### Example
+### Example
 
 | Name | Code | City | Phone | Status |
 |---|---|---|---|---|
-| Main Branch | SNA | Sana'a | 01-123456 | Active |
-| Aden Branch | ADN | Aden | 04-654321 | Active |
-| Taiz Branch (temporarily closed) | TAZ | Taiz | — | Inactive |
+| Head office | SNA | Sana'a | 01-123456 | Active |
+| Aden branch | ADN | Aden | 04-654321 | Active |
+| Taiz branch (temporarily closed) | TAZ | Taiz | — | Inactive |
 
----
+## Part two: currencies
 
-## Section Two: Currencies
+![Currency and exchange rate management screen](../assets/settings/currencies.png)
 
-
-![Currencies and exchange rates screen](../assets/settings/currencies.png)
-### Currencies Screen
-
-- **Access:** Sidebar ← Settings ← Currencies
-- **Purpose:** Define the currencies the organization deals in, with an exchange rate for each, and designate the base currency.
-
-#### Fields
+### Currency fields
 
 | Field | Description | Required/Optional |
 |---|---|---|
-| Code | The currency's international code — **3 Latin letters, mandatory** (e.g. `YER`, `USD`, `SAR`). The length is validated on save | Required |
-| Name | The currency's name (e.g. Yemeni Rial, US Dollar) | Required |
-| Symbol | The symbol displayed next to amounts | Optional |
-| Exchange rate | See the exchange rate rule below | Required (defaults to 1) |
-| Active | Only active currencies appear in the currency selection lists on invoices and vouchers | Optional (defaults to active) |
+| Code | The international currency code — **exactly 3 letters**. Length is what is checked on save, so always use the standard code (`YER`, `USD`, `SAR`), not a local abbreviation | Required |
+| Name | The currency name (for example: Yemeni Rial, US Dollar) | Required |
+| Symbol | The symbol displayed next to amounts (for example: YR, $) | Optional |
+| Exchange rate | Its value against the base currency — see the rule below | Required (default 1) |
+| Active | Only active currencies appear in currency pickers on invoices and vouchers | Optional (default active) |
 
-#### Buttons & Actions
+### Currency buttons
 
 | Button | Function |
 |---|---|
-| **New Currency** | Opens the add form above the table |
-| **Star** | **Sets the currency as the default (base currency)** — a filled golden star means the currency is the base. Assigning it moves the star automatically from the previous currency (there cannot be two defaults) |
-| **Edit / Delete** | As usual, with confirmation for deletion |
+| **New currency** | Opens the add form above the table |
+| **Star** | **Set the currency as base** — a filled gold star means it is the base. Setting it moves the star from the previous currency automatically, so there are never two defaults |
+| **Edit / Delete** | As usual, with confirmation for deletion. The delete button does not appear for the currency set as base, and neither does the star button |
 
-> **The default (base) currency cannot be deleted** — it has no delete button and no star toggle, because all reports and totals are aggregated in it.
+<Warning>
+**Do not delete the base currency even if the system allows the button.** All totals and financial reports are aggregated
+in it, and deleting it leaves documents without an aggregation reference. The system hides the star from the base
+currency but does not prevent deletion at the database level — that responsibility is yours. To change the base:
+set another currency with the star first, then delete the old one if it is no longer used.
+</Warning>
 
-### The Exchange Rate Rule (Very Important)
+### Exchange rate rule
 
-**`rate(currency) = how much of the base currency equals 1 of this currency`**
+**`rate(currency) = how many units of the base currency equal 1 of this currency`**
 
-The base currency always has a rate of `1` (the Yemeni Rial YER by default):
+The base currency always has a rate of `1` (the Yemeni Rial `YER` by default):
 
-| Currency | Rate | Meaning |
+| Currency | Exchange rate | Meaning |
 |---|---|---|
-| YER | 1 | The base currency |
-| USD | 1500 | 1 US Dollar = 1500 Yemeni Rial |
-| SAR | 400 | 1 Saudi Riyal = 400 Yemeni Rial |
+| `YER` | 1 | The base currency |
+| `USD` | 1500 | 1 US Dollar = 1500 Yemeni Rial |
+| `SAR` | 400 | 1 Saudi Riyal = 400 Yemeni Rial |
 
-**The conversion formula from any currency to another:**
+**Conversion formula:**
 
 ```
-Converted value = Value × Source rate ÷ Target rate
+Converted value = value × source rate ÷ target rate
 ```
 
-**Example 1 — from Dollars to Yemeni Rial:** 100 USD
-`100 × 1500 ÷ 1 = 150,000 YER`
+| Example | Calculation | Result |
+|---|---|---|
+| 100 USD ← YER | `100 × 1500 ÷ 1` | `150,000 YER` |
+| 2,000 SAR ← USD | `2000 × 400 ÷ 1500` | `533.33 USD` |
+| 100 USD ← SAR | `100 × 1500 ÷ 400` | `375 SAR` |
 
-**Example 2 — from Saudi Riyal to Dollars:** 2,000 SAR
-`2000 × 400 ÷ 1500 = 533.33 USD`
+<Note>
+This is the same formula applied in the code (`convertAmount`): multiply by the source rate and divide by the target rate.
+So **do not store a USD-to-SAR rate**; store every currency against the base only, and conversion between two non-base
+currencies passes through the base automatically. Inverting the rate (0.00067 instead of 1500) is the most common
+mistake here and shows up as misleading numbers in every report.
+</Note>
 
-**Example 3 — from Dollars to Saudi Riyal:** 100 USD
-`100 × 1500 ÷ 400 = 375 SAR`
+### What is stored with each foreign document
 
-### What Is Stored With Every Financial Document
-
-Every financial document created in a non-base currency (an invoice, a receipt voucher, a payment voucher) stores three values:
+Every document in a non-base currency (invoice, receipt voucher, payment voucher) carries three values:
 
 | Value | Description |
 |---|---|
-| **Currency** | The code of the chosen currency (e.g. USD) |
-| **Exchange rate at creation time** | Captured automatically from the Currencies page when the document is created; changing the exchange rate later does **not modify** old documents |
-| **Base currency amount** | The amount converted into the base currency — **always computed server-side** on save; no client-side (browser) calculation is ever trusted for any final rounding |
+| **Currency** | The selected currency code (for example `USD`) |
+| **Exchange rate at creation** | Captured from the Currencies page at creation; changing it later **does not modify** old documents |
+| **Base currency equivalent** | The amount converted to the base — computed on the server at save, not in the browser |
 
-This guarantees that reports aggregated in the base currency stay accurate even after rates fluctuate.
+This ensures aggregated reports stay accurate after rate fluctuations, and every document keeps its historical effect.
 
-## Step-by-Step Workflow
+## Workflow
 
-1. Go to: Sidebar ← Settings ← Branches, add the main branch (the name is required) and save it.
-2. Move to: Sidebar ← Settings ← Currencies.
-3. Add the currencies: click "New Currency", enter a 3-letter Latin code, the name, the symbol, and the exchange rate against the base currency.
-4. Set the base currency by clicking the star icon on the row of the desired currency (usually YER).
-5. Make sure every currency you intend to use on invoices is "active".
-6. Return to Company Information (`01-company.md`) and choose the default currency from the dropdown.
+<Steps>
+  <Step title="Create the head office">
+    Settings ← Branches, enter the name (required), code, and city, then save. This branch will be proposed by default on documents.
+  </Step>
+  <Step title="Add the remaining branches">
+    Repeat for each location. Keep closed branches saved and inactive instead of deleting them, so old transactions are not broken.
+  </Step>
+  <Step title="Define the currencies">
+    Settings ← Currencies ← "New currency": a 3-letter code, name, symbol, and rate against the base.
+  </Step>
+  <Step title="Set the base currency">
+    Click the star on the row of the required currency (usually `YER`). The star moves automatically.
+  </Step>
+  <Step title="Activate only what you will use">
+    Deactivate unused currencies; every active currency appears in invoice pickers.
+  </Step>
+  <Step title="Link the company data">
+    Return to [Company information](/en/04-settings/01-company) and choose the default currency from the list.
+  </Step>
+  <Step title="Review the audit log">
+    After any bulk rate change, confirm the changes were made under your account only.
+  </Step>
+</Steps>
 
-## Important Rules
+## Important rules
 
-- **The exchange rate is always against the base:** do not save the USD rate against SAR; save it against YER only, and conversion between two non-base currencies goes through the base automatically.
-- **Updating rates:** edit the exchange rate on the Currencies page whenever the market rate changes; new documents will use the new rate, while old ones keep their historical rate.
-- **Every action (add/edit/set default/delete) is recorded in the Audit Log.**
-- Branches are not just text: they are used for filtering and linking (e.g. linking a cash box to a branch).
+- **The rate is always against the base** — never store a cross rate between two foreign currencies.
+- **Updating rates does not rewrite history:** new documents take the new rate, and old ones keep theirs.
+- **There is only one base currency** — setting it moves the star and never adds a second.
+- **Branches are not free text:** they are used in filtering and linking (for example tying a cash box to a branch) and in determining the default branch.
+- **Every action is logged** in the audit log: add, edit, set as base, delete.
 
-## Common Errors & Fixes
+## Common mistakes
 
-| Message/Behavior | Cause | Solution |
-|---|---|---|
-| "Code and name are required" | You left the code or the name empty | Enter the currency code (3 Latin letters) and its name |
-| "The code must be 3 characters" | The code is shorter or longer than 3 characters, or uses non-Latin letters | Use the standard international code such as USD |
-| "Name is required" on branches | The branch name is empty | Enter the branch name, then save |
-| The delete button does not appear for a currency | This is the default currency | Assign another currency as default first if you really want to remove it, or leave it |
-| Converted amounts in reports do not match my expectations | The exchange rate is outdated or was entered inverted | Remember: the rate = the value of 1 unit of the currency in the base currency (USD = 1500, not 0.00067) |
-| The buttons are not visible | You lack `settings.create` / `settings.edit` / `settings.delete` | Ask the system administrator for the permission |
+<AccordionGroup>
+  <Accordion title="'Currency code and name are required'" icon="triangle-exclamation">
+    You left the code or name empty. Both are required before any other check.
+  </Accordion>
+  <Accordion title="'Currency code must be 3 letters'" icon="filter">
+    The length is not exactly 3. The check is on length, not character type, but always use the international Latin
+    code (`USD` not `dollar`) so reports and exports stay consistent.
+  </Accordion>
+  <Accordion title="The star button does not appear for a certain currency" icon="coins">
+    That currency is already the base. To change it, set another currency with the star first, then the star appears
+    on the first one.
+  </Accordion>
+  <Accordion title="Converted amounts do not match my expectations" icon="calculator">
+    An outdated rate, or one entered inverted. Remember: rate = the value of one unit in the base (`USD = 1500`, not `0.00067`).
+  </Accordion>
+  <Accordion title="The add and edit buttons do not appear" icon="lock">
+    You are missing `settings.create` / `settings.edit` / `settings.delete`. The buttons are hidden, not disabled.
+  </Accordion>
+  <Accordion title="'Branch name is required'" icon="building">
+    The branch name is empty. Enter it and save; the other fields are optional.
+  </Accordion>
+</AccordionGroup>
 
 ## Tips
 
-- Give branches distinctive names (city + activity) because they appear in many dropdown lists.
-- Do not create currencies you will not use — every active currency appears in the invoice lists and increases the chance of a wrong pick.
-- Review the Audit Log after any bulk exchange rate change to confirm the edits were made by your account only.
+- Name branches in a way that distinguishes them (city + activity) because they appear in many lists.
+- Do not create currencies you will not use; every active currency increases the chance of a wrong selection on invoices.
+- Review [Multi-currency](/en/16-multicurrency/index) before your first foreign transaction — it has the exchange rate rule
+  and revaluation examples. For the accounting differences see
+  [Foreign currency revaluation](/en/16-multicurrency/02-fx-revaluation).
+
+<CardGroup cols={2}>
+  <Card title="Company Information" icon="building" href="/en/04-settings/01-company">
+    The default currency you choose here is read from there.
+  </Card>
+  <Card title="Multi-currency" icon="arrows-rotate" href="/en/16-multicurrency/index">
+    Conversion, pricing, and difference rules with numeric examples.
+  </Card>
+  <Card title="Classifications and Cash Boxes" icon="cash-register" href="/en/04-settings/05-classifications">
+    Every cash box is tied to a branch, and the branch determines its transactions.
+  </Card>
+  <Card title="VAT" icon="percent" href="/en/04-settings/03-vat">
+    Tax is calculated in the document currency, then converted with it.
+  </Card>
+</CardGroup>

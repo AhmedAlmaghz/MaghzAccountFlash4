@@ -1,179 +1,291 @@
 ---
-title: "Financial Reports — User Guide"
+title: "Financial Reports — From Entry to the Four Statements"
 sidebarTitle: "Financial Reports"
+description: "Ledger, trial balance, balance sheet, income statement, and cash flow — how they are built from posted entries alone, and how to read them together."
 slug: "en/06-accounting/04-financial-reports"
-group: "Accounting"
+group: "Accounting & Finance"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Financial Reports — User Guide
 
-> The four approved reports (Trial Balance, Balance Sheet, Income Statement, Cash Flow Statement) + the Account Ledger — all read from posted entries only.
+# Financial Reports — From Entry to the Four Statements
 
-## Overview
+![Trial balance — a snapshot of the books as of a date](../assets/accounting/trial-balance.png)
 
-These screens are the Accounting module's output. Everything you posted — entries, vouchers, invoices — appears here ready to read and export:
+<Info>
+Everything you posted — entries, vouchers, invoices, payroll runs — ends up here. But these pages are not five independent
+reports: they are **one derivation chain**. The trial balance aggregates the entries, the income statement reads the
+temporary accounts from it, the balance sheet reads the rest, and cash flow explains the gap between profit and cash.
+Anyone who understands this sequence can find any error on their own.
+</Info>
 
-| Report | Path | The question it answers |
-|---|---|---|
-| **Account Ledger** | `/accounting/ledger` | What are this account's transactions, and how did its balance accumulate? |
-| **Trial Balance** | `/accounting/trial` | Are the books balanced? And what is each account's balance? |
-| **Balance Sheet** | `/accounting/balance` | What do we own and owe at a moment in time? |
-| **Income Statement** | `/accounting/profit` | Did we profit in this period, and by how much? |
-| **Cash Flow Statement** | `/accounting/cashflow` | Where did the cash come from, and where did it go? |
+- **Location:** Sidebar → Accounting
+- **Permissions:** `accounting.view` to view, `reports.export` to export from the reports hub
+- **Date filters** are read in your device's local time and displayed in the Arabic format
 
-## Access & Permissions
+## The derivation chain
 
-- Every report requires `accounting.view` to view.
-- **Export** to Excel and PDF is available in every report (plus `reports.export` for the general Reports Hub).
-- **Dates in local time** — all date filters are read in your device's local date, and the display uses the Arabic format.
+The diagram is the heart of the chapter: every arrow means "reads from", not "posts to". Nothing flows upward.
 
-## Account Ledger
+```mermaid
+flowchart TB
+    JE["journal_entries + transactions · status = 'posted' only"] --> TB["Trial balance · as of date"]
+    JE --> GL["Ledger · one account + running balance"]
+    TB --> IS["Income statement · revenue − expenses"]
+    TB --> BS["Balance sheet · assets = liabilities + equity"]
+    IS -->|"net profit"| BS
+    IS --> CF["Cash flow statement · indirect method"]
+    BS -->|"change in cash"| CF
+    GL -.->|"finest detail"| DBG["Diagnose any difference"]
+    TB -.-> DBG
+```
 
+The governing rule: **a draft does not exist accounting-wise**. Every report reads `status = 'posted'` exclusively, and
+does not read the `accounts.balance` column — that is a display mirror that double-counts openings if summed with entries.
 
-![Account ledger — transactions of a specific account](../assets/accounting/ledger.png)
-- **Access:** Accounting ← Account Ledger
-- **Purpose:** a detailed statement of one account's transactions with a **Running Balance** row by row.
+## The five reports — which question each answers
 
-**How to use it:**
+| Report | Route | Time dimension | Question |
+|---|---|---|---|
+| **Ledger** | `/accounting/ledger` | Period + opening balance | What movements hit this account, and how did its balance accumulate? |
+| **Trial balance** | `/accounting/trial` | **As of date** | Are the books balanced, and what is each account's balance? |
+| **Balance sheet** | `/accounting/balance` | **As of date** | What do we own and owe at a moment in time? |
+| **Income statement** | `/accounting/profit` | **Period** (from — to) | Did we profit in this period, and how much? |
+| **Cash flow** | `/accounting/cashflow` | **Period** | Where did cash come from and where did it go? |
 
-1. Select the **account** from the dropdown.
-2. Set the **period** (from date — to date), or leave it empty for all transactions.
-3. Read the table: each transaction with its date, description, debit, credit, and the **Running Balance** after it.
-4. At the top, **summary cards:** the total debit, the total credit, and the net balance.
-5. The **Opening Balance** appears as the first row: the balance of everything posted **before** the start of the selected period, so the transactions start from a correct balance, not from zero.
-6. **Export:** Excel or PDF with the same columns and the selected period.
+---
 
-> Typical use: a bank reconciliation (filter the bank account for a specific month), or reviewing a customer's statement before calling them.
+## Ledger — the finest level
 
-## Trial Balance
+![Ledger — movements of a specific account with a running balance](../assets/accounting/ledger.png)
 
+- Select the **account** from the list, and set a **period** or leave it empty for all movements.
+- Every row shows the date, description, debit, credit, and the **running balance** after the movement.
+- **The opening balance appears as the first line:** the sum of everything posted **before** the period start, so you begin from a correct balance rather than zero.
+- Cards at the top of the screen: total debit, total credit, and the net balance for the selected period.
+- Excel and PDF export with the same columns and period.
 
-![Trial Balance report](../assets/accounting/trial-balance.png)
-- **Access:** Accounting ← Trial Balance
-- **Purpose:** show all accounts with their balances up to a specific date, and verify that the books are balanced.
+Typical use: a bank reconciliation for one month, or reviewing a customer statement before calling them. It is also the
+**last diagnostic tool**: when you do not understand a balance in the trial balance, open its ledger and read the lines.
 
-**Features:**
+## Trial balance — the snapshot of the books
 
-- **As-of date:** a single date filter ("as-of date") + ready **quick periods** (today, this month, this quarter...) for instant jumps.
-- For each account: the code, the name, **debit, credit, balance**.
-- A totals row at the bottom: the total debit must equal the total credit — if they don't match, something is wrong in the input.
-- **Jump to the ledger:** hover over an account row and a link appears taking you **directly to the Account Ledger** for the same account, with the period carried over.
-- **Balances come from posted entries only** — drafts never appear here.
-- Search by name/code + Excel/PDF export with a header showing the company name and the date.
+| Feature | Detail |
+|---|---|
+| "As of date" filter | A single date showing cumulative balances from the start of the books through that day |
+| Quick periods | Today / This month / This year / All — with one click |
+| Columns | Code, name, debit, credit, balance |
+| Totals row | Total debit must equal total credit — if they differ, there is an input fault |
+| Jump to ledger | Hover over an account row and a link appears, taking you to its ledger for the same period |
+| Search and export | Search by code or name + Excel/PDF with a header carrying the company name and the date |
 
-## Balance Sheet
+<Note>
+The trial balance shows **detail** accounts with their balances. Group accounts may appear with a zero balance because
+their balance is the sum of their children, not of their own entries. If you see "a group at zero with its details
+carrying balances", the screen has not finished computing — reload.
+</Note>
 
+## Balance sheet — the moment
 
-![Balance Sheet (قائمة المركز المالي)](../assets/accounting/balance-sheet.png)
-- **Access:** Accounting ← Balance Sheet
-- **Purpose:** a financial snapshot **as of a date**: what you own (assets) versus what you owe (liabilities) and what remains for the owner (equity).
-
-**Structure:**
+![Balance sheet — the balance indicator at the top of the report](../assets/accounting/balance-sheet.png)
 
 | Section | Content |
 |---|---|
-| Assets | Accounts of the "Assets" type grouped by the tree, each Group Account with its children |
-| Liabilities | Accounts of the "Liabilities" type |
-| Equity | Accounts of the "Equity" type + the period's result |
+| Assets | Accounts of type "assets" ordered by the tree — including contra accounts such as accumulated depreciation `12102` |
+| Liabilities | Accounts of type "liabilities" — including `21302` input tax with its debit nature |
+| Equity | Accounts of type "equity" + the period result |
 
-### The Automatic Balance Indicator
+**The balance indicator** at the top of the report verifies the equation:
 
-At the top of the report, a live indicator verifies the accounting equation:
+**Assets = Liabilities + Equity** within a **0.01** tolerance
 
-**Assets = Liabilities + Equity** (within a **0.01** tolerance)
+- Satisfied: a green **"Balanced"** badge.
+- Not satisfied: a yellow badge showing the **difference amount** explicitly, such as "Difference 12,500 YER".
 
-- If it holds: a green **"Balanced"** badge ✓
-- If not: a yellow badge shows the **difference amount** in rials — e.g. "Difference 12,500 YER". Look for the missing entry or an account assigned the wrong nature.
-- **As-of date:** change the date to see the Balance Sheet at any earlier moment.
-- Excel/PDF export.
+A small constant difference that will not disappear is usually caused by an opening entry missing its counterpart, or an
+account posted with a nature opposite to its type.
 
-## Income Statement
+## Income statement — the period
 
+![Income statement — revenue, expenses, and the period net](../assets/accounting/income-statement.png)
 
-![Income Statement (قائمة الدخل)](../assets/accounting/income-statement.png)
-- **Access:** Accounting ← Income Statement
-- **Purpose:** measure performance over a **period** (from — to): revenues, expenses, and net profit.
+1. **Revenue:** every account of type "revenue" with its balance **for the period** + a total.
+2. **Expenses:** every account of type "expenses" with its period balance + a total.
+3. **Net profit** = revenue − expenses on a distinguished row (positive = profit, negative = loss).
+4. **A bar chart** comparing revenue, expenses, and net visually.
+5. Excel and PDF export.
 
-**Content:**
+<Warning>
+The income statement reads **period movement**, not the cumulative balance. A revenue account with a cumulative balance of
+5,000,000 may show as zero in the income statement of an empty month. This is correct, not a fault — the period you choose
+governs.
+</Warning>
 
-1. **Revenues:** all the "Revenues" type accounts with their balances for the period + the total revenues.
-2. **Expenses:** all the "Expenses" type accounts with their balances for the period + the total expenses.
-3. **Net profit** = revenues − expenses, in a highlighted row (a positive balance = profit, negative = loss).
-4. A **summary chart** (bars) comparing revenues, expenses, and net profit visually.
-5. Excel/PDF export.
+## Cash flow statement — explaining the gap
 
-## Cash Flow Statement
+![Cash flow statement — the indirect method](../assets/accounting/cash-flow.png)
 
-
-![Cash Flow Statement](../assets/accounting/cash-flow.png)
-- **Access:** Accounting ← Cash Flow Statement
-- **Purpose:** track the cash movement using the **indirect** method — it explains why cash changed even though the net profit is a different number.
-
-**The three sections:**
+The **indirect** method: it starts from net profit and adjusts it for non-cash differences, to explain why cash changed by
+an amount different from profit.
 
 | Section | What it aggregates |
 |---|---|
-| **Operating** | Starts from **net profit**, then non-cash adjustments: **depreciation**, and changes in **Accounts Receivable and Payable** and **Inventory** |
-| **Investing** | Buying and selling **fixed assets** |
-| **Financing** | The movement of **loans** and **equity** (capital injection, withdrawals) |
+| **Operating** | Net profit + depreciation − increase in receivables − increase in inventory + increase in payables |
+| **Investing** | Purchases and disposals of fixed assets |
+| **Financing** | Loans, capital injections, drawings |
 
-The report ends with the **net change in cash** = the sum of the three sections, which should theoretically match the difference between the cash balance at the start and at the end of the period.
+Net change in cash = the sum of the three sections, and it must match the difference between the cash balance at the start
+and end of the period. If it does not match, there is an unclassified cash movement.
 
-## One Unified Numeric Example Across the Four Reports
+---
 
-To understand how the reports relate to each other, consider a business after its first month where it posted: capital of 1,000,000 in cash, merchandise purchases of 400,000 in cash, cash sales of 300,000 (cost of goods sold 180,000), and rent of 50,000:
+## The unified numeric example — four reports from five movements
 
-**The Trial Balance at month end:**
+A business started with **1,000,000** in cash capital, then: bought goods for **400,000** cash, made a cash sale of
+**300,000** with a cost of goods of **180,000**, paid rent of **50,000** cash.
+
+**Trial balance as of month end:**
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
-| Cash Box | 850,000 | |
-| Inventory | 220,000 | |
-| Capital | | 1,000,000 |
-| Sales Revenue | | 300,000 |
-| Cost of Sales | 180,000 | |
-| Rent Expense | 50,000 | |
+| Cash `11101` | 850,000 | |
+| Inventory `11301` | 220,000 | |
+| Capital `31101` | | 1,000,000 |
+| Sales revenue `41101` | | 300,000 |
+| Cost of sales `51101` | 180,000 | |
+| Rent expense `52201` | 50,000 | |
 | **Total** | **1,300,000** | **1,300,000** |
 
-**The Income Statement for the month:** revenues 300,000 − (cost of sales 180,000 + rent 50,000) = **net profit 70,000**.
+**Income statement:** 300,000 − (180,000 + 50,000) = **net profit 70,000**.
 
-**The Balance Sheet at month end:** assets (cash 850,000 + inventory 220,000 = 1,070,000) = equity (capital 1,000,000 + the period's net profit 70,000) → the **"Balanced"** indicator ✓
+**Balance sheet:** assets (cash 850,000 + inventory 220,000 = **1,070,000**) = equity (capital 1,000,000 + period profit
+70,000) → **"Balanced"**.
 
-**The Cash Flow for the month:** operating +100,000 (profit 70,000 + the inventory change, positive in effect here since purchase and sale are combined, as shown in detail in the report) + financing +1,000,000 − investing 0 → the **net change in cash** matches the Cash Box balance.
+**Cash flow:**
 
-> The example is simplified for learning; in reality the operating section aggregates the receivables, inventory, and depreciation changes in detail, as in the sections table above.
+| Section | Account |
+|---|---:|
+| Operating: profit 70,000 − inventory increase 220,000 | **−150,000** |
+| Investing | 0 |
+| Financing: capital | **+1,000,000** |
+| **Net change in cash** | **850,000** |
 
-## Opening Balances — How Do They Appear in the Reports?
+And 850,000 is the cash balance itself — the report explains the figure rather than repeating it. The negative operating
+value is the message: **profit is not cash**, and inventory swallowed the difference.
 
-The Opening Balance is not entered as a "side input" but is **posted as balanced entries** through the **opening equity account**:
+<Note>
+The sale and purchase here were cash, so receivables did not change. In real trading the operating section also adds
+changes in receivables and payables plus depreciation — and those are usually what explain the gap between profit and cash.
+</Note>
 
-- When you enter an Opening Balance for an account (from the Chart of Accounts), the system generates an entry: debit/credit the account itself, with the counterparty in the opening equity account.
-- The result: the Opening Balance **appears automatically** in the Account Ledger (as an opening row), and in the Trial Balance, the Balance Sheet, and the Income Statement — with no manual handling and without breaking the accounting equation.
+---
 
-## Important Rules
+## Opening balances in the reports
 
-- **Balances come from posted entries only** in all five reports — a draft does not exist accounting-wise.
-- The "Balance Sheet" and "Trial Balance" are point-in-time (**as-of date**), while the "Income Statement" and "Cash Flow" cover a **period** (from — to).
-- The Balance Sheet's balance indicator tolerance is **0.01** — any larger difference deserves immediate investigation.
-- Editing posted entries is forbidden; every correction appears in the reports as a new entry once posted.
-- Every report is exportable to Excel/PDF, and printing follows the RTL direction with the company name.
+An opening balance is not entered "as a side input" — it is **posted as a balanced entry** whose other side is the opening
+balances account `31201`:
 
-## Common Errors & Fixes
-
-| Observation | Cause | Solution |
+| From | To | Effect |
 |---|---|---|
-| The Balance Sheet is "unbalanced" by a difference | A missing entry or an account assigned the wrong type | Review the Trial Balance, then the Account Ledger of the suspect account |
-| An account's balance doesn't match its ledger | You are reading a report that includes drafts or a different period | Make sure all the entries are posted and the two periods match |
-| A group account shows zero while its details have balances | The screen was refreshed before the computation completed | Reload — the group balance is aggregated from the children only |
-| Opening balances don't appear in the report | The opening entry is still a draft | Post the Opening Balance entry |
-| The balance sheet is unbalanced after entering opening balances | The counterparty wasn't recorded or was duplicated | Make sure every opening balance passed through the opening equity account |
+| Chart of accounts — the opening balance field | A posted entry: debit/credit of the account | Appears in its ledger as the first line |
+| The same entry | Credit/debit of `31201` | Preserves the equation without breaking it |
+
+The result: openings appear automatically in the trial balance, balance sheet, and income statement, with no manual
+handling. The only condition is that the generated entry is **posted**, not a draft.
+
+## The monthly close routine — in order
+
+The order is not a preference: each step reveals the error of the next, so you start with the narrowest and end with the
+broadest.
+
+<Steps>
+  <Step title="Zero out the drafts">
+    Open journal entries and vouchers on the "Draft" filter. Post what is complete and delete what was abandoned — never read a report that still contains drafts.
+  </Step>
+  <Step title="Read the trial balance">
+    Confirm total debit = total credit "as of" month end. If they differ, stop — nothing after this is meaningful.
+  </Step>
+  <Step title="Check the balance sheet">
+    Look for the "Balanced" badge. A small constant difference means a missing opening or an account with a nature opposite its type.
+  </Step>
+  <Step title="Review the income statement">
+    Compare each line with last month. A 300% jump in a single expense deserves a question before the close, not after.
+  </Step>
+  <Step title="Explain the cash flow">
+    Match the net change with the difference in the cash balance between the start and end of the month. A mismatch means an unclassified movement.
+  </Step>
+  <Step title="Export and save">
+    Export all four to PDF and save them next to the month close. Live reports change; a saved copy does not.
+  </Step>
+</Steps>
+
+## Important rules
+
+| Rule | Detail |
+|---|---|
+| Posted only | A draft is absent from every report without exception |
+| Moment versus period | The trial balance and balance sheet are "as of a date"; income and cash flow are "for a period" |
+| 0.01 tolerance | Any larger difference in the balance sheet equation deserves immediate investigation |
+| No editing posted documents | Every correction appears as a new entry after posting |
+| The base currency | All reports are in the base currency; foreign documents are posted at their equivalent |
+
+## Common errors
+
+| Observation | Cause | Fix |
+|---|---|---|
+| The balance sheet is "not balanced" by a constant difference | A missing entry or an account posted with the wrong nature | Start from the trial balance, then the ledger of the suspected account |
+| An account balance does not match its ledger | Reports on two different periods, or unposted drafts | Unify the date and confirm everything is posted |
+| Opening balances do not appear | The opening entry is still a draft | Post it from journal entries |
+| The trial balance is unbalanced after openings | A missing or duplicated counterpart | Confirm every opening passed through `31201` |
+| The income statement shows zero | The selected period has no entries | Change the period — the account shows movement, not a balance |
+| Net cash flow does not match the cash balance | A cash movement not classified in any section | Review the cash and bank movements in the period |
+
+<AccordionGroup>
+  <Accordion title="Why does the trial balance read 'as of date' and the statements 'for a period'?" icon="clock-rotate-left">
+    Because the balance sheet is a point-in-time snapshot: your assets today, not "the month's assets". Income and cash
+    flow are events over a duration. So you cannot compare one month's income statement with a balance sheet "as of" the
+    end of another month without being aware of the difference.
+  </Accordion>
+
+  <Accordion title="Can I compare period against period inside the report?" icon="columns">
+    Yes, in the income statement and cash flow: set two periods to display them side by side. An empty period shows zeros —
+    which is correct, not an error, and the most common cause of "why did the numbers disappear?".
+  </Accordion>
+
+  <Accordion title="The balance sheet is balanced but the numbers look wrong — where do I look?" icon="magnifying-glass">
+    Balance means "the accounts are equal", not "the accounts are correct". Look at nature: an expense recorded on a
+    revenue account keeps the equation intact and ruins the statement. Open the income statement and compare each line with
+    what you expect.
+  </Accordion>
+
+  <Accordion title="How do I export a report exactly as I see it now?" icon="floppy-disk">
+    The Excel or PDF button at the top of each report exports **what the screen shows with its current filters**, not all
+    the data. For consolidated exports across modules, use the [reports hub](/en/14-reports/02-reports-hub) with the
+    `reports.export` permission.
+  </Accordion>
+</AccordionGroup>
 
 ## Tips
 
-- Adopt a routine: a Trial Balance at each month end ← Balance Sheet ← Income Statement; three reports in this order catch most errors early.
-- Use the "as-of date" in the Trial Balance to compare month ends (30/6 vs 31/7) and spot illogical jumps.
-- The jump link from the Trial Balance to the ledger is the fastest investigation path: a strange balance ← Account Ledger ← the suspicious transaction.
-- The net change in cash must always be explainable — if you can't explain it, review your receivables and inventory; they are what consumes the most of the gap between profit and cash.
+- **Month-end routine:** drafts ← trial balance ← balance sheet ← income statement. The order exposes errors at the first step.
+- **Use "as of date"** to compare month ends (30/6 against 31/7) and catch illogical jumps.
+- **The trial balance → ledger link** is the fastest investigation path: a strange balance ← its ledger ← the suspicious movement.
+- **Always explain net cash** — and if you cannot, receivables and inventory are the first things that swallow the gap between profit and cash.
+- **Export every closed report** and save it with the month close; later reports change, a saved copy does not.
+
+<CardGroup cols={2}>
+  <Card title="Controls Before the Reports" icon="shield" href="/en/06-accounting/05-financial-controls">
+    The rules that ensure what you read here is posted, balanced, and dependable.
+  </Card>
+  <Card title="Year-End Close and Assets" icon="clock-rotate-left" href="/en/06-accounting/06-year-end-assets">
+    How the fiscal year is sealed after these statements are approved, and how depreciation appears in them.
+  </Card>
+  <Card title="Journal Entries" icon="file-invoice" href="/en/06-accounting/02-journal-entries">
+    When a report exposes a fault, this is where you correct it.
+  </Card>
+  <Card title="Reports Hub" icon="chart-line" href="/en/14-reports/02-reports-hub">
+    Thirty more reports reading from the same posted entries.
+  </Card>
+</CardGroup>

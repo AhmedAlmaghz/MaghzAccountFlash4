@@ -1,161 +1,246 @@
 ---
-title: "Products — User Guide"
+title: "Products — Item Card and Multiple Units"
 sidebarTitle: "Products"
+description: "The complete product card: code and barcode, multiple units with conversion factors, prices, stock thresholds, and the opening balance that is posted once."
 slug: "en/07-inventory/01-products"
 group: "Inventory"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Products — User Guide
 
-> The complete product card: barcode and SKU, multi-units with conversion factors, prices, stock limits, and the opening balance.
+# Products — Item Card and Multiple Units
 
-## Overview
+![Product list with filters and export](../assets/inventory/products.png)
 
-The product is the core element around which all inventory, sales, and purchase movements revolve. Access the screen from: **Sidebar ← Inventory ← Products** (`/inventory/products`).
+<Info>
+Every stock figure in the system traces back to this card. The product is the reference that invoices,
+adjustments, and valuations read: it defines the **base unit** in which balances are stored, the
+**cost** on which cost entries are built, and the **thresholds** the low stock report runs on.
+An incomplete card here means incomplete reports in every module that touches stock.
+</Info>
 
-## Access & Permissions
+- **Access:** Sidebar ← Inventory ← Products (`/inventory/products`)
+- **Permissions:** `inventory.view` to view, `inventory.create` / `inventory.edit` to add and edit, `inventory.delete` to delete
+- **Global search:** `Ctrl+K` reaches the product by name or code from any screen
 
-| Action | Permission |
+---
+
+## Product list
+
+A `DynamicTable` showing: code, Arabic name, barcode, unit, cost price, selling price, categories,
+active status, and action buttons.
+
+| Element | Behavior |
 |---|---|
-| View the list and product details | `inventory.view` |
-| Add/edit a product | `inventory.create` / `inventory.edit` |
-| Delete a product | `inventory.delete` — blocked if the product has movements |
+| **Search** | Searches the Arabic and English names, code, barcode, and `SKU` together |
+| **Filters** | Category, product type, active status — each column has its own filter |
+| **Columns** | Hide or show table columns, and the preference is saved per user |
+| **Pagination** | Server-side — the list handles thousands of items |
+| **Export** | **Excel** and **PDF** buttons export the filtered view |
 
-## Products List
+---
 
-
-![Products list with filters and export](../assets/inventory/products.png)
-A table showing: code, Arabic name, barcode, unit, cost price, sale price, categories, active status, and action buttons.
-
-- **Smart search:** searches the Arabic and English names, code, barcode, and SKU together.
-- **Filters:** category, product type, active status.
-- **Server-side pagination** — the list handles thousands of products.
-- **Export:** the **Excel** and **PDF** buttons export the displayed list (after filtering).
-
-## New Product Screen
-
-- **Access:** Sidebar ← Inventory ← Products ← the **New Product** button
-- **Purpose:** Create a complete product card
+## New product screen
 
 ### Fields
 
 | Field | Description | Required |
 |---|---|---|
-| **Code** | Generated automatically with the `PRD-` prefix from document sequences; you can disable auto-generation in the sequence settings and type it manually | Auto |
-| **Arabic / English Name** | The product name in both languages — the Arabic name is what appears on invoices and reports | Arabic |
-| **Barcode** | The identifier scanned at the POS; click the camera icon to **capture the barcode with the camera** or enter it manually | Optional |
-| **SKU** | The internal Stock Keeping Unit for sorting and reference | Optional |
-| **Base Unit** | The unit in which stock is stored (piece, kilo…) — all balances are stored in it | Yes |
-| **Product Type** | From the product types defined in Settings | Optional |
-| **Categories** | **Multiple** — select one or more product categories | Optional |
-| **Cost Price** | The initial purchase cost — used by journal entries and stock valuation | Yes |
-| **Sale Price** | The default selling price of the Base Unit | Yes |
-| **Image** | **Upload an image file or capture with the camera** — shown on the card and at the POS | Optional |
-| **Minimum Stock** | When the balance drops below it, the item appears in the Low Stock Alert | Optional |
-| **Maximum Stock** | The desired storage ceiling | Optional |
-| **Reorder Point** | The quantity at which it is advisable to issue a purchase order | Optional |
-| **Active** | An inactive product does not appear on new invoices | Yes |
+| **Code** | Auto-generated with the `PRD-` prefix from document sequences; generation can be disabled in sequence settings and the code typed manually | Automatic |
+| **Arabic / English name** | The Arabic name is what appears in invoices and reports | Arabic |
+| **Barcode** | The identifier scanned in POS — camera capture or manual entry | Optional |
+| **SKU** | Internal stock keeping unit for sorting and review | Optional |
+| **Base unit** | The unit stock is stored in (piece, kilo…) — all balances are held in it | Yes |
+| **Product type** | From the product types defined in Settings | Optional |
+| **Categories** | **Multiple** — select one or more | Optional |
+| **Cost price** | The initial purchase cost — read by cost and valuation entries | Yes |
+| **Selling price** | The default selling price of the base unit | Yes |
+| **Image** | Upload a file or capture with the camera — shown on the card and in POS | Optional |
+| **Minimum stock** | Fall below it and the item appears in the low stock alert | Optional |
+| **Maximum stock** | The desired storage ceiling | Optional |
+| **Reorder point** | The quantity at which a purchase order should be raised | Optional |
+| **Active** | An inactive product does not appear in new invoices | Yes |
 
-### Opening Balance
+<Note>
+`standard_cost` is a field separate from "cost price". It only takes effect when the standard valuation
+method is selected, and its role is documented in [Inventory valuation methods](/en/07-inventory/04-valuation).
+If you are on weighted average you do not need to fill it: falling back to cost price is the expected behavior.
+</Note>
 
-A dedicated section that appears only when **creating** the product:
+---
+
+## Opening balance — posted once
+
+This section appears only when **creating** a product:
 
 | Field | Description |
 |---|---|
-| **Opening Balance (Quantity)** | The quantity on hand before you started using the system |
-| **Opening Warehouse** | The warehouse where the quantity is placed |
+| **Opening balance (quantity)** | The quantity available before you start using the system |
+| **Opening warehouse** | The warehouse the quantity is placed in |
 
-**How it posts:** on save, a single **stock movement** is created with the quantity in the selected warehouse plus a **Journal Entry**: debit Inventory × quantity × cost price / credit the Opening Equity account. The field is then **locked** — a second opening balance cannot be entered from the same dialog (later corrections are made with a stock adjustment).
+On save, one **stock movement** is created with the quantity in the chosen warehouse, plus a **journal entry**:
+debit "Inventory" × quantity × cost price / credit "Opening equity account". The field is then **locked** —
+no second opening balance from the same window, and any later correction goes through a stock adjustment.
 
-### Multi-Units per Product (important section)
+| Account | Debit | Credit |
+|---|---|---|
+| Inventory | quantity × cost price | |
+| Opening equity | | quantity × cost price |
 
-Every product has its own units table; each unit is a separate row containing:
+<Warning>
+The opening balance is not a workaround for goods that arrived after go-live. Goods that actually arrived
+must be entered through a posted purchase invoice — otherwise the cost loses its documentary source and
+the purchases report no longer matches inventory.
+</Warning>
+
+---
+
+## Multiple units — the heart of the card
+
+Each product has its own units table; each unit is a separate row in it:
 
 | Field | Description |
 |---|---|
 | **Unit** | From the units of measure defined in Settings (carton, dozen…) |
-| **Conversion Factor** | How many base units it equals — example: 1 carton = 12 |
-| **Custom Sale Price** | The sale price of this unit; suggested automatically = base sale price × factor, and editable |
-| **Custom Purchase Price** | Same logic based on the cost price |
-| **Custom Barcode** | Optional — some companies use a different barcode for the carton |
-| **Base Unit** | The `is_base` flag — its factor is always 1 and it is linked to the card prices |
-| **Default Sale Unit** | Selected automatically when selling the product |
-| **Default Purchase Unit** | Selected automatically when purchasing |
+| **Conversion factor** | How many base units it equals — a carton = 12 |
+| **Own selling price** | The selling price of this unit; suggested as the base selling price × factor, and editable |
+| **Own purchase price** | The same logic using the cost price |
+| **Own barcode** | Optional — some companies use a different barcode for the carton |
+| **Base unit** | The `is_base` flag — its factor is always 1 and it carries the card's prices |
+| **Default sales unit** | Selected automatically when selling the product |
+| **Default purchase unit** | Selected automatically when purchasing |
+
+### How the factor crosses into documents
+
+```mermaid
+flowchart LR
+    A["Product card · carton = 12"] --> B["Invoice line: 2 cartons"]
+    B --> C["Saving the line freezes · unit_factor = 12 · base_quantity = 24"]
+    C --> D["Post the invoice"]
+    D --> E["Outflow movement of 24 · in base units"]
+    C --> F["Factor edited later · to 10"]
+    F --> G["The old document stays at 24 · not recalculated"]
+```
 
 **Governing rules:**
 
-- **Stock is always stored in the Base Unit** — selling a carton (factor 12) deducts 12 base units.
-- **Documents lock the factor at creation time:** when an invoice line is saved, `unit_factor` and `base_quantity` are stored with the line; changing the factor later does not change old documents.
-- Every product always keeps at least one Base Unit — the only unit cannot be deleted.
-- One Base Unit, one default sale unit, and one default purchase unit per product (selecting one automatically clears the flag from the others).
-- Editing the cost or sale price on the card **synchronizes** the Base Unit automatically.
+- **Stock is always stored in the base unit** — selling a carton (factor 12) deducts 12 base units.
+- **Documents freeze the factor at creation:** `unit_factor` and `base_quantity` are stored with the line;
+  editing the factor later does not change old documents — this is what keeps the item ledger explicable a year later.
+- Every product keeps at least one base unit — the only unit cannot be deleted.
+- One base unit, one default sales unit, and one default purchase unit per product
+  (choosing one clears the flag from the rest automatically).
+- Editing the cost or selling price on the card **syncs** the base unit automatically.
 
-## Product Details Dialog
+<Warning>
+Unit-specific prices are **deliberately independent**. Editing the piece price does not reprice the carton
+automatically. If you want to keep the relationship (carton price = 12 × piece), you must update it by hand
+from the Units tab — otherwise you sell the carton at an old price and the system will not complain.
+</Warning>
 
-Click any product to open a tabbed dialog:
+---
+
+## Product details window
 
 | Tab | Content |
 |---|---|
 | **Details** | All card fields + categories + image |
-| **Units** | The multi-units table with factors, prices, and flags |
-| **Stock by Warehouse** | The balance per warehouse, with status coloring: **critical** (below minimum) / **warning** (reached the reorder point) / normal |
+| **Units** | The multiple units table with factors, prices, and flags |
+| **Stock by warehouse** | The balance per warehouse, with status coloring: **Critical** (below minimum) / **Warning** (at the reorder point) / normal |
 
-## Product Lifecycle
+---
+
+## Product lifecycle
 
 | Status | Meaning | What you can do |
 |---|---|---|
-| **Active** | Appears in all documents and reports | Sell it, buy it, transfer it |
-| **Inactive** | Hidden from new documents, remains in historical reports | Edit its data, reactivate it |
-| **Deleted** | Permanently deleted — only possible if it has no movements | — |
+| **Active** | Appears in all documents and reports | Sell, buy, and transfer it |
+| **Inactive** | Hidden from new documents, still present in historical reports | Edit its data, reactivate it |
+| **Deleted** | Permanent deletion — allowed only if it has no movements | — |
 
-## Step-by-Step Workflow — Numeric Example
+<Note>
+Deactivation is not cosmetic archiving: an inactive product disappears from the pick lists in new invoices
+immediately, while its historical statements stay intact. This is the right tool for a discontinued item, not deletion.
+</Note>
 
-Adding an "Orange Juice" product with multi-units:
+---
 
-1. Sidebar ← Inventory ← Products ← **New Product**.
-2. Code: generated automatically as `PRD-00012`. Arabic name: «عصير برتقال». English name: `Orange Juice`.
-3. Base Unit: "Piece". Type: "Beverages". Categories: "Beverages" + "Foodstuffs".
-4. Cost price: `500` YER, sale price: `750` YER.
-5. Barcode: capture it with the camera or enter `6201120001234`. SKU: `OJ-1L`.
-6. Minimum: `24`, reorder point: `48`, maximum: `500`.
-7. Opening balance: `240` pieces in the Main Warehouse.
-8. In the **Units** section add a "Carton" row: factor `12`, suggested sale price `750 × 12 = 9,000` YER, suggested purchase price `500 × 12 = 6,000` YER. Mark it as the **default sale unit**.
-9. Click **Save** — an opening movement is created: 240 pieces in the Main Warehouse, and a journal entry for `240 × 500 = 120,000` YER:
+## Full numeric example — a product with two units
+
+Adding "Orange Juice" with an opening balance and a carton unit:
+
+<Steps>
+  <Step title="Open the product form">
+    Inventory ← Products ← **New product**. The code appears automatically as `PRD-00012`.
+  </Step>
+  <Step title="Enter the identity">
+    Name in the Arabic field "عصير برتقال", name in the English field `Orange Juice`. Base unit "piece",
+    type "Beverages", categories: "Beverages" + "Foodstuffs".
+  </Step>
+  <Step title="Set prices and barcode">
+    Cost price `500` YER, selling price `750` YER. Barcode `6201120001234`, and `SKU` = `OJ-1L`.
+  </Step>
+  <Step title="Set the alert thresholds">
+    Minimum `24`, reorder point `48`, maximum `500`.
+  </Step>
+  <Step title="Enter the opening balance">
+    `240` pieces in "Main Warehouse" — it is posted once and the field is locked.
+  </Step>
+  <Step title="Add the carton unit">
+    New row: unit "carton", factor `12`, suggested selling price `750 × 12 = 9,000` YER,
+    suggested purchase price `500 × 12 = 6,000` YER. Mark it as the **default sales unit**.
+  </Step>
+  <Step title="Save and review the entry">
+    On save an opening movement of 240 pieces is created, with an entry of `240 × 500 = 120,000` YER.
+  </Step>
+</Steps>
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
 | Inventory | 120,000 | |
-| Opening Equity | | 120,000 |
+| Opening equity | | 120,000 |
 
-10. When you later sell a single "Carton", exactly `12` base pieces are deducted from stock.
+Selling one "carton" later deducts exactly `12` base pieces, not one.
 
-## Important Rules
+---
 
-| Rule | Details |
-|---|---|
-| Unique code | The product code does not repeat within the same company |
-| Opening balance is one-time | It posts once, then the field locks — after that, only stock adjustments |
-| The Base Unit is the reference for everything | Factors and custom prices are always measured relative to it |
-| Factor locked in documents | `unit_factor` and `base_quantity` are stored with every line at save time |
-| Deletion is protected | A product with movements cannot be deleted — deactivate it instead |
+## Common errors and fixes
 
-## Common Errors & Fixes
-
-| Message | Cause | Solution |
+| Message / symptom | Cause | Fix |
 |---|---|---|
-| "Cannot delete the only unit of a product" | You tried to delete the product's only unit | Add another unit first; a Base Unit always remains |
+| "Cannot delete the only unit of a product" | Trying to delete the product's only unit | Add another unit first — the base unit always remains |
 | "Cannot delete customer/product with existing…" | The product has invoices or movements | Deactivate the product instead of deleting it |
-| The opening balance is not accepted after creation | The field is locked after the first save | Use a stock adjustment or a manual movement |
-| The barcode does not work at the POS | A mismatched barcode or an inactive product | Verify the barcode format and that the product is active |
-| The carton price did not change when the piece price was edited | Custom prices are deliberately independent | Edit the unit's price manually from the Units tab |
+| The opening balance is rejected after creation | The field is locked after the first save | Use a stock adjustment or a purchase invoice |
+| The barcode does not work in POS | Mismatched barcode or inactive product | Check the format and the product's active status |
+| The carton price did not change with the piece price | Unit-specific prices are deliberately independent | Edit the unit price by hand from the Units tab |
+| The item shows "low" although quantity exists | The balance is spread across another warehouse | Check the "Stock by warehouse" tab before concluding |
+
+---
 
 ## Tips
 
-- Use a consistent SKU (`category-size` such as `OJ-1L`) — it makes sorting and exporting easier.
-- Fill in the minimum and the reorder point from day one — the Low Stock Alert report depends on both.
-- Make the default sale unit the most commonly sold one (often the carton for wholesale) to reduce cashier clicks.
-- Check the "Stock by Warehouse" tab before creating any transfer between warehouses.
-- Do not duplicate the name between Arabic and English in Latin letters — completing both languages improves search.
+- **Follow the right order:** warehouses, then units of measure in Settings, then products — each
+  product depends on what precedes it, or you will redo the work.
+- **A consistent `SKU`** (`category-size`, e.g. `OJ-1L`) eases sorting and export and reduces duplication.
+- **Fill the thresholds from day one** — the low stock report does not work without `min_stock`. A number without a threshold is a number without an alert.
+- **Make the default sales unit the most traded one** to cut cashier clicks in POS.
+- **Do not repeat the name in Latin letters** in both fields; a genuine English name improves search without noise.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Warehouses and stock" icon="warehouse" href="/en/07-inventory/02-warehouses-stock">
+    Where this product's balances live and how they are read per warehouse.
+  </Card>
+  <Card title="Inventory valuation methods" icon="calculator" href="/en/07-inventory/04-valuation">
+    How the cost price becomes an actual cost of goods sold.
+  </Card>
+  <Card title="Stock adjustments" icon="arrows-rotate" href="/en/07-inventory/03-adjustments">
+    Correcting balances when the physical count does not match the book.
+  </Card>
+  <Card title="Document sequences" icon="list-check" href="/en/04-settings/04-document-sequences">
+    The `PRD-` prefix, numbering length, and yearly reset rules.
+  </Card>
+</CardGroup>

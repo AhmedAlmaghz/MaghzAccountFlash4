@@ -1,0 +1,74 @@
+{
+  "lang": "ar",
+  "theme": "light",
+  "dpr": 2,
+  "ok": 13,
+  "failed": 0,
+  "report": [
+    {
+      "file": "getting-started/onboarding-01-welcome.png",
+      "ok": true,
+      "ms": 10929
+    },
+    {
+      "file": "getting-started/onboarding-02-database.png",
+      "ok": true,
+      "ms": 7070
+    },
+    {
+      "file": "getting-started/onboarding-03-company.png",
+      "ok": true,
+      "ms": 7124
+    },
+    {
+      "file": "getting-started/onboarding-04-seed.png",
+      "ok": true,
+      "ms": 6939
+    },
+    {
+      "file": "getting-started/onboarding-05-complete.png",
+      "ok": true,
+      "ms": 9547
+    },
+    {
+      "file": "reports/dashboard.png",
+      "ok": true,
+      "ms": 7172
+    },
+    {
+      "file": "interface/sidebar.png",
+      "ok": true,
+      "ms": 8246
+    },
+    {
+      "file": "interface/header.png",
+      "ok": true,
+      "ms": 5298
+    },
+    {
+      "file": "interface/user-menu.png",
+      "ok": true,
+      "ms": 8277
+    },
+    {
+      "file": "users-roles/users-list.png",
+      "ok": true,
+      "ms": 4858
+    },
+    {
+      "file": "users-roles/user-modal.png",
+      "ok": true,
+      "ms": 7342
+    },
+    {
+      "file": "users-roles/roles-list.png",
+      "ok": true,
+      "ms": 4790
+    },
+    {
+      "file": "users-roles/audit-log.png",
+      "ok": true,
+      "ms": 6723
+    }
+  ]
+}

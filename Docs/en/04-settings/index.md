@@ -1,110 +1,204 @@
 ---
-title: "Settings — User Guide"
+title: "Settings"
 sidebarTitle: "Settings"
+description: "Company, branches, currencies, tax, numbering, classifications, and default accounts — the foundation before any transaction."
 slug: "en/04-settings/index"
 group: "Settings"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Settings — User Guide
 
-> Settings are the foundation every system module rests on: the company, currencies, tax, numbering, classifications, and default accounts.
+# Settings
 
-## Overview
-
-The Settings module is the starting point for any organization using **MaghzAccountPro**. Before issuing the first invoice or recording the first journal entry, the company data, currencies, tax, and default accounts must be configured, because every other module (Sales, Purchases, Inventory, HR, POS) reads its settings from here.
+<Info>
+**Settings are the foundation every other module stands on.** Before you issue your first invoice or record your first
+journal entry, the company data, currencies, tax, and default accounts must be configured — because sales, purchases,
+inventory, HR, and POS all **read their settings from here**.
+</Info>
 
 - **Location:** Sidebar ← Settings
-- **Main page:** `/settings` opens automatically on the Company Information page
-- **Every settings change is recorded in the Audit Log** with the username, the time, and the old/new values
+- **Landing page:** `/settings` opens the Company Information page automatically
+- **Every change is logged** in the audit log with the user, time, and old/new value
 
-> Who uses this module? The business owner (initial setup and the classification structure), the accountant (default accounts, tax, currencies), and the system administrator (users, database, and backup).
+<Warning>
+**Do not start working on real data before finishing initial setup.** Changing default accounts after posted entries
+exist **does not change the old entries** — the change applies to new documents only.
+</Warning>
 
-## Access & Permissions
+---
 
-All settings pages fall under the `settings.*` module permissions:
+## Access and permissions
 
-| Permission | What it grants |
+Every settings page falls under the module's `settings.*` permissions:
+
+| Permission | What it allows |
 |---|---|
-| `settings.view` | View the settings pages |
-| `settings.create` | Add new records (a currency, branch, tax type, cash box, ...) |
-| `settings.edit` | Edit saved records and settings |
-| `settings.delete` | Delete records and reset the setup |
+| `settings.view` | View settings pages |
+| `settings.create` | Add new records (currency, branch, tax type, cash box...) |
+| `settings.edit` | Edit records and saved settings |
+| `settings.delete` | Delete records and reset the configuration |
 
 | Role | Access |
 |---|---|
-| `super_admin` | Everything, without restrictions |
+| `super_admin` | Everything, unrestricted |
 | `admin` | All settings pages |
-| `manager` | View and edit according to the permissions assigned to them |
-| `accountant` | View + anything accounting-related (default accounts, tax) |
+| `manager` | View and edit according to the permissions granted |
+| `accountant` | View + what relates to accounts (default accounts, tax) |
 | `sales_rep` / `viewer` | View only (if granted `settings.view`) |
 
-Sensitive buttons (add/edit/delete) are hidden automatically from users without the permission — they never appear disabled.
+<Note>
+Sensitive buttons (add/edit/delete) are **hidden automatically** from those without the permission — they do not appear
+disabled. If a button you expect is missing, the cause is usually a missing permission, not a system fault.
+</Note>
 
-## Settings Pages Index
+---
 
-| Page | Route | Permission | Guide file |
+## Recommended initial setup order
+
+For a new business, follow this order **exactly** — each step depends on the one before it:
+
+<Steps>
+  <Step title="Company information">
+    Logo, name, calendar, decimal places — the foundation visible on every printed document.
+  </Step>
+  <Step title="Currencies">
+    The base currency plus any secondary currencies. Company data needs a default currency, and invoices need exchange rates.
+  </Step>
+  <Step title="VAT">
+    A 15% type + the tax account. Invoices pull the default rate from here.
+  </Step>
+  <Step title="Document numbering">
+    Prefixes and starting numbers. Invoices and vouchers pull their numbers from the sequences.
+  </Step>
+  <Step title="Classifications">
+    Product types and categories + units of measure. Product entry requires them.
+  </Step>
+  <Step title="Cash boxes">
+    Bind each drawer to a GL account. POS, cash invoices, and receipt vouchers need them.
+  </Step>
+  <Step title="Default accounts">
+    Apply a trading, manufacturing, or services template. Automatic posting uses these accounts.
+  </Step>
+</Steps>
+
+After the seven steps, create users and roles, then start entering real data (customers, suppliers, products).
+
+```mermaid
+flowchart LR
+    A[Company information] --> B[Currencies]
+    B --> C[Tax]
+    C --> D[Numbering]
+    D --> E[Classifications]
+    E --> F[Cash boxes]
+    F --> G[Default accounts]
+    G --> H[Users and roles]
+    H --> I[Real data]
+```
+
+---
+
+## Settings page index
+
+### Organization and localization
+
+| Page | Route | Permission | Guide |
 |---|---|---|---|
-| Company Information | `/settings/company` | `settings.view` / `settings.edit` | `01-company.md` |
-| Appearance & Themes | `/settings/themes` | `settings.view` | — (optional, no accounting impact) |
-| Branches | `/settings/branches` | `settings.*` | `02-branches-currencies.md` |
-| Currencies | `/settings/currencies` | `settings.*` | `02-branches-currencies.md` |
-| Value Added Tax | `/settings/vat` | `settings.*` | `03-vat.md` |
-| Document Sequences | `/settings/document-sequences` | `settings.view` / `settings.edit` | `04-document-sequences.md` |
-| Product Types | `/settings/product-types` | `settings.*` | `05-classifications.md` |
-| Product Categories | `/settings/product-categories` | `settings.*` | `05-classifications.md` |
-| Units of Measure | `/settings/units` | `settings.*` | `05-classifications.md` |
-| Cash Boxes | `/settings/cash-boxes` | `settings.*` | `05-classifications.md` |
-| Cost Centers | `/settings/cost-centers` | `settings.*` | `05-classifications.md` |
-| Default Accounts | `/settings/default-accounts` | `settings.view` / `settings.edit` | `06-default-accounts.md` |
-| HR Policies | `/settings/hr-policies` | `settings.view` / `settings.edit` | `07-hr-settings.md` |
-| Payroll Components | `/settings/payroll-components` | `settings.*` | `07-hr-settings.md` |
-| Backup | `/settings/backup` | `settings.create` / `settings.edit` | `08-backup-database.md` |
-| Database | `/settings/database` | `settings.edit` | `08-backup-database.md` |
-| Reset Setup | `/settings/reset` | `settings.delete` | `08-backup-database.md` |
+| Company information | `/settings/company` | `settings.view` / `settings.edit` | [Company information](/en/04-settings/01-company) |
+| Branches | `/settings/branches` | `settings.*` | [Branches and currencies](/en/04-settings/02-branches-currencies) |
+| Currencies | `/settings/currencies` | `settings.*` | [Branches and currencies](/en/04-settings/02-branches-currencies) |
+| Document numbering | `/settings/document-sequences` | `settings.view` / `settings.edit` | [Document numbering](/en/04-settings/04-document-sequences) |
 
-Other pages inside the Settings group but documented in their own standalone guides:
+### Finance and tax
 
-| Page | Route | Guide |
-|---|---|---|
-| Users | `/settings/users` | Users & Roles guide |
-| Roles & Permissions | `/roles` | Users & Roles guide |
-| Audit Log | `/audit-logs` | Audit Log appendix |
-| "Maghz" AI Assistant settings | `/settings/ai` | AI Assistant guide (permission `ai.settings`) |
+| Page | Route | Permission | Guide |
+|---|---|---|---|
+| VAT | `/settings/vat` | `settings.*` | [VAT](/en/04-settings/03-vat) |
+| Default accounts | `/settings/default-accounts` | `settings.view` / `settings.edit` | [Default accounts](/en/04-settings/06-default-accounts) |
+| Cash boxes | `/settings/cash-boxes` | `settings.*` | [Classifications](/en/04-settings/05-classifications) |
+| Cost centers | `/settings/cost-centers` | `settings.*` | [Classifications](/en/04-settings/05-classifications) |
 
-> **Note:** All settings pages open inside a unified shell titled "System Settings", and their access is managed from the `/settings` route through the `settings.*` module permissions (with one exception: the AI Assistant page is governed by the standalone `ai.settings` permission).
+### Inventory and products
 
-## Recommended First-Setup Order
+| Page | Route | Permission | Guide |
+|---|---|---|---|
+| Product types | `/settings/product-types` | `settings.*` | [Classifications](/en/04-settings/05-classifications) |
+| Product categories | `/settings/product-categories` | `settings.*` | [Classifications](/en/04-settings/05-classifications) |
+| Units of measure | `/settings/units` | `settings.*` | [Classifications](/en/04-settings/05-classifications) |
 
-For a new organization, follow this exact order — each step depends on the one before it:
+### HR and system
 
-| # | Step | Why in this order |
-|---|---|---|
-| 1 | **Company Information** (logo, name, calendar, decimal places) | The foundation shown on every printed document |
-| 2 | **Currencies** (base YER + other currencies) | Company Information needs the default currency, and invoices need exchange rates |
-| 3 | **Value Added Tax** (a 15% type + the tax account) | Invoices pull the default rate from here |
-| 4 | **Document Sequences** (prefixes and starting numbers) | Invoices and vouchers draw their numbers from the sequences |
-| 5 | **Product types & categories + units of measure** | Required to enter products in Inventory |
-| 6 | **Cash Boxes** (link each drawer to a GL account) | POS, cash invoices, and receipt vouchers depend on them |
-| 7 | **Default Accounts** (apply a trading/manufacturing/services template) | Automatic journal entry posting uses these accounts |
+| Page | Route | Permission | Guide |
+|---|---|---|---|
+| HR policies | `/settings/hr-policies` | `settings.view` / `settings.edit` | [HR settings](/en/04-settings/07-hr-settings) |
+| Payroll components | `/settings/payroll-components` | `settings.*` | [HR settings](/en/04-settings/07-hr-settings) |
+| Backup | `/settings/backup` | `settings.create` / `settings.edit` | [Backup and database](/en/04-settings/08-backup-database) |
+| Database | `/settings/database` | `settings.edit` | [Backup and database](/en/04-settings/08-backup-database) |
+| Reset setup | `/settings/reset` | `settings.delete` | [Backup and database](/en/04-settings/08-backup-database) |
+| Appearance and themes | `/settings/themes` | `settings.view` | [Interface overview](/en/03-interface/index) |
+| About | `/settings/about` | — | — |
 
-After completing the seven steps, create the users and roles, then start entering actual data (customers, suppliers, products).
+<Note>
+**Pages inside the settings group but documented in their own guides:** users (`/settings/users`), roles (`/roles`),
+and the audit log (`/audit-logs`) — in the [Users and Roles guide](/en/05-users-roles/index). AI assistant settings
+(`/settings/ai`) are in the [Assistant guide](/en/15-ai-assistant/index) under the `ai.settings` permission.
+</Note>
 
-## Important Rules
+---
 
-- **Audit Log:** every create/edit/delete operation in Settings is written to the Audit Log — no exceptions. Review it from: Sidebar ← Settings ← Audit Log.
-- **Company isolation:** every settings record is tied to a `company_id`; if you manage more than one organization, each one has its own fully independent settings.
-- **Never delete the base currency:** the currency marked as default (star) cannot be deleted, and all reports are aggregated in it.
-- **Change default accounts before activity starts:** changing them after journal entries have been posted does not rewrite the old entries — the change applies to new documents only.
-- **Buttons are hidden, not disabled:** what you have no permission for you simply do not see; permission requests go through the system administrator via the Roles page.
+## Rules you cannot break
+
+<AccordionGroup>
+  <Accordion title="The audit log has no exceptions" icon="clock-rotate-left">
+    Every create, edit, or delete in settings is written to the audit log — without exception.
+    Review it from: Settings ← Audit Log. It is your only record when the question is "who changed this?"
+  </Accordion>
+
+  <Accordion title="Company isolation is absolute" icon="building">
+    Every settings record is tied to a `company_id`. If you run more than one business, each has its own
+    complete and independent settings. Data never leaks from one company to another.
+  </Accordion>
+
+  <Accordion title="The base currency cannot be deleted" icon="coins">
+    The currency set as default (star) cannot be deleted, and all financial reports are aggregated in it.
+    To change it, set another currency as default first.
+  </Accordion>
+
+  <Accordion title="Default accounts: change them before transacting" icon="sitemap">
+    Changing them after posted entries exist does not change the old entries — the change applies to new documents only.
+    If you get it wrong, correct it with manual adjustment entries, not by re-posting.
+  </Accordion>
+
+  <Accordion title="Test on a demo company first" icon="flask">
+    When unsure of a setting's impact, try it on a demo company, then apply it to production data.
+    That is faster than trying to undo the effect of a wrong setting on real entries.
+  </Accordion>
+</AccordionGroup>
+
+---
 
 ## Tips
 
-- Start with the default accounts template that fits your business, then adjust what is needed — faster than manual linking row by row.
-- Use the **Preview** button in Document Sequences before issuing invoices to confirm the final number format.
-- Take a backup immediately after completing the initial setup; that gives you a "safe point" you can return to.
-- Review `16-multicurrency/index.md` before dealing in any currency other than the Yemeni Rial — the exchange rate rule and the conversion formula are documented there with examples.
-- Every page above has its own guide file in this folder containing field tables, numeric examples, and common errors — never start a sensitive change before reading it.
-- When in doubt about the effect of any setting, try it on a demo company first, then apply it to production data.
+- **Start with the default accounts template** that fits your activity, then adjust what you need — far faster than binding manually line by line.
+- **Use the "Preview" button** in document numbering before issuing invoices, to confirm the shape of the final number.
+- **Take a backup right after initial setup** — that gives you a "safe point" you can return to.
+- **Review** [Multi-currency](/en/16-multicurrency/index) before dealing in a non-base currency — the exchange rate rule is documented there with examples.
+- **Every page above has its own guide** with field tables, numeric examples, and common mistakes — do not start a sensitive edit before reading its file.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Company Information" icon="building" href="/en/04-settings/01-company">
+    Logo, name, calendar, and decimal places.
+  </Card>
+  <Card title="VAT" icon="percent" href="/en/04-settings/03-vat">
+    The default rate and the tax account used in entries.
+  </Card>
+  <Card title="Default Accounts" icon="sitemap" href="/en/04-settings/06-default-accounts">
+    The backbone of automatic posting.
+  </Card>
+  <Card title="Backup" icon="database" href="/en/04-settings/08-backup-database">
+    Protect your data before you need it.
+  </Card>
+</CardGroup>

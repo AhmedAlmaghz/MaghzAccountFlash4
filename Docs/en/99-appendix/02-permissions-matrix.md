@@ -1,129 +1,223 @@
 ---
-title: "Permissions Matrix"
+title: "Permissions Matrix — 56 Permissions × 12 Groups × 6 Roles"
 sidebarTitle: "Permissions Matrix"
+description: "The complete reference table of what each role can do in every module, with the \"own documents\" permission and the rule that permissions belong to roles, not users."
 slug: "en/99-appendix/02-permissions-matrix"
 group: "Appendices"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Permissions Matrix
 
-> A complete reference table: what each role can do in each module, with an explanation of the "own documents only" permission and the Reports, Settings, and AI assistant permissions.
+# Permissions Matrix — 56 Permissions × 12 Groups × 6 Roles
 
-## Overview
+![Roles and permissions screen](../assets/users-roles/roles-list.png)
 
-The system follows the RBAC (Role-Based Access Control) model: every sensitive operation is checked against a string permission such as `sales.create` or `accounting.post`. Permission format: `module.action`.
+<Info>
+Every button you see, or do not see, is decided by one line on this page. The system follows the **RBAC** model: a permission is a string such as `sales.create`, checked before every operation, always written `module.action`. Read this table when someone asks "why can't I see this?" — the answer is here most of the time. Use `Ctrl + K` to jump quickly to any page below.
+</Info>
 
-The actions for each module:
+<Warning>
+Permissions are granted **to roles only, never to a user directly**. There is no per-permission checkbox inside a user card. To give someone a permission, add them to a role that holds it, or copy a role into a custom one, then reassign the user.
+</Warning>
 
-| Action | Meaning |
-|---|---|
-| `view` | View the module, its lists, and its reports |
-| `own` | Restrict viewing and editing to **my own documents only** (see the last section) |
-| `create` | Add new documents or records |
-| `edit` | Modify existing ones (including editing drafts) |
-| `delete` | Delete — in practice for drafts only, as posted documents cannot be deleted |
-| `post` | Posting: approving the document and creating its journal entry |
+## Permission anatomy
 
-Special additional permissions: `reports.view` / `reports.export` / `reports.custom`; `settings.view` / `settings.edit` / `settings.users` / `settings.roles` / `settings.audit_log`; `ai.use` / `ai.settings`; and `core.view` / `core.edit`.
+A permission = `module` + a dot + `action`. Six actions recur, plus module-specific ones. The total is **56 permissions** in **12 groups**, and each module holds the actions its document cycle needs.
 
-## The Six Roles
+| Action | Meaning | Note |
+|---|---|---|
+| `view` | See the module, its lists, and its reports | Allows no edits |
+| `own` | Restrict viewing and editing to **the user's own documents** | Comes **instead of** `view`, not with it |
+| `create` | Add a new document or record | Shows the "create" button |
+| `edit` | Modify existing records, including drafts | Does not permit posting |
+| `delete` | Delete — in practice drafts only | A posted document is never deleted |
+| `post` | Post: create the accounting entry and the stock movement | Deliberately separate from `edit` |
 
-| Role | Description |
-|---|---|
-| `super_admin` (System Super Admin) | Holds every permission at all times without exception — granted automatically |
-| `admin` (Administrator) | Every permission **except** `core.edit` |
-| `manager` (General Manager) | Broad operational permissions without delete |
-| `accountant` (Accountant) | Full accounting + view and edit for sales and purchases |
-| `sales_rep` (Sales Representative) | Sales, POS, and CRM on their own documents only |
-| `viewer` (Viewer) | View-only across all modules, with no create, edit, or export |
+### Permission distribution across groups
 
-> A role is defined on the Roles page, and custom roles can be created with manually assigned permissions. System (built-in) roles are protected from editing but can be **cloned** to create a custom role starting from them. If no explicit permissions are assigned to a user, the system applies the default table for their role (shown below); manually assigned permissions apply when present, and the `*` symbol means all permissions.
+| Group | Module | Count |
+|---|---|---|
+| Core | `core` | 2 |
+| Accounting | `accounting` | 6 |
+| Inventory | `inventory` | 5 |
+| Sales | `sales` | 6 |
+| Point of sale | `pos` | 6 |
+| Purchases | `purchases` | 5 |
+| Manufacturing | `manufacturing` | 6 |
+| Human resources | `hr` | 5 |
+| Customer relations | `crm` | 5 |
+| Reports | `reports` | 3 |
+| Settings | `settings` | 5 |
+| AI assistant | `ai` | 2 |
+| **Total** | **12 groups** | **56** |
 
-## Module Matrix (Default Permissions per Role)
+**Why does not every module have `post`?** Because posting applies to documents that generate entries. Accounting, sales, manufacturing, and POS have it; inventory, purchases, HR, and CRM do not, because their documents are posted from other modules or create no entry at all.
+
+**Module-specific actions beyond the six:** `reports.view/export/custom`, `settings.view/edit/users/roles/audit_log`, `ai.use/settings`, and `core.view/edit`. Note the POS naming: `pos.create` shows as "Sell" in the interface, `pos.post` as "Pay/Post", and `pos.own` as "My shifts only" — the key is one, the meaning is narrower than "view".
+
+```mermaid
+flowchart LR
+    P["Permission string"] --> M["Module — 12 groups"]
+    P --> A["Action"]
+    M --> EX["Example: sales"]
+    A --> EX2["Example: create"]
+    EX --> STR["sales.create"]
+    EX2 --> STR
+    STR --> G["Checked before every button and operation"]
+```
+
+---
+
+## The six roles
+
+| Role | Description | Evaluation rule |
+|---|---|---|
+| `super_admin` | Top system administrator | Holds **every** permission always, granted automatically and never revoked |
+| `admin` | Administrator | Every permission **except** `core.edit` |
+| `manager` | General manager | Broad operation without deletion and without user management |
+| `accountant` | Accountant | Full accounting, inventory and manufacturing viewing, and sales and purchase editing |
+| `sales_rep` | Sales representative | Sales, POS, and CRM on their own documents only |
+| `viewer` | Viewer | View only, with no create, edit, or export |
+
+```mermaid
+flowchart TB
+    SA["super_admin — every permission"] --> AD["admin — everything except core.edit"]
+    AD --> MG["manager — operation without deletion"]
+    MG --> AC["accountant — accounting plus sales and purchase editing"]
+    AC --> SR["sales_rep — sales, POS, and CRM on own documents"]
+    SR --> VW["viewer — view only"]
+```
+
+<Note>
+`admin` does not hold `core.edit`, deliberately: `core.edit` covers root system settings and is granted only to `super_admin`. Every other permission on this page is held by `admin` automatically, with no assignment.
+</Note>
+
+---
+
+## The full matrix
+
+✓ = granted by default. `own` = restricted to the user's documents. — = not granted. The 56 rows are grouped by module.
 
 | Module | Permission | super_admin | admin | manager | accountant | sales_rep | viewer |
-|---|---|---|---|---|---|---|---|
+|---|---|:-:|:-:|:-:|:-:|:-:|:-:|
 | **Core** | `core.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
 | | `core.edit` | ✓ | — | — | — | — | — |
 | **Accounting** | `accounting.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| | `accounting.own` | ✓ | ✓ | — | — | — | — |
 | | `accounting.create` | ✓ | ✓ | ✓ | ✓ | — | — |
 | | `accounting.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
 | | `accounting.delete` | ✓ | ✓ | — | — | — | — |
 | | `accounting.post` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `accounting.own` | ✓ | ✓ | — | — | — | — |
-| **Inventory** | `inventory.view` | ✓ | ✓ | ✓ | ✓ | own | ✓ |
+| **Inventory** | `inventory.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| | `inventory.own` | ✓ | ✓ | — | — | ✓ | — |
 | | `inventory.create` | ✓ | ✓ | ✓ | — | — | — |
 | | `inventory.edit` | ✓ | ✓ | ✓ | — | — | — |
 | | `inventory.delete` | ✓ | ✓ | — | — | — | — |
-| | `inventory.own` | ✓ | ✓ | — | — | ✓ | — |
-| **Sales** | `sales.view` | ✓ | ✓ | ✓ | ✓ | own | ✓ |
+| **Sales** | `sales.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| | `sales.own` | ✓ | ✓ | — | — | ✓ | — |
 | | `sales.create` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | | `sales.edit` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | | `sales.delete` | ✓ | ✓ | — | — | — | — |
 | | `sales.post` | ✓ | ✓ | ✓ | — | — | — |
-| | `sales.own` | ✓ | ✓ | — | — | ✓ | — |
-| **POS** | `pos.view` | ✓ | ✓ | ✓ | — | own | ✓ |
+| **Point of sale** | `pos.view` | ✓ | ✓ | ✓ | — | — | ✓ |
+| | `pos.own` | ✓ | ✓ | — | — | ✓ | — |
 | | `pos.create` | ✓ | ✓ | ✓ | — | ✓ | — |
 | | `pos.edit` | ✓ | ✓ | ✓ | — | — | — |
 | | `pos.delete` | ✓ | ✓ | — | — | — | — |
 | | `pos.post` | ✓ | ✓ | ✓ | — | ✓ | — |
-| | `pos.own` | ✓ | ✓ | — | — | ✓ | — |
 | **Purchases** | `purchases.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| | `purchases.own` | ✓ | ✓ | — | — | — | — |
 | | `purchases.create` | ✓ | ✓ | ✓ | ✓ | — | — |
 | | `purchases.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
 | | `purchases.delete` | ✓ | ✓ | — | — | — | — |
-| | `purchases.own` | ✓ | ✓ | — | — | — | — |
 | **Manufacturing** | `manufacturing.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+| | `manufacturing.own` | ✓ | ✓ | — | — | — | — |
 | | `manufacturing.create` | ✓ | ✓ | ✓ | — | — | — |
 | | `manufacturing.edit` | ✓ | ✓ | ✓ | — | — | — |
 | | `manufacturing.delete` | ✓ | ✓ | — | — | — | — |
 | | `manufacturing.post` | ✓ | ✓ | ✓ | — | — | — |
-| | `manufacturing.own` | ✓ | ✓ | — | — | — | — |
-| **Human Resources (HR)** | `hr.view` | ✓ | ✓ | — | — | — | — |
-| | `hr.create` / `hr.edit` / `hr.delete` / `hr.own` | ✓ | ✓ | — | — | — | — |
-| **CRM** | `crm.view` | ✓ | ✓ | — | — | own | — |
+| **Human resources** | `hr.view` | ✓ | ✓ | — | — | — | — |
+| | `hr.own` | ✓ | ✓ | — | — | — | — |
+| | `hr.create` | ✓ | ✓ | — | — | — | — |
+| | `hr.edit` | ✓ | ✓ | — | — | — | — |
+| | `hr.delete` | ✓ | ✓ | — | — | — | — |
+| **Customer relations** | `crm.view` | ✓ | ✓ | — | — | — | — |
+| | `crm.own` | ✓ | ✓ | — | — | ✓ | — |
 | | `crm.create` | ✓ | ✓ | — | — | ✓ | — |
 | | `crm.edit` | ✓ | ✓ | — | — | ✓ | — |
 | | `crm.delete` | ✓ | ✓ | — | — | — | — |
-| | `crm.own` | ✓ | ✓ | — | — | ✓ | — |
+| **Reports** | `reports.view` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| | `reports.export` | ✓ | ✓ | ✓ | ✓ | — | — |
+| | `reports.custom` | ✓ | ✓ | — | — | — | — |
+| **Settings** | `settings.view` | ✓ | ✓ | ✓ | — | — | — |
+| | `settings.edit` | ✓ | ✓ | — | — | — | — |
+| | `settings.users` | ✓ | ✓ | — | — | — | — |
+| | `settings.roles` | ✓ | ✓ | — | — | — | — |
+| | `settings.audit_log` | ✓ | ✓ | — | — | — | — |
+| **AI assistant** | `ai.use` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+| | `ai.settings` | ✓ | ✓ | — | — | — | — |
 
-## Reports, Settings & AI Assistant Permissions
+<Tip>
+Read the row, not the column: the practical question is usually "does this role hold this permission?", not "what does it hold in total". When designing a new role, start from the column closest to your need, copy it, then remove.
+</Tip>
 
-| Permission | super_admin | admin | manager | accountant | sales_rep | viewer |
-|---|---|---|---|---|---|---|
-| `reports.view` — access to the Reports Hub and the dashboard | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| `reports.export` — Excel/PDF/HTML export | ✓ | ✓ | ✓ | ✓ | — | — |
-| `reports.custom` — the Custom Report Builder | ✓ | ✓ | — | — | — | — |
-| `settings.view` — view Settings | ✓ | ✓ | ✓ | — | — | — |
-| `settings.edit` — edit Settings (VAT, branches, currencies...) | ✓ | ✓ | — | — | — | — |
-| `settings.users` — manage users | ✓ | ✓ | — | — | — | — |
-| `settings.roles` — manage roles | ✓ | ✓ | — | — | — | — |
-| `settings.audit_log` — view the Audit Log | ✓ | ✓ | — | — | — | — |
-| `ai.use` — use the "Maghz" AI Assistant | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| `ai.settings` — configure the provider and key | ✓ | ✓ | — | — | — | — |
+---
 
-## The "Own Documents Only" Permission Explained
+## The "own documents" permission (`own`)
 
-- The `module.own` permission means: this user sees **only their own documents** in the module, not all of the company's documents.
-- The practical example: a sales rep holding `sales.own` — they open the invoices list and see only their own invoices; invoices created by their colleagues do not appear to them at all.
-- The permission also applies to the AI assistant's tools: the rep cannot use "Maghz" to read or edit other people's invoices.
-- The goal: reps and cashiers work on their own data without seeing other people's performance, while `manager` and above see everything.
-- Note: the sales rep sees inventory items with `inventory.own` to look up prices and quantities, but cannot edit them.
+- `module.own` means the user sees **only their own documents** in the module — not every document of the company.
+- A practical example: a sales rep holds `sales.own`, opens the invoice list, and sees only their own invoices; a colleague's invoices do not appear at all and are not hidden by a manual filter.
+- In point of sale `pos.own` is called **"My shifts only"**: the rep sees their own shifts, not every other cashier's.
+- The restriction also applies to the AI assistant: the rep cannot read or edit anyone else's invoices through "Maghz", because the assistant's tools are filtered by permission.
+- The restriction does not apply to `admin` and `super_admin`: the system applies no ownership filter to them at all.
+- A rep sees inventory items under `inventory.own` to look up prices and quantities but cannot edit them, because they do not hold `inventory.edit`.
 
-## Other Important Rules
+<Warning>
+`own` is a **substitute** for `view`, not an addition. A user holding both `sales.own` and `sales.view` sees every company document, because `view` opens them all. When building a custom role, pick one: either `view` or `own`.
+</Warning>
 
-- **The sidebar adapts automatically**: modules where you hold no view or create permission disappear from the menu — the Viewer does not see the Settings menu, and the rep sees only Sales and CRM.
-- **Buttons hide with the permission**: for example, the **New Invoice** button simply does not appear for someone without `sales.create` — it is not merely disabled.
-- **Posting is a separate action**: owning `sales.edit` does not allow posting; the `post` permission is independent because posting a document creates an affecting journal entry.
-- **Deletion is for drafts**: even holders of the `delete` permission cannot delete a posted document — correction is done with a return or a reversing entry.
-- **The AI assistant key**: changing the provider key or disabling the assistant requires `ai.settings` — unavailable to the accountant and the rep.
+---
+
+## Behavioural rules tied to the matrix
+
+| Rule | Practical effect |
+|---|---|
+| The sidebar adapts | A module in which you hold no view or create permission disappears — the viewer sees no settings, the rep sees no HR |
+| Buttons disappear with the permission | "Create invoice" is not shown to someone without `sales.create`; it is not shown disabled. A missing button is a diagnosis, not a fault |
+| Posting is an independent action | `sales.edit` does not allow posting; `sales.post` is separate because posting creates an entry that affects the books |
+| Deletion is for drafts | Even the holder of `delete` cannot delete a posted document — correct it with a return or a reversing entry |
+| System roles are protected | The six roles cannot be edited; they can be **copied** to create a custom role |
+| Permission changes require re-login | Session permissions are read at sign-in, so a grant takes effect only after the user signs out and back in |
+
+<Note>
+Custom roles are stored in the database and read with the session, but anything granted inside an open session stays as it was until re-login. This explains most "I granted the permission and it did not work" reports.
+</Note>
+
+---
 
 ## Tips
 
-- Start by granting the default roles, then customize them — do not give `*` to anyone who does not need it.
-- Review the permissions matrix quarterly and whenever staff change.
-- Use cloning of a system role to create a custom role (for example, a "Purchases Accountant") instead of editing the original role.
-- When in doubt about why an element appears or disappears for a user, first check: Settings ← Roles ← Permissions.
+- **Start from the default roles**, then customize. Never grant `*` to anyone; a broad permission is forgotten and lasts for years.
+- **Review the matrix quarterly** and on every staffing change — permissions accumulated on someone who moved to another job are the most common hole.
+- **Create a role by copying**, such as "Purchase accountant" from `accountant`, instead of editing the original that serves others.
+- **Diagnose in order**: does the role hold the permission? did the user re-login after the grant? does the document belong to the user (the `own` case)? does the document state hide it (cancelled or draft)?
+- **Check the effect on reports too**: granting `reports.export` opens export for every report, not one.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Users and roles" icon="users" href="/en/05-users-roles/index">
+    Creating a custom role, copying a system role, and assigning permissions to users.
+  </Card>
+  <Card title="Audit log" icon="clock-rotate-left" href="/en/05-users-roles/index">
+    Who changed whose permissions, and when — requires `settings.audit_log` to view.
+  </Card>
+  <Card title="Glossary" icon="list-check" href="/en/99-appendix/01-glossary">
+    What RBAC and "own documents" mean alongside the rest of the system's terms.
+  </Card>
+  <Card title="Troubleshooting" icon="triangle-exclamation" href="/en/99-appendix/04-troubleshooting">
+    When a menu or button disappears and you do not know which permission governs it.
+  </Card>
+</CardGroup>

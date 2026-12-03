@@ -1,132 +1,123 @@
 ---
-title: "Login — User Guide"
-sidebarTitle: "Login"
+title: "Signing In"
+sidebarTitle: "Sign In"
+description: "First sign-in, session persistence, changing your password, and managing active sessions."
 slug: "en/02-getting-started/03-login"
-group: "Getting Started"
+group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Login — User Guide
 
-> Signing in to the system with a username and password, and managing your password and session.
+# Signing In
 
-## Overview
+![Sign-in screen](../assets/getting-started/login.png)
 
-After completing the First-Run Setup Wizard, or every time you open the system without an active session, the login screen appears with the application logo. After setup, the default is the administrator account with the username `admin` and the password you set (or the system generated) in step 4 of the wizard.
+## First sign-in
 
-## The Login Screen
+Use the **username and password** you set in the [first-run wizard](/en/02-getting-started/02-first-run-wizard).
 
+<Warning>
+If you left the password empty in the wizard, the system generated a strong random one
+**and showed it only once**. If you did not save it, ask your administrator to reset it from
+**Settings ← Users**.
+</Warning>
 
-![Login screen](../assets/getting-started/login.png)
-- **Access:** appears automatically when the application opens with no active session.
+---
 
-| Element | Description | Required |
+## Screen elements
+
+| Element | Function |
+|---|---|
+| **Username** | Case-insensitive |
+| **Password** | Masked, with a show/hide button |
+| **Remember me** | Keeps the session after the application closes |
+| **Sign in** | Verifies and loads your permissions and roles |
+| **Language switch** | Top of the screen, Arabic ↔ English |
+
+---
+
+## What happens at sign-in
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant A as Authentication
+    participant D as Database
+    U->>A: Username + password
+    A->>D: Fetch user and fingerprint
+    D-->>A: Hash and permissions
+    A->>A: Verify PBKDF2 (100,000 rounds)
+    A-->>U: Session + role + permissions
+    U->>D: Load active company and settings
+    D-->>U: Dashboard
+```
+
+<Note>
+**The password is never stored or sent as plain text.** It is stored as `pbkdf2:100000:salt:hash`
+using **SHA-256** with 100,000 rounds — the industry-standard approach.
+</Note>
+
+---
+
+## After sign-in — what you see
+
+1. **The sidebar** shows only the modules you have permission for.
+2. **The active company** appears in the header — all your data is tied to it.
+3. **The dashboard** opens by default with indicators from every module.
+
+<Tip>
+**Running more than one company?** Switch the active company from the header. Each module reloads its data
+for the new company — numbers never mix.
+</Tip>
+
+---
+
+## Session management
+
+Sessions are managed at the system level: each session has a token, an expiry, and a last-activity time.
+
+| Place | What it shows |
+|---|---|
+| **User menu ← My sessions** | The devices you signed in from |
+| **Settings ← Users** | The session count per user, with the option to end all |
+
+<Warning>
+Ending a session signs that device out immediately. Use it when a device is lost or you suspect
+unauthorized access.
+</Warning>
+
+---
+
+## Changing your password
+
+From **User menu ← Profile ← Change password**.
+
+<Steps>
+  <Step title="Enter the current one">To verify your identity.</Step>
+  <Step title="Enter the new one">Twice — at least 8 characters.</Step>
+  <Step title="Confirm">The operation is written to the audit log.</Step>
+</Steps>
+
+---
+
+## Sign-in problems
+
+| Message | Cause | Fix |
 |---|---|---|
-| Username | The login name, example: `admin` | Yes |
-| Password | The user's password | Yes |
-| Remember me | Pre-fills the username on the next login — does not save the password | No |
-| Show/hide (eye) button | Displays the password in plain text so you can verify it before clicking "Login" | — |
-| "Login" button | Verifies the credentials and opens the system | — |
+| "Incorrect username or password" | Wrong credentials or a disabled account | Check the credentials, or ask the administrator to enable the account |
+| "Account disabled" | `is_active = false` | The administrator enables it from Settings ← Users |
+| "Could not connect to the database" | Database unavailable | See [Installation](/en/02-getting-started/01-installation), or choose PGlite |
+| Nothing appears after sign-in | No permissions on any module | See [Roles and permissions](/en/05-users-roles/index) |
 
-### The Error Message
+---
 
-When you enter wrong credentials, the following message appears:
-
-> **"Incorrect username or password"**
-
-The message is deliberately a single one for two reasons: it doesn't reveal to attackers whether the username is correct, and it doesn't indicate which of the two fields is wrong. Check:
-
-1. That Shift isn't active or the keyboard isn't in the wrong language while typing the password.
-2. Use the eye button to display the password before logging in.
-3. That the user hasn't been disabled from the Users page (an inactive user cannot log in).
-
-## "Remember Me" — What Exactly Does It Do?
-
-| When enabled | When not enabled |
-|---|---|
-| Only the **username** is saved and pre-filled on the next login, with the box automatically ticked | The field starts empty every time |
-
-> **Important:** "Remember me" does not save the password and does not open the session automatically — the password is requested at every login.
-
-## Password Policy
-
-When creating a new user or changing a password, the password must meet three conditions:
-
-| Condition | Detail |
-|---|---|
-| Length | **At least 12 characters** |
-| At least one letter | Arabic or Latin (A-Z / a-z) |
-| At least one digit | 0-9 |
-
-Examples: `Maghz@2026` (9 characters — rejected for length), `مغزى الحسابات 2026` (accepted), `Shop#Yemen2026` (accepted).
-
-## Changing Your Password
-
-You can change your password at any time without needing an administrator:
-
-- **Path:** the user menu in the header (the user avatar at the top left) ← **Change Password**
-
-| Field | Description |
-|---|---|
-| Current password | Must be entered correctly — the change is refused without it |
-| New password | Must meet the password policy (12 characters + a letter + a digit) |
-| Confirm password | Must match the new password |
-
-The system verifies the current password first (fail-closed): a failed verification means no change. After success, use the new password on your next login — the current session continues.
-
-## Logout
-
-- **Path:** the user menu ← **Logout**
-- The session ends immediately and you return to the login screen, and the event is recorded in the Audit Log.
-
-## Automatic Logout (Session Protection)
-
-To protect your business data from unattended devices:
-
-| Behavior | Detail |
-|---|---|
-| Inactivity period | **30 minutes** |
-| What counts as activity? | Moving the mouse, pressing keys, scrolling, touch |
-| What happens when the period ends? | The system logs you out automatically to the login screen |
-| Periodic check | The system checks the session every minute |
-
-> If you return to your device and find the login screen — nothing went wrong; the idle timeout (30 minutes) expired and the system logged you out automatically.
-
-## The Session Is Bound to the Device/Tab
-
-The session is not "text that can be moved" — it is bound to the session fingerprint on the same device/tab you logged in from:
-
-- A session replayed from another tab or device **is rejected and automatically cleared** when an attempt is made to resume it (protection against Session Fixation).
-- If your user is deleted, disabled, or the database is re-initialized while a session exists, the system verifies your account still exists when the session is resumed and ends the session if it no longer does.
-- On logout, session data is completely cleared from the device.
-
-## Permissions After Login
-
-What you see after logging in depends on your role:
-
-| Role | What does it see? |
-|---|---|
-| `super_admin` | Everything without restriction |
-| `admin` | Almost everything (except a few limited sensitive permissions such as `core.edit`) |
-| `manager` | Operational modules: sales, POS, purchases, inventory, manufacturing, accounting, reports |
-| `accountant` | Accounting, purchases, sales, and reports |
-| `sales_rep` | Only its own sales, POS, and data (`sales.own`) |
-| `viewer` | Read-only, with no adding or editing |
-
-> **Note:** hiding menus by permission is a user-experience measure, but the real protection is that every route in the system is guarded — even if someone tries to type the URL directly, the page is refused. See `03-interface/index.md`.
-
-## Common Errors & Fixes
-
-| Message/Problem as shown | Cause | Solution |
-|---|---|---|
-| "Incorrect username or password" | Wrong credentials, a keyboard in another language, or the user is disabled | Check the keyboard language and use the eye button; if it persists, ask the administrator to check the user's status |
-| I was asked to log in although I didn't log out | The 30-minute inactivity timeout expired | Log in again |
-| I forgot the admin password | No direct recovery | Another admin changes it from the Users page, or re-run setup from Settings ← Re-initialize |
-
-## Tips
-
-- Enable "Remember me" only on your personal device — don't enable it on a shared device.
-- An automatically generated password is stronger than a hand-picked one — store it in a password manager and the problem is solved.
-- Log out of the cashier machine before leaving the shop — a manual logout is safer than waiting for the idle timeout.
+<CardGroup cols={2}>
+  <Card title="Your first complete cycle" icon="play" href="/en/02-getting-started/04-quick-start">
+    From invoice to financial statement.
+  </Card>
+  <Card title="Users and roles" icon="users" href="/en/05-users-roles/index">
+    Who sees what, and how to configure it.
+  </Card>
+</CardGroup>

@@ -1,134 +1,187 @@
 ---
-title: "Your First Complete Workflow — Quick Start"
-sidebarTitle: "Your First Complete Workflow"
+title: "Your First Complete Business Cycle"
+sidebarTitle: "Your First Business Cycle"
+description: "From a sales invoice to a financial statement in seven steps — with real numbers and a balanced entry."
 slug: "en/02-getting-started/04-quick-start"
-group: "Getting Started"
+group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Your First Complete Workflow — Quick Start
 
-> From login to your first report: a product, a customer, a sales invoice with VAT, posting, collection, and then verifying the result.
+# Your First Complete Business Cycle
 
-## Overview
+<Info>
+One cycle proves to you how the system thinks. Follow it in order with small numbers and you will understand **every**
+later business cycle — because the same logic applies to purchases, manufacturing, and returns.
+</Info>
 
-This guide walks you through a complete sales cycle step by step with a single connected numeric example from start to finish. Run it on Default Data or Demo Data the first time, and you will understand afterwards how the system's modules interconnect: Inventory ← Sales ← Accounting ← Reports.
+## The scenario
 
-**Our example:** you buy an item at a cost of 10,000 rials and sell it for 15,000 rials + 15% VAT.
+A retail business. We bought 20 units for 8,000 YER and sold 5 units for 15,000 YER with 15% tax.
 
-## 1. Log In
+```mermaid
+flowchart LR
+    A["1 Purchase — 20 units"] --> B["2 Stock — 20"]
+    B --> C["3 Sales invoice — 5 units"]
+    C --> D["4 Post"]
+    D --> E["5 Balanced entry"]
+    E --> F["6 Stock 15"]
+    E --> G["7 Financial statements"]
+    style D fill:#d1fae5,stroke:#0b7a5e,color:#064e3b
+```
 
-1. Open the application and log in with the username `admin` and the admin password (the one you set in the Setup Wizard).
-2. The Dashboard appears — your landing destination after every login.
+---
 
-## 2. Review the Essential Settings
+<Steps>
+  <Step title="Add the product">
+    **Sidebar ← Inventory ← Products ← New product**
 
-Before the first invoice, verify three settings:
+    | Field | Value |
+    |---|---|
+    | Name | Orange juice |
+    | Code | `PRD-001` |
+    | Base unit | Piece |
+    | Purchase price | 400 |
+    | Sale price | 3,000 |
+    | Reorder threshold | 5 |
 
-| What to review | Path | What to verify |
-|---|---|---|
-| Company Information | Sidebar ← Settings ← Company Information | The name, default currency (YER), tax number — they appear on invoices |
-| Value Added Tax | Sidebar ← Settings ← Value Added Tax | The rate = 15% (the example in this guide assumes it) |
-| Document Sequences | Sidebar ← Settings ← Document Sequences | The `INV-` prefix for invoices — every invoice takes a sequential number automatically |
+    Save. The product now exists but **has no balance**.
+  </Step>
 
-## 3. Add a Product
+  <Step title="Bring in stock with a purchase invoice">
+    **Sidebar ← Purchases ← Purchase invoices ← New invoice**
 
-1. Sidebar ← **Inventory** ← **Products**
-2. Click the **Add Product** button.
-3. Fill in the essential fields:
+    - Supplier: any supplier, or create one
+    - Item: orange juice × **20** at **400**
+    - Total: 8,000 YER
 
-| Field | Value in our example | Note |
-|---|---|---|
-| Product name | "24-inch display screen" | Appears on invoices and in search |
-| Product code | Generated automatically with the `PRD-` prefix if left empty | Or enter your own code |
-| Cost price | **10,000** | Used for profit calculation and inventory valuation |
-| Sale price | **15,000** | The suggested price when creating the invoice |
+    Save, then press **Post**.
 
-4. Save. The product now appears in the products list with a zero stock balance (you haven't bought yet — that's normal).
+    <Note>
+    Posting created two things together in one atomic transaction: a **journal entry** (debit inventory 8,000 /
+    credit payables 8,000) and a **stock movement** that raised the balance to 20.
+    </Note>
+  </Step>
 
-## 4. Add a Customer
+  <Step title="Sell with a sales invoice">
+    **Sidebar ← Sales ← Sales invoices ← New invoice**
 
-1. Sidebar ← **Sales** ← **Customers**
-2. Click the **Add Customer** button.
-3. Enter: the name ("Al-Noor Trading Est."), the phone — the rest is optional.
-4. Save. The customer gets a code with the `CUS-` prefix and is automatically linked to the **Accounts Receivable** account in the Chart of Accounts — this is the account that tracks its balance.
+    | Field | Value |
+    |---|---|
+    | Customer | Any customer, or create one |
+    | Item | Orange juice × **5** |
+    | Price | 3,000 |
+    | Subtotal | 15,000 |
+    | Tax (15%) | 2,250 |
+    | **Total** | **17,250** |
 
-## 5. Create the Sales Invoice
+    Save. Note the invoice is now a **draft** with a grey badge — no accounting effect yet.
+  </Step>
 
-1. Sidebar ← **Sales** ← **Sales Invoices**
-2. Click the **New Invoice** button (visible to those with the `sales.create` permission).
-3. Select the customer "Al-Noor Trading Est." from the customer list.
-4. In the invoice lines, choose the product "24-inch display screen" and quantity **1** — the price is filled automatically from the sale price.
-5. Review the calculation at the bottom of the invoice:
+  <Step title="Post the invoice">
+    Press **Post**. The badge turns to **Posted** in green.
 
-| Item | Calculation | Amount (YER) |
-|---|---|---|
-| Subtotal before tax | 1 × 15,000 | **15,000** |
-| Value Added Tax 15% | 15,000 × 15% | **2,250** |
-| Total due | 15,000 + 2,250 | **17,250** |
+    <Warning>
+    After posting you cannot edit the amounts. Corrections are made with a **return** or a **reversing document** —
+    this is what keeps the books sound.
+    </Warning>
+  </Step>
 
-6. Choose the payment method: leave it as **credit** (or enter a down payment for mixed payment).
-7. Save the invoice — it is created with the **Draft** status and number `INV-0001` approximately (depending on the sequence).
+  <Step title="Open the entry that was created">
+    **Sidebar ← Accounting ← Journal entries** — you will find the entry the invoice created:
 
-## 6. Post the Invoice
+    | Account | Debit | Credit |
+    |---|---:|---:|
+    | Receivables | 17,250 | |
+    | Sales revenue | | 15,000 |
+    | Tax payable | | 2,250 |
+    | **Total** | **17,250** | **17,250** |
 
-Open the (Draft) invoice and click the **Post** button. At the moment of posting, all of the following happens automatically:
+    Posting also created a **cost of sales** entry automatically: debit cost of sales 2,000
+    (5 × 400) / credit inventory 2,000.
 
-| What happened? | Detail |
+    ![Journal entries](../assets/accounting/journal-entries.png)
+  </Step>
+
+  <Step title="Check the stock">
+    **Sidebar ← Inventory ← Stock** — the orange juice balance is now **15** pieces.
+
+    ![Stock screen](../assets/inventory/stock.png)
+  </Step>
+
+  <Step title="Read the financial statements">
+    <Tabs>
+      <Tab title="Income statement">
+        **Accounting ← Income statement**
+
+        | Line | Amount |
+        |---|---:|
+        | Revenue | 15,000 |
+        | Cost of sales | (2,000) |
+        | **Gross profit** | **13,000** |
+
+        ![Income statement](../assets/accounting/income-statement.png)
+      </Tab>
+      <Tab title="Trial balance">
+        **Accounting ← Trial balance** — both sides must match exactly.
+        ![Trial balance](../assets/accounting/trial-balance.png)
+      </Tab>
+      <Tab title="Balance sheet">
+        **Accounting ← Balance sheet**
+        ![Balance sheet](../assets/accounting/balance-sheet.png)
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
+
+---
+
+## What you learned in this cycle
+
+| Principle | The direct experience |
 |---|---|
-| **The Journal Entry was created** | Debit: Accounts Receivable (trade receivables) 17,250 — Credit: product sales 15,000 — Credit: Value Added Tax 2,250 |
-| **Stock went out** | An outbound movement of quantity 1 for the product at a cost of 10,000 (feeds into Cost of Goods Sold) |
-| **The customer's balance increased** | The customer's Accounts Receivable = 17,250 rials until you collect it |
-| **Editing was locked** | The invoice became **Posted** — no editing of amounts |
+| **Drafts are safe** | You edited the invoice before posting without worry |
+| **Posting is atomic** | The entry and the stock either both happened or neither did |
+| **Cost is automatic** | You did not compute cost of sales — the system took it from the product cost |
+| **Statements are derived** | You entered no figure in any statement — all of it comes from posted entries |
+| **Balance is preserved** | The trial balance matched without intervention |
 
-> Notice the balance: Debit 17,250 = Credit 15,000 + 2,250. This is double-entry working automatically.
+---
 
-## 7. Partial Collection with a Receipt Voucher
+## Natural next steps
 
-The customer has now paid 10,000 out of 17,250:
+<CardGroup cols={3}>
+  <Card title="Collect from the customer" icon="hand-coins" href="/en/06-accounting/03-vouchers">
+    Create a receipt voucher that clears the customer balance and brings in the cash.
+  </Card>
+  <Card title="Review the account statement" icon="file-text" href="/en/14-reports/02-reports-hub">
+    The customer statement shows the invoice and the voucher together.
+  </Card>
+  <Card title="Try point of sale" icon="scan-barcode" href="/en/10-pos/01-terminal">
+    The same cycle, full screen and at cashier speed.
+  </Card>
+</CardGroup>
 
-1. Sidebar ← **Accounting** ← **Receipt Vouchers**
-2. Click **New Receipt Voucher**.
-3. Select the customer, and enter: the amount **10,000**, the payment method (cash) — the voucher is linked to the cash box/cash account.
-4. Save and then **Post** the voucher.
-5. The effect of posting: Debit: cash box/cash 10,000 — Credit: Accounts Receivable 10,000.
-6. **The remaining balance on the customer:** 17,250 − 10,000 = **7,250 rials** — it appears automatically in their Customer Statement and receivables Aging.
+---
 
-## 8. Review the Reports
+## Mistakes beginners make
 
-| Report | Path | What will you see in our example? |
-|---|---|---|
-| Customer Statement | Sidebar ← Reports ← Customer Statement | The customer's balance of **7,250** with the invoice and voucher details |
-| Trial Balance | Sidebar ← Accounting ← Trial Balance | The balances of all accounts — Debit equals Credit |
-| Income Statement | Sidebar ← Accounting ← Income Statement | Revenue 15,000 and Cost of Goods Sold 10,000 = gross profit 5,000 |
-| Account Ledger | Sidebar ← Accounting ← Account Ledger | The Accounts Receivable account movements line by line |
-
-## "Where Do I Verify the Result?" Table
-
-| Result | Where to verify it | What you should see |
-|---|---|---|
-| The invoice is posted | Sales ← Sales Invoices | The "Posted" status next to `INV-0001` |
-| Stock went out | Inventory ← Stock Movements | An outbound (out) movement of quantity 1 for the product |
-| The customer's balance | Reports ← Customer Statement | 17,250 due, then 7,250 remaining after the voucher |
-| The Journal Entry | Accounting ← Journal Entries | A balanced entry: Debit Accounts Receivable / Credit sales + VAT |
-| Cash collected | Accounting ← Account Ledger (the cash/cash box account) | Debit 10,000 from the Receipt Voucher |
-| Gross profit | Accounting ← Income Statement | Revenue 15,000 − cost 10,000 = 5,000 |
-| VAT payable | Accounting ← Trial Balance (the tax account) | Credit 2,250 — which you owe to the tax authority |
-
-## Common Errors in Your First Cycle
-
-| Problem as shown | Cause | Solution |
-|---|---|---|
-| The "New Invoice" button is not visible | Your role lacks `sales.create` | Log in with a role that has the permission or request it from the administrator |
-| The invoice doesn't appear in the Trial Balance | The invoice is still a Draft — it hasn't been posted | Open it and click "Post" — a Draft has no accounting effect |
-| The product balance is zero after the sale | No quantity was entered into inventory (no purchase invoice or Opening Balance was created) | Create a purchase invoice from the Purchases module or a stock adjustment |
-| The tax amount is 0 on the invoice | The VAT rate is not configured in Settings | Settings ← Value Added Tax ← set it to 15% |
-
-## Tips
-
-- Don't post the invoice before reviewing the amounts — posting locks editing, and correcting afterwards requires a reversing document (a sales return).
-- Try the full cycle on **Demo Data** first — afterwards you can erase everything and start clean with your business data.
-- Watch the "stock alert" message — if you sell more than you own, the system will warn you about the negative balance.
-- Once you master this cycle, the reverse cycle (buying from a supplier) follows the same logic in the Purchases module.
+<AccordionGroup>
+  <Accordion title="I forgot to post — the numbers do not appear in reports">
+    The most common cause. Financial statements show **posted entries only**. Open the document and press Post.
+  </Accordion>
+  <Accordion title="I created a sales invoice with insufficient stock">
+    The system prevents selling what you do not have (unless the product is not stock-tracked).
+    Bring the balance in first with a purchase invoice or an opening adjustment.
+  </Accordion>
+  <Accordion title="The profit looks illogical">
+    Check the **product cost**. If it is zero, cost of sales is zero and profit is overstated.
+    Fix the product cost before the next invoices.
+  </Accordion>
+  <Accordion title="Tax was not calculated">
+    Check **Settings ← Value added tax**: the rate and the jurisdiction. Yemen is zero-rated
+    by nature — if you are there, there is genuinely no tax.
+  </Accordion>
+</AccordionGroup>

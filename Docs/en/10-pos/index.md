@@ -1,144 +1,229 @@
 ---
-title: "Point of Sale (POS) — User Guide"
-sidebarTitle: "Point of Sale (POS)"
+title: "Point of Sale — Module Guide"
+sidebarTitle: "Point of Sale"
+description: "A hybrid barcode and touch cashier screen that creates real, instantly posted sales invoices, tied to cash box shifts and GL accounts."
 slug: "en/10-pos/index"
 group: "Point of Sale (POS)"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Point of Sale (POS) — User Guide
 
-> A hybrid cashier screen (barcode + touch) that creates real sales invoices posted instantly, with a thermal receipt and Cash Box shifts.
+# Point of Sale — Module Guide
 
-## Overview
+![Full-screen cashier terminal](../assets/pos/terminal.png)
 
-The POS module is a fast-selling interface built for the cashier inside the store. Instead of opening the full Sales Invoices screen, the cashier works from a single full-screen page: scanning barcodes or tapping tiles, then taking cash and printing the receipt in seconds.
+<Info>
+POS is not a parallel sales system. Every sale here creates a **real sales invoice** in the
+`sales_invoices` table flagged `is_pos = true`, and its entry posts and its stock is deducted in the
+same instant. The only difference from a regular sales invoice is **the interface and the speed of the
+cycle**: one screen, a barcode, payment, a thermal receipt — then the shift closes and the drawer is
+reconciled.
+</Info>
 
-**When should you use POS instead of a regular sales invoice?**
+- **Routes:** `/pos` for the terminal, `/pos/shifts` for shifts, `/pos/settings` for settings, `/pos/reports` for reports
+- **Permissions:** `pos.view`, `pos.create`, `pos.edit`, `pos.delete`, `pos.post`, `pos.own` — plus `reports.view` and `reports.export` for reports
+- **Layout:** the cashier screen runs **outside the app shell** with no sidebar and no header; the other pages render inside the shell
+
+---
+
+## When to use POS instead of a sales invoice
 
 | Criterion | POS | Regular sales invoice |
 |---|---|---|
-| Selling style | Instant sale in front of the customer | Sale by order / phone / contracts |
+| Selling style | Instant sale in front of the customer | A phone order, a contract, or a supply |
 | Entry speed | Barcode or a single tap | A full form with many fields |
-| Posting | Instant at payment — no Draft | Draft then manual posting |
-| Numbering | `POS-` (6 zero-padded digits) | `INV-` |
+| Posting | Instant at payment — no draft | Draft, then manual posting |
+| Numbering | `POS-` with six zero-padded digits | `INV-` |
 | Printing | 80mm thermal receipt | A4 document |
-| Shift linkage | Mandatory (every sale is linked to a Shift) | Not linked |
-| Database table | The same `sales_invoices` table with `is_pos = true` + `shift_id` | The same table |
+| Shift link | Mandatory — every sale belongs to a shift | Not linked |
+| Storage | `sales_invoices` with `is_pos = true` and `shift_id` | The same table without those two fields |
 
-> **Key point:** a POS sale is not a "parallel system" — every sale creates a real sales invoice that appears in sales reports, aging, and the Income Statement exactly like any other invoice. The difference is only the interface and the speed of the cycle.
+<Note>
+Because the operation is a complete sales invoice, it appears in sales reports, receivables aging, and the
+income statement exactly like any other invoice. Do not build separate POS-only reports — always compare
+against the general sales report for the same period; the two must match.
+</Note>
 
-## Access & Permissions
+---
 
-- Required permissions: `pos.view` to view, `pos.create` to sell, `pos.edit` to edit, `pos.delete` to delete, plus `reports.view` and `reports.export` for POS reports.
-- All pages are protected by `PermissionRoute` — a user without any `pos.*` permission never sees the module in the sidebar at all.
+## The sale lifecycle
 
-| Role | Access |
+The mandatory path from opening the drawer to the closing report. No step can be skipped: selling is
+locked without a shift, and closing is locked without a physical count.
+
+```mermaid
+flowchart LR
+    A["Open shift: cash box + opening float"] --> B["Scan a barcode or tap a tile"]
+    B --> C["Cart: quantities and line discount"]
+    C --> D{"Payment method"}
+    D -->|Cash| E["Take cash and compute change"]
+    D -->|Credit| F["Pick a registered customer"]
+    D -->|Mixed| G["Cash + credit for the remainder"]
+    E --> H["Atomic transaction: invoice + entry + stock"]
+    F --> H
+    G --> H
+    H --> I["Thermal receipt POS-"]
+    I --> J["Close shift: physical count"]
+    J --> K["Z report + POS-DIFF variance posting"]
+```
+
+Everything between "payment" and "receipt" happens in **one transaction**: a failed entry cancels the
+stock movement, and failed stock cancels the invoice. There is no intermediate state where goods are sold
+without an entry, or an entry is posted without goods.
+
+---
+
+## Permissions and roles
+
+| Permission | Unlocks |
 |---|---|
-| `super_admin` | Everything |
-| `admin` | All module pages and settings |
-| `manager` | The terminal, shifts, and reports |
-| `accountant` | Shifts and reports (to review cash differences) |
-| `sales_rep` | The cashier screen (per their permissions) |
-| `viewer` | View only |
+| `pos.view` | The cashier screen, shifts, reports, and POS settings |
+| `pos.create` | Executing a sale |
+| `pos.edit` | Editing data tied to a shift |
+| `pos.post` | Payment and posting |
+| `pos.own` | Restricting visibility to the user's own shifts |
+| `pos.delete` | Deleting module documents |
+| `reports.view` / `reports.export` | The reports page and the export button |
 
-## Page Map
-
-| Page | Path | Description | Detailed guide |
-|---|---|---|---|
-| Cashier screen | `/pos` | A full-screen selling page outside the app shell (AppLayout) — no sidebar, no header, for full focus on selling | [01-terminal.md](./01-terminal.md) |
-| Shifts | `/pos/shifts` | A log of every Shift for every cashier and Cash Box + the Z Report | [02-shifts.md](./02-shifts.md) |
-| POS Settings | `/pos/settings` | The default Cash Box, the default Walk-in Customer, and behavior/print toggles | [03-settings-reports.md](./03-settings-reports.md) |
-| POS Reports | `/pos/reports` | Sales analysis with filters, grouping, and export | [03-settings-reports.md](./03-settings-reports.md) |
-
-> **Full screen:** the cashier screen (`/pos`) deliberately renders outside the app layout — the cashier does not need the sidebar, and a stray click there never pulls them out of the sale. The module's other pages (`/pos/shifts` and the rest) render inside the app shell as usual.
-
-## Sale Lifecycle
-
-1. **Open a Shift** — choose the Cash Box and enter the opening float in the drawer.
-2. **Sell** — scan barcodes or tap tiles, then press Pay (F9).
-3. **Take payment** — cash, credit, or mixed. The invoice is created, the Journal Entry posts, and stock is deducted in one atomic operation.
-4. **Print the receipt** — automatic printing after payment (can be disabled) + reprinting the last receipt.
-5. **Close the Shift** — count the drawer cash, the difference is computed, and the Z Report prints.
-
-## Screens at a Glance
-
-
-![Full-screen cashier terminal](../assets/pos/terminal.png)
-### Cashier Screen (`/pos`)
-
-- An open-shift prompt (Cash Box + opening float) on the first visit of the day.
-- A touch grid of large tiles with a live stock badge, plus hardware barcode scanning through a unified search field.
-- A locally persisted cart that survives refresh, plus held carts for serving several customers in rotation.
-- A payment dialog with three modes (Cash / Credit / Mixed) and instant change calculation.
-
-### Shifts (`/pos/shifts`)
-
-- A log of every Shift: opening, closing, expected amount, and the **difference** (balanced / over / short, color-coded).
-- A closing dialog with a physical count and a printable 80mm Z Report.
-
-### Settings (`/pos/settings`)
-
-- The default Cash Box, the default Walk-in Customer, and the receipt footer text.
-- Behavior toggles: auto-print, price editing, discount, negative stock.
-
-### Reports (`/pos/reports`)
-
-- Ready periods (Today / Week / Month / Year / All) and filters (payment method, cashier, product, customer).
-- Group by (day / shift / cashier / product / payment method) and Excel/PDF/HTML export.
-
-## POS in the Bigger Picture
-
-The module integrates automatically with the rest of the modules — no double entry at all:
-
-| Integrated module | What is exchanged |
+| Role | Practical access |
 |---|---|
-| **Sales** | Every POS sale is a full sales invoice (`is_pos = true`) appearing in invoice lists, sales reports, and the aging for the credit part |
-| **Inventory** | Stock deduction and outbound movements happen in the same payment operation (from the warehouse richest in stock for each product) |
-| **Accounting** | The Journal Entry posts instantly: the Cash Box (the drawer's GL account) + Accounts Receivable / Sales + output VAT |
-| **Settings** | Currency, VAT rate, numbering (`POS-` from sequences), and the `pos.*` keys |
-| **Reports Hub** | POS data feeds the central reports alongside regular sales |
+| `super_admin` / `admin` | Everything, unrestricted |
+| `manager` | The terminal, shifts, settings, and reports |
+| `accountant` | Shifts and reports — to review drawer variances |
+| `sales_rep` | The cashier screen, per their actual permissions |
+| `viewer` | View only, no selling |
 
-## Quick Glossary
+<Warning>
+Access to the whole module is gated by `PermissionRoute module="pos"`. A user holding no `pos.*`
+permission never sees the module in the sidebar at all — it is not shown and then rejected.
+</Warning>
 
-| Term | Meaning |
-|---|---|
-| **Shift** | The cashier's working period from opening the drawer until closing it — every sale is linked to it |
-| **Cash Box** | The cash drawer linked to a GL account in the Chart of Accounts |
-| **Walk-in Customer** | The default customer for pure cash sales, no card needed |
-| **POS Receipt** | The 80mm thermal receipt, numbered `POS-` independently of `INV-` |
-| **Z Report** | The Shift-closing report: sales, cash, expected amount, and the difference |
+---
 
-## Quick FAQ
+## Module page map
 
-| Question | Short answer |
-|---|---|
-| Does a POS sale appear in regular sales reports? | Yes — it is a real sales invoice flagged `is_pos` |
-| Can you sell on credit to the Walk-in Customer? | No — credit requires a registered customer whose balance the amount is added to |
-| Can one cashier open two shifts? | No — a rule enforced at the database level |
-| Is a sale lost if power cuts briefly? | The cart is saved locally — it comes back after restart (an unfinished payment is redone) |
-| Who can edit the selling price at the terminal? | Only a user with the permission, and only after enabling `pos.allowPriceEdit` (disabled by default) |
-
-## Important Rules
-
-- **No selling without an open Shift** — the cashier screen is locked until you open one, and only one Shift may be open per user (enforced at the database level).
-- **Credit requires a registered customer** — a pure cash sale can go to the Walk-in Customer, but any credit portion is added to a real customer's balance.
-- **Numbers are recomputed on the server** — totals and tax are computed from the invoice lines inside the operation itself; the total cannot be tampered with from the interface.
-- **The cart is saved locally** — a page refresh or a brief outage never loses an in-progress sale (it is stored in `localStorage`).
-
-## Common Errors & Fixes
-
-| Message as shown in the system | Cause | Solution |
+| Page | Route | What you find there |
 |---|---|---|
-| "لا توجد ورديـة مفتوحة" (No open Shift) | The cashier has not opened a Shift yet | Click **Open Shift** and choose the Cash Box and opening float |
-| "لديك ورديـة مفتوحة بالفعل" (You already have an open Shift) | Trying to open a second Shift for the same user | Close the current Shift first from the Shifts screen |
-| "يلزم عميل مسجل للبيع الآجل" (A registered customer is required for credit sales) | Mixed or credit payment with no customer | Select a customer from the list before completing payment |
-| "أُغلقت الوردية أثناء عملية الدفع" (The Shift was closed during checkout) | The Shift was closed from another device at the same moment | Open a new Shift and redo the payment |
+| Cashier screen | `/pos` | Touch grid, barcode, cart, payment dialog, receipt |
+| Shifts | `/pos/shifts` | Shift log, counts, Z report, historical variances |
+| POS settings | `/pos/settings` | Default cash box, walk-in customer, allow and print toggles |
+| POS reports | `/pos/reports` | Filters, grouping, and export by day, shift, or cashier |
 
-## Tips
+<Note>
+The cashier screen renders outside the app layout on purpose. A stray click never pulls the cashier out
+of the sale and into the menus — intended behaviour, not a navigation bug.
+</Note>
 
-- Hold the cart with **F10** to serve the next customer quickly when the queue builds up.
-- Set the "default Walk-in Customer" and "default Cash Box" once in Settings to speed up the daily Shift opening.
-- Review the Shifts screen at the end of each day to make sure there are no large cash differences.
+---
+
+## Integration with the other modules
+
+No double entry and no later synchronisation; everything happens at the moment of payment.
+
+| Module | What is actually exchanged |
+|---|---|
+| **Sales** | A complete invoice with `is_pos = true` in invoice lists, sales reports, and aging for the credit portion |
+| **Inventory** | Immediate deduction from the warehouse with the highest balance per product, with an outbound movement referencing the receipt number |
+| **Accounting** | An instant entry: debit cash box and receivables / credit sales, output VAT, and cost of goods sold |
+| **Settings** | Currency, tax rate, the `POS-` sequence, and the `pos.*` keys |
+| **Reports Hub** | POS data feeds the central reports alongside regular sales invoices |
+
+<Warning>
+Posting reads **the GL account bound to the cash box**. A box with no bound account stops payment with an
+explicit message before the invoice is created. Set the binding under cash and treasury settings before
+the first shift.
+</Warning>
+
+---
+
+## Module glossary
+
+| Term | Exact meaning |
+|---|---|
+| **Shift** | The cashier's working period from opening the drawer to closing it; every sale belongs to one |
+| **Cash box** | The cash drawer; each box has a GL account in the chart of accounts |
+| **Default walk-in customer** | A `CASH` customer used for pure cash sales with no customer card |
+| **Z report** | The shift closing document: sales, cash, expected, counted, and the variance |
+| **`POS-DIFF`** | The reference of the drawer variance entry posted at closing, once per shift |
+
+---
+
+## What happens in accounting on every sale
+
+The entry is built from the invoice lines and their cost, not from the cart total. That is why every sale
+produces **two interlocking entries** inside the same transaction:
+
+| Part | Debit | Credit |
+|---|---|---|
+| Revenue | Cash box (cash portion) + receivables (credit portion) | Sales + output VAT |
+| Cost | Cost of goods sold | Inventory |
+
+The first part measures profit; the second moves the goods' value from an asset into an expense. Skipping
+the second inflates inventory and overstates profit — the most common accounting error in hand-built POS
+systems. Here it happens automatically.
+
+<Note>
+If the cart carries a discount, posting needs `default_discount_allowed` bound. An invoice without a
+discount never asks for the account at all, and an invoice with a discount fails with an explicit message
+when the account is blank.
+</Note>
+
+---
+
+## Shortcuts the cashier needs
+
+| Key | Action | When |
+|---|---|---|
+| **F2** | Focus the search and barcode field | At the start of every customer |
+| **F9** | Open the payment dialog | When the cart is complete |
+| **F10** | Hold the current cart | When the queue builds up |
+
+These three are enough to run the register with no mouse. Teach them to a new cashier before the first
+shift — faster than explaining the menus, and less error-prone under pressure.
+
+---
+
+## Common errors and fixes
+
+| Message as shown | Cause | Fix |
+|---|---|---|
+| "No open shift" | The cashier has not opened a shift yet | Click **Open shift**, pick the cash box, and enter the opening float |
+| "You already have an open shift" | A second open attempt for the same user | Close the current shift from the shifts screen |
+| "A registered customer is required for credit sales" | Credit or mixed payment with no customer | Select a customer before confirming payment |
+| "The cash box is not linked to an accounting account" | The cash box has no GL account | Bind the box to an account in treasury settings |
+| "The shift was closed during payment" | A concurrent close from another device | Open a new shift and take the payment again |
+
+---
+
+## Fixed rules
+
+- **No selling without an open shift.** Only one shift per user, enforced by a unique index at the database level, not in the interface.
+- **Credit requires a registered customer.** A pure cash sale accepts the default customer, but any credit portion is added to a real customer's balance.
+- **Totals are computed on the server** from the lines inside the same transaction; any manual edit of the total from the interface is rejected on a mismatch.
+- **The cart is saved locally** under the key `maghzaccount-pos`, so an in-progress sale survives a refresh or a restart.
+- **Closing produces a Z report** and posts the drawer variance under the reference `POS-DIFF`, an idempotent entry that is not repeated on re-closing.
+
+<Tip>
+Read the shifts page before your first real run. Most POS problems are not about selling but about
+reconciling the drawer at closing, and fixing them starts with understanding the equation
+"expected = opening + cash".
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Cashier screen" icon="cash-register" href="/en/10-pos/01-terminal">
+    The grid, the barcode, the cart, the atomic payment dialog, and the thermal receipt, step by step.
+  </Card>
+  <Card title="Shifts and the Z report" icon="clock-rotate-left" href="/en/10-pos/02-shifts">
+    Opening a shift, the closing count, the variance equation, and the automatic `POS-DIFF` posting.
+  </Card>
+  <Card title="Settings and reports" icon="gear" href="/en/10-pos/03-settings-reports">
+    The seven `pos.*` keys and sales analysis with filters, grouping, and export.
+  </Card>
+  <Card title="Sales invoice" icon="receipt" href="/en/08-sales/02-invoices">
+    The same document in its full interface — the entry and the effects are identical.
+  </Card>
+</CardGroup>

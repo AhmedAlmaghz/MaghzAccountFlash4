@@ -1,126 +1,335 @@
 ---
-title: "Documentation Conventions — Docs/en"
+title: "Documentation Conventions"
 sidebarTitle: "Documentation Conventions"
+description: "The unified terminology, the approved page template, and the writing rules that keep the MaghzAccount guide consistent across every module."
 slug: "en/CONVENTIONS"
 group: "Complete User Guide"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Documentation Conventions — Docs/en
 
-This file defines the unified terminology and the approved template for every file inside `Docs/en/`.
-Purpose: guarantee full consistency across all parts of the English user guide.
+# Documentation Conventions
 
----
+<Info>
+This file is a contract between the people writing the guide. A module page may differ in length or audience, but it must not differ in **terminology** or in **structure**. When an accountant reads "Accounts Receivable" on the Sales page and "receivables" on the Accounting page, they assume two different things exist. Consistency here is not a matter of style — it is a condition for being understood.
 
-## 1. Unified Terminology (use these exact terms — never substitute synonyms)
+The file also carries the shared Arabic term for every English term, so the two editions and their translators stay aligned.
+</Info>
 
-| Unified term | Usage | Notes |
-|---|---|---|
-| **Draft** | A document not yet posted | Editable and deletable |
-| **Post / Posted / Posting** | Post / ترحيل | Posting creates the journal entry and locks editing |
-| **Journal Entry** | Journal Entry | Never "double-entry lines" |
-| **Receipt Voucher** | Money received from a customer | |
-| **Payment Voucher** | Money paid to a supplier or for an expense | |
-| **Chart of Accounts** | Chart of Accounts | |
-| **Trial Balance** | Trial Balance | |
-| **Balance Sheet** | Statement of Financial Position | |
-| **Income Statement** | Profit & Loss | |
-| **Cash Flow Statement** | Cash Flow | |
-| **Account Ledger** | Account Ledger | |
-| **Opening Balance** | Opening Balance | |
-| **Aging** | Receivables/Payables aging | Buckets: 0–30 / 31–60 / 61–90 / 90+ days |
-| **Accounts Receivable (AR)** | What customers owe us | |
-| **Accounts Payable (AP)** | What we owe suppliers | |
-| **Work In Progress (WIP)** | WIP inventory account | Used in Manufacturing |
-| **Moving Weighted Average** | Inventory costing method applied when a work order completes | |
-| **Base Unit** | Stock is always stored in it | |
-| **Conversion Factor** | Example: 1 carton = 12 base units | |
-| **BOM (Bill of Materials)** | The product's manufacturing recipe | |
-| **Work Order** | Work Order | |
-| **Batch** | Number of times a BOM is executed | Output = Batches × BOM output quantity |
-| **Shift** | In POS | |
-| **Z Report** | Shift-closing report | |
-| **Cash Box** | Cash drawer linked to a GL account | |
-| **Walk-in Customer** | Default cash customer in POS | |
-| **POS Receipt** | Numbered `POS-` independently of `INV-` | |
-| **Audit Log** | Records every sensitive action | |
-| **"Maghz" AI Assistant** | The system's smart assistant | |
-| **Reports Hub** | Reports Hub | |
-| **Custom Report Builder** | Custom Report Builder | |
-| **Base Currency** | Yemeni Rial (YER) by default | |
-| **Base Currency Amount** | Always computed server-side | |
-| **Group Account** | Balance computed from the sum of its children | |
-| **Demo Data** | Demo Data | |
-| **Default Data** | Chart of accounts and settings only | |
-
-### Document Number Prefixes (keep as-is)
-`INV-` sales invoice | `PINV-` purchase invoice | `QOT-` quotation | `PO-` purchase order | `SR-` sales return | `PR-` purchase return | `ADJ-` stock adjustment | `TRF-` stock transfer | `POS-` POS receipt | `WO-` work order | `CUS-` customer | `PRD-` product
-
-### Roles
-`super_admin` (System Super Admin) | `admin` (Administrator) | `manager` (General Manager) | `accountant` (Accountant) | `sales_rep` (Sales Representative) | `viewer` (Viewer)
+- **Scope:** every file inside `Docs/en/` and its Arabic counterpart in `Docs/ar/`
+- **Reference version:** `v0.36.16` (from `package.json`)
+- **Source of truth:** `src/modules/` — when a page and the code disagree, the code wins
 
 ---
 
-## 2. English UI & Screenshots
+## The shape of a document
 
-This guide is illustrated with screenshots captured from the application running in **English (LTR)**. Therefore:
+Every document in the system moves through the same three states, and every term in this file assumes that model:
 
-1. On-screen elements are referenced by their **English label** only — e.g. **New Invoice**, **Post**, **Save and Post**.
-2. Navigation paths read: **Sidebar ← Accounting ← Journal Entries**.
-3. **Demo data** (customers, suppliers, products) is bilingual seed data; some data values (entity names, the YER currency symbol ر.ي, Arabic-Indic numerals in some widgets) may appear in Arabic inside screenshots. This reflects real application behavior, not a documentation gap.
-4. Image alt text uses the English label, e.g. `![Sales Invoices list](./assets/sales/invoices.png)`.
-
----
-
-## 3. Unified Template for Module Guide Files
-
-```markdown
-# [Module Name] — User Guide
-
-> One-line description of the module's essence.
-
-## Overview
-What the module does, who it is for, and where to find it in the sidebar.
-
-## Access & Permissions
-- Required permission: `module.view` to view, `module.create` to add, ...
-- What each role sees (table if needed).
-
-## Screens
-### [Screen Name]
-- **Access:** Sidebar ← [path]
-- **Purpose:** ...
-- **Fields:** table (Field | Description | Required/Optional)
-- **Buttons & Actions:** ...
-
-## Document Lifecycle
-Table: Status | Meaning | What you can do in it
-
-## Step-by-Step Workflow
-Numbered actions + an accounting numeric example where useful.
-
-## Important Rules
-- Accounting/operational rules, affected accounts, inventory impact.
-
-## Common Errors & Fixes
-Table: Message as shown in the system | Cause | Solution
-
-## Tips
-Short practical points.
+```mermaid
+flowchart LR
+    A["Draft — editable, deletable, no accounting effect"] --> B["Posted — journal entry written, editing locked"]
+    B --> C["Reversed — offsetting entry, original stays"]
+    C --> D["Void / Cancelled"]
 ```
 
+<Warning>
+Never invent a feature and never invent a number. If you cannot find the behaviour in `src/`, write only what you can see on screen, or leave it out. A page that describes a feature which does not exist is worse than a missing page — because people build decisions on it.
+</Warning>
+
 ---
 
-## 4. Writing Rules
+## 1. Unified terminology
 
-1. **Professional, plain English (en-US)** — short sentences, direct address to the user ("Click", "Select").
-2. **Permission codes and technical fields** in backticks: `sales.create`.
-3. **Every navigation path** written in full: "Sidebar ← Accounting ← Journal Entries".
-4. **Numeric examples** use realistic amounts in Yemeni Rial, with YER as the base currency.
-5. **Markdown tables** for fields, statuses, and errors — no long stacked paragraphs.
-6. Never invent features that do not exist in the code; when in doubt, check the referenced source file.
-7. File and folder names are English; content is English throughout.
-8. Preserve the source Markdown structure exactly: heading levels, tables, blockquotes, bold, image embeds, and relative links (`../assets/...` and sibling-page links) must keep working.
+Use these terms literally. Do not replace them with synonyms, and do not "improve" the wording of a term that already appears in another page.
+
+| English term | Arabic term | Usage and notes |
+|---|---|---|
+| **Draft** | **مسودة** | A document not yet posted; editable and deletable |
+| **Post / Posted / Posting** | **ترحيل / يُرحَّل / مُرحَّل** | Posting creates the journal entry and locks editing |
+| **Journal Entry** | **قيد اليومية** | Never "double-entry lines" |
+| **Receipt Voucher** | **سند قبض** | Money received from a customer |
+| **Payment Voucher** | **سند صرف** | Money paid to a supplier or for an expense |
+| **Chart of Accounts** | **شجرة الحسابات** | |
+| **Trial Balance** | **ميزان المراجعة** | |
+| **Balance Sheet** | **قائمة المركز المالي (الميزانية العمومية)** | Statement of financial position |
+| **Income Statement** | **قائمة الدخل** | Profit & Loss |
+| **Cash Flow Statement** | **قائمة التدفقات النقدية** | |
+| **Account Ledger** | **دفتر الحساب** | |
+| **Opening Balance** | **الرصيد الافتتاحي** | |
+| **Aging** | **أعمار الذمم** | Buckets: 0–30 / 31–60 / 61–90 / 90+ days |
+| **Accounts Receivable (AR)** | **ذمم مدينة** | What customers owe us |
+| **Accounts Payable (AP)** | **ذمم دائنة** | What we owe suppliers |
+| **Work In Progress (WIP)** | **حساب المخزون قيد التشغيل** | Used in Manufacturing |
+| **Moving Weighted Average** | **المتوسط المرجح** | Inventory costing method applied when a work order completes |
+| **Base Unit** | **الوحدة الأساسية** | Stock is always stored in it |
+| **Conversion Factor** | **معامل التحويل** | Example: 1 carton = 12 base units |
+| **BOM (Bill of Materials)** | **قائمة المواد** | The product's manufacturing recipe |
+| **Work Order** | **أمر التشغيل** | |
+| **Batch** | **الدفعة** | Number of times a BOM is executed; output = batches × output quantity |
+| **Shift** | **الوردية** | Used in POS |
+| **Z Report** | **تقرير Z** | Shift-closing report |
+| **Cash Box** | **صندوق النقد** | Cash drawer linked to a GL account |
+| **Walk-in Customer** | **العميل النقدي الافتراضي** | Default cash customer in POS |
+| **POS Receipt** | **إيصال نقاط البيع** | Numbered `POS-`, independent of `INV-` |
+| **Audit Log** | **سجل التدقيق** | Records every sensitive action |
+| **"Maghz" AI Assistant** | **الوكيل الذكي «مغزى»** | The system's assistant |
+| **Reports Hub** | **مركز التقارير** | |
+| **Custom Report Builder** | **منشئ التقارير المخصص** | |
+| **Base Currency** | **العملة الأساسية** | Yemeni Rial (YER) by default |
+| **Base Currency Amount** | **المعادل بالعملة الأساسية** | Always computed on the server |
+| **Group Account** | **حساب جماعي** | Balance is the sum of its children; cannot take entries |
+| **Demo Data** | **البيانات التجريبية** | |
+| **Default Data** | **البيانات الافتراضية** | Chart of accounts and settings only |
+
+<Note>
+When a term has a widely used abbreviation, introduce it once — "Accounts Receivable (AR)" — then use `AR` alone. Do not alternate between the long form and the abbreviation from paragraph to paragraph.
+</Note>
+
+### Document number prefixes
+
+Prefixes are generated by the system and are never typed by the user. Treat them as identifiers and keep them in backticks.
+
+| Prefix | Document | Arabic |
+|---|---|---|
+| `INV-` | Sales invoice | فاتورة مبيعات |
+| `PINV-` | Purchase invoice | فاتورة شراء |
+| `QOT-` | Quotation | عرض سعر |
+| `PO-` | Purchase order | أمر شراء |
+| `SR-` | Sales return | مرتجع مبيعات |
+| `PR-` | Purchase return | مرتجع مشتريات |
+| `ADJ-` | Stock adjustment | تسوية مخزون |
+| `TRF-` | Stock transfer | تحويل مخزون |
+| `POS-` | POS receipt | إيصال نقاط بيع |
+| `WO-` | Work order | أمر تشغيل |
+| `CUS-` | Customer | عميل |
+| `PRD-` | Product | منتج |
+
+### Roles
+
+Six roles exist. The identifier is what the code checks; the label is what the interface shows.
+
+| Identifier | English label | Arabic label |
+|---|---|---|
+| `super_admin` | System Super Admin | مدير النظام الأعلى |
+| `admin` | Administrator | مدير |
+| `manager` | General Manager | مدير عام |
+| `accountant` | Accountant | محاسب |
+| `sales_rep` | Sales Representative | مندوب مبيعات |
+| `viewer` | Viewer | مطالع |
+
+Every permission check in the guide uses the `module.action` form — `sales.view`, `sales.create`, `sales.post`. There are 56 permissions in 12 groups; the appendix matrix maps each one to each role.
+
+---
+
+## 2. Fixed numbers
+
+These numbers are re-checked on every page you rewrite. If a page disagrees with the code, the code is right and the page is the bug.
+
+| Item | Value | Source |
+|---|---|---|
+| Product version | `0.36.16` | `package.json` |
+| Operational modules | 14 | `src/modules/` |
+| Navigation groups | 12 | `docs.json` |
+| Permissions | 56 in 12 groups | `ALL_PERMISSIONS` in `src/modules/auth/types.ts` |
+| Roles | 6 | `src/modules/auth/store.ts` |
+| Reports | 30 + builder = 31 entries across 8 sections | `src/modules/reports/catalog.ts` |
+| Database tables | 72 | `src/core/database/schema/` |
+| Tax rates | SA 15% · AE 5% · EG 14% · YE 0% | `src/modules/tax/countries/` |
+| Work order types | Commercial, manufacturing, service | `default_accounts` |
+
+---
+
+## 3. The standard page template
+
+Every module page follows this sequence. There are no exceptions.
+
+````markdown
+---
+title: "Module Name — Clear Title"
+sidebarTitle: "Short Name"
+description: "One sentence that appears in search results."
+version: "0.36.16"
+---
+
+# Module Name
+
+![Precise English description](../assets/<section>/<file>.png)
+
+<Info>
+Why this page exists and when you need it — context, not definition.
+</Info>
+
+- **Access:** Sidebar ← ...
+- **Permissions:** `module.view` to view, `module.create` to add
+- **Route:** `/...`
+
+## Overview
+What the module does, who it is for, where to find it.
+
+## Data flow
+```mermaid
+flowchart LR
+    ...
+```
+
+## Screens
+### Screen name
+- **Purpose:** ...
+- **Fields:** table (Field | Description | Required)
+
+## Document lifecycle
+Table: Status | Meaning | What you can do
+
+## Step-by-step workflow
+<Steps>
+  <Step title="...">...</Step>
+</Steps>
+
+## Important rules
+<Warning>...</Warning>
+Rules table
+
+## Common errors
+Table: Message | Cause | Fix
+
+## Tips
+Short practical points
+
+<CardGroup cols={2}>
+  <Card title="..." icon="..." href="/en/...">Description</Card>
+</CardGroup>
+````
+
+<Warning>
+The image path in the template is a placeholder for illustration. Write the real file name; do not copy `../assets/<section>/<file>.png` into a page.
+</Warning>
+
+---
+
+## 4. Allowed components
+
+| Component | Use |
+|---|---|
+| `<Info>` | Opening context — one per page, never more |
+| `<Note>` | An important clarification read in context |
+| `<Tip>` | A practical shortcut |
+| `<Warning>` | A common mistake or a data risk |
+| `<Steps>` + `<Step>` | A procedure with a required order |
+| `<Tabs>` + `<Tab>` | Alternatives — platforms or methods |
+| `<AccordionGroup>` + `<Accordion>` | Collapsible detail — for questions, not core content |
+| `<CardGroup cols={2}>` + `<Card>` | Closing navigation links |
+| `mermaid` block | `flowchart LR/TB`, `sequenceDiagram`, `erDiagram`, `mindmap` |
+
+<Warning>
+No raw HTML. `<div>`, `<span>`, and `<br>` are forbidden. Markdown tables only, images with relative paths. Every `<Card>` must carry text inside the closing tag — a card with no description is a blind link.
+</Warning>
+
+---
+
+## 5. Writing rules
+
+1. **Plain professional English (en-US)** — short sentences, direct address: "Click", "Enter", "Select".
+2. **Keep the UI label verbatim** when you refer to a control: **Save and Post**, **New Invoice**, **Post**.
+3. **Identifiers in backticks**: `sales.create`, `default_vat_output`, `INV-00012`.
+4. **Write the full navigation path**: "Sidebar ← Accounting ← Journal Entries".
+5. **Numeric examples are realistic**, in Yemeni Rial, with `YER` as the base currency.
+6. **Tables, not stacked paragraphs**, for fields, statuses, and errors.
+7. **Never invent a feature.** When in doubt, open the referenced source file.
+8. **Headings and file names are English, content is English** — no mixed-language sentences.
+
+### Links and images
+
+| Page location | Image prefix | Link prefix |
+|---|---|---|
+| `Docs/en/` root | `assets/` | `/en/...` |
+| Subfolder such as `14-reports/` | `../assets/` | `/en/14-reports/...` |
+| `99-appendix/` | `../assets/` | `/en/99-appendix/...` |
+
+- Links carry no extension: `/en/16-multicurrency/index`, not `/en/16-multicurrency/index.md`.
+- Available sections: `accounting`, `ai`, `crm`, `getting-started`, `hr`, `interface`, `inventory`, `manufacturing`, `pos`, `purchases`, `reports`, `sales`, `settings`, `users-roles`.
+- Do not repeat the same image more than twice on one page.
+
+<Note>
+A diagram is not decoration. `flowchart LR` for data flow, `sequenceDiagram` for tool calls or two-party steps, `erDiagram` for table relations, `mindmap` for classification. A diagram that adds no information is deleted.
+</Note>
+
+<Tip>
+Screenshots in this edition are captured from the English interface (LTR). Some seeded values — an entity name, the riyal symbol `ر.ي`, a numeral inside a widget — may still appear in Arabic. That is real application behaviour, not a documentation gap. Do not retouch the screenshot; describe the field in English.
+</Tip>
+
+---
+
+## 6. Review before saving
+
+<Steps>
+  <Step title="Frontmatter is complete">
+    `title`, `sidebarTitle`, `description`, and `version: "0.36.16"`.
+  </Step>
+  <Step title="The image actually exists">
+    Check `Docs/en/assets/<section>/` — never write a path from memory.
+  </Step>
+  <Step title="Links point at real files">
+    Every `/en/...` link has a matching file in the tree.
+  </Step>
+  <Step title="Numbers match the code">
+    14 modules, 56 permissions, 31 report entries, 6 roles, four tax rates.
+  </Step>
+  <Step title="Components and a diagram">
+    A long page with no diagram is an unfinished page.
+  </Step>
+  <Step title="No padding">
+    Every sentence adds information. A sentence that restates the previous one in other words is deleted.
+  </Step>
+</Steps>
+
+---
+
+## Common writing mistakes
+
+| Mistake | Why it hurts | Fix |
+|---|---|---|
+| "Receivables" instead of **Accounts Receivable** | Two names for one thing suggest two things exist | Use the unified term literally |
+| A number with no source | It goes stale silently after a release | Cite the source file or verify it |
+| An invented image path | A broken image on the published page | Confirm the file exists |
+| A link ending in `.md` | 404 on the published site | Drop the extension |
+| Raw HTML for layout | It does not pass through Mintlify | Use the allowed JSX components |
+| Decorative diagram | It consumes space with no information | Delete it or replace it with a real one |
+| Describing a feature that does not exist | Decisions built on a fiction | Check `src/modules/` |
+
+<AccordionGroup>
+  <Accordion title="Why 56 permissions and not 52?" icon="shield">
+    The old number predates `manufacturing.delete`, `manufacturing.post`, and `hr.own`. `ALL_PERMISSIONS` in `src/modules/auth/types.ts` lists 56 permissions across 12 groups and is the approved source. If another page shows a different number, the page needs fixing — not the count.
+  </Accordion>
+
+  <Accordion title="Why are the fixed numbers kept in the conventions page?" icon="list-check">
+    Because they are the numbers that go stale fastest. Keeping them in one place means a version bump starts from a single table instead of a search across seventy pages.
+  </Accordion>
+
+  <Accordion title="Can a short page skip parts of the template?" icon="columns">
+    In order, not in substance. A short page may omit **Document lifecycle** if it has no document, but the frontmatter, the `<Info>` block, a diagram, and the closing cards stay.
+  </Accordion>
+
+  <Accordion title="Why keep the Arabic term in the table?" icon="language">
+    Both editions ship from one source. A translator who sees **Accounts Receivable** and **ذمم مدينة** side by side will not reach for a synonym, and a reviewer can check the two pages against each other without opening the code.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Permissions matrix" icon="shield" href="/en/99-appendix/02-permissions-matrix">
+    The reference table of every permission against every role — the numbers in this file, applied.
+  </Card>
+  <Card title="Glossary" icon="list-check" href="/en/99-appendix/01-glossary">
+    An expanded glossary of the accounting and technical terms used throughout the guide.
+  </Card>
+  <Card title="Start here" icon="box" href="/en/index">
+    The full guide map and the documentation status against the current release.
+  </Card>
+  <Card title="Release history" icon="clock-rotate-left" href="/en/CHANGELOG">
+    What changed in each release — the source that updates the numbers in this file.
+  </Card>
+</CardGroup>

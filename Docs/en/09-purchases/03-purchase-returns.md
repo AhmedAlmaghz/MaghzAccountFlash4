@@ -1,131 +1,258 @@
 ---
-title: "Purchase Returns — User Guide"
+title: "Purchase Returns — Reversing the Invoice Without Deleting It"
 sidebarTitle: "Purchase Returns"
+description: "Sending goods back to a supplier: stock goes out, the supplier balance falls, and an opposing entry is issued — atomically at posting. The correct route to correct a posted purchase invoice."
 slug: "en/09-purchases/03-purchase-returns"
-group: "Purchases"
+group: "Purchases & Suppliers"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Purchase Returns — User Guide
 
-> Returning goods to the supplier: stock goes out, the supplier balance decreases, and a purchase-return Journal Entry is issued — atomically, upon posting.
+# Purchase Returns — Reversing the Invoice Without Deleting It
 
-## Overview
+![Purchase return list](../assets/purchases/returns.png)
 
-A Purchase Return documents returning purchased goods to the supplier: damaged goods, non-conforming goods, or surplus stock. Access it from: **Sidebar ← Purchases ← Returns** (`/purchases/returns`).
+<Info>
+A posted invoice is not deleted. If you got a quantity or a price wrong, or damaged goods arrived, the only
+correct route is a **purchase return**: a separate document running in the opposite direction — stock goes out,
+the supplier balance falls, and an opposing entry balances. That preserves the audit chain and records what really
+happened instead of erasing it.
+</Info>
 
-## Access & Permissions
+- **Route:** `/purchases/returns`
+- **Numbering:** `PR-` automatically from document sequences
+- **Posting:** an atomic operation — the entry, stock, and balance together or nothing
+
+---
+
+## Permissions
 
 | Action | Permission |
 |---|---|
 | View the list and details | `purchases.view` |
-| Create/edit a return | `purchases.create` / `purchases.edit` |
-| Delete a Draft | `purchases.delete` |
+| Create / edit a return | `purchases.create` / `purchases.edit` |
+| Delete a draft | `purchases.delete` |
 | Post a return | `purchases.post` |
 
-## List
+---
 
+## Why the return is the right answer
 
-![Purchase returns list](../assets/purchases/returns.png)
-A table showing: return number, supplier, **linked purchase invoice** (if any), date, total, **reason**, status, and action buttons.
+```mermaid
+flowchart LR
+    A["Posted invoice"] --> B{"You want to correct it"}
+    B -->|"Delete"| C["Rejected · the document is fixed"]
+    B -->|"Purchase return"| D["Opposing entry + stock out · + balance down"]
+    D --> E["The log tells the whole story"]
+    C --> F["No log and no correction"]
+```
 
-- **Search** by return number and supplier name + a **status filter** + a **supplier filter** + **server-side pagination**.
+Deletion would have erased an invoice that has an entry in the ledger and a movement in stock — leaving both with
+no document. A return leaves the invoice in place and adds the opposite event, so the accounting effect stays
+consistent and traceable.
+
+---
+
+## The list
+
+The table shows: return number, supplier, the **linked purchase invoice** if any, date, total, **reason**, status,
+and action buttons.
+
+- **Search** by return number and supplier name + status and supplier filters + server-side pagination.
 - **Excel/PDF export** of the displayed results.
 
-## New Return Screen
+---
 
-- **Access:** Sidebar ← Purchases ← Returns ← the **New Return** button
-- **Purpose:** Document returning goods to a supplier
-
-### Fields
+## The return form
 
 | Field | Description | Required |
 |---|---|---|
-| **Return number** | Generated automatically with the `PR-` prefix from document sequences | Auto |
-| **Supplier** | The party the goods are returned to | Yes |
-| **Purchase invoice** | An **optional link** to a purchase invoice — when selected, its lines load to help you | Optional |
-| **Date** | The date the goods were returned | Yes |
-| **Lines** | Product, unit with its Conversion Factor, returned quantity, unit price | Yes |
-| **Reason** | Damage, non-conformance, surplus… appears in the Journal Entry and the list | Recommended |
+| **Return number** | `PR-` automatically from document sequences | Automatic |
+| **Supplier** | The party the goods go back to | Yes |
+| **Purchase invoice** | **An optional link** — when selected, its lines load to help | No |
+| **Date** | The date the goods go back | Yes |
+| **Lines** | Product, unit with its factor, returned quantity, unit price | Yes |
+| **Reason** | Damage, non-conformance, surplus… appears in the entry and the list | Recommended |
 
-A note on the difference from the sales return: linking to the purchase invoice is **optional** here (not mandatory), because some returns happen later or under a general agreement with the supplier — but linking the invoice produces a more accurate statement.
+<Note>
+The invoice link is **optional** here, unlike a sales return where it is required. The reason: some returns happen
+later under a general agreement with the supplier rather than against one specific invoice. But linking produces a
+more accurate statement and truer aging — use it whenever you can.
+</Note>
 
-## Document Lifecycle
+<Warning>
+The reason is not a decorative field. It appears in the entry and the list, and it is read weeks later in a dispute
+with the supplier. Write it precisely with the batch and date: "cooling damage — 2 cartons from the 2026-09-12
+batch", not "damaged goods".
+</Warning>
 
-| Status | Meaning | What you can do in it |
+---
+
+## Return lifecycle
+
+| Status | Meaning | What you can do |
 |---|---|---|
-| **Draft** | Has affected nothing | Edit, delete, **Post** |
-| **Posted** | Stock went out, the supplier balance decreased, and the Journal Entry was issued | Read and print only |
+| **Draft** | Has affected nothing | Edit, delete, post |
+| **Posted** | Stock left, the balance fell, and the entry issued | Read and print only |
 | **Cancelled** | Cancelled before posting | Read only |
 
-**Editing and deleting apply to the Draft only** — a Posted return is a fixed accounting record.
+**Editing and deletion are for drafts only** — a posted return is a fixed accounting record.
 
-## Posting Effects (Atomic)
+---
 
-The **Post** button executes **one transaction** that succeeds entirely or rolls back entirely:
+## Posting effects (atomic)
 
-| Effect | Details |
+```mermaid
+flowchart TB
+    A["Press post"] --> B["Opposing entry: · debit accounts payable / credit purchase returns"]
+    A --> C["Outflow movements · in base units"]
+    A --> D["Supplier balance falls · by the return total"]
+    A --> E["Status flips to posted"]
+    B --> F["One transaction"]
+    C --> F
+    D --> F
+    E --> F
+```
+
+| Effect | Detail |
 |---|---|
-| **Purchase-return Journal Entry** | Debit **Accounts Payable (Supplier)** with the total / credit **Purchase Returns** — the reverse direction of the invoice |
-| **Stock out** | Movements of type `out` referencing the return number + a **quantity decrease** in the Base Unit |
-| **Supplier balance decreases** | The supplier balance drops by the return total — what you owe them shrinks |
-| **Status** | Flips to **Posted** within the same transaction |
+| **Purchase return entry** | Debit **accounts payable (supplier)** for the total / credit **purchase returns** — the opposite direction of the invoice |
+| **Stock outflow** | Movements of type `out` referencing the return number + a quantity decrease in the base unit |
+| **Supplier balance decrease** | Decreases by the return total — you owe less |
+| **Status** | Flipped to **posted** inside the same transaction |
 
-After posting: a later Payment Voucher settles the remaining outstanding amount (posted return invoices are netted from the supplier balance via the statement and the aging).
+After posting, a later payment voucher settles the remaining outstanding amount, and the posted return is deducted
+from the supplier balance in the statement and payables aging.
 
-## Step-by-Step Workflow — Numeric Example
+---
 
-You returned 2 damaged juice cartons to Al-Khair from invoice `PINV-00030`:
+## Numeric example
 
-1. Sidebar ← Purchases ← Returns ← **New Return**.
-2. The number appears automatically: `PR-00004`.
-3. Supplier: "Al-Khair Distribution Warehouses". **Purchase invoice:** select `PINV-00030` — its lines load (cartons at a purchase price of 6,000).
-4. Returned quantity: `2` cartons. Reason: "Cooling damage — 2 cartons from the 2026-09-12 batch".
-5. Total = `12,000`. **Save** → Draft `PR-00004` (nothing has changed yet).
-6. Once you agree on the return with the supplier, click **Post** — the atomic effect:
+Returning 2 damaged cartons of juice to Al-Khair from invoice `PINV-00030`:
 
-| Effect | Details |
-|---|---|
-| Inventory | Out `2 × 12 = 24` base units, an `out` movement referencing `PR-00004` |
-| Supplier balance | 635,240 − 12,000 = **623,240** YER |
+<Steps>
+  <Step title="Create the return">
+    Purchases ← Returns ← "New return". The number appears automatically as `PRT-0004`.
+  </Step>
+  <Step title="Choose the supplier and invoice">
+    "Al-Khair Distribution Stores" + invoice `PINV-00030` → its lines load (cartons at 6,000).
+  </Step>
+  <Step title="Set the quantity and reason">
+    Returned quantity `2` cartons. Reason: "cooling damage — 2 cartons from the 2026-09-12 batch".
+  </Step>
+  <Step title="Save and review">
+    Total 12,000. Saving produces draft `PRT-0004` with no effect.
+  </Step>
+  <Step title="Post">
+    Outflow of 24 base pieces (2 × 12), and the supplier balance 635,240 − 12,000 = **623,240**.
+  </Step>
+</Steps>
 
-The resulting Journal Entry:
+The resulting journal entry:
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
-| Accounts Payable — Al-Khair | 12,000 | |
-| Purchase Returns | | 12,000 |
+| Accounts payable — Al-Khair | 12,000 | |
+| Purchase returns | | 12,000 |
 
-7. Open the supplier's statement: you will find the return line as a debit decreasing the running balance, and the AP Aging tab updated with the new outstanding amount.
+Open the supplier statement: you find the return line as a debit that reduces the running balance, and the payables
+aging tab updated with the new outstanding amount.
 
-## Important Rules
+---
 
-| Rule | Details |
+## Fixed rules
+
+| Rule | Detail |
 |---|---|
-| Reverse direction of the purchase | A reversing entry + stock going out + a supplier balance decrease |
-| Linking to the invoice is optional | But linking gives a more accurate statement and aging |
-| Out in the Base Unit | A returned carton = 12 base units leaving stock |
-| Posted is immutable | Correct with a new counter-return or a management decision |
-| The reason is documented | The reason appears in the Journal Entry and the list — keep it clear and reviewable |
-| Posting is atomic | The Journal Entry + stock + balance succeed together or everything rolls back |
+| Opposite direction to the purchase | Opposing entry + stock out + supplier balance down |
+| The invoice link is optional | But it gives a more accurate statement and aging |
+| Outflow in the base unit | One returned carton = 12 pieces leaving stock |
+| Posted is fixed | Correct with a new opposing return, not by editing the old one |
+| The reason is documented | Appears in the entry and the list — make it clear |
+| Posting is atomic | The entry, stock, and balance succeed together or roll back |
 
-## Common Errors & Fixes
+---
 
-| Message as shown in the system | Cause | Solution |
+## Partial return versus full return
+
+A return does not have to reverse the invoice entirely — you can send back one line or part of a quantity.
+
+| Scenario | What you do | Effect |
 |---|---|---|
-| "Return not found or not in draft status" | Posting an already-posted return | Check its status from the list |
-| "Cannot modify lines of a posted return." | Editing lines of a posted return | Create a counter-return |
-| "Cannot delete posted return…" | Deleting a non-Draft return | Only Drafts can be deleted |
-| The balance did not decrease after saving | The return is a Draft | Post it |
-| Stock left an unexpected warehouse | Posting works on the default warehouse | Move the effect with a stock transfer, or adopt this warehouse as your main one |
-| The return exceeds the supplier balance | You returned more than you actually bought | Review the quantities — the balance may become negative in meaning (an advance payment) |
+| One damaged line on a 10-line invoice | A return with one line only | Stock decreases for that line alone, and the balance decreases by its value |
+| 2 out of 20 cartons arrived | A return of quantity 2 on the same line | 24 base pieces leave, and the original invoice stays as it is |
+| Cancelling the invoice entirely | A return with all lines at the same values | Reverses the total exactly, and both documents stay in the log |
+| A price difference only, with no goods returned | Do not use a return — correct with adjustment entries | A return means goods actually leaving |
 
-## Tips
+<Warning>
+Do not return more than you received. A return exceeding the invoice quantity makes stock negative and the balance
+opposite with no supporting document. If you want to adjust a price difference, that is an entry, not a return.
+</Warning>
 
-- Link the return to a **purchase invoice** whenever possible — the supplier statement stays consistent with their invoices.
-- Document the reason precisely, with the batch and date — it protects you in a supplier dispute weeks later.
-- Goods not handed over yet? Leave the return as a Draft until they actually leave — stock is deducted the moment you post.
-- Review the "Draft" filter weekly — a forgotten return means inflated stock and a supplier balance higher than reality.
-- Reconcile your returns with the supplier's credit notes monthly — a gap is caught early, not at year-end.
+---
+
+## Purchase return versus sales return — where they differ
+
+| Aspect | Purchase return | Sales return |
+|---|---|---|
+| Link to the original document | **Optional** | Required, to a sales invoice |
+| Party | Supplier (accounts payable) | Customer (accounts receivable) |
+| Direction | Debit accounts payable / credit returns | Debit returns / credit accounts receivable |
+| Stock | **Outflow** | **Inflow** |
+| Numbering | `PRT-` | `SRT-` |
+
+The essential difference is the stock direction: in a purchase you send goods back so they leave, and in a sale the
+customer brings goods back so they enter. The entry follows the same direction in both cases.
+
+---
+
+## Common errors and fixes
+
+| Message as shown | Cause | Fix |
+|---|---|---|
+| "Return not found or not in draft status" | Posting an already posted return | Check its status — it needs no second posting |
+| "Cannot modify lines of a posted return." | Editing the lines of a posted return | Create an opposing return |
+| "Cannot delete posted return. Cancel it first." | Deleting a non-draft return | Only drafts are deleted |
+| The balance did not fall after saving | The return is a draft | Post it |
+| Stock left an unexpected warehouse | Posting works on the default warehouse | Move the effect with a stock transfer or adopt that warehouse deliberately |
+| The return exceeds the supplier balance | You returned more than you actually bought | Review the quantities — the balance may go negative, meaning an advance payment |
+
+<AccordionGroup>
+  <Accordion title="Why can I not edit a return after posting it?" icon="lock">
+    Because it created a stock movement and an entry. Editing it would mean an entry that does not match the
+    movement. The right way: an opposing return that cancels its effect, then a new return with the correct
+    quantity — and the log stays honest.
+  </Accordion>
+  <Accordion title="Must a return be linked to an invoice?" icon="receipt">
+    It is not required, but it is better. Linking makes the supplier statement match their invoices and makes
+    payables aging accurate — without the link the original invoice stays fully outstanding and aging appears higher
+    than reality.
+  </Accordion>
+  <Accordion title="How does this differ from a stock adjustment?" icon="warehouse">
+    A return concerns a **supplier** and creates an opposing liability. A stock adjustment concerns an **internal
+    difference** (count, damage, loss) and does not touch any supplier balance. Choose by the real cause of the outflow.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+<Tip>
+Review the "draft" filter weekly. A forgotten draft return means excess stock in the system and a supplier balance
+higher than reality — two of the most repeated month-end errors.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Purchase invoices" icon="file-invoice" href="/en/09-purchases/02-invoices-orders">
+    The original document whose effect the return reverses — and why it is not deleted.
+  </Card>
+  <Card title="Suppliers" icon="truck" href="/en/09-purchases/01-suppliers">
+    The statement of account and aging where the return's effect appears immediately.
+  </Card>
+  <Card title="Stock adjustments" icon="warehouse" href="/en/07-inventory/03-adjustments">
+    The right route for internal differences that concern no supplier.
+  </Card>
+</CardGroup>

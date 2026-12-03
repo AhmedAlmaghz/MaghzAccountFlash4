@@ -1,5 +1,5 @@
 ---
-version: "0.36.15"
+version: "0.36.17"
 ---
 
 # 📋 خطة تطوير التقارير — MaghzAccountFlash35

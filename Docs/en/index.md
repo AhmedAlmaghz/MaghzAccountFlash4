@@ -1,80 +1,206 @@
 ---
-title: "Complete User Guide — MaghzAccountPro"
-sidebarTitle: "Complete User Guide"
+title: "User Guide — MaghzAccountPro"
+sidebarTitle: "Overview"
+description: "The official guide for MaghzAccountPro v0.36.16 — an integrated ERP accounting system with an Arabic-first interface, IFRS-compliant double-entry accounting, and an AI agent that executes tasks."
 slug: "en/index"
-group: "Complete User Guide"
+group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Complete User Guide — MaghzAccountPro
 
-> The complete official guide to **MaghzAccountPro** (v0.25.6): an integrated ERP accounting system for small and medium businesses, with an Arabic-first interface, IFRS-compliant double-entry accounting, flexible VAT, multi-currency support, and the "Maghz" AI Assistant.
+# User Guide — MaghzAccountPro
 
-> 🌐 This guide is also available in Arabic: [الدليل بالعربية](../ar/index.md)
+<Info>
+**Version v0.36.16** · An enterprise resource planning (ERP) system for small and medium businesses in the Arab world.
+IFRS-compliant double-entry accounting, flexible VAT for four tax jurisdictions, multi-currency, point of sale,
+manufacturing, human resources, and an AI agent named **"Maghz"** that executes tasks inside the system after your approval.
+</Info>
+
+<CardGroup cols={2}>
+  <Card title="New to the system?" icon="rocket" href="/en/02-getting-started/04-quick-start">
+    Five steps from installation to your first posted invoice — with a full worked cycle in numbers.
+  </Card>
+  <Card title="Looking for a specific procedure?" icon="search" href="/en/01-introduction/index">
+    The "Where do I find it?" table gets you to the right screen in one line.
+  </Card>
+  <Card title="Accounting terminology?" icon="book-open" href="/en/99-appendix/01-glossary">
+    A unified dictionary that explains every term exactly as it appears in the interface.
+  </Card>
+  <Card title="Stuck on a problem?" icon="life-buoy" href="/en/99-appendix/04-troubleshooting">
+    A table of messages as the system displays them, with the cause and the fix for each.
+  </Card>
+</CardGroup>
 
 ---
 
-## How to Read This Guide
+## Documentation status
 
-- **New to the system?** Start with the [System Introduction](./01-introduction/index.md), then the [Quick Start](./02-getting-started/04-quick-start.md).
-- **Looking for a specific procedure?** Use the index table below or the "Where do I find…?" table in the Introduction.
-- **Accounting terminology?** See the [Glossary](./99-appendix/01-glossary.md).
-- **Stuck on a problem?** Check [Troubleshooting](./99-appendix/04-troubleshooting.md), then the [FAQ](./99-appendix/05-faq.md).
+This guide matches the **source code** of release `v0.36.16` — it describes no planned features and leaves no shipped feature undocumented.
 
-### Reading Paths by Role
-
-| Role | Suggested path |
+| Area | Status |
 |---|---|
-| **Manager / Owner** | Introduction ← Settings ← Users & Roles ← Dashboard ← Financial Reports |
-| **Accountant** | Accounting (all four) ← Sales & Purchases ← Multi-Currency ← Audit Log |
-| **Cashier** | Login ← POS Terminal ← Shifts ← POS Settings |
-| **Warehouse Keeper** | Products ← Warehouses & Stock ← Transfers ← Adjustments |
-| **Sales Representative** | Customers ← Invoices ← Quotations ← Returns ← CRM |
-| **HR Officer** | HR Settings ← Employees & Attendance ← Payroll & End of Service |
-| **Sales Manager (CRM)** | Leads ← Opportunities ← Tasks & Activities |
-
-> **Note on screenshots:** all screenshots in this guide were captured from the application running in **English (LTR)**. Demo data is bilingual seed data, so some data values (customer and product names, the YER currency symbol) appear in Arabic inside the screenshots — this is how the demo environment actually looks.
+| Application version | `v0.36.16` (source of truth: `package.json`) |
+| Modules | **14** operational modules |
+| Report pages | **30** reports in the reports hub |
+| Permissions | **56** permissions in 12 groups |
+| Languages | Arabic (default) and English — identical key for key |
+| Screenshots | **104** screenshots captured from the live application at Retina 2× |
+| Training examples | **10** solved examples verified arithmetically |
 
 ---
 
-## Full Index
+## The fourteen modules
 
-| Section | Contents |
-|---|---|
-| **[Documentation Conventions](./CONVENTIONS.md)** | Unified terminology and the approved template (for writing and maintenance) |
-| **[01 — System Introduction](./01-introduction/index.md)** | Overview, the 13 modules, double-entry and Debit/Credit concepts, Draft vs. Posted, "Where do I find…?" table |
-| **[02 — Getting Started](./02-getting-started/01-installation.md)** | [Installation](./02-getting-started/01-installation.md) · [First-Run Wizard](./02-getting-started/02-first-run-wizard.md) · [Login](./02-getting-started/03-login.md) · [First Full Business Cycle](./02-getting-started/04-quick-start.md) |
-| **[03 — The Interface](./03-interface/index.md)** | Sidebar, header, language & appearance, profile, themes |
-| **[04 — Settings](./04-settings/index.md)** | [Company](./04-settings/01-company.md) · [Branches & Currencies](./04-settings/02-branches-currencies.md) · [VAT](./04-settings/03-vat.md) · [Document Sequences](./04-settings/04-document-sequences.md) · [Types, Categories, Units & Cash Boxes](./04-settings/05-classifications.md) · [Default Accounts](./04-settings/06-default-accounts.md) · [HR Settings](./04-settings/07-hr-settings.md) · [Backup & Database](./04-settings/08-backup-database.md) |
-| **[05 — Users & Roles](./05-users-roles/index.md)** | Users, roles & permissions, "My Documents Only", Audit Log |
-| **[06 — Accounting](./06-accounting/index.md)** | [Chart of Accounts](./06-accounting/01-chart-of-accounts.md) · [Journal Entries](./06-accounting/02-journal-entries.md) · [Receipt & Payment Vouchers](./06-accounting/03-vouchers.md) · [Financial Reports](./06-accounting/04-financial-reports.md) · [Financial Controls](./06-accounting/05-financial-controls.md) · [Year-End, Assets & Reversal](./06-accounting/06-year-end-assets.md) · [Tax Periods & VAT Return](./06-accounting/07-vat-periods.md) |
-| **[07 — Inventory](./07-inventory/index.md)** | [Products & Multi-Units](./07-inventory/01-products.md) · [Warehouses, Stock & Transfers](./07-inventory/02-warehouses-stock.md) · [Stock Adjustments](./07-inventory/03-adjustments.md) · [Valuation Methods](./07-inventory/04-valuation.md) |
-| **[08 — Sales](./08-sales/index.md)** | [Customers](./08-sales/01-customers.md) · [Invoices](./08-sales/02-invoices.md) · [Quotations](./08-sales/03-quotations.md) · [Sales Returns](./08-sales/04-sales-returns.md) |
-| **[09 — Purchases](./09-purchases/01-suppliers.md)** | [Suppliers](./09-purchases/01-suppliers.md) · [Invoices & Purchase Orders](./09-purchases/02-invoices-orders.md) · [Purchase Returns](./09-purchases/03-purchase-returns.md) |
-| **[10 — Point of Sale (POS)](./10-pos/index.md)** | [POS Terminal](./10-pos/01-terminal.md) · [Shifts & the Z Report](./10-pos/02-shifts.md) · [Settings & Reports](./10-pos/03-settings-reports.md) |
-| **[11 — Manufacturing](./11-manufacturing/index.md)** | BOMs, Work Orders, production cost & Moving Weighted Average, variance analysis |
-| **[12 — Human Resources](./12-hr/01-employees-attendance.md)** | [Employees, Attendance & Leaves](./12-hr/01-employees-attendance.md) · [Payroll & End of Service](./12-hr/02-payroll-eos.md) |
-| **[13 — CRM](./13-crm/index.md)** | Leads, opportunities & their stages, tasks & activities |
-| **[14 — Reports](./14-reports/01-dashboard.md)** | [Dashboard](./14-reports/01-dashboard.md) · [Reports Hub & Custom Report Builder](./14-reports/02-reports-hub.md) |
-| **[15 — "Maghz" AI Assistant](./15-ai-assistant/index.md)** | Chat, attachments, Arabic commands, write confirmation, batch queues, setup |
-| **[16 — Multi-Currency](./16-multicurrency/index.md)** | [Basics](./16-multicurrency/index.md) · [Exchange Differences & Revaluation](./16-multicurrency/02-fx-revaluation.md) |
-| **[17 — Tax Jurisdictions](./17-tax-jurisdictions/index.md)** | One file per country (SA/AE/EG/YE), jurisdiction card, auto-validation |
-| **[Solved Training Examples](./Examples/index.md)** | 10 complete examples for diverse companies with closing statements and comparison checklists |
-| **[99 — Appendices](./99-appendix/01-glossary.md)** | [Glossary](./99-appendix/01-glossary.md) · [Permissions Matrix](./99-appendix/02-permissions-matrix.md) · [Keyboard Shortcuts](./99-appendix/03-shortcuts.md) · [Troubleshooting](./99-appendix/04-troubleshooting.md) · [FAQ](./99-appendix/05-faq.md) |
+Every module owns one clear scope, with its own pages, permissions, and documents.
+
+| # | Module | What it gives you |
+|---|---|---|
+| 01 | **Core** | System setup, company, currencies, database |
+| 02 | **Authentication** | Users, roles, permissions, sessions, audit log |
+| 03 | **Settings** | Company, branches, tax, sequences, default accounts, backup |
+| 04 | **Accounting** | Chart of accounts, journal entries, vouchers, financial statements, assets, closing |
+| 05 | **Inventory** | Products, warehouses, stock, movements, adjustments, valuation |
+| 06 | **Sales** | Customers, invoices, quotations, returns |
+| 07 | **Purchases** | Suppliers, invoices, purchase orders, returns |
+| 08 | **Manufacturing** | Bills of materials, work orders, costs, variances |
+| 09 | **HR** | Departments, employees, attendance, leave, payroll, end of service |
+| 10 | **CRM** | Leads, opportunities, tasks, activities |
+| 11 | **Reports** | Dashboard, reports hub, custom report builder |
+| 12 | **AI Agent** | The "Maghz" assistant: chat, tools, batches, write confirmation |
+| 13 | **Point of Sale** | Cashier screen, shifts, Z report, split payment |
+| 14 | **Tax** | Multi-country engine, tax periods, VAT return |
 
 ---
 
-## Golden Rules Every User Must Know
+## Reading paths by role
 
-1. **Draft before Post:** every financial document (invoice, voucher, journal entry, adjustment) starts as an editable, deletable **Draft**. After **Posting** it becomes immutable and generates its journal entry — corrections are made with a reversing document or new entries.
-2. **Double-entry bookkeeping:** every posted operation has a balanced journal entry (Debit = Credit), and financial reports show **posted entries only**.
-3. **Inventory impact is automatic:** posting a sales invoice decreases stock, posting a purchase invoice increases it, and returns and adjustments mirror that — stock is always tracked in the Base Unit.
-4. **A hidden menu is not protection:** every page is protected by its permission at the URL level — what the user is not granted cannot be reached even by typing the address.
-5. **Everything is logged:** sensitive actions (login, settings changes, posting, deletion) are recorded in the Audit Log with old and new values.
-6. **The "Maghz" assistant never acts without your approval:** every write operation it proposes appears as a confirmation card with a clear Arabic summary — it executes only after your explicit approval.
+Do not read the whole guide. Pick your path.
+
+<Tabs>
+  <Tab title="Manager / Owner">
+    <Steps>
+      <Step title="Understand the system" href="/en/01-introduction/index">
+        The four concepts that make you confident on every screen.
+      </Step>
+      <Step title="Set up the foundation" href="/en/04-settings/01-company">
+        Company, branches, currency, tax, default accounts.
+      </Step>
+      <Step title="Watch the numbers" href="/en/14-reports/01-dashboard">
+        The dashboard and the 30-report hub.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Accountant">
+    <Steps>
+      <Step title="Chart and entries" href="/en/06-accounting/01-chart-of-accounts">
+        Chart of accounts, journal entries, vouchers.
+      </Step>
+      <Step title="Financial statements" href="/en/06-accounting/04-financial-reports">
+        Trial balance, balance sheet, income statement, cash flows.
+      </Step>
+      <Step title="Controls and closing" href="/en/06-accounting/05-financial-controls">
+        Governance, periods, tax, year-end closing.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Cashier">
+    <Steps>
+      <Step title="Open your shift" href="/en/10-pos/02-shifts">
+        Open the shift, starting balance, Z report at close.
+      </Step>
+      <Step title="Sell" href="/en/10-pos/01-terminal">
+        Barcode or touch, cash, credit, or split.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Warehouse keeper">
+    <Steps>
+      <Step title="Products" href="/en/07-inventory/01-products">
+        Multiple units, barcode, reorder thresholds.
+      </Step>
+      <Step title="Counts and adjustments" href="/en/07-inventory/03-adjustments">
+        Multi-item adjustment with an automatically calculated difference.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Sales representative">
+    <Steps>
+      <Step title="The customer" href="/en/08-sales/01-customers">
+        Balances, credit limits, account statement.
+      </Step>
+      <Step title="Invoice and quotation" href="/en/08-sales/02-invoices">
+        From quotation to posted invoice.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
 
 ---
 
-*User Guide — MaghzAccountPro v0.25.6 · Generated from source-code review · Format: Markdown*
+## Six golden rules
+
+These rules explain **why** the system behaves as it does. Once you understand them, you do not need to memorize the rest of the guide.
+
+<CardGroup cols={2}>
+  <Card title="1. Draft before posting" icon="file-pen">
+    Every financial document starts as a **draft**: editable, deletable, with no accounting effect. After **posting** it becomes read-only and creates its entry. Corrections are made with a reversing document, never by editing the past.
+  </Card>
+  <Card title="2. Balance cannot be broken" icon="scale">
+    Every posted transaction has a balanced entry (debit = credit). If the balance is off, the system refuses to post — an amount can never "disappear" between screens.
+  </Card>
+  <Card title="3. Inventory moves automatically" icon="boxes">
+    Posting a sales invoice lowers stock, a purchase raises it, and returns and adjustments mirror that. Inventory is always held **in the base unit**.
+  </Card>
+  <Card title="4. A hidden menu is not protection" icon="shield-check">
+    Every page is protected by its permission at the **route** level, not the menu. What you do not own you cannot reach, even if you know the address.
+  </Card>
+  <Card title="5. Everything is logged" icon="scroll-text">
+    Sign-in, settings changes, posting, deletion — all of it lands in the **audit log** with old and new values.
+  </Card>
+  <Card title="6. Maghz never writes without permission" icon="bot">
+    Every write the assistant proposes appears as a confirmation card with a summary. Nothing executes without your explicit approval.
+  </Card>
+</CardGroup>
+
+---
+
+## Document lifecycle
+
+```mermaid
+flowchart LR
+    A["Draft"] -->|"Post"| B["Posted"]
+    A -.->|"Edit / delete"| A
+    B -->|"Reversing document"| C["Reversed"]
+    B -.->|"Read only"| B
+    style A fill:#f1f5f9,stroke:#94a3b8,color:#0f172a
+    style B fill:#d1fae5,stroke:#0b7a5e,color:#064e3b
+    style C fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+```
+
+<Warning>
+**There is no separate "final save".** The **Posted** state is the document's official proof. You do not need to keep a PDF copy "just in case" — the system preserves the state, the entry, and the audit log.
+</Warning>
+
+---
+
+## Where to go next
+
+<CardGroup cols={3}>
+  <Card title="Install and run" icon="download" href="/en/02-getting-started/01-installation">
+    Desktop, browser, or mobile — and the requirements for each.
+  </Card>
+  <Card title="Your first business cycle" icon="play" href="/en/02-getting-started/04-quick-start">
+    From invoice to financial statement in one session.
+  </Card>
+  <Card title="Solved examples" icon="graduation-cap" href="/en/Examples/index">
+    Ten complete businesses with their numbers, entries, and statements.
+  </Card>
+</CardGroup>
+
+---
+
+<Note>
+**Maintaining this guide.** The guide version always matches `package.json`. Any feature change must be reflected in both the Arabic and English editions, preserving structure, image paths, and the terminology table in [Documentation conventions](/en/CONVENTIONS). The full history is in the [Changelog](/en/CHANGELOG).
+</Note>

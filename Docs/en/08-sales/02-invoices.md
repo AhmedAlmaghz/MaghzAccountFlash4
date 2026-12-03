@@ -1,175 +1,261 @@
 ---
-title: "Sales Invoices — User Guide"
+title: "Sales Invoices — Creation and Atomic Posting"
 sidebarTitle: "Sales Invoices"
+description: "The central document of the sales module: lines with multiple units and currencies, header-only discount and VAT, a duplicate guard, and an atomic posting that books the entry, deducts stock, and raises receivables."
 slug: "en/08-sales/02-invoices"
-group: "Sales"
+group: "Sales & Collections"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Sales Invoices — User Guide
 
-> The central document of the Sales module: create with multi-units, discounts, tax, and currencies; a duplicate guard; and an atomic post that journals, deducts stock, and increases receivables.
+# Sales Invoices — Creation and Atomic Posting
 
-## Overview
+![Sales invoice list](../assets/sales/invoices.png)
 
-A sales invoice documents the sale and generates all of its effects automatically on posting: a **Journal Entry** (Accounts Receivable or the cash box / Sales + Output VAT), **outbound stock movements**, and an **increase in the customer's balance** by the amount due. Access it from: **Sidebar ← Sales ← Invoices** (`/sales/invoices`).
+<Info>
+The invoice is the moment an agreement becomes an **accounting number**: a journal entry, a stock movement, and
+a customer balance. All of it happens at **posting**, not at saving. Hence the module's most important rule: a
+draft invoice changes nothing, and a posted invoice is not edited. Between those two states sits your decision.
+</Info>
 
-## Access & Permissions
+- **Access:** Sales ← Invoices (`/sales/invoices`)
+- **Permissions:** `sales.view` to view (or `sales.own` for a rep — their own documents only), `sales.create` / `sales.edit` to create and edit, `sales.delete` to delete a draft, **`sales.post` to post**
+- **Editor:** `/sales/invoices/new` to create and `/sales/invoices/:id` to edit
 
-| Action | Permission |
+---
+
+## The list
+
+| Element | Description |
 |---|---|
-| View the list, details, and print | `sales.view` (or `sales.own` for a rep — own documents only) |
-| Create/edit a draft | `sales.create` / `sales.edit` |
-| Delete a draft | `sales.delete` |
-| Post an invoice | `sales.post` |
+| **Total KPI** | Invoice count with the number posted and the number in draft |
+| **Value KPI** | Total value of the displayed invoices |
+| **Collected KPI** | What was actually collected through receipt vouchers |
+| **Drafts KPI** | Invoices awaiting posting — watch this daily |
 
-## The List
+- **Search** by invoice number and customer, a **status filter** (draft/posted/partly paid/paid/cancelled),
+  a **customer filter**, server-side **pagination**, and **Excel/PDF export**.
+- Per-row buttons: detailed view, edit (draft only), print, delete (draft only), post.
 
+---
 
-![Sales invoices list](../assets/sales/invoices.png)
-- **KPI cards:** **Total** (invoice count with posted and draft counts), **Total Value**, **Collected**, and **Drafts awaiting posting**.
-- **Search** by invoice number and customer, a **status filter** (draft/posted/partially paid/paid/cancelled), a **customer filter**, **server-side pagination**, and **Excel/PDF export**.
-- Per-row buttons: view details, edit (draft only), print, delete (draft only), post.
+## The invoice editor — three parts
 
-## Creation Form
+![Sales invoice editor](../assets/sales/invoice-editor.png)
 
-Click **New Invoice** — the form has three parts:
-
-### Header
+### 1) Header
 
 | Field | Description | Required |
 |---|---|---|
-| **Customer** | From the active customers list | Yes |
-| **Date** | Pre-filled with today | Yes |
-| **Due Date** | The Aging report builds its buckets on it | Optional |
-| **Payment Type** | **Cash** (shows a **Cash Box** selector) or **Credit** | Yes |
-| **Currency + Exchange Rate** | Yemeni Rial (YER) by default; when you pick another currency, enter the rate and the **Base Currency Amount** preview appears immediately | Yes |
-| **Notes** | Appear in printing and the account statement | Optional |
+| **Customer** | From the active customer list | Yes |
+| **Date** | Prefilled with today | Yes |
+| **Due date** | The receivables aging report is built on it | Optional |
+| **Currency + exchange rate** | Defaults to Yemeni riyal `YER`; for another currency the **base-currency equivalent** appears immediately | Yes |
+| **Payment type** | **Cash** (shows a **cash account** picker) or **credit** | Yes |
+| **Invoice discount** | A fixed amount capped at the total — it cannot zero the invoice | Optional |
+| **Reference** | The `reference` field — a paper invoice number or external reference | Optional |
+| **Notes** | Appear on the printout and the statement | Optional |
 
-### Lines
+### 2) Lines
 
 | Field | Description |
 |---|---|
-| **Product** | A selection list — shows the **available stock and barcode** next to each product |
-| **Unit** | A **multi-unit selector**: a list of all the product's units (piece/carton…); **switching the unit fetches its sale price automatically** and shows the Base Unit equivalent |
-| **Quantity** | In the selected line unit |
-| **Unit Price** | From the selected unit's price — editable |
-| **Line Discount %** | A percentage discount on the line |
+| **Product** | Chosen from the list — shows **available stock** next to each product |
+| **Unit** | A multi-unit picker: **switching the unit pulls in its selling price automatically** and shows the base-unit equivalent |
+| **Quantity** | In the line's chosen unit |
+| **Unit price** | From the chosen unit's price — editable |
 
-### Discount, Tax, and Attachments
+### 3) Totals
 
-| Item | Rule |
-|---|---|
-| **Overall invoice discount** | A fixed amount **or a percentage** — always capped at the subtotal (it cannot zero out the invoice) |
-| **Value Added Tax (VAT)** | At the invoice level using the company's rate (default **15%**); tax can be **hidden** from the tax settings |
-| **Attachments** | Attach files (a receipt photo, a contract…) — **the limit is 2MB per file** |
+Discount and VAT are computed at the **invoice header level only**:
 
-Live totals at the bottom of the form: Subtotal − Discount + VAT = Total.
+```mermaid
+flowchart LR
+    A["Σ quantities × unit prices · = subtotal"] --> B["− invoice discount"]
+    B --> C["= net taxable amount"]
+    C --> D["+ VAT · 15% default"]
+    D --> E["= invoice total"]
+    E --> F["Cash: debit cash account"]
+    E --> G["Credit: debit accounts receivable"]
+```
 
-### Saving
+<Warning>
+Since `v0.36.8` and `v0.36.9`, **line-level discount and VAT were removed**. There is no discount or VAT field
+on the line, and VAT is computed once on the invoice header's net amount. If you are migrating from an older
+version, discounts that sat on lines must now be entered as a single invoice discount — otherwise the total changes.
+</Warning>
 
-- **Save** creates the invoice as a **Draft** with an automatic number carrying the `INV-` prefix from document sequences.
+---
 
-## Duplicate Guard
+## Duplicate guard
 
-Before saving, a **fingerprint** of the invoice is computed and compared against existing invoices:
+Before saving, a **fingerprint** is computed for the invoice and compared against existing documents:
 
 | Case | Behavior |
 |---|---|
-| **Exact match blocked** (same customer, date, lines, and amounts) | **Hard block** — a dialog shows the duplicate document and nothing is saved |
-| **Similar** (high similarity but not an exact match) | A **warning** with the similarity percentage — you can confirm and continue if intentional |
+| **Blocked match** (same customer, date, lines, and amounts) | **Full block** — a window shows the duplicate document and it is not saved |
+| **Near match** (high similarity, not identical) | **Warning** with a similarity percentage — you can confirm and continue if it is intentional |
 
 The guard is a safety cushion: a technical failure of the duplicate check does not block saving.
 
-## Document Lifecycle
+---
 
-| Status | Meaning | What you can do in it |
+## Document lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft: Save
+    Draft --> Posted: Post sales.post
+    Posted --> Partially_Paid: Partial receipt voucher
+    Partially_Paid --> Paid: Full settlement
+    Posted --> Paid: Cash invoice
+    Draft --> Cancelled: Cancel
+    Posted --> [*]
+    Paid --> [*]
+    note right of Draft : Editing and deletion allowed — zero effect
+    note right of Posted : Entry + stock + receivable — editing forbidden
+```
+
+| Status | Meaning | What you can do |
 |---|---|---|
-| **Draft** | Has affected nothing | Edit, delete, **Post**, print |
-| **Posted** | The journal entry was issued, goods left, and the customer balance increased | Collect (a Receipt Voucher), **print and read-only** |
-| **Partially Paid** | A partial collection via a Receipt Voucher | Continue collecting until complete |
-| **Paid** | Settled in full | Read and print |
-| **Cancelled** | Cancelled according to your policy | Excluded from balances and reports |
+| **Draft** | Has affected nothing | Edit, delete, **post**, print |
+| **Posted** | The entry issued, goods left, and the customer balance rose | Collect, print, read only |
+| **Partly paid** | A partial collection through a receipt voucher | Continue collecting |
+| **Paid** | Fully settled, or it was a cash invoice | Read and print |
+| **Cancelled** | Cancelled per your policy | Excluded from balances and reports |
 
-**Editing and deletion are for drafts only.** Posted invoices are corrected with a sales return.
+**Editing and deletion are for drafts only.** A posted invoice is corrected with a sales return.
 
-## Posting Effects (Atomic)
+---
 
-The **Post** button executes a **single transaction** — all succeed or everything rolls back:
+## Posting effects — one transaction
 
-1. **Journal Entry:** debit **Accounts Receivable** with the total — or the **selected Cash Box account** if cash / credit **Sales** with the subtotal + credit **Output VAT** with the VAT.
-2. **Outbound stock movements** for each line (type `out` referencing the invoice number) + the quantity is **deducted from the warehouse with the highest balance** for this product (otherwise the first warehouse) — in the **Base** quantity for multi-units (a carton with factor 12 → 12 go out).
-3. **The customer balance increases by the amount due** (total − paid) — credit invoices only.
+<Steps>
+  <Step title="Journal entry">
+    Debit **accounts receivable** for the total — or **the chosen cash account** if it is a cash invoice;
+    credit **sales** for the net amount, and credit **output tax** for the VAT.
+  </Step>
+  <Step title="Stock outflow movements">
+    One line per invoice line, type `out` and referencing the invoice number, in **base** quantity (a carton at
+    factor 12 issues 12 base units).
+  </Step>
+  <Step title="Warehouse selection">
+    The deduction is taken from the warehouse with the **highest balance** for that product, otherwise the first
+    warehouse created.
+  </Step>
+  <Step title="Customer balance">
+    Increases by the outstanding amount (total − paid) — for credit invoices only.
+  </Step>
+  <Step title="Status flip">
+    To **posted**, or to **paid** automatically if it is a cash invoice.
+  </Step>
+</Steps>
 
-**A cash invoice is marked paid automatically** at the moment of posting (the sale itself is the collection) — **no effect on the customer balance** whatsoever.
+<Warning>
+A **cash** invoice is marked paid the moment it is posted, and it has **no effect whatsoever on the customer
+balance** — the sale itself is the collection. If you see a cash invoice showing as a debt in a statement, the
+problem is the payment type saved on the invoice, not the posting.
+</Warning>
 
-## Printing & Detail View
+---
 
-- **Printing:** an official **A4** document with the company identity (logo, name, address, **tax number**), customer data, a line table with units, discounts and tax, a **status badge** (draft/posted/paid…), and an **overdue indicator** if past the due date.
-- **Detail View:** a dialog with the full header and lines, including units with their factors, base quantities, and attachments.
+## Full numeric example
 
-## Step-by-Step Workflow — Full Numeric Example
+A credit sale to Al-Noor: 2 cartons of juice (factor 12) with an invoice discount.
 
-A credit sale to Al-Noor Est.: 2 cartons of juice (factor 12) + discount:
+<Steps>
+  <Step title="Open a new invoice">
+    Sales ← Invoices ← **New invoice**.
+  </Step>
+  <Step title="Fill the header">
+    Customer "Al-Noor Trading Est.". Date `2026-09-12`. Due date `2026-10-12`.
+    Payment type **credit**. Currency `YER`.
+  </Step>
+  <Step title="Add the line">
+    Product "Orange Juice" (stock shows 180). Unit **carton** → its price `9,000` is pulled in
+    and the equivalent is shown: 1 carton = 12 pieces. Quantity `2`, unit price `9,000`.
+  </Step>
+  <Step title="Enter the discount">
+    Subtotal `18,000`. Invoice discount `900` → net `17,100`.
+  </Step>
+  <Step title="Check the VAT">
+    VAT at 15% on `17,100` = `2,565`. Total `19,665`.
+  </Step>
+  <Step title="Save as draft">
+    `INV-00052` is created as a draft — no entry and no stock movement yet.
+  </Step>
+  <Step title="Post">
+    Press **Post** and the full effect is executed in one transaction.
+  </Step>
+</Steps>
 
-1. Sidebar ← Sales ← Invoices ← **New Invoice**.
-2. Customer: "Al-Noor Trading Est." Date: `2026-09-12`. Due date: `2026-10-12`. Payment type: **Credit**. Currency: YER.
-3. **Line:** product "Orange Juice" (stock 180 and the barcode appear). Unit: **Carton** — fetches its price `9,000` and shows the equivalent: 1 carton = 12 pieces. Quantity: `2`. Unit price: `9,000`. Line discount: `0%`.
-4. Subtotal = `18,000`. Invoice discount: `5%` = `900`. VAT 15% on `17,100` = `2,565`.
-5. **Save** → draft `INV-00052` (the journal entry and stock movements come later).
-6. A similarity warning appeared? Review the suspect list — if it is a previous invoice, do not continue.
-7. Click **Post** — the atomic effect:
-
-| Effect | Details |
+| Effect | Detail |
 |---|---|
-| Stock movement | `2 × 12 = 24` base pieces go out from the highest-balance warehouse, reference `INV-00052` |
-| Customer balance | 470,000 + 17,100 = **487,100** YER |
-
-The resulting journal entry:
+| Stock movement | Outflow of `2 × 12 = 24` base pieces, referencing `INV-00052` |
+| Customer balance | 470,000 + 19,665 = **489,665** YER |
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
-| Accounts Receivable — Al-Noor Est. | 19,665 | |
+| Accounts receivable — Al-Noor | 19,665 | |
 | Sales | | 17,100 |
-| Output VAT | | 2,565 |
+| Output tax | | 2,565 |
 | **Total** | **19,665** | **19,665** |
 
-*If it had been cash through the Main Cash Box: debit the cash box 19,665, and the invoice is marked **Paid** automatically with no effect on the customer balance.*
+*Had it been cash through "Main Cash": debit cash 19,665, and the invoice is marked **paid** immediately with no
+effect on the customer balance.*
 
-8. Print the invoice and ship; later you collect 10,000 with a Receipt Voucher → the status becomes **Partially Paid** and the balance 477,100.
+---
 
-## Important Rules
+## Printing and detailed view
 
-| Rule | Details |
-|---|---|
-| Numbering from the system | The `INV-` prefix comes from document sequences — do not type it manually |
-| No sale without a draft | Save a draft first, then post — saving and posting are two steps |
-| Stock is in the Base Unit | The factor is locked with the line at save time (`unit_factor` / `base_quantity`) |
-| The warehouse is chosen automatically | The one with the highest balance for the product, otherwise the first warehouse created |
-| Paid cannot exceed the total | A paid amount greater than the total is rejected |
-| Positive price | The exchange rate must be greater than zero |
-| Cancelled is transparent | Excluded from the balance, statements, and reports |
+- **Print:** a formal **A4** document with company branding (logo, name, address, tax number), customer data, the
+  lines table with units, discount and VAT, a **status badge**, and an **overdue indicator** if the due date has passed.
+- **Detailed view:** a window with the full header and lines, including units and their factors, base quantities,
+  and uploaded attachments.
 
-## Common Errors & Fixes
+---
 
-| Message | Cause | Solution |
+## Common errors and fixes
+
+| Message / symptom | Cause | Fix |
 |---|---|---|
 | "Invoice not found or not in draft status" | Posting an already posted invoice | Check its status from the list |
 | "Cannot delete posted invoice. Cancel it first." | Deleting a non-draft invoice | Correct with a sales return |
-| "Cannot modify lines of posted invoice…" | Editing a posted invoice's lines | Create a new invoice or a return |
-| "Cannot delete invoice with payments…" | Deleting a draft that has collections | Reverse the voucher first, then delete |
-| "Paid amount cannot exceed total amount" | Paid greater than the total | Adjust the paid amount |
+| "Cannot modify lines of posted invoice…" | Editing posted lines | Create a new invoice or a return |
+| "Cannot delete invoice with payments…" | Deleting a draft that has a collection | Reverse the voucher first, then delete |
+| "Paid amount cannot exceed total amount" | Paid is greater than the total | Adjust the paid amount |
 | "Exchange rate must be positive" | A zero or negative exchange rate | Enter a positive rate |
-| A "duplicate document" dialog | An exact match with an existing invoice | Review it — do not save twice |
-| "sales.invoice.attachmentTooLarge" | An attachment larger than 2MB | Compress the image or attach a smaller file |
+| The "duplicate document" window | An exact match with an existing invoice | Review it — do not save twice |
+| "sales.invoice.attachmentTooLarge" | An attachment larger than 2 MB | Compress the image or attach a smaller file |
+| "Allowed discount account is not configured" | The invoice carries a discount and `default_discount_allowed` is blank | Bind the discount account in Default Accounts |
+| "Tax period is closed" or "Fiscal year is locked" | The invoice date falls inside a closed period | Change the date or open the period |
+
+---
 
 ## Tips
 
-- Always fill in the **Due Date** on credit sales — it is the basis of Aging and of the overdue indicator in printing.
-- For cash, choose the correct **Cash Box** — it is what the journal entry debits and what appears in the Cash Flow report.
-- Watch the **"Drafts"** card daily: a forgotten draft = unrecognized revenue and undeducted goods.
-- Selling in a currency? Check the **Base Currency Amount preview** before saving — the equivalents are stored with the invoice.
-- Use the line discount for negotiated discounts on specific items, and the invoice discount for a general discount on everything.
-- Do not experiment with numbering manually — let `INV-` be generated from document sequences to guarantee ordering.
+- **Always fill the due date** on credit sales — it is the basis of receivables aging and the overdue indicator on the printout.
+- **Pick the right cash account for cash sales** — it is what the entry debits and what appears in the cash flow report.
+- **Watch the "Drafts" card daily.** A forgotten draft means unrecorded revenue and stock that was never deducted.
+- **Selling in a foreign currency?** Check the base-currency equivalent preview before saving — the exchange rate is stored with the invoice and never recalculated.
+- **Use `reference` for the paper invoice number** — reading the invoice against the customer's papers needs it.
+- **Do not number manually** — let `INV-` be generated from document sequences to guarantee ordering without gaps.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Sales returns" icon="arrows-rotate" href="/en/08-sales/04-sales-returns">
+    The correct route to correct a posted invoice.
+  </Card>
+  <Card title="Customers" icon="users" href="/en/08-sales/01-customers">
+    How the customer receivable is built from invoices, vouchers, and returns.
+  </Card>
+  <Card title="Receipt vouchers" icon="cash-register" href="/en/06-accounting/03-vouchers">
+    The collection that flips the invoice to partly paid or paid.
+  </Card>
+  <Card title="VAT" icon="percent" href="/en/04-settings/03-vat">
+    The default rate and the ways to hide VAT on an invoice.
+  </Card>
+</CardGroup>

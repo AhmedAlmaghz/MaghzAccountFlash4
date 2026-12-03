@@ -1,162 +1,281 @@
 ---
-title: "Purchase Invoices & Purchase Orders — User Guide"
+title: "Purchase Invoices and Purchase Orders — What Moves Stock and What Does Not"
 sidebarTitle: "Purchase Invoices & Purchase Orders"
+description: "A purchase order is an agreement with no accounting effect; the posted invoice is what brings stock in and creates the supplier payable — with header-level VAT and discount and a reference field for the paper invoice."
 slug: "en/09-purchases/02-invoices-orders"
-group: "Purchases"
+group: "Purchases & Suppliers"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Purchase Invoices & Purchase Orders — User Guide
 
-> Receiving goods from suppliers: a purchase invoice as powerful as the sales invoice (units, discounts, VAT, currencies) plus purchase orders that convert into invoices, with atomic posting effects.
+# Purchase Invoices and Purchase Orders — What Moves Stock and What Does Not
 
-## Overview
+<Info>
+These two documents differ in effect, not in shape. A **purchase order** is an agreement: no stock, no entry, no
+balance. A **posted purchase invoice** is what brings goods into stock, creates the supplier payable, and issues
+the entry — all in one transaction. Confusing the two is the most common reason balances look "missing" when in
+fact they were never posted.
+</Info>
 
-A Purchase Invoice documents what you received from a supplier and what you owe them. When posted it executes **atomically**: a Journal Entry (debit Inventory + input tax / credit Accounts Payable or cash), **inbound stock movements**, and an **increase in the supplier balance**. A Purchase Order is the pre-order that converts into an invoice upon receipt. Access them from: **Sidebar ← Purchases ← Invoices** or **← Purchase Orders**.
+- **Routes:** `/purchases/invoices` · `/purchases/orders`
+- **Numbering:** invoices `PINV-` and orders `PO-` from document sequences
+- **Posting:** `purchases.create` / `purchases.edit` to edit, and posting is a separate operation, not a draft
 
-## Access & Permissions
+---
+
+## Permissions
 
 | Action | Permission |
 |---|---|
-| View the lists and details | `purchases.view` |
-| Create/edit a Draft | `purchases.create` / `purchases.edit` |
-| Delete a Draft | `purchases.delete` |
-| Post a purchase invoice | `purchases.post` |
+| View lists and details | `purchases.view` |
+| Create / edit a draft | `purchases.create` / `purchases.edit` |
+| Delete a draft | `purchases.delete` |
+| Post an invoice or a return | `purchases.post` |
 
-## Purchase Invoice — List
+---
 
+## The relationship between the two documents
 
-![Purchase invoices list](../assets/purchases/invoices.png)
-- **KPI cards:** total invoice count, total value, and **total outstanding AP** (what you currently owe suppliers).
-- **Search** by invoice number and supplier + a **status filter** + a **supplier filter** + **server-side pagination** + **Excel/PDF export**.
+```mermaid
+flowchart LR
+    A["Purchase order PO- · agreement · no effect"] -->|"Convert to invoice"| B["Invoice PINV- draft"]
+    B --> C{"Post"}
+    C --> D["Journal entry"]
+    C --> E["Stock in movements"]
+    C --> F["Supplier balance increase · (credit only)"]
+    B -->|"Delete"| G["No effect"]
+```
 
-## New Purchase Invoice Form
+The only path that moves anything is the arrow into "Post". Everything before it — including the entire order —
+is ink on paper.
 
-Follows the same pattern as the sales invoice:
+---
 
-| Section | Fields |
+## Purchase invoice — the list
+
+![Purchase invoice list](../assets/purchases/invoices.png)
+
+- **KPI cards:** invoice count, total value, and **total accounts payable** (what you owe suppliers right now).
+- **Search** by invoice number and supplier + status and supplier filters + server-side pagination + Excel/PDF export.
+
+---
+
+## The invoice form
+
+| Part | Fields |
 |---|---|
-| **Header** | Supplier, date, **due date**, payment type (**Cash** — shows a **Cash Box** selector — or **Credit**), **currency + exchange rate** with a base-currency equivalent preview, notes |
-| **Lines** | Product (shows stock and barcode), **multi-unit selector** (switching the unit brings its own purchase price), quantity, unit price, line discount % |
-| **Total discount & tax** | An amount or percentage discount capped at the subtotal + **VAT** at the company rate (15% by default) |
+| **Header** | Supplier, date, **due date**, payment type (**cash** — shows a cash account picker — or **credit**), currency and exchange rate with an equivalent preview, **`reference`**, notes |
+| **Lines** | Product (shows stock and barcode), multi-unit picker (the unit pulls in its purchase price), quantity, unit price |
+| **Header — discount and VAT** | An amount or percentage discount capped at the subtotal + VAT at the company rate |
 
-**Saving:** creates the invoice as a **Draft** numbered with the `PINV-` prefix from document sequences.
+**Saving** creates the invoice as a **draft** with a `PINV-` number — no effect yet.
 
-## Purchase Invoice Lifecycle
+<Note>
+The **`reference`** field holds **the supplier's paper invoice number** (v0.36.4). Always fill it: it lets you match
+the supplier statement to your invoices line by line and reveals a duplicate or missing invoice during review.
+</Note>
 
-| Status | Meaning | What you can do in it |
+<Warning>
+**Discount and VAT are at the header level only** (v0.36.8/9). There is no per-line discount or VAT, because the
+document matches the supplier invoice, which usually shows those values on the total. If your supplier's invoice
+carries line discounts, add them up manually into one header discount before entry.
+</Warning>
+
+---
+
+## Invoice lifecycle
+
+```mermaid
+stateDiagram-v2
+    state "Draft" as draft
+    state "Posted" as posted
+    state "Partially paid" as partial
+    state "Paid" as paid
+    state "Cancelled" as cancelled
+    [*] --> draft
+    draft --> posted: Post — entry + stock + balance
+    posted --> partial: Partial payment voucher
+    partial --> paid: Full settlement
+    posted --> paid: Full settlement
+    draft --> cancelled
+    posted --> cancelled
+    cancelled --> [*]
+```
+
+| Status | Meaning | What you can do |
 |---|---|---|
-| **Draft** | Has affected nothing | Edit, delete, **Post** |
-| **Posted** | Entered stock, increased the supplier balance, and issued the Journal Entry | Settle via a Payment Voucher, read, print |
-| **Partially Paid** | Partly settled by a payment voucher | Continue settling |
-| **Paid** | Fully settled | Read, print |
+| **Draft** | Has affected nothing | Edit, delete, post |
+| **Posted** | Stock came in, the supplier balance rose, and the entry issued | Settle with a payment voucher, read and print |
+| **Partly paid** | Part settled | Continue settling |
+| **Paid** | Fully settled | Read and print |
 | **Cancelled** | Cancelled | Excluded from everything |
 
-## Posting Effects (Atomic)
+<Warning>
+**A posted invoice is never deleted.** Deletion is for drafts only; a posted invoice has an entry, stock, and a
+balance. To correct it, create a **purchase return** for the wrong amount or quantity. Do not try to delete or edit
+it after posting.
+</Warning>
 
-A single transaction that succeeds entirely or rolls back entirely:
+---
 
-1. **Journal Entry:** debit **Inventory** with the subtotal (after discounts) + debit **Input VAT** with the VAT / credit **Accounts Payable** with the total — or credit the **selected Cash Box account** if it is a cash purchase.
-2. **Inbound stock movements** for each line (type `in` referencing the invoice number) + a **quantity increase** — in the **base** quantity for multi-unit lines.
+## Posting effects (atomic)
+
+One transaction that either succeeds entirely or rolls back:
+
+1. **Journal entry:** debit **inventory** for the total after discount + debit **input tax** for the VAT / credit
+   **accounts payable** for the total — or credit **the chosen cash account** if it is a cash invoice.
+2. **Stock in movements** for each line (type `in` with the invoice number as reference) + a quantity increase **in
+   the base unit**.
 3. **The supplier balance increases by the outstanding amount** (total − paid) — for credit invoices only.
 
-**A cash invoice is automatically marked Paid** the moment it posts and does not affect the supplier balance.
+A cash invoice is **marked paid automatically** the moment it is posted and has no effect on the supplier balance at all.
 
-### Paying Suppliers
+<Note>
+If the invoice carries a discount, the difference posts to `default_discount_received`. If it is not bound, the
+operation is rejected with "Earned discount account is not configured" — the account is required only when a
+discount exists.
+</Note>
 
-Payments are not managed from the invoices screen; they go through **Payment Vouchers** in the **Accounting** module: a posted voucher is linked to the posted invoices being settled, decreases the supplier balance, and flips their status **Partially Paid** then **Paid**.
+### Supplier settlement
 
-## Purchase Order
+Settlement is not managed from the invoice screen but through **payment vouchers** from Accounting: a posted
+voucher links to the settled invoices, reduces the supplier balance, and flips their status to **partly paid** and
+then **paid**.
 
+---
 
-![Purchase orders list](../assets/purchases/orders.png)
-- **Access:** Sidebar ← Purchases ← Purchase Orders
-- **Purpose:** A pre-order to a supplier before receipt
+## Purchase order
+
+![Purchase order list](../assets/purchases/orders.png)
 
 | Field | Description | Required |
 |---|---|---|
-| **Order number** | Automatic `PO-` prefix | Auto |
+| **Order number** | `PO-` automatic | Automatic |
 | **Supplier + date** | The basis of the order | Yes |
-| **Expected date** | When receipt is expected | Recommended |
-| **Payment type** | Cash / Credit — inherited by the invoice | Optional |
+| **Expected date** | When delivery is expected | Recommended |
+| **Payment type** | Cash / credit — inherited by the invoice | No |
+| **`reference`** | Your paper reference for the agreement | No |
 | **Lines** | Products with expected quantities and prices | Yes |
 
-### Purchase Order Lifecycle
+### Order lifecycle
 
 | Status | Meaning |
 |---|---|
-| **Draft** | Being prepared — editable, deletable, convertible |
-| **Sent** | Reached the supplier and awaiting delivery |
-| **Partially Received** | Part of the quantities arrived |
+| **Draft** | Being prepared — editable, deletable, and convertible |
+| **Sent** | Reached the supplier, awaiting delivery |
+| **Partly received** | Part of the quantities arrived |
 | **Received** | Everything arrived |
 | **Invoiced** | Converted into a purchase invoice |
 | **Cancelled** | Cancelled |
 
-### The "Convert to Purchase Invoice" Button
+### The "Convert to purchase invoice" button
 
-Appears on the **Draft** and does the following: creates a purchase invoice **Draft** from the order's lines linked to it (`purchaseOrderId`), and marks the order **Invoiced**. Complete the invoice (VAT, discounts) then post it — only then does stock enter and the supplier balance increase.
+It appears on a **draft** and does the following: creates a **draft** purchase invoice from the order's lines,
+linked to it through `purchaseOrderId`, and marks the order **invoiced**. Complete the invoice (VAT, discount), then
+post it — that is when stock comes in and the supplier balance rises.
 
-### Purchase Order KPIs
+### Purchase order KPIs
 
-Drafts, **Pending** (sent + partially received, awaiting delivery), and Invoiced.
+Drafts, **pending** (sent + partly received, awaiting delivery), and invoiced. These three reveal the gap between
+what you ordered and what actually arrived.
 
-## Step-by-Step Workflow — Full Numeric Example
+<Note>
+An order **moves nothing** until it becomes an invoice and that invoice is posted. Converting an order into a draft
+invoice also moves nothing — the effect begins at posting only.
+</Note>
 
-Buying 20 cartons of juice (conversion factor 12) from Al-Khair:
+---
 
-1. Sidebar ← Purchases ← Invoices ← **New Invoice**.
-2. Supplier: "Al-Khair Distribution Warehouses". Date: `2026-09-12`. Due: `2026-10-12`. Payment: **Credit**. Currency: YER.
-3. **Line:** "Orange Juice" — unit: **carton** (brings its purchase price `6,000`), quantity: `20`.
-4. Subtotal = `120,000`. Total discount of `2%` = `2,400` → net `117,600`. VAT 15% = `17,640`. **Total = `135,240`**.
-5. **Save** → Draft `PINV-00030`. Review it then click **Post** — the atomic effect:
+## Full numeric example
 
-| Effect | Details |
-|---|---|
-| Inventory | +`20 × 12 = 240` base units, an `in` movement referencing `PINV-00030` |
-| Supplier balance | 500,000 + 135,240 = **635,240** YER |
+Buying 20 cartons of juice (factor 12) from Al-Khair:
 
-The resulting Journal Entry:
+<Steps>
+  <Step title="Create the invoice">
+    Purchases ← Invoices ← "New invoice". Supplier "Al-Khair", date `2026-09-12`, due `2026-10-12`, payment
+    **credit**, currency YER.
+  </Step>
+  <Step title="Add the line">
+    "Orange Juice" — unit **carton** (pulls in a purchase price of 6,000), quantity 20.
+  </Step>
+  <Step title="Set the discount and VAT">
+    Subtotal 120,000. Header discount 2% = 2,400 → net 117,600. VAT 15% = 17,640. **Total 135,240**.
+  </Step>
+  <Step title="Save and review">
+    Draft `PINV-00030` — no effect yet. Review the lines and fill `reference` with the supplier invoice number.
+  </Step>
+  <Step title="Post">
+    The atomic effect: stock +240 base pieces (20 × 12), and the supplier balance 500,000 + 135,240 = **635,240**.
+  </Step>
+</Steps>
+
+The resulting journal entry:
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
 | Inventory | 117,600 | |
-| Input VAT | 17,640 | |
-| Accounts Payable — Al-Khair | | 135,240 |
+| Input tax | 17,640 | |
+| Accounts payable — Al-Khair | | 135,240 |
 | **Total** | **135,240** | **135,240** |
 
-*If it were cash via the "Main Cash Box": credit the cash box 135,240, and the invoice is automatically marked **Paid** with no effect on the supplier balance.*
+Had it been cash through "Main Cash": credit cash 135,240, and it is marked **paid** automatically with no effect
+on the supplier balance.
 
-6. Later you paid 100,000 with a payment voucher linked to the invoice: the status becomes **Partially Paid** and the balance 535,240.
-7. *(Order-based flow)* if the purchase was pre-ordered as `PO-00015`: click "Convert to Purchase Invoice" on the order's Draft — `PINV-00030` is created from its lines and the order flips to **Invoiced**.
+**Later:** a payment voucher of 100,000 linked to the invoice → status **partly paid** and balance 535,240.
 
-## Important Rules
+**From an order:** if the purchase was ordered earlier with `PO-00015`, press "Convert to purchase invoice" on the
+draft — `PINV-00030` is created from its lines and the order flips to **invoiced**.
 
-| Rule | Details |
+---
+
+## Fixed rules
+
+| Rule | Detail |
 |---|---|
-| `PINV-` and `PO-` come from the system | Automatic numbering from document sequences — never type them manually |
-| A Draft enters nothing | No stock, no Journal Entry, and no balance before posting |
-| Input versus output VAT | A purchase posts **input VAT** (an asset you deduct), unlike sales (output VAT you pay) |
-| Stock is stored in the Base Unit | A carton enters as 12 base units — the Conversion Factor is fixed on the line |
-| The order moves nothing | Until converted into an invoice and posted — a purchase order has no stock effect |
-| Payments from Accounting | Payment Vouchers are the only way to settle suppliers and flip statuses |
+| `PINV-` and `PO-` come from the system | Automatic numbering — do not type it |
+| A draft enters nothing | No stock, no entry, and no balance before posting |
+| Input tax versus output tax | A purchase books **input tax** (an asset that is deducted), unlike sales (output tax that is paid) |
+| Stock in the base unit | A carton enters 12 pieces, and the factor is frozen with the line |
+| An order moves nothing | Until it is converted to an invoice and posted |
+| Settlement comes from Accounting | Payment vouchers are the only route to reducing the balance |
+| Posted is never deleted | Correction is a purchase return, not a deletion |
 
-## Common Errors & Fixes
+---
 
-| Message as shown in the system | Cause | Solution |
+## Common errors and fixes
+
+| Message as shown | Cause | Fix |
 |---|---|---|
-| "Invoice not found or not in draft status" | Posting an already-posted invoice | Check its status from the list |
-| "Cannot delete posted invoice…" | Deleting a non-Draft invoice | Correct it with a purchase return |
-| The balance did not increase after saving | The invoice is a Draft | Post it |
-| The invoice did not flip to Paid | The Payment Voucher is a Draft or not linked to invoices | Post the voucher and link the settled invoices |
-| Stock increased in an unexpected warehouse | Posting uses the first created warehouse by default | Move it immediately with a stock transfer to the correct warehouse |
-| The purchase order refuses conversion | Its status is not Draft | Convert from the Draft — or create an invoice manually with the reference |
+| "Invoice not found or not in draft status" | Posting an already posted invoice | Check its status from the list — it needs no second posting |
+| "Cannot delete posted invoice. Cancel it first." | Deleting a non-draft invoice | Correct with a purchase return |
+| "Earned discount account is not configured" | The invoice carries a discount and `default_discount_received` is blank | Bind the account in Default Accounts |
+| The balance did not rise after saving | The invoice is a draft | Post it |
+| Stock increased in an unexpected warehouse | Posting uses the default warehouse first | Move it with a stock transfer |
+| The purchase order does not accept conversion | Its status is not draft | Convert from the draft or create an invoice manually with the reference |
 
-## Tips
+---
 
-- Work with the **order → invoice** pair for large orders: the order documents the agreement, and the invoice documents the actual receipt.
-- Fill in the **due date** — it is the basis of the AP Aging and payment prioritization.
-- Check the **total outstanding AP** KPI before committing to new purchases — it protects your liquidity.
-- Buy in the supplier's original currency with a correct exchange rate — the base-currency equivalent is stored with the invoice for reporting.
-- Reconcile input VAT with the supplier's tax invoices monthly — it is what you will deduct from output VAT.
+<Tip>
+Work the **order → invoice** pairing for large purchases: the order documents the agreement, and the invoice
+documents the actual receipt. Check the **total accounts payable** KPI before any new commitment — it is your real
+liquidity indicator.
+</Tip>
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Suppliers" icon="truck" href="/en/09-purchases/01-suppliers">
+    The file whose balance rises when a credit invoice is posted.
+  </Card>
+  <Card title="Purchase returns" icon="arrows-rotate" href="/en/09-purchases/03-purchase-returns">
+    The only route to correct a posted invoice — by reversal, not by deletion.
+  </Card>
+  <Card title="Default accounts" icon="sitemap" href="/en/04-settings/06-default-accounts">
+    Where you bind inventory, accounts payable, input tax, and earned discount.
+  </Card>
+  <Card title="VAT settings" icon="percent" href="/en/04-settings/03-vat">
+    The rate the invoice engine reads when computing input tax.
+  </Card>
+</CardGroup>

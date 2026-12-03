@@ -5,10 +5,17 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "0.36.16"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
+
+## v0.36.17 — كتابة ذرية + معالجة الدفعات + ترطيب متوازٍ (2026-12-03)
+
+- **P0-9 ذرية الكتابة:** `ctx.idempotencyKey` يُمرّر في كل write tool + استعلام ذرية (`WITH updated AS ... RETURNING`) في `applyPaymentToInvoice` + `safeUserId` للـ `updated_by` + `voucherId`/`invoice_id`/`amount_applied` idempotency no-op. كل write يُقيّد بأسبوع (writeAttemptKey/writeRetryLimit).
+- **B-1 معالجة الدفعات:** `doomedSeqs` trampoline + `batchClaim` متعدد الآباء + `wavePartition` multi-parent. استئناف الدفعات يعيد الفاشلة فقط ويمرر الإيقاف بين الموجات.
+- **P1 ترطيب متوازٍ:** `hydrateLedgerBatches` يُنفّذ `getBatch` التواريخ متوازياً (Promise.all، سقف 10) بدلاً من التسلسل مع `await` قبل `render` القياسي + `restoreEpoch` guard.
+- **P2:** `thought_signature` `PendingToolCall.thoughtSignature` يُحفظ ويُستعاد؛ `evalHarness.summarizeArgs.async` (sales.create_invoice).
 
 ## v0.36.16 — تصليب وكيل الذكاء الاصطناعي (2026-12-02)
 

@@ -1,222 +1,325 @@
 ---
-title: "Manufacturing — User Guide"
+title: "Manufacturing — From Bill of Materials to Finished Goods"
 sidebarTitle: "Manufacturing"
+description: "The full manufacturing cycle: a BOM defines the materials, a work order issues and consumes them and delivers the finished product, and cost accumulates under moving weighted average with planned-versus-actual variance reports."
 slug: "en/11-manufacturing/index"
 group: "Manufacturing"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Manufacturing — User Guide
 
-> From the Bill of Materials (BOM) to delivering the finished product: Work Orders with a strict state machine, Work In Progress (WIP) accounting, and Moving Weighted Average costing.
+# Manufacturing — From Bill of Materials to Finished Goods
 
-## Overview
+![Manufacturing hub](../assets/manufacturing/hub.png)
 
+<Info>
+The manufacturing module turns raw materials into finished goods across three connected screens: the bill
+of materials (BOM), work orders, and the cost and variance reports. Every operational step has a matching
+journal entry and stock movement — no manual accounting entry, and no cost computed outside the system.
+</Info>
 
-![Manufacturing Hub](../assets/manufacturing/hub.png)
-The Manufacturing module converts raw materials into finished products through three screens: the BOM (Bill of Materials), Work Orders, and the Cost and Variance reports. Every operational step has a matching automatic journal entry and stock movement — no manual accounting entry.
+- **Routes:** `/manufacturing` · `/manufacturing/bom` · `/manufacturing/work-orders` · `/manufacturing/cost-report` · `/manufacturing/variance-report`
+- **Permissions:** `manufacturing.view`, `.create`, `.edit`, `.post`, `.delete`, `.own` — plus `reports.view` and `reports.export`
+- **Numbering:** work orders are automatically `WO-0001`, and the lot number is `YYYYMMDD-NNN` if left blank
 
-- **Access:** Sidebar ← Manufacturing.
-- **Permissions:** `manufacturing.view` to view, `manufacturing.create` to add, `manufacturing.edit` to edit and start/complete, `manufacturing.delete` to delete, `reports.view` / `reports.export` for reports.
+---
 
-## Access & Permissions
+## The whole picture
+
+How the three documents relate, and where cost comes from:
+
+```mermaid
+flowchart LR
+    A["BOM: materials and quantities · output quantity per batch"] --> B["Work order · quantity = number of batches"]
+    B -->|"Start"| C["Issue materials · debit WIP / credit raw material stock"]
+    C -->|"Complete"| D["Actual consumption and production costs · plus finished goods delivery"]
+    D --> E["Unit cost · = total ÷ produced quantity"]
+    E --> F["Merged under moving weighted average · IAS 2"]
+    D --> G["Cost report"]
+    B --> H["Variance report · planned versus actual"]
+```
+
+The decisive arrow is **completion**: only then does WIP become finished goods, and only then is the new
+cost merged into the product cost under the moving weighted average. Until that point, the value of issued
+materials stays parked in account `11302`.
+
+---
+
+## Permissions and roles
 
 | Role | Access |
 |---|---|
 | `super_admin` / `admin` | Everything |
-| `manager` | Full access to screens and reports |
-| `accountant` | View and reports (reviewing journal entries) |
+| `manager` | All screens and reports |
+| `accountant` | View and reports, to review the entries |
 | `viewer` | View only |
+
+<Note>
+Start, complete, and cancel are all state operations requiring `manufacturing.edit` or `.post`. View alone
+does not let you move an order — deliberate, because moving an order's state moves stock and entries.
+</Note>
 
 ---
 
-## Bill of Materials (BOM)
+## Bill of materials (BOM)
 
-### The BOM Screen
+![BOM screen](../assets/manufacturing/bom.png)
 
+**Purpose:** define the "manufacturing recipe" — which materials, and how much of each, go into one batch
+of the product.
 
-![BOM list screen](../assets/manufacturing/bom.png)
-- **Access:** Manufacturing ← BOM.
-- **Purpose:** Define the "manufacturing recipe" — which materials, and how much of each, are needed to make the product.
-
-### BOM Fields
+### Header fields
 
 | Field | Description | Required |
 |---|---|---|
-| Product | The finished product the recipe will produce | Required |
-| Version | The recipe's label (e.g. `v1`, `v2`) — **multiple versions per product are allowed, but only one is active** | Required |
-| Active | The recipe used by default when creating Work Orders | Required |
-| **Output Quantity** | The number of finished-product units produced by **one batch** of the recipe — default 1 | Required |
-| Notes | Free description | Optional |
+| Product | The finished product the recipe produces | Yes |
+| Version | The recipe label (`v1`, `v2`) — **multiple versions are allowed, and only one is active** | Yes |
+| Active | The recipe used by default when creating a work order | Yes |
+| **Output quantity** | The number of finished units produced by **one batch** — default 1 | Yes |
+| Notes | Free description | No |
 
-### BOM Lines
+### Recipe lines
 
 | Column | Description |
 |---|---|
 | Material | A product from the inventory catalog |
 | Quantity | The material quantity per single batch |
-| Unit Cost | Pulled from the material's current cost (editable) |
-| Total | Calculated automatically = Quantity × Unit Cost |
+| Unit cost | Pulled from the material's current cost and editable |
+| Total | Computed = quantity × unit cost |
 
-The BOM as a whole has a **calculated total cost** = the sum of its lines.
+The recipe's total cost is the sum of its lines, and it is **the cost of one batch**, not the cost of a
+finished unit — mind the difference when pricing.
 
-## Work Order — A Strict State Machine
+<Warning>
+"Output quantity" is not cosmetic. If a batch produces 10 cartons and you enter 1, expected output is
+computed as a tenth of reality and cost is spread over the wrong count. Check this field before any order.
+</Warning>
 
-```
-Planned ──Start──▶ In Progress ──Complete──▶ Completed
- │ │
- └────────── Cancel ──────┴────────────▶ Cancelled
+---
+
+## Work orders — a strict state machine
+
+```mermaid
+stateDiagram-v2
+    state "Planned" as planned
+    state "In progress" as running
+    state "Completed" as done
+    state "Cancelled" as cancelled
+    [*] --> planned
+    planned --> running: Start — issue materials + WIP entry
+    planned --> cancelled: Cancel
+    running --> done: Complete — delivery + cost
+    running --> cancelled: Cancel with material return
+    done --> [*]
+    cancelled --> planned: Reopen clears the run traces
 ```
 
 | Rule | Detail |
 |---|---|
-| Start | From "Planned" **only** — attempting to start an In Progress or Completed order is rejected |
-| Complete | From "In Progress" **only** |
-| Cancel | From "Planned" or "In Progress" only; **Completed can never be cancelled** (production was already delivered to stock), and cancelling **twice is blocked** ("The work order is already cancelled") |
-| Editing lines | Work order materials are **frozen after Start** — adjust actual quantities only at completion |
+| Start | From "Planned" **only**; starting an in-progress or completed order is rejected |
+| Complete | From "In progress" **only** |
+| Cancel | From "Planned" or "In progress"; **a completed order is never cancelled** because production was delivered to stock |
+| Double cancel | Blocked with "The order is already cancelled" |
+| Editing lines | Order materials are **frozen after start** — adjust actual quantities at completion |
 
-### The Work Orders Screen
+![Work orders screen](../assets/manufacturing/work-orders.png)
 
-
-![Work Orders screen](../assets/manufacturing/work-orders.png)
-- **Access:** Manufacturing ← Work Orders.
-- **Numbering:** Automatic `WO-` prefix (`WO-0001`...).
-
-### Creating a Work Order
+### Work order fields
 
 | Field | Description | Required |
 |---|---|---|
-| Product | The finished product | Required |
-| BOM | Selected from the product's active recipes | Required |
-| **Quantity = Number of Batches** | How many times the recipe is executed. **Expected output = Batches × BOM output quantity** | Required |
-| Planned start/end date | Timeline planning | Optional |
-| Output warehouse | Where the finished product is received | Optional (default: first warehouse) |
-| Batch number | **Not `WO-` — a lot number in the format `YYYYMMDD-NNN` is generated automatically** if left empty | Optional |
-| Supervisor | The employee responsible for the production run | Optional |
-| Production costs | Labor / energy / packaging / other — amounts spent on the process | Optional |
-| Notes | Free description | Optional |
+| Product | The finished product | Yes |
+| Bill of materials | From the product's active recipes | Yes |
+| **Quantity = number of batches** | How many times the recipe runs; **expected output = batches × BOM output quantity** | Yes |
+| Planned start / end date | Time planning | No |
+| Output warehouse | Where the finished product is received | No (default: first warehouse) |
+| Batch number | **A lot number `YYYYMMDD-NNN` is generated automatically** if left blank | No |
+| Supervisor | The employee responsible | No |
+| Production costs | Labour / energy / packaging / other | No |
+| Notes | Free description | No |
 
-> **Example:** A juice BOM with an output quantity of 10 (each batch produces 10 cartons). A work order with **3 batches** → expected output **30 cartons**. The required amount of each material = its recipe quantity × 3.
+**Example:** a BOM with an output quantity of 10 cartons per batch. An order for **3 batches** gives an
+expected output of **30 cartons**, and each material's requirement is its recipe quantity × 3.
 
-At creation, the estimated total cost is always computed **server-side** = material cost + production costs (any figure sent from the UI is ignored).
+<Note>
+The estimated total cost is always computed **on the server** = material cost + production costs. Any
+figure coming from the interface is ignored — the planned cost cannot be tampered with before start.
+</Note>
 
 ---
 
-## Start — Issuing Materials and the WIP Entry
+## Start — issuing materials and the WIP entry
 
-When you click **Start**:
+When you click "Start":
 
-1. **Material availability gate:** the aggregate requirement **per material** (a material may appear in several lines) must exist in stock. Any shortage fails the operation with the message "Insufficient stock to issue materials" with details (Required / Available) for each short material.
-2. **Issuing:** materials are issued from **the warehouse with the highest balance** of each material, and **out** movements are recorded with the order number as reference (`WO-0001`).
-3. **Work In Progress (WIP) journal entry:** posted immediately:
- - **Debit** the Work In Progress (WIP) inventory account (`11302`) with the total cost of the issued materials
- - **Credit** each material's inventory account with its cost
-4. The **actual start date** is stamped on the order.
+1. **Material availability gate:** the aggregate requirement **per material** (a material may appear in several lines) must exist. Any shortage fails the operation with "Insufficient stock to issue materials", detailing required and available for each short material.
+2. **Issue:** materials are issued from **the warehouse with the highest balance for each**, and outbound movements are recorded with the order number as reference.
+3. **WIP entry:** debit the work-in-progress inventory account `11302` with the total cost of issued materials / credit each material's inventory account with its cost.
+4. **The actual start date** is stamped on the order.
 
-### Pre-flight Availability Check
+### Pre-flight availability check
 
-Before starting, you can query "how much can I produce?": the screen shows, for each material, required versus available, plus the **maximum producible number of batches** (limited by the scarcest material) and the maximum output in units.
+Before starting you can ask "how much can I produce?" — the screen shows each material's required versus
+available, the **maximum producible number of batches** (governed by the scarcest material), and the
+maximum output in units.
 
-## Completion — Delivering the Finished Product and Costing
+<Tip>
+Use the availability check before scheduling any order. Discovering a shortage while an order sits in
+"in progress" leaves WIP open with no output — distorted balances in `11302` until you resolve it.
+</Tip>
 
-When you click **Complete**:
+---
+
+## Completion — delivering finished goods and cost
 
 | Step | Detail |
 |---|---|
-| Output | **Expected output = Batches × BOM output quantity** — you can **override** the produced quantity and the actual warehouse at completion |
-| Actual consumption | The default = planned. You can enter an actual quantity per material; the **difference** automatically creates an additional issue (out) or a surplus return (in) |
-| Delivery | The finished product is received into the output warehouse with an **in** movement "Finished goods from production" referencing the order number |
-| Cost | **Total production cost = actual material cost + production costs** (labor/energy/packaging/other). Unit cost = total ÷ produced quantity |
-| Product cost | Updated using the **Moving Weighted Average** per IAS 2: new cost = (old quantity × old cost + produced quantity × new cost) ÷ total |
-| Status | "Completed" + an actual end date |
+| Output | **Batches × BOM output quantity** — you can override the produced quantity and the actual warehouse at completion |
+| Actual consumption | Default = planned. A different actual quantity automatically creates an **additional issue** (out) or a **surplus return** (in) |
+| Delivery | Receipt into the output warehouse with an inbound movement "finished goods delivery" referencing the order number |
+| Cost | **Total = actual material cost + production costs**; unit cost = total ÷ produced quantity |
+| Product cost | Updated by **moving weighted average** per IAS 2 |
+| Status | "Completed" plus an actual end date |
 
-### The Accounting Entry at Completion
+### The accounting entry at completion
 
-- **Debit** finished goods inventory — the total production cost
-- **Credit** the Work In Progress (WIP) account — the value of materials issued at Start
-- **Credit/Debit** each material's inventory account — consumption differences (additional issue = credit / surplus = debit)
-- **Credit** the production cost accounts (53101 labor, 53201 energy, 53301 packaging, 53401 other)
+- **Debit** finished goods inventory `11303` — the total production cost
+- **Credit** the WIP account `11302` — the value of materials issued at start
+- **Credit / debit** each material's inventory — consumption differences (additional issue credit / surplus debit)
+- **Credit** the production cost accounts (`53101` labour, `53201` energy, `53301` packaging, `53401` other)
 
-> **An unbalanced journal entry is rejected** — debit and credit are computed before posting, and any difference > 0.01 fails the operation with a message identifying both amounts.
+<Warning>
+An unbalanced entry is rejected. Debit and credit are computed before posting, and any difference above
+0.01 fails the operation with a message naming both amounts — no posting with half an entry missing.
+</Warning>
 
 ### Precise completion controls
 
-- **Receipt warehouse:** explicit choice first, then the order's saved value, then the **default finished-goods warehouse** (`manufacturing.default_fg_warehouse_id` in settings), then the first — never a random warehouse.
-- **Zero output is rejected:** completing with costs but no produced quantity fails with a "zero output" message — no phantom finished value without a stock receipt.
-- **Soft guard on production costs (53xxx):** before the entry, each category (labor/energy/packaging/other) is compared against its accumulated debit balance in the ledger; an overdraft is **logged as a warning** in the technical log and completion is allowed (simplified flows enter costs directly on the order with no prior voucher). A strict block is a future option via `manufacturing.strictCostGuard` once the full expense → WIP cycle is adopted.
-- **Accounts are configurable:** `default_production_labor/energy/packaging/other`, `default_production_loss`, `default_wip`, and `default_finished_goods` in Default Accounts — the `53101–53501`/`11302`/`11303` codes are fallbacks only.
+- **Receipt warehouse:** the explicit choice first, then the value saved on the order, then `manufacturing.default_fg_warehouse_id`, then the first warehouse — never a random warehouse.
+- **Zero output is rejected:** completing with costs but no produced quantity fails with "Production quantity is zero" — no phantom finished value without a receipt.
+- **Soft cost guard:** before the entry, each category is compared with its accumulated ledger cost; an overrun is **logged as a warning** and completion is allowed (simplified flows enter costs on the order directly). A strict block is a future option via `manufacturing.strictCostGuard`.
+- **Accounts are configurable:** `default_wip`, `default_finished_goods`, and `default_production_*` from Default Accounts; the codes `11302`/`11303`/`53101–53501` are fallbacks only.
+
+---
 
 ## Cancellation
 
-- From "Planned": a clean status change only — no stock and no journal entries.
-- From "In Progress": **the issued materials are returned to stock by default** (in movements in a single atomic operation) and the WIP entry is reversed (debit materials inventory / credit WIP).
-- An option not to return (materials damaged, for example): the WIP value is transferred **debit** to the work order losses account (`53501`) / **credit** WIP — an abnormal production loss per IAS 2.
-- After cancellation, the order can be "reopened" to "Planned", which clears the old run traces (actual dates, WIP cost, actual quantities).
+- **From "Planned":** a clean state change — no stock and no entries.
+- **From "In progress":** issued materials are returned to stock by default (inbound movements in one atomic transaction) and the WIP entry is reversed: debit materials inventory / credit WIP.
+- **Without a return** (damaged materials, for example): the WIP value is transferred debit to work order losses `53501` / credit WIP — an abnormal production loss per IAS 2.
+- **After cancelling** you can "reopen" the order to "Planned", which clears the old run traces (actual dates, WIP value, actual quantities).
+
+---
 
 ## Reports
 
+![Production cost report](../assets/manufacturing/cost-report.png)
 
-![Production Cost Report](../assets/manufacturing/cost-report.png)
-
-![Variance Analysis Report](../assets/manufacturing/variance-report.png)
 | Report | Content |
 |---|---|
-| **Production Cost Report** | Per work order: material cost (planned/actual) + production costs + total + unit cost |
-| **Variance Analysis** | Planned versus actual **quantity and cost** per material — highlights waste and savings |
+| **Production cost report** | Per order: material cost (planned/actual) + production costs + total + unit cost |
+| **Variance analysis** | Planned versus actual by quantity and cost per material — highlights waste and savings |
 
-## Step-by-Step Workflow — A Full Numeric Example
+![Variance analysis report](../assets/manufacturing/variance-report.png)
 
-**Mango juice BOM (v2, active):** output quantity = **10 cartons per batch**. Lines:
-- Mango concentrate: 5 kg × 1,200 = 6,000 YER
-- Sugar: 2 kg × 800 = 1,600 YER
-- Empty cartons: 10 pcs × 150 = 1,500 YER
-- **Cost per single batch = 9,100 YER**
+<Note>
+The variance report reads the actual quantities stamped on the lines at the moment of completion. A
+completed order cannot be edited later, so variance is fixed history that does not move with price changes.
+</Note>
 
-**1) Create the order:** product "Mango Juice 1L", BOM v2, **quantity = 3 batches** → expected output 3 × 10 = **30 cartons**. Production costs: labor 3,000, energy 1,000. Numbering `WO-0001` is automatic, lot `20260912-001`.
+---
 
-**2) Start:** availability check: mango required 15 kg (available 40) ✓, sugar 6 kg (available 10) ✓, cartons 30 (available 25) ✗ → if you click Start now: "Insufficient stock to issue materials". After restocking and passing the gate:
-- Out movements: mango 15, sugar 6, cartons 30 (from the richest warehouse per material)
-- Journal entry: debit WIP `11302` with 27,300 (15×1200 + 6×800 + 30×150) / credit mango inventory 18,000, sugar 4,800, cartons 4,500
+## A full numeric example
 
-**3) Complete:** 15.5 kg of mango actually consumed (difference +0.5 → an additional issue). Produced output 30 cartons:
+**Mango juice BOM (v2, active):** output quantity = **10 cartons per batch**.
+
+| Material | Quantity | Unit cost | Total |
+|---|---|---|---|
+| Mango concentrate | 5 kg | 1,200 | 6,000 |
+| Sugar | 2 kg | 800 | 1,600 |
+| Empty cartons | 10 pcs | 150 | 1,500 |
+| **Batch cost** | | | **9,100 YER** |
+
+**1) Create:** an order for `Mango juice 1L`, BOM v2, **3 batches** → expected output **30 cartons**.
+Production costs: labour 3,000 and energy 1,000. Numbering `WO-0001`, lot `20260912-001`.
+
+**2) Start:** availability check: mango required 15 kg (40 available) ✓, sugar 6 kg (10 available) ✓,
+cartons 30 (25 available) ✗ → clicking "Start" now gives "Insufficient stock to issue materials". After
+restocking:
+
+- Outbound movements: mango 15, sugar 6, cartons 30
+- Entry: debit WIP `11302` **27,300** (15×1,200 + 6×800 + 30×150) / credit mango inventory 18,000, sugar 4,800, cartons 4,500
+
+**3) Complete:** 15.5 kg of mango actually consumed (+0.5 variance → an additional issue), with 30
+cartons produced:
+
 - Actual material cost = 18,600 + 4,800 + 4,500 = **27,900**
 - Total production cost = 27,900 + 3,000 + 1,000 = **31,900 YER**
 - Unit cost = 31,900 ÷ 30 ≈ **1,063.33 YER**
-- Completion entry: debit finished goods 31,900 / credit WIP 27,300 + credit mango inventory 600 (extra consumption) + credit labor 3,000 + credit energy 1,000 — **balanced: 31,900 = 31,900** ✓
-- The product cost is merged using the Moving Weighted Average: if stock holds 20 cartons at an old cost of 950 → (20×950 + 30×1,063.33) ÷ 50 ≈ **1,018 YER**
+- Entry: debit finished goods 31,900 / credit WIP 27,300 + credit mango 600 + credit labour 3,000 + credit energy 1,000 — **balanced 31,900 = 31,900** ✓
+- Moving weighted average: with 20 cartons in stock at 950 → (20×950 + 30×1,063.33) ÷ 50 ≈ **1,018 YER**
 
-## Document Lifecycle (Work Order)
+---
 
-| Status | Meaning | What you can do in it |
+## Fixed rules
+
+- **Batches are the planning unit:** the order quantity is the number of times the recipe runs, not the number of units — check "output quantity" before any order.
+- **WIP is reliable and live:** the value of materials between start and completion is visible in `11302`; a high balance means stuck, unfinished orders.
+- **An actual quantity of 0 means "not entered"** and is treated as planned at completion.
+- **Every movement and entry runs in one atomic transaction** — a failed entry cancels the stock movements, and the reverse.
+
+---
+
+## Common errors and fixes
+
+| Message as shown | Cause | Fix |
 |---|---|---|
-| **Planned** | A planning draft | Edit everything, delete, start, cancel |
-| **In Progress** | Materials issued and the WIP entry posted | Complete, cancel (with material return), no line editing |
-| **Completed** | Output delivered and cost final | View and reports only — no cancellation and no line editing |
-| **Cancelled** | Ended without production | Reopen to "Planned" (clears the run traces) |
+| "Insufficient stock to issue materials (…)" | One or more materials short in aggregate | Restock or reduce the batches — the message shows required and available |
+| "Cannot start a non-planned order" | The order is in progress or completed | The state machine prevents repetition — check the status |
+| "Completion is available only for in-progress orders" | Completing an order that was never started | Start the order first so its materials are issued |
+| "Cannot cancel a completed order" | Production was delivered to stock | Create a reversing order or use a stock adjustment |
+| "Unbalanced entry: debit X ≠ credit Y" | Production costs with no matching accounts | Review default accounts `53101–53401` |
+| "Work-in-progress account (11302) not found" | An incomplete chart of accounts | Set up the default accounts |
 
-## Important Rules
+<AccordionGroup>
+  <Accordion title="Why can't I edit materials after start?" icon="lock">
+    Because start actually issued the materials and posted their entry. Editing quantities after issuing
+    means an entry that does not match reality. If the recipe was wrong, cancel the order (materials are
+    returned) and create a correct one.
+  </Accordion>
+  <Accordion title="Where do I see planned versus actual?" icon="chart-line">
+    In the variance analysis report. It shows each material's planned quantity and cost against actual,
+    exposing recurring waste that calls for a new BOM.
+  </Accordion>
+  <Accordion title="Should I edit the active BOM or create a new version?" icon="flask">
+    Create a new version. Editing the active one erases the cost history of the old recipe and makes
+    comparing earlier orders meaningless.
+  </Accordion>
+</AccordionGroup>
 
-- **Batches are the planning unit:** the order quantity is not the number of units but the number of times the recipe is executed — check the "Output Quantity" before any order.
-- **Reliable real-time WIP:** the value of materials between Start and Completion is visible in account `11302` — a high balance means stuck, unfinished orders.
-- **An actual quantity of 0 means "not entered":** it is treated as planned at completion, and the actual values are stamped on the lines at the moment of completion so the variance reports read them accurately.
-- All movements and entries execute **in one atomic transaction** — a failed journal entry rolls back the stock movements, and vice versa.
+---
 
-## Common Errors & Fixes
+<Tip>
+Refresh the "unit cost" on BOM lines periodically from the latest purchase prices, and review the variance
+report monthly. Actual consumption consistently above plan means manufacturing waste or an outdated recipe
+that needs review.
+</Tip>
 
-| Message as shown in the system | Cause | Solution |
-|---|---|---|
-| "المخزون لا يكفي لصرف الخامات (…)" (Insufficient stock to issue materials) | One or more materials short in aggregate | Restock or reduce the batches — the message shows required/available |
-| "لا يمكن بدء أمر غير مخطط" (Cannot start a non-planned order) | The order is in progress or completed | The state machine prevents repetition — check the order's status |
-| "الإكمال متاح فقط لأوامر قيد التشغيل" (Completion is available only for in-progress orders) | Completing an order that was never started | Start the order first so its materials are issued |
-| "لا يمكن إلغاء أمر مكتمل" (Cannot cancel a completed order) | Production was delivered to stock | Create a reverse order or use a stock adjustment |
-| "القيد غير متوازن: مدين X ≠ دائن Y" (Unbalanced entry: debit X ≠ credit Y) | Production costs without matching accounts | Check the default accounts (53101–53401) in Settings |
-| "حساب بضاعة تحت التشغيل (11302) غير موجود" (WIP account 11302 not found) | Incomplete chart of accounts | Initialize the default accounts from Settings |
+---
 
-## Tips
-
-- Update the "Unit Cost" in BOM lines periodically from the latest purchase prices so the estimated cost stays realistic.
-- Use the availability check before scheduling any order to avoid orders stuck mid-production.
-- Review the variance report monthly — actual consumption consistently above plan means waste or an outdated recipe that needs a new version.
-- Create a new BOM version instead of editing the active one when the recipe changes — you keep the cost history per recipe.
+<CardGroup cols={2}>
+  <Card title="Warehouses and balances" icon="warehouse" href="/en/07-inventory/02-warehouses-stock">
+    The warehouses materials are issued from and finished goods are received into.
+  </Card>
+  <Card title="Inventory valuation" icon="calculator" href="/en/07-inventory/04-valuation">
+    The moving weighted average basis that finished goods cost follows under IAS 2.
+  </Card>
+  <Card title="Default accounts" icon="sitemap" href="/en/04-settings/06-default-accounts">
+    Where WIP, finished goods, and the labour, energy, and packaging accounts are bound.
+  </Card>
+  <Card title="Journal entries" icon="file-invoice" href="/en/06-accounting/02-journal-entries">
+    How to read the start and completion entries and verify their balance.
+  </Card>
+</CardGroup>

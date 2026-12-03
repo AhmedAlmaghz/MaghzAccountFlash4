@@ -1,159 +1,164 @@
 ---
 title: "Accounting Module — User Guide"
 sidebarTitle: "Accounting Module"
+description: "The accounting core of the system: a standards-aligned chart of accounts, journal entries, receipt and payment vouchers, and the four financial statements."
 slug: "en/06-accounting/index"
-group: "Accounting"
+group: "Accounting & Finance"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
+
 # Accounting Module — User Guide
 
-> The heart of the accounting system: a double-entry-compliant Chart of Accounts, Journal Entries, Receipt and Payment Vouchers, and the four financial reports.
+<Info>
+The core of the accounting system: a chart of accounts aligned with double-entry standards, journal entries,
+receipt and payment vouchers, and the four financial statements.
+</Info>
 
 ## Overview
 
-The Accounting module is the reference to which all transactions flow from the other modules: a sales invoice is posted and creates a journal entry, a Receipt Voucher reduces a customer's balance, a purchase invoice raises Accounts Payable. If you are new to the system, follow the reading map below in order.
+The accounting module is the reference every other module flows into: a sales invoice is posted and creates an entry, a receipt voucher lowers a customer balance, a purchase invoice raises a payable. If you are new to the system, work through the reading map below in order.
 
-**Location:** Sidebar ← **Accounting**. The parent page `/accounting` shows navigation cards for every sub-screen:
+**Path:** Sidebar ← **Accounting**. The parent page `/accounting` shows navigation cards for every screen:
 
-| Screen | Path | Purpose |
+| Screen | Route | Purpose |
 |---|---|---|
-| Chart of Accounts | `/accounting/chart` | The hierarchical account structure and its management |
-| Journal Entries | `/accounting/journal` | Entering manual entries and posting them |
-| Receipt Vouchers | `/accounting/receipt-vouchers` | Incoming funds from customers |
-| Payment Vouchers | `/accounting/payment-vouchers` | Outgoing funds to suppliers and expenses |
-| Account Ledger | `/accounting/ledger` | One account's transactions with a running balance |
-| Trial Balance | `/accounting/trial` | The balances of all accounts up to a date |
-| Balance Sheet | `/accounting/balance` | Assets versus liabilities and equity |
-| Income Statement | `/accounting/profit` | Revenues, expenses, and the period's net profit |
-| Cash Flow Statement | `/accounting/cashflow` | Cash movement using the indirect method |
+| Chart of accounts | `/accounting/chart` | Hierarchical account structure and management |
+| Journal entries | `/accounting/journal` | Entering and posting manual entries |
+| Receipt vouchers | `/accounting/receipt-vouchers` | Money received from customers |
+| Payment vouchers | `/accounting/payment-vouchers` | Money paid to suppliers and for expenses |
+| Ledger | `/accounting/ledger` | Movements of a single account with a running balance |
+| Trial balance | `/accounting/trial` | Balances of every account as of a date |
+| Balance sheet | `/accounting/balance` | Assets against liabilities and equity |
+| Income statement | `/accounting/profit` | Revenue, expenses, and net profit for the period |
+| Cash flow statement | `/accounting/cashflow` | Cash movement using the indirect method |
 
-## "Where Do I Start?" — Reading Map
+## "Where do I start?" — reading map
 
-1. **Chart of Accounts first** (`01-chart-of-accounts.md`): understand the hierarchy, the five types, and the debit/credit nature. Nothing else makes sense before that — every entry and voucher lands on accounts from the tree.
-2. **Journal Entries second** (`02-journal-entries.md`): the core of double-entry accounting. Learn the line editor, the balance check, and the posting rules — the same ones applied inside vouchers and invoices.
-3. **Receipt and Payment Vouchers third** (`03-vouchers.md`): the most frequent daily cash movement; they are essentially ready-made entries built for you automatically.
-4. **Financial reports fourth** (`04-financial-reports.md`): Account Ledger, Trial Balance, Balance Sheet, Income Statement, and Cash Flow Statement — the fruit of everything above.
-5. **Financial controls fifth** (`05-financial-controls.md`): the full governance map — who posts, what is blocked, and how periods lock — read before going live.
-6. **Year-end, assets, and reversal sixth** (`06-year-end-assets.md`): closing the year, the asset register with depreciation, and correcting posted records.
-7. **Tax periods and the return seventh** (`07-vat-periods.md`): splitting input from output VAT, period statuses, and the leg-based return.
+1. **Chart of accounts first** (`01-chart-of-accounts.md`): understand the hierarchy, the five types, and debit/credit nature. Nothing else means anything before that — every entry and voucher lands on accounts from the tree.
+2. **Journal entries second** (`02-journal-entries.md`): the heart of double-entry accounting. Learn the line editor, the balance check, and the posting rules — the same rules run inside vouchers and invoices.
+3. **Receipt and payment vouchers third** (`03-vouchers.md`): the most frequent daily movement on cash, and in essence ready-made entries built for you automatically.
+4. **Financial reports fourth** (`04-financial-reports.md`): ledger, trial balance, balance sheet, income statement, and cash flow — the product of everything above.
+5. **Financial controls fifth** (`05-financial-controls.md`): the full governance map — who posts, what is blocked, and how periods lock. Read it before going live.
+6. **Year-end, assets, and reversal sixth** (`06-year-end-assets.md`): closing the year, the fixed asset register and depreciation, and correcting posted documents.
+7. **Tax periods and filing seventh** (`07-vat-periods.md`): separating input tax from output tax, period states, and filing from entry legs.
 
-## Access & Permissions
+## Access and permissions
 
-Every screen in the module needs `accounting.view` to view. The other actions are separate:
+Every screen in the module needs `accounting.view` to read. The remaining actions are separate:
 
 | Permission | What it unlocks |
 |---|---|
 | `accounting.view` | View the tree, entries, vouchers, and all financial reports |
-| `accounting.create` | Create a new account, a new entry, a new voucher |
+| `accounting.create` | Create a new account, entry, or voucher |
 | `accounting.edit` | Edit drafts (posted documents are locked for everyone) |
 | `accounting.delete` | Delete drafts |
-| `accounting.post` | **Posting** — turning a draft into a financially effective document (creates the journal entry and updates balances) |
-| `accounting.own` | "My documents only" — lists are filtered to the user's own entries and vouchers |
+| `accounting.post` | **Post** — turn a draft into an entry with financial effect (creates the entry and updates balances) |
+| `accounting.own` | "My documents only" — filters lists to the user's own entries and vouchers |
 
 **What each role sees:**
 
 | Role | Access |
 |---|---|
 | `super_admin` / `admin` | Everything |
-| `manager` (General Manager) | View/create/edit/**post** |
-| `accountant` (Accountant) | View/create/edit/**post** — the role dedicated to daily accounting |
-| `sales_rep` (Sales Representative) | No access to Accounting at all |
-| `viewer` (Viewer) | View only — no create, edit, or posting |
+| `manager` (general manager) | View/create/edit/**post** |
+| `accountant` | View/create/edit/**post** — the role built for daily accounting |
+| `sales_rep` (sales representative) | No accounting access at all |
+| `viewer` | Read only — no create, edit, or post |
 
-## Accounting Concepts Applied in the Module
+## Accounting concepts applied in the module
 
-- **Double-entry accounting:** every transaction has two balanced sides — total Debit = total Credit. The system enforces this at save and post time.
-- **Draft → Post:** every accounting document (entry or voucher) is created as an editable, deletable **Draft**, then **Posted** — it becomes final, uneditable, and reflected in the reports.
-- **Only posted entries count:** every financial report (Trial Balance, Balance Sheet, Income Statement, Account Ledger) reads exclusively from **Posted** entries.
-- **Opening Balance:** entered from the Chart of Accounts as a balanced entry through the opening equity account, so opening balances appear in the reports automatically without special handling.
-- **Audit Log:** every create, edit, delete, and post is recorded in the Audit Log with the user, the time, and the old/new values.
+- **Double entry:** every movement has two balanced sides — total debits equal total credits. The system enforces this on save and on post.
+- **Draft → posted:** every accounting document (entry or voucher) is created as an editable, deletable **draft**, then **posted** to become final, uneditable, and reflected in reports.
+- **Only posted entries count:** every financial report (trial balance, balance sheet, income statement, ledger) reads **posted** entries exclusively.
+- **Opening balance:** entered from the chart of accounts as a balanced entry against the opening equity account, so opening balances appear in reports automatically with no special handling.
+- **Audit log:** every create, edit, delete, and post is recorded with the user, the time, and the old and new values.
 
-## Files in This Section
+## Files in this section
 
 | File | Content |
 |---|---|
-| `01-chart-of-accounts.md` | Chart of Accounts: the hierarchy, filters, adding an account with automatic code suggestion, the rules |
-| `02-journal-entries.md` | Journal Entries: the multi-line editor, the balance check, the duplicate guard, posting rules, a numeric example |
-| `03-vouchers.md` | Receipt and Payment Vouchers: fields, invoice linking, the lifecycle, numeric examples |
-| `04-financial-reports.md` | Account Ledger, Trial Balance, Balance Sheet, Income Statement, Cash Flow Statement |
-| `05-financial-controls.md` | Financial controls and operation restrictions: permissions, atomic posting, posted finality, period locks, audit trail, gates — with a full cash-sale example |
-| `06-year-end-assets.md` | Year-end close (`CLS-YYYY`), fixed-asset register with depreciation and disposal, true reversal (`REV-`) |
-| `07-vat-periods.md` | Splitting input VAT `21302` from output `21301`, tax-period statuses, the leg-based return |
+| `01-chart-of-accounts.md` | Chart of accounts: hierarchy, filters, adding an account with automatic code suggestion, rules |
+| `02-journal-entries.md` | Journal entries: multi-line editor, balance check, duplicate guard, posting rules, numeric example |
+| `03-vouchers.md` | Receipt and payment vouchers: fields, invoice linking, lifecycle, numeric examples |
+| `04-financial-reports.md` | Ledger, trial balance, balance sheet, income statement, cash flow |
+| `05-financial-controls.md` | Financial controls: permissions, atomic posting, posted finality, period locks, audit log, gates — with a complete cash sale example |
+| `06-year-end-assets.md` | Year-end close (`CLS-YYYY`), fixed asset register with depreciation and disposal, true reversal (`REV-`) |
+| `07-vat-periods.md` | Separating input tax `21302` from output tax `21301`, tax period states, filing from entry legs |
 
-## Quick Access Matrix
+## Quick access matrix
 
-| Screen | View | Create | Edit/Delete | Post | Export |
+| Screen | View | Create | Edit/delete | Post | Export |
 |---|---|---|---|---|---|
-| Chart of Accounts | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` | — | Excel |
-| Journal Entries | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` (drafts only) | `accounting.post` | Print |
-| Receipt & Payment Vouchers | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` (drafts only) | `accounting.post` | Print |
-| Account Ledger | `accounting.view` | — | — | — | Excel + PDF |
-| Trial Balance | `accounting.view` | — | — | — | Excel + PDF |
-| Balance Sheet | `accounting.view` | — | — | — | Excel + PDF |
-| Income Statement | `accounting.view` | — | — | — | Excel + PDF |
-| Cash Flow Statement | `accounting.view` | — | — | — | — |
+| Chart of accounts | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` | — | Excel |
+| Journal entries | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` (drafts only) | `accounting.post` | Print |
+| Receipt and payment vouchers | `accounting.view` | `accounting.create` | `accounting.edit` / `accounting.delete` (drafts only) | `accounting.post` | Print |
+| Ledger | `accounting.view` | — | — | — | Excel + PDF |
+| Trial balance | `accounting.view` | — | — | — | Excel + PDF |
+| Balance sheet | `accounting.view` | — | — | — | Excel + PDF |
+| Income statement | `accounting.view` | — | — | — | Excel + PDF |
+| Cash flow | `accounting.view` | — | — | — | — |
 
-## How Transactions Flow Between Modules — Where Did My Movement Come From?
+## Movement between modules — where your transactions land
 
-A strange figure in Accounting is usually caused by a document from another module. Quick tracing table:
+A strange accounting figure is usually caused by a document from another module. Quick trace table:
 
-| If you see... | It usually comes from | To fix it |
+| If you see... | Its usual source | To fix it |
 |---|---|---|
-| A customer balance that doesn't match their statement | A posted sales invoice or a Receipt Voucher | Review the customer's sales invoices and receipt vouchers |
-| A supplier balance that jumped suddenly | A posted purchase invoice | Review purchase invoices |
-| A journal entry you did not enter manually | A module generated it: sales/purchases/POS/manufacturing/payroll | Review the source module's documents — do not try to edit its entries |
-| Inventory valued differently than you expect | Stock movements and adjustments | Review Inventory ← Movements and Adjustments |
+| A customer balance that does not match their statement | A posted sales invoice or a receipt voucher | Review the customer's sales invoices and receipt vouchers |
+| A supplier balance that rose suddenly | A posted purchase invoice | Review purchase invoices |
+| An entry you did not enter by hand | Generated by a module: sales/purchases/POS/manufacturing/payroll | Review the source module's documents — do not try to edit its entry |
+| Inventory valued differently from what you expect | Stock movements and adjustments | Review Inventory → Movements and Adjustments |
 
-## Terms You Will Meet in This Module
+## Terms you will meet in the module
 
 | Term | Meaning here |
 |---|---|
-| **Draft** | An unposted document — it affects no balances and no reports |
-| **Post** | Finalizing the document: creates the journal entry, updates balances, and locks editing |
-| **Running Balance** | A cumulative balance in the Account Ledger: each row shows the balance immediately after it |
-| **As-of date** | A point-in-time report accumulating from the beginning of the books to that day |
-| **Opening Balance** | The account balance at the start of using the system — posted through the opening equity account |
-| **0.01 tolerance** | The tolerance margin in balance comparisons to absorb rounding differences |
+| **Draft** | An unposted document — no effect on balances or reports |
+| **Post** | Commit the document: creates the accounting entry, updates balances, and locks editing |
+| **Running balance** | A cumulative balance in the ledger: each row shows the balance immediately after it |
+| **As of date** | A point-in-time report accumulated from the start of the books through that day |
+| **Opening balance** | The account balance when the system was first used — posted through the opening equity account |
+| **0.01 tolerance** | The margin allowed in balance comparisons to absorb rounding differences |
 
-## What Is Ready at First Run?
+## What is ready on first run
 
-The system does not start empty — **Default Data** is created automatically:
+The system does not start empty — **default data** is created automatically:
 
-| Ready item | Details |
+| Ready item | Detail |
 |---|---|
-| A complete Chart of Accounts | Five main types with their core group and detail accounts (cash, bank, receivables, capital, revenues, expenses...) |
-| System accounts | The opening equity account for Opening Balances, and module-linking accounts |
-| Document sequences | Automatic numbering of entries and vouchers with no manual effort |
-| Demo Data (optional) | Entries, vouchers, and invoices for practice — delete them before going live |
+| A full chart of accounts | Five main types with their group and key detail accounts (cash, bank, receivables, capital, revenue, expenses...) |
+| System accounts | The opening equity account for opening balances, plus the module link accounts |
+| Document sequences | Automatic numbering for entries and vouchers with no manual input |
+| Sample data (optional) | Entries, vouchers, and invoices to practise on — deleted before going live |
 
-## Before Going Live — The Accountant's Checklist
+## Before going live — the accountant's checklist
 
-1. Review the default Chart of Accounts, keep what fits your business, and add your own detail accounts.
-2. Enter the **Opening Balance** for every detail account (cash, banks, inventory, receivables, fixed assets...) — it is posted automatically through opening equity.
-3. Confirm the **"Balanced"** indicator appears in the Balance Sheet after the opening entries.
-4. Try a test Receipt Voucher and Payment Voucher on dummy accounts, then delete them before going live.
-5. Check the Trial Balance — total Debit must equal total Credit from the very first moment.
+1. Review the default chart of accounts, enable what fits your activity, and add your own detail accounts.
+2. Enter the **opening balance** for each detail account (cash, banks, inventory, receivables, fixed assets...) — posted automatically through opening equity.
+3. Confirm the **"Balanced"** indicator appears on the balance sheet after the opening entries.
+4. Try a test receipt voucher and a test payment voucher on dummy accounts, then delete both before real use.
+5. Read the trial balance — total debits must equal credits from the very first moment.
 
 ## Tips
 
-- Start your day from the main accounting page `/accounting` — the cards take you straight to what you need.
-- Major entry mistakes are corrected with a new **reversing entry**, not by editing — because posted documents are uneditable.
-- Watch the balance indicator in the Balance Sheet after every large posting batch; "Balanced" means Assets = Liabilities + Equity in fact.
+- Start your day from the accounting home page `/accounting` — the cards take you straight to what you need.
+- Serious errors in entries are corrected with a new **reversing** entry, not an edit — posted documents are final.
+- Watch the balance indicator on the balance sheet after each large posting batch; "Balanced" means assets really equal liabilities plus equity.
 
-## Frequently Asked Questions
+## Frequently asked questions
 
 | Question | Answer |
 |---|---|
-| Can I edit a posted entry? | No — by design. Create a reversing entry and record it |
-| Do drafts appear in reports? | No — all reports read exclusively from posted entries |
-| Why can't I edit a group account's balance? | Because it is computed automatically as the sum of its children — adjust detail accounts through entries |
-| Where do I see a specific customer's balance? | The customer statement in the Reports Hub, or the Account Ledger of the Accounts Receivable account |
-| I entered an Opening Balance and it doesn't appear in the report | Make sure the generated opening entry was posted and is not a draft |
-| How do I export a report? | The Excel or PDF button at the top of each report — it exports what you currently see, with its filters |
-| Is a receipt voucher a separate entry from the entry it created? | No — when posted, the voucher **generates** its journal entry automatically; do not enter it manually |
-| Who holds posting permission in my company? | Whoever holds `accounting.post` — usually the General Manager and the Accountant (see the Roles page) |
-| I changed the report date and the numbers didn't change | Make sure both comparison periods actually contain posted entries — an empty period shows zeros |
-| Can accounting handle more than one currency? | Yes — vouchers accept a currency and an exchange rate, and the Base Currency equivalent is stored (see the multi-currency section) |
+| Can I edit a posted entry? | No — by the module's design. Create a reversing entry and post it |
+| Do drafts appear in reports? | No — every report reads posted entries exclusively |
+| Why can't I edit a group account's balance? | Because it is computed automatically as the sum of its children — adjust balances through entries on the detail accounts |
+| Where do I see a specific customer's balance? | The customer statement in the reports hub, or the ledger of the receivables account |
+| I entered an opening balance and it does not appear in the report | Confirm the generated opening entry is posted, not a draft |
+| How do I export a report? | The Excel or PDF button at the top of every report — it exports what is currently on screen with its filters |
+| Is a receipt voucher a separate entry from the one it creates? | No — the voucher **generates** its entry on posting; never enter it by hand |
+| Who holds posting rights in my company? | Anyone with `accounting.post` — usually the manager and the accountant (see the roles page) |
+| I changed the report date and the numbers did not change | Confirm both comparison periods actually contain posted entries — an empty period shows zeros |
+| Can accounting link to more than one currency? | Yes — vouchers accept a currency and an exchange rate, and the base-currency equivalent is stored (see the multicurrency section) |

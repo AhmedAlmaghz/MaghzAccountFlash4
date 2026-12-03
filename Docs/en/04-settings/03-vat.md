@@ -1,79 +1,106 @@
 ---
-title: "Value Added Tax (VAT) Settings — User Guide"
-sidebarTitle: "Value Added Tax (VAT) Settings"
+title: "Value Added Tax"
+sidebarTitle: "Value Added Tax"
+description: "Tax types and their rates, the country standard rate, and the display options for discount, tax, and reference on invoices."
 slug: "en/04-settings/03-vat"
 group: "Settings"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Value Added Tax (VAT) Settings — User Guide
 
-> Manage tax types, their rates, and their accounting accounts, plus the options for showing tax and discount on invoices.
+# Value Added Tax
 
-## Overview
+![VAT settings screen](../assets/settings/vat.png)
 
-The tax settings page is the single place where you define the VAT types your organization deals with. Each tax type links a percentage to a GL account that receives the tax amount on posting. The page also controls two invoice display options: show discount and show tax.
+<Info>
+This page holds two different things that are easily confused: the **tax types** the organization defines
+(name, rate, and account), and the **country standard rate** read from the country selected in Company Information,
+which is what invoices are actually calculated with. It also holds the **invoice display switches** that control what
+appears on the printed document — and one of them does not just hide the tax, it cancels its calculation. Understand
+the difference before any edit.
+</Info>
 
-- **Access:** Sidebar ← Settings ← Value Added Tax
+- **Location:** Sidebar ← Settings ← Value Added Tax
 - **Route:** `/settings/vat`
 
-## Access & Permissions
+## Access and permissions
 
 | Action | Permission |
 |---|---|
-| View the types and options | `settings.view` |
+| View types and options | `settings.view` |
 | Add a tax type | `settings.create` |
 | Edit a tax type | `settings.edit` |
 | Delete a tax type | `settings.delete` |
 
-Every add/edit/delete and every change to the display options is recorded in the Audit Log.
+Every add, edit, delete, or display switch toggle is written to the audit log.
 
-## Screen: Tax Types
+## Where the applied rate comes from
 
+```mermaid
+flowchart TB
+    A["Company country — settings.tax.country_code"] --> B["Country profile: SA 15% · AE 5% · EG 14% · YE 0%"]
+    B --> C["Read the rate in app settings"]
+    C --> D["Sales or purchase invoice"]
+    D --> E["vatAmount = net × rate"]
+    E --> F["Entry: VAT account default_vat_output"]
+    G["Tax types on this page"] -.->|"fallback only when the country is missing"| C
+```
 
-![VAT settings screen](../assets/settings/vat.png)
-- **Access:** Sidebar ← Settings ← Value Added Tax
-- **Purpose:** Define the VAT types that appear in the selection lists on invoices (sales and purchases).
+| Source | Priority | Effect |
+|---|---|---|
+| The country in [Company information](/en/04-settings/01-company) | **First — controls invoices** | The standard rate from the country profile |
+| The first enabled/active tax type on this page | Fallback only | Used when the country is not configured |
+| The rate written in a tax type | Not applied to invoices | Administrative and historical reference |
 
-### Fields
+<Warning>
+**Editing a tax type's rate here does not change the tax on any invoice.** Invoices read the rate from the country,
+so if you want 15% in Saudi Arabia the right place is the country card in Company Information, not the type row.
+This is the most confusing thing on this page.
+</Warning>
+
+## Tax types: fields
 
 | Field | Description | Required/Optional |
 |---|---|---|
-| Name | The tax type's name (e.g. "VAT 15%", "Exempt", "Zero-rated") | Required |
-| Rate | The tax rate from **0 to 100%** with decimal fractions supported (e.g. 5, 15, 7.5). Any value outside this range is rejected | Required |
-| GL account | The account from the Chart of Accounts that **the tax amount is posted to** on posting — a "sales tax payable" account for your sales and a "purchase tax" account for your purchases | Optional (strongly recommended) |
-| Active | Only active types appear for selection on invoices | Optional |
+| Name | The tax type name (for example "VAT 15%", "Exempt", "Zero-rated") | Required |
+| Rate | The tax rate from **0 to 100%**, with decimals supported (for example 5, 15, 7.5). Any negative value or one above 100 is rejected | Required |
+| Accounting account | An account from the chart of accounts tied to the type for documentation and reporting. **Actual posting uses the default accounts** (`default_vat_output` / `default_vat_input`) | Optional (recommended) |
+| Active | Active types appear as reference options; inactive ones stay saved but unused | Optional |
 
-### Buttons & Actions
+## Tax type buttons
 
 | Button | Function |
 |---|---|
-| **New Type** | Opens the add form (the suggested starting rate is **15%**) |
-| **Save** | Saves the type after validating the name and rate, and records it in the Audit Log |
+| **New type** | Opens the add form, with a suggested starting rate of **15%** |
+| **Save** | Validates the name (required) and the rate (between 0 and 100), then saves and writes to the audit log |
 | **Edit** (pencil) | Opens the type in the edit form |
-| **Delete** (trash) | An explicit confirmation dialog before permanent deletion |
+| **Delete** (trash) | An explicit confirmation box before final deletion |
 
-### The Suggested Default Rate
+## Invoice display options
 
-When you open the "New Type" form, the rate is pre-filled with **15%** — the recommended standard VAT rate. Adjust it according to your country's rules or the type of goods (for example: 5% for essential goods, 0% for exempt items).
+Three switches in a card at the bottom of the page, at company level, apply to sales and purchase invoices together.
 
-## Screen: Invoice Display Options
-
-- **Access:** At the bottom of the same tax page, a separate card titled "Show Options on Invoices"
-- **Purpose:** Control what appears on printed and shared documents.
-
-| Option | Setting key | Function |
+| Option | Settings key | Actual function |
 |---|---|---|
-| **Show discount on invoices** | `invoice.showDiscount` | When enabled, the discount line and its value appear on the printed invoice |
-| **Show tax on invoices** | `invoice.showVat` | When enabled, the VAT line and its value appear on the printed invoice |
+| **Show discount** | `invoice.showDiscount` | When off, the discount field is hidden from invoice lines and is not included in the total |
+| **Show VAT** | `invoice.showVat` | When off, the tax column is hidden **and the tax is not calculated at all** — total = net |
+| **Show paper reference number** | `documents.showReference` | Shows the `reference` field and column for paper invoices (added in v0.36.4) |
 
-> **Saving is instant:** each toggle is saved the moment you flip it, with no save button, and the change is recorded in the Audit Log. If the save fails, an error message appears and the toggle reverts to its saved value.
+<Note>
+**Saving is instant:** each switch saves the moment it is toggled, with no save button, and the change is logged.
+If the save fails, an error message appears and the switch returns to its stored value.
+</Note>
 
-## Full Numeric Example
+<Tip>
+The discount and tax switches are meant for exempt organizations or those that prefer simplified invoicing. If you are
+taxable, keep both on; turning off `invoice.showVat` means simply **not charging tax**, not hiding a line.
+</Tip>
 
-A sales invoice of **10,000 YER** with 15% tax:
+## Full numeric example
+
+A sales invoice worth **10,000 YER** in a jurisdiction with a 15% rate:
 
 | Item | Calculation | Amount (YER) |
 |---|---|---|
@@ -81,43 +108,94 @@ A sales invoice of **10,000 YER** with 15% tax:
 | VAT 15% | 10,000 × 0.15 | 1,500 |
 | **Final total** | 10,000 + 1,500 | **11,500** |
 
-**Accounting impact on posting** (assuming the tax type is linked to the sales tax account):
+**Accounting effect on posting** (using the default accounts):
 
 | Account | Debit | Credit |
 |---|---|---|
-| Accounts Receivable / Cash Box | 11,500 | |
+| Accounts receivable / cash box | 11,500 | |
 | Sales | | 10,000 |
-| Sales tax payable (the linked account) | | 1,500 |
+| VAT payable (`default_vat_output`) | | 1,500 |
 
-## Step-by-Step Workflow
+<Note>
+If the default tax account is not bound, the system falls back to a fixed account code (`VAT_PAYABLE` for sales and
+`VAT_INPUT` for purchases). Bind it explicitly from [Default accounts](/en/04-settings/06-default-accounts) to ensure
+every entry goes where you expect.
+</Note>
 
-1. Go to: Sidebar ← Settings ← Value Added Tax.
-2. Click "New Type", enter the name (e.g. "VAT 15%"), and confirm the rate is 15.
-3. Choose the linked GL account from the Chart of Accounts (the sales tax account for sales, the purchase tax account for purchases).
-4. Leave "Active" checked and save.
-5. Repeat the steps for every other tax type (5%, 0%, exempt, ...).
-6. At the bottom of the page, enable "Show discount" and "Show tax" according to what you want on your invoices.
-7. Try issuing a test invoice and verify: tax total = 15% of the total before tax.
+## Workflow
 
-## Important Rules
+<Steps>
+  <Step title="Set the country first">
+    Settings ← Company Information ← tax country card. This is what determines the actual rate.
+  </Step>
+  <Step title="Verify the displayed rate">
+    At the top of the VAT page a "unified standard rate" card shows the country code and its rate — confirm it is the
+    one you need before continuing.
+  </Step>
+  <Step title="Create the reference types">
+    "New type", enter a descriptive name (for example "VAT 15%"), leave the rate at 15, choose the account for
+    documentation, then save. Repeat for 5%, 0%, and "Exempt".
+  </Step>
+  <Step title="Bind the default tax accounts">
+    From the Default accounts page, bind `default_vat_output` and `default_vat_input`. Without them the system still
+    works, but on the fixed accounts.
+  </Step>
+  <Step title="Set the display switches">
+    Enable or disable discount, tax, and reference according to what you want to appear on the printed document.
+  </Step>
+  <Step title="Issue a test invoice">
+    Confirm the tax total = rate × total before tax, and that the entry goes to the correct tax account.
+  </Step>
+</Steps>
 
-- **The linked GL account is what receives the tax on posting** — if you leave it empty the system will calculate the amounts but will not post the tax to a proper account; see `06-default-accounts.md` to also link the default tax accounts.
-- **The rate must be between 0 and 100 only:** fractions are allowed (step 0.01) but any negative value or value above 100 is rejected with an error message.
-- **Deleting a tax type used on old invoices does not change the old invoices** — the tax is stored in them with its value at creation time, but you will no longer be able to select it on a new invoice.
-- The discount/tax display options are company-level display settings and affect all new documents immediately after you flip them.
+## Important rules
 
-## Common Errors & Fixes
+- **The rate comes from the country, not the type row.** Changing the rate in the type changes no invoice.
+- **The rate is between 0 and 100 only** (step 0.01); anything else is rejected with an error message.
+- **Deleting a type used on old invoices does not change them** — the tax is stored at its value at creation.
+- **Turning off `invoice.showVat` zeroes the tax** on new documents; it does not merely hide it.
+- **Discount and tax are header-level** — no line-level discount or tax override (v0.36.8/9).
 
-| Message/Behavior | Cause | Solution |
-|---|---|---|
-| "Invalid rate" | The rate is negative or greater than 100 | Enter a value between 0 and 100 (fractions such as 7.5 are accepted) |
-| "Name is required" | The name field is empty | Enter a descriptive name for the tax type |
-| The invoice does not show the tax line | The "Show tax on invoices" option is disabled | Enable the toggle from the invoice display options card |
-| The tax is calculated but does not appear on its account in the journal entry | The tax type was not linked to a GL account | Edit the type and choose the account from the Chart of Accounts |
-| I do not see the "New Type" button | You lack `settings.create` | Ask the system administrator for the permission |
+## Common mistakes
+
+<AccordionGroup>
+  <Accordion title="'Invalid tax rate (0-100)'" icon="triangle-exclamation">
+    The rate is negative or above 100. Enter a value inside the range; decimals such as 7.5 are accepted.
+  </Accordion>
+  <Accordion title="The invoice does not show a tax line" icon="receipt">
+    Either `invoice.showVat` is off, or the country rate is zero (`YE`). Check both, in that order.
+  </Accordion>
+  <Accordion title="The tax does not appear on its account in the entry" icon="sitemap">
+    The `default_vat_output` default account is not bound. Bind it from the Default accounts page.
+    The account written inside the tax type is not enough for posting.
+  </Accordion>
+  <Accordion title="I changed the rate in the type and the invoice did not change" icon="percent">
+    Expected behavior. The rate is read from the company country. Change the country in Company Information, or note
+    that old invoices keep their original rate.
+  </Accordion>
+  <Accordion title="I do not see the 'New type' button" icon="lock">
+    You are missing `settings.create`. The button is hidden, not disabled.
+  </Accordion>
+</AccordionGroup>
 
 ## Tips
 
-- Include the rate in the type's name itself ("VAT 15%") so the correct type is easy to pick on the invoice without checking the rate.
-- Create a 0% type named "Tax Exempt" instead of issuing invoices without a tax type — it makes tax reports easier.
-- Link your sales types to an output tax (liability) account and your purchase types to an input tax (asset) account for a clean reconciliation at filing time.
+- Put the rate in the type name ("Tax 15%") so the right one is chosen without going back to the number.
+- Create a 0% type named "Tax exempt" instead of leaving invoices with no type — cleaner in reports.
+- Bind sales types to a liability account (VAT payable) and purchase types to an asset account (VAT input)
+  for a correct match at return time. See [Tax periods](/en/06-accounting/07-vat-periods).
+
+<CardGroup cols={2}>
+  <Card title="Company Information" icon="building" href="/en/04-settings/01-company">
+    The tax country card that determines the actual rate.
+  </Card>
+  <Card title="Default Accounts" icon="sitemap" href="/en/04-settings/06-default-accounts">
+    Bind the sales and purchase tax accounts for posting.
+  </Card>
+  <Card title="Tax Jurisdictions" icon="tag" href="/en/17-tax-jurisdictions/index">
+    Registration thresholds, each country's rates, and e-invoicing requirements.
+  </Card>
+  <Card title="Tax Periods" icon="file-invoice" href="/en/06-accounting/07-vat-periods">
+    Period closing and the tax return built on these rates.
+  </Card>
+</CardGroup>

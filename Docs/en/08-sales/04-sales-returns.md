@@ -1,132 +1,246 @@
 ---
-title: "Sales Returns — User Guide"
+title: "Sales Returns — Returning Goods and Reversing the Effect"
 sidebarTitle: "Sales Returns"
+description: "Goods returned by a customer against a posted invoice: puts stock back, reduces the customer receivable, and reverses VAT and cost of sale — in one transaction at posting."
 slug: "en/08-sales/04-sales-returns"
-group: "Sales"
+group: "Sales & Collections"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Sales Returns — User Guide
 
-> A goods return from the customer against an original invoice: it reduces the customer balance, restores stock, and issues a sales return journal entry — atomically on posting.
+# Sales Returns — Returning Goods and Reversing the Effect
 
-## Overview
+![Sales return list](../assets/sales/returns.png)
 
-A sales return documents goods coming back after a sale: a manufacturing defect, shipping damage, or a customer rejection. It is linked to an original invoice and posts to generate its full effect. Access it from: **Sidebar ← Sales ← Returns** (`/sales/returns`).
+<Info>
+A posted invoice is neither edited nor deleted — and that is the right decision. But goods really do come back:
+a manufacturing defect, damage in transit, or a customer refusal. The return is the document that reverses the
+invoice's effect **in full**: the goods go back to stock, the receivable falls, and VAT and cost of sale are
+reversed. All with a clear documentary reference instead of a silent edit.
+</Info>
 
-## Access & Permissions
+- **Access:** Sales ← Returns (`/sales/returns`)
+- **Permissions:** `sales.view` to view, `sales.create` / `sales.edit` to create and edit, `sales.delete` to delete a draft, **`sales.post` to post**
+- **Number prefix:** `SR-` from document sequences (`document_type = sales_return`)
 
-| Action | Permission |
+---
+
+## The list
+
+| Column | Description |
 |---|---|
-| View the list and details | `sales.view` |
-| Create/edit a return | `sales.create` / `sales.edit` |
-| Delete a draft | `sales.delete` |
-| Post a return | `sales.post` |
+| Return number | `SR-00006` |
+| Customer | Inherited from the original invoice |
+| **Original invoice** | The number of the linked posted invoice |
+| Date | The date the goods came back |
+| Total | The return value |
+| **Reason** | Required — appears in the entry and the list |
+| Status | Draft / posted / cancelled |
 
-## The List
-
-
-![Sales returns list](../assets/sales/returns.png)
-A table showing: return number, customer, **original invoice** (with its number), date, total, **reason**, status, and action buttons.
-
-- **Search** by return number and customer + a **status filter** + a **customer filter** + **server-side pagination**.
+- **Search** by return number, customer, and invoice number, a **status filter**, a **customer filter**, and **pagination**.
 - **Excel/PDF export** of the displayed results.
 
-## New Return Screen
+---
 
-- **Access:** Sidebar ← Sales ← Returns ← the **New Return** button
-- **Purpose:** Document goods coming back from a customer
+## Return screen
 
 ### Fields
 
 | Field | Description | Required |
 |---|---|---|
-| **Return Number** | Generated automatically with the `SR-` prefix from document sequences | Auto |
-| **Original Invoice** | Select a **posted** invoice with an outstanding balance — **its lines load automatically** after selection | Yes |
-| **Customer** | **Locked** from the original invoice — not selected manually | Auto |
+| **Return number** | Auto-generated with the `SR-` prefix | Automatic |
+| **Original invoice** | Choose a **posted** invoice — **its lines load automatically** after selection | Yes |
+| **Customer** | **Fixed** from the original invoice — not selected manually | Automatic |
 | **Date** | The date the goods came back | Yes |
-| **Lines** | From the loaded invoice lines: product, unit with its factor, returned quantity, unit price | Yes |
-| **Reason** | **Mandatory** — defect, damage, rejection… appears in the journal entry and the list | Yes |
-| **Notes** | Additional details | Optional |
+| **Currency + exchange rate** | Inherited from the invoice, with a base-currency equivalent preview | Yes |
+| **Payment type** | Cash/credit as on the original invoice | Yes |
+| **Lines** | Product, unit with its factor, returned quantity, unit price | Yes |
+| **Reason** | **Required** — defect, damage, refusal… appears in the entry and the list | Yes |
+| **Reference / notes** | The `reference` field and additional detail | Optional |
 
-The return price is based on the original invoice's price (after its line discount, if any) — you can adjust it according to your policy.
+The return price is built on the original invoice price (after its discount) — and can be edited per your policy.
 
-## Document Lifecycle
+<Note>
+`invoiceId` in the data schema is **optional**, which technically allows a return with no source invoice (legacy
+cases or administrative adjustments). The supported path shown in the screen is a return **against a posted
+invoice**: it is what lets the module restore the original cost of the stock instead of estimating it.
+</Note>
 
-| Status | Meaning | What you can do in it |
+---
+
+## Document lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft: Save
+    Draft --> Posted: Post sales.post
+    Draft --> Cancelled: Cancel
+    Posted --> [*]
+    Cancelled --> [*]
+    note right of Draft : Editing and deletion allowed — zero effect
+    note right of Posted : Full reversal of effect — fixed record
+```
+
+| Status | Meaning | What you can do |
 |---|---|---|
-| **Draft** | Has affected nothing | Edit, delete, **Post** |
-| **Posted** | The journal entry was issued, stock returned, and the customer balance decreased | Read and print only |
-| **Cancelled** | Cancelled before posting | Read-only |
+| **Draft** | Has affected nothing | Edit, delete, **post** |
+| **Posted** | The entry issued, stock came back, and the customer balance fell | Read and print only |
+| **Cancelled** | Cancelled before posting | Read only |
 
 **Editing and deletion are for drafts only** — a posted return is a fixed accounting record.
 
-## Posting Effects (Atomic)
+---
 
-The **Post** button executes a **single transaction** that succeeds entirely or rolls back entirely:
+## Posting effects — one transaction
 
-| Effect | Details |
+```mermaid
+flowchart LR
+    A["Return SR-00006 · 1 carton = 12 units"] --> B["Return entry"]
+    A --> C["Inflow movement · +12 base units"]
+    A --> D["Customer receivable · −9,000"]
+    B --> E["Debit sales returns"]
+    B --> F["Debit output tax · (VAT reversal)"]
+    B --> G["Credit accounts receivable"]
+    C --> H["Stock returns at its cost · debit inventory / credit cost"]
+```
+
+| Effect | Detail |
 |---|---|
-| **Sales return journal entry** | Debit "Sales Returns" with the total / credit **Accounts Receivable** with the same value |
-| **Stock restoration** | Within the posting statements — the deduction is reversed back into stock: inbound movements referencing the return number |
-| **Customer balance reduction** | The customer's balance decreases by the return total (the full amount unless a partial payment is preserved) |
-| **Status** | Flipped to **Posted** within the same transaction |
+| **Return entry** | Debit "Sales returns" + debit "Output tax" (VAT reversal) / credit "Accounts receivable" for the total |
+| **Cost reversal** | Debit "Inventory" / credit "Cost of goods sold" for the cost of the returned goods |
+| **Stock return** | An **inflow** movement per line referencing the return number, in the base unit |
+| **Customer balance decrease** | Decreases by the return total |
+| **Status** | Flipped to **posted** inside the same transaction |
 
-The running balance in the customer's account statement counts the posted return as a credit line after the invoice.
+<Warning>
+A return does not in every case put goods back into the warehouse they left from. The inflow movement is
+directed according to available warehouse balances, and may end up in a warehouse different from the invoice's.
+If that matters to your business (defective goods returning to a quarantine store), check the movement after
+posting and move it with a documented transfer.
+</Warning>
 
-## Step-by-Step Workflow — Numeric Example
+---
 
-A damaged carton of juice came back from invoice `INV-00052`:
+## Numeric example
 
-1. Sidebar ← Sales ← Returns ← **New Return**.
-2. The number appears automatically: `SR-00006`.
-3. **Original invoice:** select `INV-00052` (Al-Noor Est.) — **its lines load**: juice cartons at 9,000. The customer is locked: Al-Noor Est.
-4. Returned quantity: `1` carton. Reason: "Packaging damage — photographed in the attachments".
-5. Total = `9,000`. **Save** → draft `SR-00006` (nothing has changed yet).
-6. Inspect the goods physically, then click **Post** — the atomic effect:
+A damaged carton of juice came back from invoice `INV-00052` (carton price 9,000, VAT 15%):
 
-| Effect | Details |
+<Steps>
+  <Step title="Open a new return">
+    Sales ← Returns ← **New return**. The number appears as `SR-00006`.
+  </Step>
+  <Step title="Choose the original invoice">
+    `INV-00052` — its lines load automatically (juice cartons at 9,000), and the customer "Al-Noor" is fixed.
+  </Step>
+  <Step title="Set the quantity and reason">
+    Returned quantity `1` carton, reason "packaging damage — photographed in attachments".
+  </Step>
+  <Step title="Save as draft">
+    Draft `SR-00006` — nothing has changed yet.
+  </Step>
+  <Step title="Inspect the goods, then post">
+    Physically inspect the goods before pressing **Post**.
+  </Step>
+</Steps>
+
+| Effect | Detail |
 |---|---|
-| Stock | +12 base pieces return to the warehouse, a movement referencing `SR-00006` |
-| Customer balance | 487,100 − 9,000 = **478,100** YER |
-
-The resulting journal entry:
+| Stock | **+12** base units return, a movement referencing `SR-00006` |
+| Customer balance | 489,665 − 10,350 = **479,315** YER |
 
 | Account | Debit (YER) | Credit (YER) |
 |---|---:|---:|
-| Sales Returns | 9,000 | |
-| Accounts Receivable — Al-Noor Est. | | 9,000 |
+| Sales returns | 9,000 | |
+| Output tax (reversal) | 1,350 | |
+| Accounts receivable — Al-Noor | | 10,350 |
+| Inventory (returned goods) | At cost | |
+| Cost of goods sold (reversal) | | At cost |
 
-7. Open the customer's statement: you will find a "Return `SR-00006` — credit 9,000" line after the invoice line, with the running balance updated.
+The customer statement opens a credit line "return `SR-00006`", and the running balance is updated.
 
-## Important Rules
+<Note>
+The two cost lines appear only if the invoice has a frozen cost. If the invoice cost was zero (a sale before the
+purchase invoice was entered), there is nothing to reverse — and the cause is the cost of the sale itself, not
+the return.
+</Note>
 
-| Rule | Details |
+---
+
+## Key rules
+
+| Rule | Detail |
 |---|---|
-| The reason is mandatory | A return without a documented reason is not accepted |
-| A return against an invoice | It is built on a posted invoice — no free-standing return without a reference |
-| The customer is locked | Inherited from the original invoice, preventing human error |
-| Returns are in the Base Unit | A returned carton = 12 base pieces going back into stock |
-| Posted returns are fixed | Correct with a new reversing return or a management decision |
-| The effect is the invoice's inverse | A reversing entry + stock coming back + balance going down — in a single transaction |
+| The reason is required | A return without a documented reason is not accepted — it is the first thing asked about months later |
+| Return against an invoice | Built on a posted invoice, so it restores the original cost instead of estimating it |
+| The customer is fixed | Inherited from the original invoice and prevents human error |
+| Return in the base unit | One returned carton = 12 base units going back to stock |
+| Posted is fixed | Correct with a new opposing return, not by editing |
+| The effect is a full reversal | Opposing entry + stock back + receivable down + VAT reversed — in one transaction |
 
-## Common Errors & Fixes
+---
 
-| Message | Cause | Solution |
+## When a return is the wrong tool
+
+<AccordionGroup>
+  <Accordion title="The goods came back damaged and are unfit for sale" icon="triangle-exclamation">
+    A return puts them back into stock **as a saleable quantity**. If they are not saleable, enter the return
+    first (to close the receivable and reverse the revenue), then a **stock adjustment** to write off the
+    quantity. Two steps with two clear documents, not one document that mixes them.
+  </Accordion>
+  <Accordion title="The customer wants a replacement, not a refund" icon="arrows-rotate">
+    Create a return for the value of the goods coming back, then a new invoice for the replacement. Do not edit
+    the original invoice: editing is forbidden after posting, and a replacement is two document movements, not one.
+  </Accordion>
+  <Accordion title="The invoice itself was wrong from the start" icon="file-invoice">
+    If it is a draft, fix or delete it. If it is posted, create a return for the full value (not partial), then a
+    new correct invoice. Do not try to "edit" a posted invoice in any way.
+  </Accordion>
+  <Accordion title="The customer is cash and the return refunds cash" icon="cash-register">
+    The return reverses the receivable or the cash account according to the payment type inherited from the
+    invoice. If the original was cash, the effect is on the cash account directly — check the cash flow report
+    after posting to confirm it appears on the right date.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Common errors and fixes
+
+| Message / symptom | Cause | Fix |
 |---|---|---|
 | "Return not found or not in draft status" | Posting an already posted return | Check its status from the list |
-| "Cannot modify lines of a posted return." | Editing a posted return's lines | Create a reversing return |
-| "Cannot change status of a posted return." | Trying to flip a posted return's status | The status is protected after posting |
-| "Cannot delete posted return. Cancel it first." | Deleting a non-draft return | Only drafts can be deleted |
-| The invoice does not appear in the selection list | The invoice is a draft, or fully paid with no outstanding balance | Choose from posted invoices with an outstanding balance |
-| The balance decreased more than expected | The return equals the entire outstanding balance | Normal — check the account statement line by line to verify |
+| "Cannot modify lines of a posted return." | Editing the lines of a posted return | Create an opposing return |
+| "Cannot change status of a posted return." | Trying to flip the status of a posted return | The status is protected after posting |
+| "Cannot delete posted return. Cancel it first." | Deleting a non-draft return | Only drafts are deleted |
+| The invoice does not appear in the pick list | The invoice is a draft, or cancelled | Choose from posted invoices |
+| The balance dropped more than expected | The return equals the full outstanding amount | Expected — review the statement line by line |
+| "Tax period is closed" | The return date falls inside a closed period | Change the date or open the period |
+
+---
 
 ## Tips
 
-- Document the **Reason** with reviewable detail ("Packaging damage — batch PRD-00012") — it is the first thing you will be asked about two months later.
-- Inspect the returned goods **before** posting: posting returns them to stock as sellable value.
-- Review the "Draft" filter daily — a forgotten return means a customer balance higher than reality.
-- Use the customer's account statement after posting to confirm the return line and the running balance are reflected.
-- If the return will be exchanged, create a new invoice for the replacement instead of trying to edit the return.
+- **Document the reason in reviewable detail** ("packaging damage — batch `PRD-00012`") — a vague note helps no one two months later.
+- **Inspect returned goods before posting.** Posting puts them back into stock as a saleable quantity.
+- **Review the "draft" filter daily.** A forgotten return means a customer balance higher than reality and stock lower.
+- **Check the statement after posting** — the return line and the running balance are the visual proof the reversal is right.
+- **If the return is to be replaced**, create a new invoice for the replacement instead of trying to edit the return.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Sales invoices" icon="receipt" href="/en/08-sales/02-invoices">
+    The original invoice whose effect the return reverses.
+  </Card>
+  <Card title="Customers" icon="users" href="/en/08-sales/01-customers">
+    The statement of account and receivables aging after the return.
+  </Card>
+  <Card title="Stock adjustments" icon="arrows-rotate" href="/en/07-inventory/03-adjustments">
+    Damaged goods unfit for sale are written off by an adjustment, not a return.
+  </Card>
+  <Card title="Default accounts" icon="sitemap" href="/en/04-settings/06-default-accounts">
+    `default_sales_returns` and `default_vat_output`, which the return entry reads.
+  </Card>
+</CardGroup>

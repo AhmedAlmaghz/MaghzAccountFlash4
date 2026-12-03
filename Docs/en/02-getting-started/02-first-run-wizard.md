@@ -1,151 +1,147 @@
 ---
-title: "First-Run Setup Wizard — User Guide"
-sidebarTitle: "First-Run Setup Wizard"
+title: "First-Run Setup Wizard"
+sidebarTitle: "First-Run Setup"
+description: "Five steps from an empty database to a company ready to work — in your language, with clear seeding options."
 slug: "en/02-getting-started/02-first-run-wizard"
-group: "Getting Started"
+group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.15"
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# First-Run Setup Wizard — User Guide
 
-> Setting up the system in 5 steps: Welcome, Database, Company Information, Initial Data, then Finish.
+# First-Run Setup Wizard
 
-## Overview
+<Info>
+The wizard appears **once** on first launch and follows your device language automatically (Arabic or English),
+with a visible switch on the welcome screen. Everything you choose here can be changed later from Settings.
+</Info>
 
-The Setup Wizard appears automatically the first time you run the system, or when you re-run it from Settings. It walks you through 5 short steps to configure the database, your business, and the starting data — at the end you are ready to log in as the administrator. The progress bar at the top of the screen always shows where you are, and you can go back one step at any time before finishing.
+![Welcome screen](../assets/getting-started/onboarding-01-welcome.png)
 
-## Step 1: Welcome
+## The five steps
 
+```mermaid
+flowchart LR
+    A["1 Welcome"] --> B["2 Database"]
+    B --> C["3 Company details"]
+    C --> D["4 Seed data"]
+    D --> E["5 Finish"]
+    style A fill:#d1fae5,stroke:#0b7a5e,color:#064e3b
+    style E fill:#d1fae5,stroke:#0b7a5e,color:#064e3b
+```
 
-![Welcome screen of the First-Run Setup Wizard](../assets/getting-started/onboarding-01-welcome.png)
-A welcome screen showing the system's main capabilities (PostgreSQL, multi-currency, ready-made Default Data) and a **"Start"** button to continue.
+---
 
-### The "Erase All Data and Start Fresh" Option
+<Steps>
+  <Step title="Welcome — choose your language">
+    The welcome screen shows the language switch and quick facts about the system
+    (multi-currency, default data). Press **Start setup**.
 
-At the bottom of the welcome screen there is a full data-erasure option — use it only if you have a previous setup you want to get rid of permanently:
+    <Note>
+    At the bottom of the screen is a **"Wipe all data and start over"** button — use it when rebuilding
+    a test environment. It requires explicit confirmation (a checkbox plus a confirmation) and cannot be undone.
+    </Note>
+  </Step>
 
-1. Click **"Erase all data and start fresh"**.
-2. A yellow warning appears: "All database data will be deleted. This action cannot be undone".
-3. Enter the **admin username** and **admin password** to verify your identity.
-4. Tick the confirmation box: "I understand this action will permanently erase all data".
-5. Click **"Yes, erase all data"**.
+  <Step title="Database — choose your source">
+    ![Database setup](../assets/getting-started/onboarding-02-database.png)
 
-| Element | Required? | Note |
-|---|---|---|
-| Admin username | Yes | Example: `admin` |
-| Admin password | Yes | Verified by the system before execution |
-| Confirmation box | Yes | The erase button stays disabled until you tick it |
+    | Option | When to choose it |
+    |---|---|
+    | **Local PGlite** (default) | No server, no setup. Works immediately |
+    | **Local PostgreSQL** | A server on the same machine or network |
+    | **Neon / cloud** | Access from multiple machines, automatic backups |
 
-> **Warning:** The deletion is permanent and covers all database data (invoices, customers, products, journal entries). If you have important data, take a backup first from Settings ← Backup.
+    You can paste a **full connection string** (`postgres://user:pass@host:5432/db`) and the fields
+    fill automatically, or enter them by hand. Press **Test connection** before continuing.
 
-## Step 2: Database
+    <Warning>
+    In the **browser** you cannot paste a direct TCP connection. The options there are PGlite or Neon (HTTP).
+    The application guides you clearly if you pick a provider the browser does not support.
+    </Warning>
+  </Step>
 
+  <Step title="Company details">
+    ![Company details](../assets/getting-started/onboarding-03-company.png)
 
-![Database selection step](../assets/getting-started/onboarding-02-database.png)
-Here you choose where your data is stored — two cards to choose from:
+    Enter the business name, tax number, address, and phone. This data appears in:
+    - The header of every printed document (invoice, voucher, report)
+    - Official financial reports
+    - The tax return
 
-| Option | When to choose it |
-|---|---|
-| **Local PGlite (PostgreSQL WASM)** | A single machine with no server installation — data is stored locally on your machine |
-| **PostgreSQL server** | Multiple users sharing their data through a central server on the network |
+    <Tip>
+    **The tax number is required** if your business is registered for VAT. Leave it empty
+    only if it is not registered (such as Yemen, at a zero rate).
+    </Tip>
+  </Step>
 
-When choosing the external PostgreSQL, enter: **Host**, **Port**, **Database name**, **Username**, **Password**.
+  <Step title="Seed data — the most important decision">
+    ![Seed data](../assets/getting-started/onboarding-04-seed.png)
 
-Press the **"Test Connection"** button in both cases:
+    Three options, and the difference between them is fundamental:
 
-- Success: a green message appears with the name of the connected database (and the server version in PostgreSQL mode).
-- Failure: a red message appears with the reason — correct the details and retry before continuing.
+    | Option | What the system gets | When to choose it |
+    |---|---|---|
+    | **No data** | A completely empty company | You want to build everything yourself |
+    | **Default data** ✓ | IFRS chart of accounts, VAT setup, a branch, a user, a currency | **The practical start** — ready to work immediately |
+    | **Demo data** | All of the above plus customers, suppliers, products, invoices, employees, tasks | Evaluating the system or training on it |
+    | **Existing database** | No seeding — signs in to an existing database | Migrating a live environment |
 
-> See `01-installation.md` for the full comparison between the two options and connection error solutions.
+    <Warning>
+    **Demo data is for evaluation and training only.** Delete it before production: do not post its invoices
+    and do not build your real reports on it. The clean path is **No data** ← manual setup.
+    </Warning>
 
-## Step 3: Company Information
+    Here you also set the **administrator username and password**. If you leave the password empty,
+    the system generates a strong random one **and shows it once** — save it immediately.
+  </Step>
 
+  <Step title="Finish">
+    ![Finish](../assets/getting-started/onboarding-05-complete.png)
 
-![Company information step](../assets/getting-started/onboarding-03-company.png)
-Enter your business identity — this data appears on invoices and reports.
+    A summary of what was created. Press **Go to the system** to open the sign-in screen
+    with the administrator account you defined.
+  </Step>
+</Steps>
 
-| Field | Description | Required/Optional |
-|---|---|---|
-| Company name | The Arabic name — appears in the header and on invoices | Required |
-| English name | Appears when switching to the English interface | Optional |
-| Default currency | YER (default) / SAR / USD / AED / KWD / QAR — this is the **Base Currency** in which all reports are computed | Required |
-| Tax number | Appears on invoices when Value Added Tax applies | Optional |
-| Phone | The business contact number | Optional |
-| Address | The business address | Optional |
-| Email | The business email | Optional |
-| Calendar | Gregorian or Hijri | Required (default: Gregorian) |
-| Decimal places | 0 / 2 / 3 / 4 decimal places for displaying amounts — 2 suits most cases, and 0 suits the Yemeni Rial | Required (default: 2) |
-| Fiscal year start | The day your accounting year begins (default: January 1) | Optional |
+---
 
-> **Important:** The default currency determines the **Base Currency** for the whole system. Changing it later is possible but requires reviewing product prices and exchange rates — choose it deliberately now.
+## Right after setup
 
-## Step 4: Initial Data
+<CardGroup cols={3}>
+  <Card title="Sign in" icon="log-in" href="/en/02-getting-started/03-login">
+    With the administrator account you created.
+  </Card>
+  <Card title="Review the settings" icon="settings" href="/en/04-settings/01-company">
+    Company, currency, tax, default accounts.
+  </Card>
+  <Card title="Run a full cycle" icon="play" href="/en/02-getting-started/04-quick-start">
+    Invoice → posting → entry → financial statement.
+  </Card>
+</CardGroup>
 
+---
 
-![Initial data (default/demo) step](../assets/getting-started/onboarding-04-seed.png)
-Here you choose what should be prepared for you when starting, and set the admin password.
+## Common problems
 
-### Admin Password
-
-The **Admin Password** field at the top of the step — it is used to log in as the system administrator after setup. Enter your own password, or leave the field to generate a strong password automatically (depending on your version).
-
-> **Important notice:** if the system generates the password automatically, it is shown **only once** in a distinctive yellow box after seeding completes — copy it and store it immediately. It cannot be recovered later except by re-running the setup.
-
-### Data Options
-
-| Option | What does it include? | For whom? |
-|---|---|---|
-| **No data** | A completely empty company — you enter everything manually | Those who want to build everything themselves |
-| **Default Data** (recommended) | The ready-made Chart of Accounts, VAT settings, branches, the admin user, the currency | The right starting point for most businesses |
-| **Demo Data** | Everything above + customers, suppliers, products, invoices, employees, tasks, ... | Training and exploration — **do not use it in a production environment** |
-
-Choose an option and then press **"Seed data and continue"** (or "Skip" if you chose "No data"). A green success message appears when seeding completes.
-
-## Step 5: Finish
-
-
-![Setup completion screen](../assets/getting-started/onboarding-05-complete.png)
-A summary screen showing your settings before entering:
-
-| Item | What does it show? |
-|---|---|
-| Company | The name you entered in step 3 |
-| Currency | The chosen default currency |
-| Database | The connection type |
-| Data | The chosen option (none / default / demo) |
-
-Review the summary — if you need a change, use the "Back" button to reach the desired step. When ready, press **"Enter the system"**: the system saves all your settings and reloads the application to show the **Login** screen (see `03-login.md`).
-
-## Re-running the Setup Wizard
-
-If you need to change the database connection or re-seed the Default Data after a period of use:
-
-- **Path:** Sidebar ← Settings ← Re-initialize
-- **Who is allowed?** Only the `admin` or `super_admin` role — any other role sees an "Unauthorized" screen.
-
-Steps:
-
-1. A warning card appears clarifying what actually happens: **re-initialization does not delete database data** — it only re-runs the setup wizard to change connection settings or re-seed the Default Data.
-2. Tick the confirmation box: "I understand this will re-run the setup wizard next time".
-3. Click **"Re-initialize now"** (the button is visible only to those with the `settings.delete` permission).
-4. The system reloads the page and starts the wizard from step one.
-
-> **Note:** the difference between this option and "Erase all data" on the welcome screen: re-initialization only re-runs the wizard without deleting data, whereas "Erase all data" permanently deletes everything.
-
-## Common Errors & Fixes
-
-| Message as shown in the system | Cause | Solution |
-|---|---|---|
-| "Please enter the admin password before continuing" | The password field is empty when choosing to seed data | Enter the password and repeat "Seed data and continue" |
-| "Connection test failed" | Wrong PostgreSQL details or the server is down | Check the Host/Port/username/password and make sure the service is running |
-| "Unauthorized — only administrators can re-initialize the system" | Your role is not admin/super_admin | Ask the system administrator to perform the re-initialization |
-| "Invalid color" or a save error at the end of the wizard | A temporary connection conflict | Retry; if it repeats, check the database connection |
-
-## Tips
-
-- Start with "Default Data" — the ready-made Chart of Accounts saves you hours of manual setup, and you can edit it later.
-- Demo Data is excellent for training, but don't mix it with your real business data — create a separate database to try it.
-- Store the admin password in a safe place as soon as it is generated — the system never shows it again.
-- The company name and its details can be edited later from Sidebar ← Settings ← Company Information.
+<AccordionGroup>
+  <Accordion title="Database unavailable in the browser">
+    The browser cannot connect to PostgreSQL over TCP. Choose **PGlite** or **Neon**,
+    or use the desktop edition.
+  </Accordion>
+  <Accordion title="Connection test failed (code 28P01)">
+    Wrong password. Check the user credentials on the PostgreSQL server.
+  </Accordion>
+  <Accordion title="Connection failed (ENOTFOUND / ETIMEDOUT)">
+    The host or port is incorrect. For cloud providers, use port **6543** for the pooler
+    and **5432** for a direct connection, and make sure `?sslmode=require` is present.
+  </Accordion>
+  <Accordion title="I closed the wizard before finishing">
+    On the next launch the wizard opens at the step where you stopped, keeping your choices.
+  </Accordion>
+  <Accordion title="I want to restart the wizard from scratch">
+    Settings ← **Reset** (`/settings/reset`). It deletes all data and brings the wizard back.
+    Take a backup first.
+  </Accordion>
+</AccordionGroup>

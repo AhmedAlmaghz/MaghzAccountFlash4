@@ -1,32 +1,62 @@
 ---
-title: "Main Dashboard — User Guide"
-sidebarTitle: "Main Dashboard"
+title: "Dashboard — The Launch Screen"
+sidebarTitle: "Dashboard"
+description: "Indicators and analytical charts from every module on one screen, with period filters, comparison, change percentages, and export."
 slug: "en/14-reports/01-dashboard"
-group: "Reports"
+group: "Reports & Analytics"
 language: "en"
-created: 2026-09-13
-version: "0.36.15"
+created: 2026-09-12
+version: "0.36.17"
 author: "Ahmed Almaghz"
 ---
-# Main Dashboard — User Guide
 
-> The system's landing screen: it gathers the key performance indicators (KPIs) and charts from all modules in one place, with period filters and comparison.
-
-## Overview
-
+# Dashboard — The Launch Screen
 
 ![Main dashboard with KPIs and charts](../assets/reports/dashboard.png)
-The dashboard is the home page shown right after login (the `/` route). It displays:
-- Financial and operational KPI cards with the ability to compare against the previous period.
-- Detailed indicators for the Manufacturing, Purchases, Inventory, HR, and CRM modules.
-- 8 analytical charts (revenue/expense, top products, receivables aging, cash flow, sales trend, profit trend, category share, opportunity funnel).
-- An alerts area and quick actions.
 
-## Access & Permissions
+<Info>
+The dashboard is the first screen you see after signing in, at the `/` route. Its job is to answer two
+questions in five seconds: **how is the business doing right now?** and **where is the problem that
+deserves my attention today?** Every number here is read from posted movements in the modules, not
+computed somewhere else — what you see on a card is the same figure you find in its detailed report.
+</Info>
 
-- Required permission: `reports.view` to view, `reports.export` to export.
-- A user without `reports.view` sees an explicit "You do not have permission to view this page" message with an icon.
-- The export buttons appear disabled for a user without `reports.export`.
+- **Access:** The launch screen after login (`/`)
+- **Permissions:** `reports.view` to view, `reports.export` to enable the export buttons
+- **Audience:** The owner and manager first, then the accountant during daily review
+
+---
+
+## Where the numbers come from
+
+Every card and every chart reads from a single source. Nothing is recomputed in the interface, and
+drafts are never read.
+
+```mermaid
+flowchart LR
+    A["Posted sales invoices"] --> D["Dashboard engine"]
+    B["Posted purchase invoices"] --> D
+    C["Journal entries — cash and expenses"] --> D
+    E["Stock movements and valuation"] --> D
+    F["CRM leads and opportunities"] --> D
+    G["Work orders and payroll"] --> D
+    D --> H["KPI cards"]
+    D --> I["8 analytical charts"]
+    D --> J["Alerts card"]
+    H --> K["A click takes you to the detail"]
+    I --> K
+    J --> K
+```
+
+<Note>
+Filtering happens at the source level, not the chart level: when you choose "This month", every number
+is fetched again under that constraint. That is why cards and charts change together — no card updates
+while a chart stays on its old period.
+</Note>
+
+---
+
+## Roles and permissions
 
 | Role | View | Export |
 |---|---|---|
@@ -36,107 +66,192 @@ The dashboard is the home page shown right after login (the `/` route). It displ
 | `sales_rep` | Yes | No |
 | `viewer` | Yes | No |
 
-## Filters (the toolbar at the top of the dashboard)
+Anyone without `reports.view` sees an explicit "You do not have permission to view this page" message
+with an icon, not a blank screen. Export buttons appear disabled — not hidden — because a missing
+button suggests a fault.
+
+---
+
+## The filter bar
 
 | Filter | Options | Notes |
 |---|---|---|
 | **Period** | Today / Week (last 7 days) / Month (current month) / Year (current year) / Custom | Default: current month |
 | **From — To** | Two date fields | They appear only when "Custom" is selected; if left empty, the last 30 days are used |
-| **Compare with previous** | A checkbox | When enabled, a previous period of the same length as the current one is computed automatically, and the change percentage (%) appears with an up/down arrow on the cards |
-| **Reset filters** | A button | Resets the period to "Month" and turns off the comparison |
+| **Compare with previous** | A checkbox | Computes a previous period of the same length and adds the change percentage and a direction arrow to the cards |
+| **Reset filters** | A button | Returns the period to "Month" and turns the comparison off |
 
-## KPI Cards
+<Tip>
+"Compare with previous" is not decoration: it is the difference between "sales are 320 thousand" and
+"sales are 320 thousand, up 12% from last month". Turn it on before any review meeting.
+</Tip>
 
-They appear in a 4-column grid, and some of them are **clickable**, taking you straight to the relevant page:
+---
 
-| Card | Content | Compare with previous | On click |
+## KPI cards
+
+A four-column grid, and most cards are **clickable** — they take you straight to the source of the number.
+
+| Card | Content | Comparison | On click |
 |---|---|---|---|
-| Total Revenue | The sum of non-cancelled sales invoices in the period | Yes (percentage) | Sales Invoices |
-| Total Expenses | The sum of non-cancelled purchase invoices in the period | Yes (percentage) | Income Statement |
-| Net Profit | Revenue − expenses | Yes (percentage) | Profit Analysis |
-| Invoice Count | The number of sales invoices in the period | No | Sales Invoices |
-| Product Count | Active products | No | Products |
-| Customer Count | Total customers | No | Customers |
-| Supplier Count | Total suppliers | No | Suppliers |
-| Employee Count | Total employees | No | Employees |
+| Total revenue | The sum of non-cancelled sales invoices in the period | Yes (percentage) | Sales invoices |
+| Total expenses | The sum of non-cancelled purchase invoices in the period | Yes (percentage) | Income statement |
+| Net profit | Revenue − expenses | Yes (percentage) | Profit analysis |
+| Invoice count | The number of sales invoices in the period | No | Sales invoices |
+| Product count | Active products | No | Products |
+| Customer count | Total customers | No | Customers |
+| Supplier count | Total suppliers | No | Suppliers |
+| Employee count | Total employees | No | Employees |
 
-> **Rule:** revenue and expenses are computed from the actual invoices (the `cancelled` status is excluded), and the relative change shows "↑" in green and "↓" in red with the absolute percentage value.
+<Warning>
+Revenue and expenses are computed from actual invoices only, and the `cancelled` status is excluded
+entirely. A cancelled invoice is neither deducted twice nor counted as zero — it is dropped from both
+sides, which explains why the invoice count can fall without the total changing.
+</Warning>
 
-### CRM Indicators (the CRM section)
+### Customer relationship indicators
 
 | Indicator | Meaning |
 |---|---|
-| Total leads | The number of records in Leads |
-| Open opportunities | Opportunities that are not Won/Lost |
+| Total leads | The number of lead records |
+| Open opportunities | Opportunities that are neither won nor lost |
 | Pipeline value | The sum of the open opportunities' values |
 | Conversion rate | (Open opportunities ÷ leads) × 100 |
 | Deals won | The number of opportunities closed successfully |
 | Deals lost | The number of opportunities closed without success |
 | Average deal size | The average value of the won deals |
 
-### Other Module Indicators
+### Other module indicators
 
 | Section | Indicators |
 |---|---|
-| **Manufacturing** | Total work orders, orders in planning, completed, total production costs |
-| **Purchases** | Purchase order count, pending orders, total purchase value, **outstanding payables (AP)** |
+| **Manufacturing** | Total work orders, in planning, completed, total production costs |
+| **Purchases** | Purchase order count, pending orders, total purchase value, outstanding payables |
 | **Inventory** | Inventory value, low-stock items, warehouse count, stock movement count |
 | **HR** | Total employees, active among them, pending leave requests, total payroll |
 
-> The extra sections are hidden automatically when their data is unavailable.
+<Note>
+Extra sections are hidden automatically when their data is unavailable. A service business with no
+manufacturing does not see manufacturing cards — the list takes shape from your actual activity, not
+from fixed settings.
+</Note>
 
-## Charts
+---
 
-| Chart | Type | What it shows | Important note |
+## The eight charts
+
+| Chart | Type | What it shows | Operational note |
 |---|---|---|---|
-| Revenue vs. Expenses | Grouped bars | Sales and purchases monthly | If the period spans 60 days or less, it switches automatically to a **daily breakdown**, and months without data appear as zero |
-| Top 5 Products by Sales | Bars | Products by invoice line value in the period | Descending order, cancelled excluded |
-| **Receivables Aging** | Bars | Outstanding receivables split into 0-30 / 31-60 / 61-90 / 90+ days | Based on the due date; paid and cancelled invoices are excluded |
-| Cash Flow | Bars (in/out) | Cash account movements from the journal entries | Cash box and treasury accounts are detected **by name** — name your cash accounts with these words so the chart renders correctly |
-| Sales vs. Purchases Trend | Dual lines | The last 30 days of the selected period | Daily |
-| Profit Trend | Lines | Sales − purchases per day over the last 30 days | Derived from the previous trend chart |
-| Product Category Share | Pie/percentage | The distribution of inventory value (quantity × cost price) across categories | The top 6 categories; uncategorized items appear as "Uncategorized" |
-| Opportunity Funnel (pipeline by stage) | Funnel | The distribution of opportunities and their value across the sales stages | From the CRM section |
+| Revenue vs. expenses | Grouped bars | Sales and purchases by month | If the period is 60 days or less it switches to a **daily breakdown**; empty months appear as zero |
+| Top 5 products by sales | Bars | Products by invoice line value | Descending order, cancelled excluded |
+| Receivables aging | Bars | Outstanding receivables in 0-30 / 31-60 / 61-90 / 90+ buckets | Uses the due date and excludes paid and cancelled invoices |
+| Cash flow | Bars (in/out) | Cash account movement from journal entries | Detects accounts **by name**: "cash box", "cash", "treasury", or `cash`/`treasury` |
+| Sales vs. purchases trend | Dual lines | The last 30 days of the selected period | Daily |
+| Profit trend | Lines | Sales − purchases per day | Derived from the previous chart |
+| Product category share | Pie and percentages | The distribution of inventory value (quantity × cost) across categories | The top 6 categories; the rest go to "Uncategorized" |
+| Opportunity funnel | Funnel | The distribution of opportunities and their value across sales stages | From the CRM module |
 
-## Alerts & Quick Actions
+<Warning>
+The cash flow chart is the one most exposed to silent error: if your cash accounts are named
+"National Bank" or "1130" only, the chart will not find them and will show zero — which is not a real
+zero. Rename them to include one of the words above.
+</Warning>
 
-The **Alerts card** (bottom left) — every item is a link that takes you straight to the target:
+---
 
-| Alert | What it means | Link |
+## Alerts and quick actions
+
+The **alerts card** (bottom left). Every line is a link that takes you to where the issue is handled:
+
+| Alert | What it means | Takes you to |
 |---|---|---|
 | Low stock | Items that reached the minimum alert threshold in any warehouse | Products |
-| Overdue invoices | Sales invoices past their due date and not fully paid | Sales Invoices |
-| Old debts (90+ days) | Receivables past 90 days in the aging report | Customer Statement |
+| Overdue invoices | Invoices past their due date and not fully paid | Sales invoices |
+| Old debts (90+ days) | Receivables older than 90 days in the aging report | Customer statement |
 | Employees | Total employees | Employees |
 
-The **Quick Actions card** — colored buttons: a new sales invoice, a new journal entry, a new product, a new customer.
+The **quick actions card**: new sales invoice, new journal entry, new product, new customer — four
+buttons that shorten the path to the most frequent operations.
+
+---
 
 ## Export
 
-Three buttons in the dashboard header (they require `reports.export`):
+Three buttons in the dashboard header, requiring `reports.export`:
 
 | Button | Output |
 |---|---|
-| Export Excel | An `.xlsx` file with the KPI table (Indicator \| Value): revenue, expenses, net profit, invoice count, product count, customer count |
-| Export PDF | A PDF file with the same table plus a company name header and the report date |
-| Export HTML | An HTML file ready for sharing with the same formatting |
+| Export Excel | An `.xlsx` file with the KPI table (indicator, value): revenue, expenses, net profit, invoice count, product count, customer count |
+| Export PDF | A PDF with the same table plus a company name header and the report date |
+| Export HTML | An HTML file ready to share in the same formatting |
 
-- The file name follows the format `Dashboard_YYYY-MM-DD`.
-- The header carries the active company name, and the page direction follows the UI language (RTL/LTR).
+- The file name follows the pattern `Dashboard_YYYY-MM-DD`.
+- The header carries the active company name, and page direction follows the interface language (RTL/LTR).
+- The export reflects the filters applied at the moment you click, not the dashboard's default settings.
 
-## Common Errors & Fixes
+---
 
-| Situation | Cause | Solution |
+## Common errors
+
+| Situation | Cause | Fix |
 |---|---|---|
-| "لا تملك صلاحية لعرض هذه الصفحة" (You do not have permission to view this page) | Your role lacks `reports.view` | Ask the manager to grant the permission from the Roles page |
-| The export buttons are grayed out | Your role lacks `reports.export` | Ask for the export permission to be granted |
-| No data | No movements in the selected period | Widen the period (e.g. "Year") or click "Reset filters" |
-| The cash flow chart is zero | The cash account names do not match the detection words | Rename the account to include "صندوق", "نقد", or "خزينة" |
-| The comparison percentage does not appear | "Compare with previous" is off, or the previous period was zero | Enable the option; periods whose predecessor was zero produce no percentage |
+| "You do not have permission to view this page" | Your role lacks `reports.view` | Ask for it on the Roles page |
+| The export buttons are greyed out | Your role lacks `reports.export` | Request the export permission |
+| No data | No movements in the selected period | Widen the period to "Year" or click "Reset filters" |
+| The cash flow chart is zero | The cash account names do not match the detection words | Rename them to include "cash box", "cash", or "treasury" |
+| The comparison percentage does not appear | The option is off, or the previous period was zero | Enable it; there is no percentage on a zero base |
+| Net profit is negative despite good sales | Purchases are counted in full within the period | Review when purchase invoices were posted and their dates |
 
-## Tips
+<AccordionGroup>
+  <Accordion title="Why do the dashboard figures differ from the sales analysis report?" icon="calculator">
+    Because each screen has its own scope. The dashboard reads non-cancelled invoices in the selected
+    period, while the report may filter by customer, product, or status. Match the filters first, then
+    compare — never compare a filtered number with a comprehensive one.
+  </Accordion>
 
-- Start your day with the "Today" filter to review the sales activity, and review "Receivables Aging" weekly to track collections.
-- Enable "Compare with previous" before the monthly review meetings so the growth percentages appear directly on the cards.
-- Click any card to jump to its details — the dashboard is a launching point, not a final destination.
-- Use "Custom" to compare specific campaigns or seasons (e.g. Ramadan versus the back-to-school peak).
+  <Accordion title="Do drafts appear on the dashboard?" icon="file-invoice">
+    No. Every card and every chart reads posted documents only, and cancelled ones are excluded. A
+    draft does not become a visible number until it is posted — this protects the reports from
+    unapproved work in progress.
+  </Accordion>
+
+  <Accordion title="Why does the manufacturing section sometimes disappear?" icon="industry">
+    Because extra sections are hidden when their data is missing, not when your permission is missing.
+    If you manage work orders and do not see the section, check for posted orders in the period — not
+    your permissions.
+  </Accordion>
+
+  <Accordion title="Can I save a particular filter setup?" icon="filter">
+    Filters reset to "current month" on every visit by default, and that is deliberate so you never
+    mistake current numbers for an old period. Use a preset or the "Custom" button to rebuild a fixed
+    range when you need one.
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Practical tips
+
+- **Start your day with the "Today" filter**: yesterday's movement exposes an entry error before it
+  grows at month end.
+- **Review receivables aging weekly**: the 90+ bucket is a collections call list, not a reporting figure.
+- **Click the cards**: the dashboard is a starting point; a number without its detail hides the cause.
+- **Compare seasons**: "Custom" lets you compare Ramadan against the back-to-school peak precisely.
+- **Do not export before setting the period**: an Excel file with the wrong date is worse than no file.
+
+---
+
+<CardGroup cols={2}>
+  <Card title="Reports hub" icon="table-columns" href="/en/14-reports/02-reports-hub">
+    The full index: 30 ready reports with each one's route and when to use it.
+  </Card>
+  <Card title="Financial reports" icon="chart-line" href="/en/06-accounting/04-financial-reports">
+    Trial balance, income statement, and statement of financial position — the detail behind the profit cards.
+  </Card>
+  <Card title="Journal entries" icon="file-invoice" href="/en/06-accounting/02-journal-entries">
+    The source of the cash and expense movement the cash flow chart reads.
+  </Card>
+  <Card title="Permissions matrix" icon="shield" href="/en/99-appendix/02-permissions-matrix">
+    Who sees the dashboard and who exports it — the full table for every role.
+  </Card>
+</CardGroup>
