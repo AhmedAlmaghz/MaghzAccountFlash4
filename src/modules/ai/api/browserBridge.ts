@@ -1305,6 +1305,15 @@ export const browserAiBridge = {
              AND (i.after_seq IS NULL OR i.after_seq IN (
                SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'done'
              ))
+             AND NOT EXISTS (
+               SELECT 1 FROM ai_job_items d
+               WHERE d.batch_id = $1::uuid AND d.company_id = $2::uuid
+                 AND d.ref IS NOT NULL AND d.status <> 'done'
+                 AND (
+                   i.args::text LIKE '%@' || d.ref || '%'
+                   OR i.args::text LIKE '%{{' || d.ref || '%'
+                 )
+             )
              AND EXISTS (
                SELECT 1 FROM ai_job_batches b
                WHERE b.id = $1::uuid AND b.company_id = $2::uuid
