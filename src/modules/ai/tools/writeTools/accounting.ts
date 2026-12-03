@@ -502,6 +502,8 @@ export const accountingWriteTools: ToolDefinition[] = [
           notes: notesCombined || undefined,
           reference: reference || undefined,
           status: 'posted',
+          // P0-9 idempotency: forward ctx.idempotencyKey so retries never duplicate the voucher.
+          ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
         },
         ctx.userId
       );
