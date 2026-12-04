@@ -6,7 +6,7 @@ slug: "en/06-accounting/03-vouchers"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-12
-version: "0.36.19"
+version: "0.36.20"
 author: "Ahmed Almaghz"
 ---
 

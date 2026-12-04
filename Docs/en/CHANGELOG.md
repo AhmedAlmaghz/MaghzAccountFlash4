@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.36.19 to v0.36.19 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.36.20 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.36.19"
+version: "0.36.20"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -19,6 +19,41 @@ created: 2026-09-20
 - **Current version:** `v0.36.19`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
+
+---
+
+## v0.36.20 — Every screenshot now shows in the guide
+
+<sub>2026-12-04</sub>
+
+A documentation release; no application code changed. The guide had a silent rot problem: of the
+112 screenshots captured per language, **31 (28%) were committed but never referenced by any page**.
+The manual described thirty reports and displayed none of them. A missing image only breaks a page
+when someone reads it, which is why nobody noticed.
+
+| What improved | What you will notice |
+|---|---|
+| **Every report now has a screenshot** | Each of the thirty reports shows its own screen, on the page that explains it |
+| **No index page is a gallery** | The reports hub keeps one representative figure per section, not twenty-five |
+| **Two new automated gates** | CI fails if a screenshot is captured and never embedded, or if one page grows past 3 MB of images |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — placement, and a mistake worth recording" icon="code">
+    The first attempt put 25 orphaned figures on `14-reports/02-reports-hub.md`. That page reached
+    **6.8 MB** against a site-wide median of 0.45 MB — three times the heaviest legitimate chapter.
+    The plan had been to hide them in an `<Accordion>`; that does not work. A collapsed panel still
+    emits an `<img>`, so the browser downloads all of it. Collapsing changes the layout, not the
+    transfer.
+
+    Figures are now distributed to the page that explains each report (journal entries in the
+    accounting chapter, not in a screenshot index). The hub carries one lead figure per catalog
+    section (7 total) at 2.51 MB.
+
+    `scripts/docs-wire-reports.mjs` (`npm run docs:wire`) generates the insertions and is idempotent.
+    `docs-orphans.mjs` enforces that every PNG appears in a page; `docs-weight.mjs` caps a page at
+    3 MB. Both were verified by deliberately breaking them.
+  </Accordion>
+</AccordionGroup>
 
 ---
 

@@ -6,7 +6,7 @@ slug: "ar/14-reports/02-reports-hub"
 group: "التقارير"
 language: "ar"
 created: 2026-09-12
-version: "0.36.19"
+version: "0.36.20"
 author: "Ahmed Almaghz"
 ---
 

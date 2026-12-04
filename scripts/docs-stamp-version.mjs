@@ -118,9 +118,20 @@ for (const file of files) {
           continue;
         }
         // A page description names the release it documents.
+        //
+        // Careful: some descriptions state a RANGE ("from v0.15.18 to
+        // v0.36.16"). A blanket replace turned that into "from v0.36.19 to
+        // v0.36.19" — a sentence that says nothing. Only the range's END moves
+        // with the release; the start is the origin of the history.
         if (/^description:\s*"/.test(lines[i]) && /\d+\.\d+\.\d+/.test(lines[i])) {
-          const next = lines[i].replace(/(\d+\.\d+\.\d+)/g, (v) => (v === VERSION ? v : VERSION));
-          if (next !== lines[i]) {
+          const prev = lines[i];
+          const rangeRe = /((?:from|من)\s+v?)(\d+\.\d+\.\d+)(\s+(?:to|حتى)\s+v?)(\d+\.\d+\.\d+)/;
+          const next = rangeRe.test(prev)
+            ? prev.replace(rangeRe, (_, a, start, mid, end) =>
+                `${a}${start}${mid}${end === VERSION ? end : VERSION}`
+              )
+            : prev.replace(/(\d+\.\d+\.\d+)/g, () => VERSION);
+          if (next !== prev) {
             lines[i] = next;
             fmChanges++;
             changed = true;

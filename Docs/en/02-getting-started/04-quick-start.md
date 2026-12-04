@@ -6,7 +6,7 @@ slug: "en/02-getting-started/04-quick-start"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.36.19"
+version: "0.36.20"
 author: "Ahmed Almaghz"
 ---
 
