@@ -87,3 +87,4 @@ for (const { lang, p } of rows) {
   }
 }
 console.log(`\nscanned=${rows.length}  suspicious=${suspicious}`);
+process.exit(suspicious === 0 ? 0 : 1);

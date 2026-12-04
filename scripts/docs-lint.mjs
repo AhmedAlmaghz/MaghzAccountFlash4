@@ -84,3 +84,7 @@ for (const lang of LANGS) {
 }
 
 console.log(`\nchecks=${checked}  problems=${errors}`);
+
+// Exit non-zero so docs-check-all (and CI) can actually fail on this.
+// Without it the gate printed its problems and always reported success.
+process.exit(errors === 0 ? 0 : 1);

@@ -16,7 +16,7 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.36.19`
+- **Current version:** `v0.36.20`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 

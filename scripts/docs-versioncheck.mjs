@@ -23,6 +23,18 @@ function walkDir(dir, out = []) {
 // only flag a mention that is presented as the CURRENT release.
 const CURRENT_HINT = /(current|الإصدار|version is|هذا الدليل يطابق|this guide matches)\s*[`*]*\s*$/i;
 
+/**
+ * Lines that assert the release you are running now. This must match the
+ * labels used by `docs-stamp-version.mjs`, otherwise the two disagree: the
+ * stamp fixes a line and the check never looks at it, so a stale "current
+ * version" can pass CI untouched.
+ *
+ * The CHANGELOG is otherwise exempt (its body is history), but these claims are
+ * metadata: it opened with `- **Current version:** v0.36.19` one line above the
+ * entry announcing v0.36.20, and this gate did not notice.
+ */
+const CURRENT_CLAIM = /(النسخة الحالية|الإصدار الحالي|الإصدار المرجعي|إصدار التطبيق|إصدار المنتج|Current version|Reference version|Application version|Product version)/i;
+
 let problems = 0;
 const files = ['ar', 'en'].flatMap((l) => walkDir(path.join(docsDir, l)));
 
@@ -30,11 +42,23 @@ for (const f of files) {
   const text = fs.readFileSync(f, 'utf8');
   const rel = path.relative(docsDir, f).replace(/\\/g, '/');
   if (!new RegExp(`version:\\s*"${VERSION.replace(/\./g, '\\.')}"`).test(text)) continue;
-  if (/CHANGELOG/.test(rel)) continue;
+
+  // The release history keeps every old number on purpose; only its explicit
+  // "current version" summary line is checked.
+  const changelog = /CHANGELOG/.test(rel);
 
   const stale = [];
   const lines = text.split('\n');
   for (const line of lines) {
+    if (changelog) {
+      // `## vX` headings and body prose are the history itself.
+      if (/^#{1,6}\s/.test(line)) continue;
+      for (const m of line.matchAll(/v0\.\d+\.\d+/g)) {
+        if (m[0] === `v${VERSION}`) continue;
+        if (CURRENT_CLAIM.test(line)) stale.push(m[0]);
+      }
+      continue;
+    }
     for (const m of line.matchAll(/v0\.\d+\.\d+/g)) {
       if (m[0] === `v${VERSION}`) continue;
       const before = line.slice(0, m.index);
@@ -51,3 +75,4 @@ for (const f of files) {
 }
 
 console.log(`\nfiles=${files.length}  staleVersionFiles=${problems}`);
+process.exit(problems === 0 ? 0 : 1);

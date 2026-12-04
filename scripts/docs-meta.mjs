@@ -71,3 +71,4 @@ for (const lang of ['ar', 'en']) {
 }
 
 console.log(`\nproblems=${problems}`);
+process.exit(problems === 0 ? 0 : 1);

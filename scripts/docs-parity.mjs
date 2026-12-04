@@ -64,3 +64,6 @@ for (const [label, files] of [['ar', arFiles], ['en', enFiles]]) {
     `Card=${sum(files, /<Card /g)}`
   );
 }
+
+console.log(`\nmermaidDrift=${drift}`);
+process.exit(drift === 0 ? 0 : 1);

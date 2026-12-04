@@ -29,3 +29,4 @@ const missing = uniq.filter((p) => {
 console.log('doc paths in nav:', uniq.length);
 console.log('missing files:', missing.length);
 missing.forEach((m) => console.log('  -', m));
+process.exit(missing.length === 0 ? 0 : 1);

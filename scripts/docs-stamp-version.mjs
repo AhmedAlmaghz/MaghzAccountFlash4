@@ -43,6 +43,14 @@ if (!/^\d+\.\d+\.\d+$/.test(VERSION)) {
  * frontmatter still tracks the current release, so it is handled specially:
  * the `version:` key is stamped, everything below the closing `---` is left
  * untouched.
+ *
+ * One exception, and it bit us: the page opens with an explicit
+ * "- **Current version:** `vX`" summary line. Freezing the whole body left
+ * that line claiming `v0.36.19` while `package.json` said `0.36.20` — the
+ * page contradicted itself one line above the entry announcing the new
+ * release. A "current version" claim is metadata wherever it appears, so it
+ * is stamped even here; every `## vX` heading and every historical mention
+ * stays verbatim.
  */
 const BODY_FROZEN = new Set(['CHANGELOG.md']);
 
@@ -143,8 +151,23 @@ for (const file of files) {
 
   // ── prose ───────────────────────────────────────────────────────────────
   // Release history keeps its body verbatim: every old version number in it is
-  // the point of the page.
+  // the point of the page — with one exception. An explicit "current version"
+  // summary line is metadata, not history, so it is stamped like anywhere else.
+  // Leaving it frozen made the page state `v0.36.19` directly above the entry
+  // announcing `v0.36.20`.
   if (bodyFrozen) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      // `## vX` headings are history; never touch them.
+      if (/^#{1,6}\s/.test(line)) continue;
+      if (!CURRENT_LABEL.test(line)) continue;
+      const next = line.replace(/(\d+\.\d+\.\d+)/g, () => VERSION);
+      if (next !== line) {
+        lines[i] = next;
+        lineChanges++;
+        changed = true;
+      }
+    }
     if (changed) {
       touched.push(path.relative(ROOT, file).replace(/\\/g, '/'));
       if (!DRY) fs.writeFileSync(file, lines.join('\n'), 'utf8');

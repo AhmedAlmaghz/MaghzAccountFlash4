@@ -11,10 +11,12 @@ function pngSize(buf) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
+let problems = 0;
+let totalImages = 0;
+
 for (const lang of ['ar', 'en']) {
   const root = path.join(docsDir, lang, 'assets');
   if (!fs.existsSync(root)) continue;
-
   const rows = [];
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -47,4 +49,10 @@ for (const lang of ['ar', 'en']) {
   tiny.slice(0, 10).forEach((r) => console.log(`   ${r.rel}  ${r.w}x${r.h}  ${(r.bytes / 1024).toFixed(0)}KB`));
   console.log(`odd heights (<100 or >6000): ${oddRatio.length}`);
   oddRatio.slice(0, 10).forEach((r) => console.log(`   ${r.rel}  ${r.w}x${r.h}`));
+
+  problems += nonRetina.length + tiny.length + oddRatio.length;
+  totalImages += total;
 }
+
+console.log(`\ntotal=${totalImages}  problems=${problems}`);
+process.exit(problems === 0 ? 0 : 1);
