@@ -40,32 +40,22 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0007_remove_line_discount_vat.sql',
       '0008_pos_checkout_repair.sql',
       '0009_paper_reference.sql',
+      '0010_returns_currency.sql',
+      '0011_stock_adjustment_lines.sql',
+      '0012_idempotency_keys.sql',
     ]);
   });
 
   it('journal mirrors the migration files in order', () => {
     const journal = JSON.parse(readFileSync(join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8'));
-    expect(journal.entries).toHaveLength(10);
-    expect(journal.entries[0].tag).toBe('0000_init');
-    expect(journal.entries[0].idx).toBe(0);
-    expect(journal.entries[1].tag).toBe('0001_asset_periods');
-    expect(journal.entries[1].idx).toBe(1);
-    expect(journal.entries[2].tag).toBe('0002_products_opening_date');
-    expect(journal.entries[2].idx).toBe(2);
-    expect(journal.entries[3].tag).toBe('0003_sessions');
-    expect(journal.entries[3].idx).toBe(3);
-    expect(journal.entries[4].tag).toBe('0004_doc_version_columns');
-    expect(journal.entries[4].idx).toBe(4);
-    expect(journal.entries[5].tag).toBe('0005_document_number_uniques');
-    expect(journal.entries[5].idx).toBe(5);
-    expect(journal.entries[6].tag).toBe('0006_audit_session_id');
-    expect(journal.entries[6].idx).toBe(6);
-    expect(journal.entries[7].tag).toBe('0007_remove_line_discount_vat');
-    expect(journal.entries[7].idx).toBe(7);
-    expect(journal.entries[8].tag).toBe('0008_pos_checkout_repair');
-    expect(journal.entries[8].idx).toBe(8);
-    expect(journal.entries[9].tag).toBe('0009_paper_reference');
-    expect(journal.entries[9].idx).toBe(9);
+    // Keep this in lock-step with the files list above: a journal that lags the
+    // checkout is how 0010–0012 shipped without ever being applied.
+    expect(journal.entries).toHaveLength(files.length);
+    files.forEach((f, i) => {
+      const tag = f.replace(/\.sql$/, '');
+      expect(journal.entries[i].tag, `journal entry ${i}`).toBe(tag);
+      expect(journal.entries[i].idx, `journal idx ${i}`).toBe(i);
+    });
     expect(journal.dialect).toBe('postgresql');
     // Snapshot must exist for future drizzle-kit generate diffs.
     expect(existsSync(join(MIGRATIONS_DIR, 'meta', '0000_snapshot.json'))).toBe(true);
@@ -133,6 +123,34 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       const name = f.replace(/\.sql$/, '');
       expect(pglite).toContain(`'${name}'`);
     }
+  });
+
+  it('both engines register the SAME migration set (Electron is glob-driven, PGlite is not)', () => {
+    // electron/migrationRunner.js replays every drizzle/*.sql on disk, so its
+    // set is implicit. pgliteAdapter.ts imports each file EXPLICITLY — the one
+    // place a new migration can be forgotten. 0012 was: the tables got no
+    // idempotency_key, every write naming it failed with 42703, and the user
+    // saw only "خطأ في قاعدة البيانات". Pin the two sets together.
+    const pglite = readFileSync(join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'), 'utf8');
+    const registered = [...pglite.matchAll(/\{ name: '([0-9]{4}_[a-z0-9_]+)', sql: schema\w+ \}/g)].map((m) => m[1]);
+    const onDisk = files.map((f) => f.replace(/\.sql$/, ''));
+    expect(registered).toEqual(onDisk);
+
+    // …and every registered migration must be importable, or the bundle breaks.
+    for (const name of registered) {
+      expect(pglite).toContain(`@root/drizzle/${name}.sql?raw`);
+    }
+  });
+
+  it('0012 idempotency columns are added by an additive migration, not assumed', () => {
+    const sql12 = readFileSync(join(MIGRATIONS_DIR, '0012_idempotency_keys.sql'), 'utf-8');
+    for (const t of ['sales_invoices', 'receipt_vouchers', 'payment_vouchers']) {
+      expect(sql12).toMatch(new RegExp(`ALTER TABLE ${t}\\s+ADD COLUMN IF NOT EXISTS idempotency_key varchar\\(200\\)`));
+      expect(sql12).toMatch(new RegExp(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${t}_idempotency_key`));
+    }
+    // The index is PARTIAL — every ON CONFLICT targeting it must repeat the
+    // predicate, or Postgres raises 42P10.
+    expect(sql12).toMatch(/WHERE idempotency_key IS NOT NULL/);
   });
 });
 

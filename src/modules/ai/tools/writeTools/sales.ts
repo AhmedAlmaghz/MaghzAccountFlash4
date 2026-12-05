@@ -139,9 +139,20 @@ export const salesWriteTools: ToolDefinition[] = [
 
       const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
-      // Phase A-1 (0007): per-line discount/VAT removed — the invoice head
-      // carries discountAmount/vatAmount below.
-      const lines = resolved.map((l) => ({ ...l, lineTotal: round2(l.quantity * l.unitPrice) }));
+      // Phase A-1 (0007): per-line discount/VAT columns were DROPPED from
+      // sales_invoice_lines — both values live on the invoice head now.
+      // resolveLineUnits still returns them as 0 for the shared ResolvedLine
+      // shape, so spreading `{...l}` shipped two dead keys on every line.
+      // Map explicitly: the wire payload must match the real schema.
+      const lines = resolved.map((l) => ({
+        productId: l.productId,
+        quantity: l.quantity,
+        unitId: l.unitId,
+        unitFactor: l.unitFactor,
+        baseQuantity: l.baseQuantity,
+        unitPrice: l.unitPrice,
+        lineTotal: round2(l.quantity * l.unitPrice),
+      }));
       const subtotal = round2(lines.reduce((s, l) => s + l.lineTotal, 0));
       const lineDiscountTotal = 0;
       // Header discount under the subtotal — same arithmetic as the forms.

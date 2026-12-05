@@ -305,6 +305,16 @@ const PG_STATE_CODES = {
   '22P02': 'INVALID_TEXT_REPRESENTATION',
   '40001': 'SERIALIZATION_FAILURE',
   '40P01': 'DEADLOCK_DETECTED',
+  // 42601 is the class that covered the "LIMIT #,# syntax is not supported"
+  // regression: it was falling into the generic DB_ERROR bucket, i.e. the user
+  // saw "خطأ في قاعدة البيانات" for a malformed statement the code owned.
+  '42601': 'SYNTAX_ERROR',
+  // 42P10 = "no unique or exclusion constraint matching ON CONFLICT". A code
+  // defect, not a data problem — it must never read as a generic DB failure.
+  '42P10': 'INVALID_CONFLICT_TARGET',
+  // Drift behind the shipped migrations (self-heal acts on exactly these two).
+  '42703': 'UNDEFINED_COLUMN',
+  '42P01': 'UNDEFINED_TABLE',
 };
 
 function pgFailurePayload(err) {
@@ -6072,16 +6082,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const lr = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
       const idemKey = p.idempotencyKey || null;
       const params = [cid, String(p.invoiceNumber || ''), String(p.customerId), p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, idemKey];
+      // NOTE (2026-12-05): the whole `WITH … SELECT … LIMIT 1` must stay OPEN
+      // until every CTE is chained. The previous version closed the statement
+      // with `LIMIT 1` and then appended `,lines_ins AS (…)` after it, which
+      // Postgres rejects ("LIMIT #,# syntax is not supported") — every invoice
+      // with lines failed, i.e. every real invoice. The terminal SELECT is now
+      // concatenated last, after the optional lines CTE.
+      //
+      // `ON CONFLICT` MUST carry the partial-index predicate
+      // (`WHERE idempotency_key IS NOT NULL`) because 0012 created a PARTIAL
+      // unique index; without the predicate Postgres cannot infer it and
+      // raises 42P10 ("no unique or exclusion constraint matching the
+      // ON CONFLICT specification") — this fired even for NULL keys.
       let sql = `WITH inv AS (
         INSERT INTO sales_invoices (company_id, invoice_number, customer_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, idempotency_key)
         VALUES ($1::uuid, $2, $3::uuid, $4::date, $5::date, $6::numeric, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::varchar, $12::numeric, $13::numeric, $14::numeric, $15::varchar, $16, $17::uuid, $18, $19::uuid, $20::uuid, $21, $22::varchar)
-        ON CONFLICT (company_id, idempotency_key) DO NOTHING
+        ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
         RETURNING id
-      )
-      SELECT id FROM ins
-      UNION ALL
-      SELECT id FROM sales_invoices WHERE idempotency_key = $22::varchar AND company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
-      LIMIT 1`;
+      )`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -6099,7 +6117,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         // products inside the same statement — mirrors sales/api.ts fallback.
         sql += `,lines_ins AS (INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity, COALESCE(p.cost_price, 0) FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $1::uuid)`;
       }
-      sql += ' SELECT id FROM inv';
+      // Terminal SELECT last — after every CTE, including the optional lines
+      // CTE. `ins` re-reads `inv` (the INSERT's RETURNING); an idempotent retry
+      // that hit ON CONFLICT DO NOTHING finds the existing row instead.
+      sql += `
+        ,ins AS (SELECT id FROM inv)
+        SELECT id FROM ins
+        UNION ALL
+        SELECT id FROM sales_invoices WHERE idempotency_key = $22::varchar AND company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
+        LIMIT 1`;
       return { sql, params };
     },
     paramCount: null,

@@ -4496,7 +4496,10 @@
       "serializationFailure": "Concurrency conflict — please retry",
       "deadlockDetected": "Request processing conflict — please retry",
       "dbError": "Database error",
-      "syntaxError": "Syntax error — invalid query"
+      "syntaxError": "Syntax error — invalid query",
+      "invalidConflictTarget": "Save structure conflict — idempotency index mismatch (database upgrade required)",
+      "undefinedColumn": "Database is outdated — missing column. Run the schema update, then retry",
+      "undefinedTable": "Database is outdated — missing table. Run the schema update, then retry"
     }
   },
   "common": {

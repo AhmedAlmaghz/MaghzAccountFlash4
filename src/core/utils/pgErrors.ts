@@ -27,7 +27,10 @@ export type PgFailureCode =
   | 'SERIALIZATION_FAILURE'
   | 'DEADLOCK_DETECTED'
   | 'DB_ERROR'
-  | 'SYNTAX_ERROR';
+  | 'SYNTAX_ERROR'
+  | 'INVALID_CONFLICT_TARGET'
+  | 'UNDEFINED_COLUMN'
+  | 'UNDEFINED_TABLE';
 
 export interface PgFailure {
   /** Stable key — safe for programmatic branching, never localised. */
@@ -50,6 +53,9 @@ const PG_STATE_CODES: Record<string, PgFailureCode> = {
   '40001': 'SERIALIZATION_FAILURE',
   '40P01': 'DEADLOCK_DETECTED',
   '42601': 'SYNTAX_ERROR',
+  '42P10': 'INVALID_CONFLICT_TARGET',
+  '42703': 'UNDEFINED_COLUMN',
+  '42P01': 'UNDEFINED_TABLE',
 };
 
 /**
@@ -67,6 +73,9 @@ export const PG_MESSAGE_KEYS: Record<PgFailureCode, string> = {
   DEADLOCK_DETECTED: 'errors.db.deadlockDetected',
   DB_ERROR: 'errors.db.dbError',
   SYNTAX_ERROR: 'errors.db.syntaxError',
+  INVALID_CONFLICT_TARGET: 'errors.db.invalidConflictTarget',
+  UNDEFINED_COLUMN: 'errors.db.undefinedColumn',
+  UNDEFINED_TABLE: 'errors.db.undefinedTable',
 };
 
 /**
@@ -87,6 +96,9 @@ export const PG_AR_SENTENCES: Record<PgFailureCode, string> = {
   DEADLOCK_DETECTED: 'تعارض في معالجة الطلبات — أعد المحاولة',
   DB_ERROR: 'خطأ في قاعدة البيانات',
   SYNTAX_ERROR: 'خطأ في الصياغة — الاستعلام غير صالح',
+  INVALID_CONFLICT_TARGET: 'تعارض في بنية الحفظ — فهرس التكرار غير مطابق (يحتاج ترقية قاعدة البيانات)',
+  UNDEFINED_COLUMN: 'قاعدة البيانات قديمة — عمود مفقود. شغّل تحديث المخطط ثم أعد المحاولة',
+  UNDEFINED_TABLE: 'قاعدة البيانات قديمة — جدول مفقود. شغّل تحديث المخطط ثم أعد المحاولة',
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -777,7 +777,14 @@ export const salesApi = {
       const idemKey = data.idempotencyKey;
       const idemCol = idemKey ? ',idempotency_key' : '';
       const idemVal = idemKey ? ',$24::varchar' : '';
-      const idemConflict = idemKey ? ' ON CONFLICT (company_id, idempotency_key) DO NOTHING' : '';
+      // 0012 created a PARTIAL unique index (`WHERE idempotency_key IS NOT
+      // NULL`), so the ON CONFLICT target must repeat that predicate —
+      // otherwise Postgres cannot infer the arbiter index and raises 42P10
+      // ("no unique or exclusion constraint matching the ON CONFLICT
+      // specification") for EVERY insert, key or no key.
+      const idemConflict = idemKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING'
+        : '';
       const params: unknown[] = [
         invoiceId,
         data.companyId,

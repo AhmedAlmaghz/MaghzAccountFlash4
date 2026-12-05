@@ -111,6 +111,7 @@ import schemaPosCheckoutRepair from '@root/drizzle/0008_pos_checkout_repair.sql?
 import schemaPaperReference from '@root/drizzle/0009_paper_reference.sql?raw';
 import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
 import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
+import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -127,6 +128,10 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0009_paper_reference', sql: schemaPaperReference },
   { name: '0010_returns_currency', sql: schemaReturnsCurrency },
   { name: '0011_stock_adjustment_lines', sql: schemaStockAdjustmentLines },
+  // 0012 adds sales_invoices/receipt_vouchers/payment_vouchers.idempotency_key.
+  // Missing it made every write that names the column fail with 42703 — which
+  // the renderer reported as the generic "خطأ في قاعدة البيانات".
+  { name: '0012_idempotency_keys', sql: schemaIdempotencyKeys },
 ];
 
 /**
