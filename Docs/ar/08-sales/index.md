@@ -6,7 +6,7 @@ slug: "ar/08-sales/index"
 group: "المبيعات"
 language: "ar"
 created: 2026-09-12
-version: "0.37.0"
+version: "0.37.1"
 author: "Ahmed Almaghz"
 ---
 

@@ -1,19 +1,19 @@
 ---
 title: "User Guide — MaghzAccountPro"
 sidebarTitle: "Overview"
-description: "The official guide for MaghzAccountPro v0.37.0 — an integrated ERP accounting system with an Arabic-first interface, IFRS-compliant double-entry accounting, and an AI agent that executes tasks."
+description: "The official guide for MaghzAccountPro v0.37.1 — an integrated ERP accounting system with an Arabic-first interface, IFRS-compliant double-entry accounting, and an AI agent that executes tasks."
 slug: "en/index"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.37.0"
+version: "0.37.1"
 author: "Ahmed Almaghz"
 ---
 
 # User Guide — MaghzAccountPro
 
 <Info>
-**Version v0.37.0** · An enterprise resource planning (ERP) system for small and medium businesses in the Arab world.
+**Version v0.37.1** · An enterprise resource planning (ERP) system for small and medium businesses in the Arab world.
 IFRS-compliant double-entry accounting, flexible VAT for four tax jurisdictions, multi-currency, point of sale,
 manufacturing, human resources, and an AI agent named **"Maghz"** that executes tasks inside the system after your approval.
 </Info>
@@ -37,11 +37,11 @@ manufacturing, human resources, and an AI agent named **"Maghz"** that executes 
 
 ## Documentation status
 
-This guide matches the **source code** of release `v0.37.0` — it describes no planned features and leaves no shipped feature undocumented.
+This guide matches the **source code** of release `v0.37.1` — it describes no planned features and leaves no shipped feature undocumented.
 
 | Area | Status |
 |---|---|
-| Application version | `v0.37.0` (source of truth: `package.json`) |
+| Application version | `v0.37.1` (source of truth: `package.json`) |
 | Modules | **14** operational modules |
 | Report pages | **30** reports in the reports hub |
 | Permissions | **56** permissions in 12 groups |

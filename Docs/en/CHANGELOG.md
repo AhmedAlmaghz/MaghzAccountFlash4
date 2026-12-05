@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.37.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.37.1 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.37.0"
+version: "0.37.1"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,59 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.37.0`
+- **Current version:** `v0.37.1`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.37.1 — Search finds what it says it finds
+
+<sub>2026-12-06</sub>
+
+A follow-up to the previous release. Showing the reference and notes columns made it clear the
+search across all four screens never reached them — and the defect was deeper than that: in receipt
+and payment vouchers the search **could not find a voucher number at all**, while the search box
+placeholder stated "voucher number / party".
+
+| What happened | Why |
+|---|---|
+| Typing an existing voucher number returned nothing | The Electron path searched the party name only |
+| The same search returned different rows | The renderer fallback searched number and party together |
+| The reference was never searched | It was absent from both paths |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — two paths, two different answers" icon="code">
+
+**Root cause:** each screen has two paths that execute a search — `registerRpc` in the main
+process (what actually runs on desktop) and a fallback in `api.ts` used when IPC is unavailable.
+The two had diverged:
+
+```
+dbHandler.js  →  AND ($4 IS NULL OR c.name ILIKE $4)                      ← party name only
+api.ts        →  (rv.voucher_number ILIKE $4 OR c.name ILIKE $4)          ← both
+```
+
+Nothing compared the two implementations, so nobody noticed. That is what makes it a silent
+failure: the UI promises something, the real path does something else, and nothing errors.
+
+**Now:** both paths search three fields — document number, party name, reference — across all four
+screens. The placeholder names all three, so it no longer promises what it does not do.
+
+**The guard:** `voucherSearch.test.ts` executes the real statement extracted from `dbHandler.js`
+against PGlite with real rows, and verifies that voucher number, reference and party name each find
+their rows — and that `total_count` reflects the filtered set rather than the table, otherwise the
+pager would claim two pages for one row. Proven to fail 3/3 on the pre-fix code and pass 9/9 after.
+
+**On writing that test:** extracting SQL from a 500 KB file went through two real mistakes before
+it was correct. First, the RPC name also appears in a section comment, so the search window slid
+into the *next* handler and validated someone else's SQL. Second, handlers build SQL two ways —
+`sql: \`…\`` inside an object, and `const sql = \`…\`` when the predicate is assembled — and
+matching only the former skips every handler of the latter kind. The extractor handles both and
+throws loudly if it captures foreign code.
+
+  </Accordion>
+</AccordionGroup>
 
 ## v0.37.0 — Reference and notes are visible in voucher and invoice lists
 

@@ -6,7 +6,7 @@ slug: "ar/Examples/01-retail-store"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.37.0"
+version: "0.37.1"
 author: "Ahmed Almaghz"
 ---
 

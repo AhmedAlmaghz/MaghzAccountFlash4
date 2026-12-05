@@ -6,7 +6,7 @@ slug: "en/08-sales/02-invoices"
 group: "Sales & Collections"
 language: "en"
 created: 2026-09-12
-version: "0.37.0"
+version: "0.37.1"
 author: "Ahmed Almaghz"
 ---
 
