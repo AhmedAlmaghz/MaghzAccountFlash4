@@ -359,7 +359,7 @@ export const ReceiptVouchersPage: React.FC = () => {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={`${t('search')} — ${t('accounting.voucherNumber')} / ${t('accounting.customer')}`}
+        searchPlaceholder={`${t('search')} — ${t('accounting.voucherNumber')} / ${t('accounting.reference')} / ${t('accounting.customer')}`}
         filterOptions={[
           { key: '', label: t('accounting.all') },
           { key: 'draft', label: t('accounting.draft') },

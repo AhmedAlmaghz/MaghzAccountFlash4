@@ -797,7 +797,7 @@ export const accountingApi = {
       }
       if (filters?.search) {
         params.push(`%${filters.search}%`);
-        conditions.push(`(rv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length})`);
+        conditions.push(`(rv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length} OR rv.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 
@@ -1361,7 +1361,7 @@ export const accountingApi = {
       }
       if (filters?.search) {
         params.push(`%${filters.search}%`);
-        conditions.push(`(pv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length})`);
+        conditions.push(`(pv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length} OR pv.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 

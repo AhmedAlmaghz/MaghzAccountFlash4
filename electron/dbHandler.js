@@ -2958,13 +2958,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const status = typeof p.status === 'string' && p.status ? p.status : null;
       const method = typeof p.paymentMethod === 'string' && p.paymentMethod ? p.paymentMethod : null;
       const search = TEXT_FILTER(p.search);
+      // Search must cover what the placeholder promises. It said "voucher
+      // number / customer" but Electron matched the customer name only, while
+      // the renderer fallback matched both — so the same query returned
+      // different results depending on which path ran. `reference` is included
+      // because the paper voucher number is what an accountant searches for
+      // when reconciling a physical document.
       const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                      FROM (SELECT COUNT(*)::int AS total_count
                              FROM receipt_vouchers rv LEFT JOIN customers c2 ON rv.customer_id = c2.id
                             WHERE rv.company_id = $1::uuid
                               AND ($2::text IS NULL OR rv.status = $2)
                               AND ($3::text IS NULL OR rv.payment_method = $3)
-                              AND ($4::text IS NULL OR c2.name ILIKE $4)) c
+                              AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c2.name ILIKE $4 OR rv.reference ILIKE $4)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT rv.*, c.name as customer_name
@@ -2973,7 +2979,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE rv.company_id = $1::uuid
                             AND ($2::text IS NULL OR rv.status = $2)
                             AND ($3::text IS NULL OR rv.payment_method = $3)
-                            AND ($4::text IS NULL OR c.name ILIKE $4)
+                            AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR rv.reference ILIKE $4)
                           ORDER BY rv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
@@ -2989,13 +2995,16 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const status = typeof p.status === 'string' && p.status ? p.status : null;
       const method = typeof p.paymentMethod === 'string' && p.paymentMethod ? p.paymentMethod : null;
       const search = TEXT_FILTER(p.search);
+      // Same predicate as the receipt side, for the same reason: the
+      // placeholder promises voucher number, and `reference` is the paper
+      // document an accountant reconciles against.
       const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                      FROM (SELECT COUNT(*)::int AS total_count
                              FROM payment_vouchers pv LEFT JOIN suppliers s2 ON pv.supplier_id = s2.id
                             WHERE pv.company_id = $1::uuid
                               AND ($2::text IS NULL OR pv.status = $2)
                               AND ($3::text IS NULL OR pv.payment_method = $3)
-                              AND ($4::text IS NULL OR s2.name ILIKE $4)) c
+                              AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR s2.name ILIKE $4 OR pv.reference ILIKE $4)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT pv.*, c.name as supplier_name, a.name_ar as expense_account_name
@@ -3005,7 +3014,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE pv.company_id = $1::uuid
                             AND ($2::text IS NULL OR pv.status = $2)
                             AND ($3::text IS NULL OR pv.payment_method = $3)
-                            AND ($4::text IS NULL OR c.name ILIKE $4)
+                            AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR pv.reference ILIKE $4)
                           ORDER BY pv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
@@ -6029,16 +6038,17 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       return {
         // P2: server-side invoice_number search (ASCII codes — no Arabic
-        // normalization trap). Mirrors the fallback API filter.
+        // normalization trap). Mirrors the fallback API filter. `reference` is
+        // included: the paper document number is what a reviewer searches for.
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%')) c
+                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, c.name as customer_name
                       FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')
                     ORDER BY i.date DESC
                     LIMIT $6 OFFSET $7
                   ) _p
@@ -6995,7 +7005,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const invoiceNumber = typeof p.invoiceNumber === 'string' && p.invoiceNumber.trim() !== '' ? p.invoiceNumber.trim() : null;
       return {
         // Document-number search stays server-side and exact (ASCII codes need
-        // no Arabic normalization) — mirrors the renderer fallback.
+        // no Arabic normalization) — mirrors the renderer fallback. `reference`
+        // is included: the paper document number is what a reviewer searches.
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM purchase_invoices i
@@ -7003,12 +7014,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                        WHERE i.company_id = $1::uuid
                 AND ($2::text IS NULL OR i.status = $2)
                 AND ($3::uuid IS NULL OR i.supplier_id = $3)
-                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%')) c
+                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_invoices i LEFT JOIN suppliers s ON i.supplier_id = s.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')
                     ORDER BY i.date DESC
                     LIMIT $5 OFFSET $6
                   ) _p

@@ -779,7 +779,7 @@ export const purchasesApi = {
       // codes need no Arabic normalization; ILIKE is exact here.
       if (filters?.invoiceNumber) {
         params.push(filters.invoiceNumber);
-        conditions.push(`i.invoice_number ILIKE '%' || $${params.length} || '%'`);
+        conditions.push(`(i.invoice_number ILIKE '%' || $${params.length} || '%' OR i.reference ILIKE '%' || $${params.length} || '%')`);
       }
       const where = conditions.join(' AND ');
 

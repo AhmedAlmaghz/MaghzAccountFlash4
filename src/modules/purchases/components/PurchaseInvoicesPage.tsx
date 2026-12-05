@@ -431,7 +431,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={t('search') + '...'}
+        searchPlaceholder={`${t('search')} — ${t('purchases.invoiceNumber')} / ${t('common.reference')}`}
         filterOptions={[
           { key: '', label: t('purchases.filter.all') },
           { key: 'draft', label: t('purchases.filter.draft') },

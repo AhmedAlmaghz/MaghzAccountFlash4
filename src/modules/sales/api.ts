@@ -659,7 +659,7 @@ export const salesApi = {
       // the client-side fuzzy window (newest 200) went blind beyond it.
       if (filters?.invoiceNumber) {
         params.push(filters.invoiceNumber);
-        conditions.push(`i.invoice_number ILIKE '%' || $${params.length} || '%'`);
+        conditions.push(`(i.invoice_number ILIKE '%' || $${params.length} || '%' OR i.reference ILIKE '%' || $${params.length} || '%')`);
       }
       const where = conditions.join(' AND ');
 
