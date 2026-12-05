@@ -2,7 +2,7 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileText, Plus, CheckSquare, Printer, Download, Wallet, CheckCircle2, Clock,
 ShoppingCart, Undo2 } from 'lucide-react';
-import { Card, Button, DynamicTable, Modal, Pagination, Can, PageHeader, StatsGrid, FilterBar } from '@/core/ui/components';
+import { Card, Button, DynamicTable, Modal, Pagination, Can, PageHeader, StatsGrid, FilterBar, TruncatedText } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
@@ -218,6 +218,8 @@ export const InvoicesPage: React.FC = () => {
       { key: 'totalAmount', header: t('sales.total') },
       { key: 'paidAmount', header: t('sales.paid') },
       { key: 'itemsCount', header: t('sales.itemsCount') },
+      { key: 'reference', header: t('common.reference') },
+      { key: 'notes', header: t('sales.notes') },
     ];
     const data = invoices.map(i => ({
       invoiceNumber: i.invoiceNumber,
@@ -233,6 +235,8 @@ export const InvoicesPage: React.FC = () => {
       totalAmount: i.totalAmount,
       paidAmount: i.paidAmount,
       itemsCount: i.lines?.length || 0,
+      reference: i.reference || '',
+      notes: i.notes || '',
     }));
     exportToExcel(data, exportColumns, `sales_invoices_${new Date().toISOString().split('T')[0]}`);
   };
@@ -244,6 +248,8 @@ export const InvoicesPage: React.FC = () => {
       { key: 'date', header: t('sales.date'), width: 20 },
       { key: 'status', header: t('sales.status.label'), width: 20 },
       { key: 'totalAmount', header: t('sales.total'), width: 25 },
+      { key: 'reference', header: t('common.reference'), width: 25 },
+      { key: 'notes', header: t('sales.notes'), width: 40 },
     ];
     const data = invoices.map(i => ({
       invoiceNumber: i.invoiceNumber,
@@ -251,6 +257,8 @@ export const InvoicesPage: React.FC = () => {
       date: i.date,
       status: STATUS_FLOW[i.status] || i.status,
       totalAmount: formatCurrency(i.totalAmount),
+      reference: i.reference || '',
+      notes: i.notes || '',
     }));
     exportToPDF(data, exportColumns, `sales_invoices_${new Date().toISOString().split('T')[0]}`, {
       title: t('sales.invoices'),
@@ -314,6 +322,29 @@ export const InvoicesPage: React.FC = () => {
       ),
     },
     { key: 'status', header: t('sales.status.label'), width: '110px', mobile: 'status' as const, render: (row: SalesInvoice) => <StatusBadge status={row.status} /> },
+    {
+      key: 'reference',
+      header: t('common.reference'),
+      width: '130px',
+      mobile: 'meta' as const,
+      render: (row: SalesInvoice) =>
+        row.reference ? (
+          <span
+            className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 tabular-nums"
+            title={row.reference}
+          >
+            {row.reference}
+          </span>
+        ) : (
+          <span className="text-slate-300 dark:text-slate-600 select-none">—</span>
+        ),
+    },
+    {
+      key: 'notes',
+      header: t('sales.notes'),
+      mobile: 'meta' as const,
+      render: (row: SalesInvoice) => <TruncatedText value={row.notes} maxWidth={220} />,
+    },
     { key: 'createdBy', header: t('common.createdBy'), width: '110px', mobile: 'hidden' as const, render: (row: SalesInvoice) => (
       <span className="text-xs text-slate-600 dark:text-slate-400">{getUserName(row.createdBy)}</span>
     ) },

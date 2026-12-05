@@ -16,6 +16,7 @@ export { PermissionGate, Can } from './PermissionGate';
 export { ToastContainer } from './Toast';
 export { PageLoader } from './PageLoader';
 export { DuplicateWarningDialog } from './DuplicateWarningDialog';
+export { TruncatedText, type TruncatedTextProps } from './TruncatedText';
 export { AppBrand } from './AppBrand';
 export { Select } from './Select';
 export { PageHeader } from './patterns/PageHeader';

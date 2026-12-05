@@ -9,7 +9,7 @@ import { useSettings } from '@/core/utils/useSettings';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useUserMap } from '@/core/utils/useUserMap';
 import { logAudit } from '@/core/utils/auditLogger';
-import { Card, Button, Modal, Pagination, Can, DynamicTable, PageHeader, StatsGrid, FilterBar } from '@/core/ui/components';
+import { Card, Button, Modal, Pagination, Can, DynamicTable, PageHeader, StatsGrid, FilterBar, TruncatedText } from '@/core/ui/components';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
@@ -207,6 +207,8 @@ export const PurchaseInvoicesPage: React.FC = () => {
       { key: 'vatAmount', header: t('purchases.vat'), width: 15 },
       { key: 'totalAmount', header: t('purchases.total'), width: 15 },
       { key: 'paymentType', header: t('purchases.invoice.paymentType'), width: 15 },
+      { key: 'reference', header: t('common.reference'), width: 18 },
+      { key: 'notes', header: t('common.notes'), width: 40 },
       { key: 'status', header: t('purchases.status'), width: 15 },
     ];
     const exportData = invoices.map(i => ({
@@ -218,6 +220,8 @@ export const PurchaseInvoicesPage: React.FC = () => {
       vatAmount: i.vatAmount,
       totalAmount: i.totalAmount,
       paymentType: i.paymentType,
+      reference: i.reference || '',
+      notes: i.notes || '',
       status: i.status,
     }));
     exportToExcel(exportData, exportColumns, 'purchase_invoices');
@@ -230,6 +234,8 @@ export const PurchaseInvoicesPage: React.FC = () => {
       { key: 'date', header: t('purchases.date') },
       { key: 'subtotal', header: t('purchases.subtotal') },
       { key: 'totalAmount', header: t('purchases.total') },
+      { key: 'reference', header: t('common.reference') },
+      { key: 'notes', header: t('common.notes') },
       { key: 'status', header: t('purchases.status') },
     ], 'purchase_invoices', {
       title: t('purchases.invoices'),
@@ -285,6 +291,29 @@ export const PurchaseInvoicesPage: React.FC = () => {
           ? <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400">{t('purchases.invoice.cash')}</span>
           : <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">{t('purchases.invoice.credit')}</span>;
       },
+    },
+    {
+      key: 'reference',
+      header: t('common.reference'),
+      width: '130px',
+      mobile: 'meta' as const,
+      render: (row: PurchaseInvoice) =>
+        row.reference ? (
+          <span
+            className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 tabular-nums"
+            title={row.reference}
+          >
+            {row.reference}
+          </span>
+        ) : (
+          <span className="text-slate-300 dark:text-slate-600 select-none">—</span>
+        ),
+    },
+    {
+      key: 'notes',
+      header: t('common.notes'),
+      mobile: 'meta' as const,
+      render: (row: PurchaseInvoice) => <TruncatedText value={row.notes} maxWidth={220} />,
     },
     {
       key: 'createdBy',

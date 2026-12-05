@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, CheckSquare, Hash, Wallet, Landmark, FileText, Receipt, Paperclip, Undo2 } from
 'lucide-react';
 import { printDocument } from '@/core/utils/printDocument';
-import { Card, Button, DynamicTable, Badge, PageHeader, FilterBar } from '@/core/ui/components';
+import { Card, Button, DynamicTable, Badge, PageHeader, FilterBar, TruncatedText } from '@/core/ui/components';
 import { ConfirmDialog, StatusBadge, ActionButtons } from '@/core/ui/components';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
@@ -136,6 +136,8 @@ export const ReceiptVouchersPage: React.FC = () => {
       { key: 'customerName', header: t('accounting.customer'), width: 24 },
       { key: 'amount', header: t('accounting.amount'), width: 14 },
       { key: 'paymentMethod', header: t('accounting.paymentMethod'), width: 14 },
+      { key: 'reference', header: t('accounting.reference'), width: 18 },
+      { key: 'notes', header: t('accounting.notes'), width: 40 },
       { key: 'status', header: t('accounting.status'), width: 12 },
     ];
     exportToExcel(
@@ -145,6 +147,8 @@ export const ReceiptVouchersPage: React.FC = () => {
         customerName: v.customerName,
         amount: v.amount,
         paymentMethod: v.paymentMethod === 'cash' ? t('accounting.cash') : v.paymentMethod === 'bank' ? t('accounting.bank') : t('accounting.check'),
+        reference: v.reference || '',
+        notes: v.notes || '',
         status: v.status === 'posted' ? t('accounting.posted') : v.status === 'draft' ? t('accounting.draft') : t('accounting.cancelled'),
       })),
       cols,
@@ -157,6 +161,8 @@ export const ReceiptVouchersPage: React.FC = () => {
       { key: 'voucherNumber', header: t('accounting.voucherNumber') },
       { key: 'customerName', header: t('accounting.customer') },
       { key: 'amount', header: t('accounting.amount') },
+      { key: 'reference', header: t('accounting.reference') },
+      { key: 'notes', header: t('accounting.notes') },
       { key: 'status', header: t('accounting.status') },
     ];
     exportToPDF(
@@ -164,6 +170,8 @@ export const ReceiptVouchersPage: React.FC = () => {
         voucherNumber: v.voucherNumber,
         customerName: v.customerName,
         amount: formatCurrency(v.amount),
+        reference: v.reference || '',
+        notes: v.notes || '',
         status: v.status,
       })),
       cols,
@@ -245,6 +253,29 @@ export const ReceiptVouchersPage: React.FC = () => {
             {row.paymentMethod === 'cash' ? t('accounting.cash') : row.paymentMethod === 'bank' ? t('accounting.bank') : t('accounting.check')}
           </Badge>
         ),
+      },
+      {
+        key: 'reference',
+        header: t('accounting.reference'),
+        width: '130px',
+        mobile: 'meta' as const,
+        render: (row: ReceiptVoucher) =>
+          row.reference ? (
+            <span
+              className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 tabular-nums"
+              title={row.reference}
+            >
+              {row.reference}
+            </span>
+          ) : (
+            <span className="text-slate-300 dark:text-slate-600 select-none">—</span>
+          ),
+      },
+      {
+        key: 'notes',
+        header: t('accounting.notes'),
+        mobile: 'meta' as const,
+        render: (row: ReceiptVoucher) => <TruncatedText value={row.notes} maxWidth={220} />,
       },
       {
         key: 'status',
