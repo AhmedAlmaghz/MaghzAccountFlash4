@@ -475,7 +475,7 @@ export const PaymentVouchersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} />
+            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} serverPaginated />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

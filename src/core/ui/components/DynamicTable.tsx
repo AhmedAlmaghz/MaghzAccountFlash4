@@ -34,6 +34,22 @@ export interface DynamicTableProps<T> extends TableProps<T> {
   hideColumnFilters?: boolean;
   /** Disable client-side sorting. */
   disableSorting?: boolean;
+  /**
+   * The table is showing one page of a server-paginated result, not the whole
+   * dataset.
+   *
+   * Everything this table does client-side — per-column text filters, header
+   * sorting — then applies only to the ~25 rows currently in hand. That is
+   * legitimate, but it must not look like a filter over the dataset: a user
+   * types "4471" into the reference column, sees three rows, and the pager
+   * beside it still reads 240. Two different questions, two different answers,
+   * and no indication which is which.
+   *
+   * When true, the filter row says so explicitly and offers the server-side
+   * search instead. Column filters stay available — narrowing the page you are
+   * reading is a real need — they just stop pretending to be a search.
+   */
+  serverPaginated?: boolean;
   /** Title shown above the table. */
   title?: string;
 }
@@ -104,6 +120,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
     hideColumnChooser,
     hideColumnFilters,
     disableSorting,
+    serverPaginated = false,
     title,
   } = props;
 
@@ -217,10 +234,24 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
     );
   }
 
+  const activeFilterCount = Object.values(filters).filter((v) => v.trim() !== '').length;
+
   const alignClass = { left: 'text-start', center: 'text-center', right: 'text-end' };
 
   return (
     <div className={cn('space-y-3', className)}>
+      {/* Server-pagination caveat: say plainly what the column filters do and
+          do not cover, once, rather than letting the pager contradict them. */}
+      {serverPaginated && activeFilterCount > 0 && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-900/20 px-3 py-2">
+          <span className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
+            {t('table.pageFilterNotice', {
+              default:
+                'التصفية أدناه تعمل على الصفحة الحالية فقط، لا على كل المستندات. للبحث في الكل استخدم خانة البحث أعلى الشاشة.',
+            })}
+          </span>
+        </div>
+      )}
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -344,7 +375,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
                       <input
                         value={filters[col.key] ?? ''}
                         onChange={(e) => setFilter(col.key, e.target.value)}
-                        placeholder={t('table.filter', { default: 'فلترة' })}
+                        placeholder={serverPaginated ? t('table.filterPage', { default: 'هذه الصفحة' }) : t('table.filter', { default: 'فلترة' })}
                         className="w-full min-h-8 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 ps-7 pe-2 text-xs font-normal"
                       />
                       {(filters[col.key] ?? '') && (

@@ -505,7 +505,7 @@ export const InvoicesPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} />
+            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} serverPaginated />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

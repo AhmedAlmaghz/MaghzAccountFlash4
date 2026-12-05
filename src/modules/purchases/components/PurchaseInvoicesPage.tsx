@@ -463,6 +463,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
             keyExtractor={(row) => row.id}
             isLoading={isLoading}
             emptyMessage={t('purchases.invoice.emptyTitle')}
+            serverPaginated
           />
         </div>
         <div className="border-t border-zinc-200 dark:border-zinc-800">

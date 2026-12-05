@@ -5238,7 +5238,9 @@
     "filter": "Filter",
     "columns": "Columns",
     "reset": "Reset",
-    "sort": "Sort"
+    "sort": "Sort",
+    "filterPage": "this page",
+    "pageFilterNotice": "The filters below apply to the current page only, not to every document. To search across all of them, use the search box at the top of the screen."
   },
   "validation": {
     "required": "Required",
