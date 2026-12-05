@@ -6,7 +6,7 @@ slug: "en/Examples/01-retail-store"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 ---
 

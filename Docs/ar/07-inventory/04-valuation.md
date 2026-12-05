@@ -6,7 +6,7 @@ slug: "ar/07-inventory/04-valuation"
 group: "المخازن"
 language: "ar"
 created: 2026-09-20
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 ---
 

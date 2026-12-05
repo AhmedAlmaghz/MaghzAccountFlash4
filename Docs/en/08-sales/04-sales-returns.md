@@ -6,7 +6,7 @@ slug: "en/08-sales/04-sales-returns"
 group: "Sales & Collections"
 language: "en"
 created: 2026-09-12
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 ---
 

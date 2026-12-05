@@ -6,7 +6,7 @@ slug: "ar/06-accounting/01-chart-of-accounts"
 group: "المحاسبة"
 language: "ar"
 created: 2026-09-12
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 ---
 

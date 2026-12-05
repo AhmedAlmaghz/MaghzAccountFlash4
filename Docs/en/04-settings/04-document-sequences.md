@@ -6,7 +6,7 @@ slug: "en/04-settings/04-document-sequences"
 group: "Settings"
 language: "en"
 created: 2026-09-12
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 ---
 

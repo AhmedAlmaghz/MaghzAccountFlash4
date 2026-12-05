@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.37.1 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.37.2 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.37.1"
+version: "0.37.2"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,51 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.37.1`
+- **Current version:** `v0.37.2`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.37.2 — Filters say what they actually cover
+
+<sub>2026-12-06</sub>
+
+A follow-up. The four list screens show one page of a server-fetched result, but the filter row
+under the headers operated on the current page only — while the pager beside it displayed the
+overall total. So someone typing a reference into the "Reference" column sees three rows, next to a
+pager reading 240, with nothing to indicate the two numbers answer different questions.
+
+| Before | After |
+|---|---|
+| A filter showing 3 rows beside a pager claiming 240 | An explicit notice: filters cover the current page only |
+| No visual difference between page filtering and global search | The filter box reads "this page"; the search at the top covers everything |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — why the filters were not disabled" icon="code">
+
+The easy option was removing filters from these screens, since narrowing 25 of 240 rows is of
+limited use. But that refuses a real request: an accountant reading a page wants to narrow it —
+"show me the bank vouchers on this page". The problem was never the filter existing, it was the
+filter pretending to be a global search.
+
+So `DynamicTable` gained a `serverPaginated` prop. When enabled:
+- the filter box reads "this page" instead of the generic "filter"
+- a single notice appears when the first filter becomes active, stating the boundary and pointing
+  at the search box at the top of the screen
+- filtering and sorting work exactly as before — nothing was disabled
+
+When the prop is off (a table that owns its full dataset) behaviour is unchanged: the filter covers
+everything and no notice appears. The contrast between the two states is what gives the notice
+meaning.
+
+**The guard:** five tests. The two that matter: the notice appears when a filter is active, and it
+does **not** appear when the table owns its full dataset — otherwise the notice becomes permanent
+noise and loses its value. Both were proven to fail with the fix neutralised and pass with it in
+place.
+
+  </Accordion>
+</AccordionGroup>
 
 ## v0.37.1 — Search finds what it says it finds
 
