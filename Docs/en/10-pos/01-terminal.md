@@ -6,7 +6,7 @@ slug: "en/10-pos/01-terminal"
 group: "Point of Sale (POS)"
 language: "en"
 created: 2026-09-12
-version: "0.36.21"
+version: "0.37.0"
 author: "Ahmed Almaghz"
 ---
 

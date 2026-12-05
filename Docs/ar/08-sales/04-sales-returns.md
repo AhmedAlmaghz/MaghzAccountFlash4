@@ -6,7 +6,7 @@ slug: "ar/08-sales/04-sales-returns"
 group: "المبيعات"
 language: "ar"
 created: 2026-09-12
-version: "0.36.21"
+version: "0.37.0"
 author: "Ahmed Almaghz"
 ---
 

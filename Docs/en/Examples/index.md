@@ -6,7 +6,7 @@ slug: "en/Examples/index"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.36.21"
+version: "0.37.0"
 author: "Ahmed Almaghz"
 ---
 

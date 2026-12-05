@@ -6,7 +6,7 @@ slug: "ar/06-accounting/06-year-end-assets"
 group: "المحاسبة"
 language: "ar"
 created: 2026-09-20
-version: "0.36.21"
+version: "0.37.0"
 author: "Ahmed Almaghz"
 ---
 

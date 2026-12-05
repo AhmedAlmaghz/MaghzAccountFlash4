@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.36.21 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.37.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.36.21"
+version: "0.37.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,63 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.36.21`
+- **Current version:** `v0.37.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.37.0 — Reference and notes are visible in voucher and invoice lists
+
+<sub>2026-12-06</sub>
+
+Both fields have been saved all along, and they appear on the editor screen — then vanish when you
+return to the list. So an accountant types the reference and the note, saves successfully, and then
+finds no trace of either while reviewing documents one by one: exactly the moment they are needed.
+
+| What you saw | What you see now |
+|---|---|
+| Reference and notes on the editor only | Two columns in the list, across all four screens |
+| Reviewing meant opening each document | Review by scanning; open a document only when needed |
+| Excel/PDF exports omitted both | Exports include them, so statements are auditable |
+| A long note broke the row height | One truncated line; the full text on hover |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — what changed, and what did not" icon="code">
+
+**The four screens:** receipt vouchers, payment vouchers, sales invoices, purchase invoices.
+
+**Why were they hidden?** This was not missing data. I checked the live database directly: all four
+columns exist (`reference` from migration `0009_paper_reference`, `notes` from `0000_init`), and
+the list queries select `rv.*` / `i.*` — meaning the value reached the browser and was simply never
+rendered. The defect was in the presentation layer alone.
+
+**One shared component instead of four copies.** `TruncatedText` handles the single problem that
+would otherwise have been written four times: notes are unbounded free text. Rendered raw it either
+blows the row height open, or collapses to nothing when empty — and both break the vertical rhythm
+a list of documents depends on for scanning. The four rules:
+
+- single line, truncated — row height never depends on content
+- a native `title` carrying the full value, so nothing is lost, only deferred
+- an em dash instead of a blank cell, so empty reads as "intentionally empty" not "failed to load"
+- `unicode-bidi: plaintext`, so a note mixing Arabic with Latin identifiers keeps its own
+  direction instead of having its punctuation jump to the far end
+
+**Truncation is CSS, not `slice()`** — the text stays selectable and searchable in the DOM.
+
+**The reference renders in a monospace chip**, because it is a paper identifier compared character
+by character, not a sentence to be read.
+
+**Mobile:** both columns use the `meta` role rather than `hidden`, so they appear in the compact
+card grid under their own labels.
+
+**Testing:** eight component tests guarding the two properties that make a free-text column safe —
+that row height never depends on what the user typed, and that nothing disappears silently. My first
+version of one test passed a JSX attribute literal containing `\n`, which exercised the wrong path;
+it was corrected to pass an expression.
+
+  </Accordion>
+</AccordionGroup>
 
 ## v0.36.21 — Invoice and voucher entry works again
 
