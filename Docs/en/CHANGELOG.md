@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.36.20 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.36.21 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.36.20"
+version: "0.36.21"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,67 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.36.20`
+- **Current version:** `v0.36.21`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.36.21 — Invoice and voucher entry works again
+
+<sub>2026-12-05</sub>
+
+Fixes a defect that blocked **every** sales invoice from saving and returned a message that
+diagnosed nothing. The visible symptom: the AI agent answered "database error" on invoice, receipt
+or payment voucher entry. The actual symptom: four stacked defects in a single SQL statement, any
+one of which was enough to sink the operation.
+
+| What you saw | What was actually happening |
+|---|---|
+| "Database error", no detail | Four different Postgres codes all collapsed into one opaque class |
+| The invoice never saved | The terminal statement referenced a CTE name that did not exist (`42P01`) |
+| It failed always, not sometimes | Both branches — with lines and without — were broken, so no path worked |
+| Retries duplicated documents | The `ON CONFLICT` target did not match a partial index (`42P10`) |
+
+<AccordionGroup>
+  <Accordion title="Technical detail — the four defects, and how they stayed hidden" icon="code">
+
+**Defect 1 — `42P01`.** The statement closed with `SELECT id FROM ins`, but the CTE was named
+`inv`. `ins` never existed. A trivial cause with a decisive effect.
+
+**Defect 2 — `42601`.** The worst one: the `WITH` clause was closed with `LIMIT 1` **before**
+`,lines_ins AS (…)` was appended. That produces `LIMIT 1, lines_ins AS`, which the parser reads as
+the unsupported `LIMIT #,#` form. Consequently **both branches** failed: invoice with lines and
+invoice without.
+
+**Defect 3 — `42P10`.** Migration `0012` created a **partial** index
+(`WHERE idempotency_key IS NOT NULL`). An `ON CONFLICT` target must repeat the index predicate
+verbatim, otherwise Postgres cannot infer the arbiter index and raises `42P10` — even when the
+value is `NULL`.
+
+**Defect 4 — `42703`.** The live database sat at migration `0009` only. The `idempotency_key`
+column was added in `0012` and never applied, because migrations had been failing with
+`Connection terminated due to connection timeout`. Running the app's own
+`runDrizzleMigrations()` applied `0010`–`0012` successfully.
+
+**Why did none of these codes reach the message?** Because `PG_STATE_CODES` contained none of
+them, so they fell through to `DB_ERROR` → one generic Arabic sentence. The same applied to the
+agent-side classification. All four codes were added, each with an actionable message ("the
+database is old — a missing table. Run the schema update, then retry").
+
+**Why did this ship?** Every existing test mocked `salesApi.createInvoice`, proving the tool
+*called* the API, never that the SQL *parsed*. `invoiceWriteSql.test.ts` was added: it extracts the
+real SQL from `dbHandler.js` and executes it on PGlite. It was proven to fail 5/5 on the pre-fix
+code and pass 5/5 after.
+
+**A second defect in the guard itself.** `drizzle/migrations.test.ts` carried a hardcoded file list
+ending at `0009`, so it was permanently red — and a permanently red gate is not read, which is
+precisely what would have flagged the migration drift. It now derives from disk, plus two new
+gates: the two database engines must register the same migration set, and `0012` must be additive
+rather than assumed.
+
+  </Accordion>
+</AccordionGroup>
 
 ## v0.36.20 — Every screenshot now shows in the guide
 

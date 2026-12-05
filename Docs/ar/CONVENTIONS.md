@@ -6,7 +6,7 @@ slug: "ar/CONVENTIONS"
 group: "دليل المستخدم الشامل"
 language: "ar"
 created: 2026-09-12
-version: "0.36.20"
+version: "0.36.21"
 author: "Ahmed Almaghz"
 ---
 
@@ -20,7 +20,7 @@ author: "Ahmed Almaghz"
 </Info>
 
 - **النطاق:** كل ملف داخل `Docs/ar/`
-- **الإصدار المرجعي:** `v0.36.20` (من `package.json`)
+- **الإصدار المرجعي:** `v0.36.21` (من `package.json`)
 - **قاعدة البيانات:** `src/modules/` هو المصدر الوحيد للحقيقة عند الشك
 
 ---
@@ -126,7 +126,7 @@ flowchart LR
 
 | البند | القيمة | المصدر |
 |---|---|---|
-| إصدار المنتج | `0.36.20` | `package.json` |
+| إصدار المنتج | `0.36.21` | `package.json` |
 | الوحدات التشغيلية | 14 | `src/modules/` |
 | مجموعات التنقل | 12 | `docs.json` |
 | الصلاحيات | 56 في 12 مجموعة | `ALL_PERMISSIONS` في `src/modules/auth/types.ts` |
@@ -256,7 +256,7 @@ flowchart LR
 
 <Steps>
   <Step title="الـfrontmatter مكتمل">
-    `title`، `sidebarTitle`، `description`، و`version: "0.36.20"`.
+    `title`، `sidebarTitle`، `description`، و`version: "0.36.21"`.
   </Step>
   <Step title="الصور موجودة فعلاً">
     تحقق من `Docs/ar/assets/<قسم>/` — لا تكتب مساراً من الذاكرة.
