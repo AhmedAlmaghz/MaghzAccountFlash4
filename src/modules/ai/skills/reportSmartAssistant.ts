@@ -31,7 +31,7 @@ export const reportSmartAssistantSkill: Skill = {
 | "كم مبيعاتنا هذا الشهر؟" | \`sales.revenue_analysis\` (تجميعات) أو \`sales.invoices_detailed\` (تفاصيل) |
 | "أعطني قائمة فواتير العميل أحمد" | \`sales.invoices_detailed\` بـ customerId |
 | "ما هي الأصناف الراكدة؟" | \`inventory.stock_status_detailed\` بـ isActive=false |
-| "تقرير حركة منتج معين" | \`inventory.product_ledger_detailed\` |
+| "تقرير حركة منتج معين" | \`inventory.product_ledger\` |
 | "كشف حساب العميل" | \`sales.customer_statement\` |
 | "تقرير ضريبة القيمة المضافة" | \`sales.vat_summary\` |
 | "ميزان المراجعة" | \`accounting.get_trial_balance\` |

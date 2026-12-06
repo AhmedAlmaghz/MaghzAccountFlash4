@@ -298,6 +298,30 @@ typed-RPC) — both fail identically on clean HEAD.
   environment); run it with TYPESAFE_API_KEY set to produce the
   promotion numbers. Until then JEV remains advisory (Phase-0 decision).
 
+## 5h. Phase-7 consolidation (2026-12-06)
+
+- **Movement family merged (293 → 291 tools):** `inventory.movements_detailed`
+  now carries whole-period per-type aggregates (merged from the deleted
+  `inventory.stock_movement_report`); `inventory.product_ledger` gained
+  party/reference joins + presentation `sortDir` (running balance always
+  computed chronologically), absorbing `inventory.product_ledger_detailed`.
+  `movements_by_party` and `search.stock_movements` stay (distinct
+  questions). Golden router gained an inventory-movements case.
+- **Decomposition (cont.):** final-text guard decision →
+  `claims.evaluateFinalTextGuards` (pure); sticky skills selection →
+  `skills/registry.selectSkillsForStickyTurns`.
+- **Memory recall v2:** trigram-Jaccard blended with token overlap
+  (0.6/0.4) — adjacent-phrase facts outrank newer scattered-token ones.
+  Deliberately NOT vector embeddings: no model download, fully offline
+  and deterministic; revisit only if recall quality measurements demand it.
+- **Decisions recorded:** full Zod migration of 295 tool schemas is
+  superseded by the JSON-schema contract + executor validator (Phase-1/5)
+  — same guarantees, no churn. Customer-statement pair (30-row recent vs
+  100-row + aging) intentionally retained with disambiguated descriptions.
+  Remaining at this layer: send-orchestration/confirmation-resume
+  extraction from chatEngine, per-family removals for the other duplicate
+  branches under golden proof, and the keyed JEV router measurement.
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

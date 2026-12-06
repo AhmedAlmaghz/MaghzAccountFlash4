@@ -710,71 +710,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'inventory.stock_movement_report',
-    labelAr: 'تقرير حركة المخزون',
-    descriptionAr: 'يعرض حركة المخزون لفترة: الإدخالات، الإخراجات، التسويات، والتحويلات مع تحليل شهري.',
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        fromDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD' },
-        toDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const { from, to } = dateRange(args.fromDate as string | undefined, args.toDate as string | undefined);
-      
 
-      const res = await guardedQuery(`
-        SELECT sm.id, sm.type, sm.quantity, sm.created_at,
-               p.name_ar AS product_name, p.code AS product_code,
-               w.name AS warehouse_name
-        FROM stock_movements sm
-        LEFT JOIN products p ON sm.product_id = p.id
-        LEFT JOIN warehouses w ON sm.warehouse_id = w.id
-        WHERE sm.company_id = $1::uuid AND sm.created_at::date BETWEEN $2 AND $3
-        ORDER BY sm.created_at DESC
-        LIMIT 200
-      `, [ctx.companyId, from, to]);
-
-      if (!res.success) return { error: res.error || 'فشل جلب حركة المخزون' };
-      const rows = res.rows || [];
-
-      // Aggregates over the WHOLE period (the list above is a 200-row page).
-      const agg = await guardedQuery(
-        `SELECT type,
-                COUNT(*)::int AS cnt,
-                COALESCE(SUM(CASE WHEN type IN ('in', 'adjustment_in', 'adjustment')
-                                  THEN quantity ELSE -quantity END), 0) AS qty
-           FROM stock_movements
-          WHERE company_id = $1::uuid AND created_at::date BETWEEN $2 AND $3
-          GROUP BY type`,
-        [ctx.companyId, from, to],
-      );
-      if (!agg.success) return { error: agg.error || 'فشل تجميع حركة المخزون' };
-      const aggRows = (agg.rows || []) as Array<Record<string, unknown>>;
-      const totalMovements = aggRows.reduce((s, r) => s + num(r.cnt), 0);
-
-      return {
-        period: { from, to },
-        totalMovements,
-        listedMovements: rows.length,
-        byType: aggRows.map((r) => ({
-          type: String(r.type || 'unknown'),
-          count: num(r.cnt),
-          totalQuantity: Math.round(num(r.qty) * 100) / 100,
-          percentage: pct(num(r.cnt), totalMovements),
-        })),
-        movements: rows.slice(0, 100).map((r: Record<string, unknown>) => ({
-          date: r.created_at, type: r.type,
-          product: r.product_name, code: r.product_code,
-          warehouse: r.warehouse_name, quantity: num(r.quantity),
-        })),
-      };
-    },
-  },
 
   {
     name: 'inventory.low_stock_alert',
@@ -841,21 +777,30 @@ export const reportTools: ToolDefinition[] = [
         productId: { type: 'string', description: 'معرف المنتج (مطلوب)' },
         fromDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD' },
         toDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD' },
+        sortDir: { type: 'string', enum: ['asc', 'desc'], description: 'ترتيب العرض (الرصيد الجاري يُحسب دائماً زمنياً صاعداً)' },
       },
     },
     execute: async (args, ctx) => {
       const productId = typeof args.productId === 'string' && args.productId ? args.productId : '';
       if (!productId) return { error: 'معرف المنتج مطلوب' };
       const { from, to } = dateRange(args.fromDate as string | undefined, args.toDate as string | undefined);
+      const presentDesc = args.sortDir === 'desc';
 
       
       const res = await guardedQuery(`
-        SELECT sm.type, sm.quantity, sm.created_at,
+        SELECT sm.type, sm.quantity, sm.created_at, sm.reference,
                w.name AS warehouse_name,
-               p.name_ar AS product_name, p.code AS product_code
+               p.name_ar AS product_name, p.code AS product_code,
+               CASE WHEN sm.type='out' AND si.id IS NOT NULL THEN c.name
+                    WHEN sm.type='in'  AND pi.id IS NOT NULL THEN s.name
+                    ELSE NULL END AS party
         FROM stock_movements sm
         LEFT JOIN warehouses w ON sm.warehouse_id = w.id
         JOIN products p ON sm.product_id = p.id
+        LEFT JOIN sales_invoices si ON sm.reference IS NOT NULL AND sm.type='out' AND sm.reference=si.invoice_number AND si.company_id=sm.company_id
+        LEFT JOIN customers c ON si.customer_id=c.id
+        LEFT JOIN purchase_invoices pi ON sm.reference IS NOT NULL AND sm.type='in' AND sm.reference=pi.invoice_number AND pi.company_id=sm.company_id
+        LEFT JOIN suppliers s ON pi.supplier_id=s.id
         WHERE sm.company_id = $1::uuid AND sm.product_id = $2::uuid AND sm.created_at::date BETWEEN $3 AND $4
         ORDER BY sm.created_at ASC
       `, [ctx.companyId, productId, from, to]);
@@ -874,16 +819,19 @@ export const reportTools: ToolDefinition[] = [
         return {
           date: r.created_at, type: r.type,
           warehouse: r.warehouse_name || '',
+          party: r.party || '', reference: r.reference || '',
           quantityChange: qty, runningBalance: Math.round(runningQty * 100) / 100,
         };
       });
 
+      const currentBalance = movements.length > 0 ? movements[movements.length - 1].runningBalance : 0;
+      if (presentDesc) movements.reverse();
       return {
         productName: rows.length > 0 ? rows[0].product_name : '',
         productCode: rows.length > 0 ? rows[0].product_code : '',
         period: { from, to },
         totalMovements: movements.length,
-        currentBalance: movements.length > 0 ? movements[movements.length - 1].runningBalance : 0,
+        currentBalance,
         movements: movements.slice(0, 200),
       };
     },

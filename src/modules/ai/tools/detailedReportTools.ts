@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../types';
-import { guardedQuery, num, dateRange } from './reportCommon';
+import { guardedQuery, num, pct, dateRange } from './reportCommon';
 function paymentLabel(): string {
   return `CASE WHEN COALESCE(paid_amount,0) >= total_amount THEN 'نقد' WHEN COALESCE(paid_amount,0) = 0 THEN 'أجل' ELSE 'آجل جزئي' END AS payment_label`;
 }
@@ -546,7 +546,7 @@ export const detailedReportTools: ToolDefinition[] = [
   {
     name: 'inventory.movements_detailed',
     labelAr: 'حركات المخزون التفصيلية',
-    descriptionAr: 'تسجيل حركات المخزون (داخل، خارج، تحويل، تسوية) بفلترة: فترة، منتج، مستودع، نوع، مستخدم.',
+    descriptionAr: 'تسجيل حركات المخزون (داخل، خارج، تحويل، تسوية) بفلترة: فترة، منتج، مستودع، نوع، مستخدم — مع تجميعات الفترة الكاملة حسب النوع (العدد والكمية الصافية).',
     permission: 'inventory.view',
     dangerLevel: 'read',
     parameters: {
@@ -574,13 +574,29 @@ export const detailedReportTools: ToolDefinition[] = [
       const det = await guardedQuery(
         `SELECT sm.id,sm.type,sm.quantity,sm.created_at,p.name_ar AS product_name,p.code AS product_code,w.name AS warehouse_name,u.full_name AS created_by_name,sm.reference FROM stock_movements sm LEFT JOIN products p ON sm.product_id=p.id LEFT JOIN warehouses w ON sm.warehouse_id=w.id LEFT JOIN users u ON sm.created_by=u.id WHERE ${w} ORDER BY sm.created_at ${sDir} LIMIT $${p.length}`, p);
       if (!det.success) return { error: det.error || 'فشل جلب حركات المخزون' };
+      // Phase-7 merge (inventory.stock_movement_report removed): whole-period
+      // per-type aggregates over the SAME filters (limit excluded).
+      const agg = await guardedQuery(
+        `SELECT type, COUNT(*)::int AS cnt, COALESCE(SUM(CASE WHEN type IN ('in', 'adjustment_in', 'adjustment') THEN quantity ELSE -quantity END), 0) AS qty FROM stock_movements sm WHERE ${w} GROUP BY type`,
+        p.slice(0, -1),
+      );
+      const aggRows = agg.success ? (agg.rows || []) as Array<Record<string, unknown>> : [];
+      const totalMovements = aggRows.reduce((s, r) => s + num(r.cnt), 0);
       const rows = (det.rows || []).map((r: Record<string, unknown>) => ({
         id: r.id, date: r.created_at, type: r.type,
         product: r.product_name, code: r.product_code,
         warehouse: r.warehouse_name, quantity: num(r.quantity),
         reference: r.reference || '', createdBy: r.created_by_name || '',
       }));
-      return { period: { from, to }, count: rows.length, movements: rows };
+      return {
+        period: { from, to }, count: rows.length, totalMovements,
+        byType: aggRows.map((r) => ({
+          type: String(r.type || 'unknown'), count: num(r.cnt),
+          totalQuantity: Math.round(num(r.qty) * 100) / 100,
+          percentage: pct(num(r.cnt), totalMovements),
+        })),
+        movements: rows,
+      };
     },
   },
 
@@ -733,50 +749,7 @@ export const detailedReportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'inventory.product_ledger_detailed',
-    labelAr: 'كشف حركة منتج واحد',
-    descriptionAr: 'كشف الحركات المفصل لمنتج محدد — تصفية حسب الفترة.',
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object', properties: {
-        productId: { type: 'string' },
-        fromDate: { type: 'string' }, toDate: { type: 'string' },
-        sortDir: { type: 'string', enum: ['asc', 'desc'] }, limit: { type: 'number' },
-      },
-      required: ['productId'],
-    },
-    execute: async (args, ctx) => {
-      const { from, to } = dateRange(args.fromDate as string, args.toDate as string);
-      const limit = Math.min(Math.max(num(args.limit) || 50, 5), 200);
-      const sDir = (args.sortDir === 'asc') ? 'ASC' : 'DESC';
-      const cnd: string[] = ['sm.company_id=$1::uuid', 'sm.product_id=$2::uuid', 'DATE(sm.created_at) BETWEEN $3 AND $4'];
-      const p: unknown[] = [ctx.companyId, args.productId, from, to];
-      p.push(limit);
-      const w = cnd.join(' AND ');
-      const res = await guardedQuery(
-        `SELECT sm.created_at,sm.type,sm.quantity,sm.reference,p.name_ar AS product_name,p.code AS pcode,w.name AS warehouse_name,
-            CASE WHEN sm.type='out' AND si.id IS NOT NULL THEN c.name
-                 WHEN sm.type='in'  AND pi.id IS NOT NULL THEN s.name
-                 ELSE NULL END AS party
-         FROM stock_movements sm
-         LEFT JOIN products p ON sm.product_id=p.id
-         LEFT JOIN warehouses w ON sm.warehouse_id=w.id
-         LEFT JOIN sales_invoices si ON sm.reference IS NOT NULL AND sm.type='out' AND sm.reference=si.invoice_number AND si.company_id=sm.company_id
-         LEFT JOIN customers c ON si.customer_id=c.id
-         LEFT JOIN purchase_invoices pi ON sm.reference IS NOT NULL AND sm.type='in' AND sm.reference=pi.invoice_number AND pi.company_id=sm.company_id
-         LEFT JOIN suppliers s ON pi.supplier_id=s.id
-         WHERE ${w} ORDER BY sm.created_at ${sDir} LIMIT $${p.length}`, p);
-      if (!res.success) return { error: res.error || 'فشل' };
-      const rows = (res.rows || []).map((r: Record<string, unknown>) => ({
-        date: r.created_at, type: r.type, quantity: num(r.quantity),
-        product: r.product_name, code: r.pcode, warehouse: r.warehouse_name,
-        party: r.party || '', reference: r.reference || '',
-      }));
-      return { period: { from, to }, productId: args.productId, count: rows.length, movements: rows };
-    },
-  },
+
 
   // ═══════════════════════════════════════════════════════════════════════════
   // تحليل نقد / أجل
