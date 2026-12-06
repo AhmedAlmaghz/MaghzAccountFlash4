@@ -245,12 +245,17 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'accounting.get_trial_balance',
     labelAr: 'ميزان المراجعة',
-    descriptionAr: 'يعرض ميزان المراجعة: إجمالي المدين والدائن وأكبر الحسابات رصيداً. استخدمه للأسئلة المالية العامة.',
+    descriptionAr: 'يعرض ميزان المراجعة: إجمالي المدين والدائن وتوازنهما وأكبر الحسابات رصيداً، حتى تاريخ اختياري (asOfDate). استخدمه للأسئلة المالية العامة.',
     permission: 'accounting.view',
     dangerLevel: 'read',
-    parameters: EMPTY_PARAMS,
-    execute: async (_args, ctx) => {
-      const res = await accountingApi.getTrialBalance(ctx.companyId);
+    parameters: {
+      type: 'object',
+      properties: {
+        asOfDate: { type: 'string', description: 'تاريخ حتى YYYY-MM-DD (اختياري — افتراضياً حتى اليوم)' },
+      },
+    },
+    execute: async (args, ctx) => {
+      const res = await accountingApi.getTrialBalance(ctx.companyId, typeof args.asOfDate === 'string' ? args.asOfDate : undefined);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الميزان' };
       const rows = res.data.map((r) => ({
         code: r.accountCode,
@@ -260,9 +265,12 @@ export const readTools: ToolDefinition[] = [
         balance: num(r.balance),
       }));
       const top = [...rows].sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)).slice(0, 15);
+      const totalDebit = rows.reduce((s, r) => s + r.debit, 0);
+      const totalCredit = rows.reduce((s, r) => s + r.credit, 0);
       return {
-        totalDebit: Math.round(rows.reduce((s, r) => s + r.debit, 0) * 100) / 100,
-        totalCredit: Math.round(rows.reduce((s, r) => s + r.credit, 0) * 100) / 100,
+        totalDebit: Math.round(totalDebit * 100) / 100,
+        totalCredit: Math.round(totalCredit * 100) / 100,
+        isBalanced: Math.abs(totalDebit - totalCredit) < 0.01,
         accountsCount: rows.length,
         topAccounts: top,
       };
@@ -282,8 +290,11 @@ export const readTools: ToolDefinition[] = [
       },
     },
     execute: async (args, ctx) => {
-      const from = typeof args.fromDate === 'string' ? args.fromDate : undefined;
-      const to = typeof args.toDate === 'string' ? args.toDate : undefined;
+      // Phase-5 merge (twin accounting.profit_loss removed): explicit ranges
+      // default to month-start..today (the API's own default is today-only),
+      // and the previous same-length period is fetched for change %.
+      const from = typeof args.fromDate === 'string' && args.fromDate ? args.fromDate : localMonthStart();
+      const to = typeof args.toDate === 'string' && args.toDate ? args.toDate : localToday();
       const res = await accountingApi.getProfitLoss(ctx.companyId, from, to);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب قائمة الدخل' };
       const rows = res.data.map((a) => ({
@@ -294,11 +305,31 @@ export const readTools: ToolDefinition[] = [
       }));
       const revenue = rows.filter((r) => r.type === 'revenue').reduce((s, r) => s + r.balance, 0);
       const expenses = rows.filter((r) => r.type === 'expense').reduce((s, r) => s + r.balance, 0);
+      // Previous-period comparison (merged from the removed twin).
+      let revenueChange: number | undefined;
+      let expenseChange: number | undefined;
+      try {
+        const daysDiff = Math.max(1, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 86400000));
+        const prevTo = new Date(from);
+        prevTo.setDate(prevTo.getDate() - 1);
+        const prevFrom = new Date(prevTo);
+        prevFrom.setDate(prevFrom.getDate() - daysDiff);
+        const fmt = (d: Date) => d.toISOString().slice(0, 10);
+        const prev = await accountingApi.getProfitLoss(ctx.companyId, fmt(prevFrom), fmt(prevTo));
+        if (prev.success && prev.data) {
+          const prevRevenue = prev.data.filter((a) => a.type === 'revenue').reduce((s, a) => s + num(a.balance), 0);
+          const prevExpenses = prev.data.filter((a) => a.type === 'expense').reduce((s, a) => s + num(a.balance), 0);
+          if (prevRevenue > 0) revenueChange = Math.round(((revenue - prevRevenue) / prevRevenue) * 10000) / 100;
+          if (prevExpenses > 0) expenseChange = Math.round(((expenses - prevExpenses) / prevExpenses) * 10000) / 100;
+        }
+      } catch { /* comparison is best-effort */ }
       return {
         period: { from, to },
         totalRevenue: Math.round(revenue * 100) / 100,
         totalExpenses: Math.round(expenses * 100) / 100,
         netProfit: Math.round((revenue - expenses) * 100) / 100,
+        revenueChange,
+        expenseChange,
         topAccounts: [...rows].sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)).slice(0, 12),
       };
     },

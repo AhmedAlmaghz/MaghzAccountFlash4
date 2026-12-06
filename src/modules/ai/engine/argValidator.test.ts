@@ -52,6 +52,39 @@ describe('validateToolArgs (Phase-1 schema gate)', () => {
     expect(validateToolArgs(schema, { customerId: 42, amount: 1 })).toEqual([]);
   });
 
+  it('Phase-5 nested: validates array line items with indexed paths', () => {
+    const nested = {
+      type: 'object',
+      properties: {
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              quantity: { type: 'number' },
+              unitPrice: { type: 'number' },
+              productId: { type: 'string' },
+            },
+            required: ['productId', 'quantity'],
+          },
+        },
+      },
+      required: ['lines'],
+    };
+    expect(validateToolArgs(nested, { lines: [{ productId: 'p1', quantity: 2, unitPrice: 100 }] })).toEqual([]);
+    const badQty = validateToolArgs(nested, { lines: [{ productId: 'p1', quantity: 'كثير' }] });
+    expect(badQty.join(' ')).toContain('lines[0].quantity');
+    const missing = validateToolArgs(nested, { lines: [{ quantity: 1 }] });
+    expect(missing.join(' ')).toContain('lines[0].productId');
+    const badSecond = validateToolArgs(nested, {
+      lines: [
+        { productId: 'p1', quantity: 1 },
+        { productId: { bad: true }, quantity: 2 },
+      ],
+    });
+    expect(badSecond.join(' ')).toContain('lines[1].productId');
+  });
+
   it('ignores malformed/non-object schemas instead of throwing', () => {
     expect(validateToolArgs(null, {})).toEqual([]);
     expect(validateToolArgs({ type: 'function' }, {})).toEqual([]);

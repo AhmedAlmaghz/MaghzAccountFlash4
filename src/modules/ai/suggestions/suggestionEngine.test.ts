@@ -54,7 +54,7 @@ describe('suggestionEngine', () => {
   });
 
   it('maps a read tool to navigate + compare chip (unchanged by next-step work)', () => {
-    const [nav, compare] = suggestionsForToolCall('read.profit_loss');
+    const [nav, compare] = suggestionsForToolCall('accounting.get_profit_loss');
     expect(nav).toMatchObject({ type: 'navigate', path: '/accounting/profit' });
     expect(compare).toMatchObject({ type: 'prompt', promptKey: 'ai.actions.comparePrevious' });
   });

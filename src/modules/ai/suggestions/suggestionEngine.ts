@@ -31,15 +31,15 @@ interface RouteTarget {
 /** Tool-name prefix → destination page. Order matters (first match wins). */
 const TOOL_ROUTES: Array<{ prefixes: string[]; target: RouteTarget }> = [
   {
-    prefixes: ['read.profit_loss', 'accounting.get_profit_loss', 'accounting.profit_loss'],
+    prefixes: ['accounting.get_profit_loss'],
     target: { path: '/accounting/profit', labelKey: 'ai.actions.openProfitLoss' },
   },
   {
-    prefixes: ['read.balance_sheet', 'accounting.balance_sheet'],
+    prefixes: ['accounting.balance_sheet'],
     target: { path: '/accounting/balance', labelKey: 'ai.actions.openBalanceSheet' },
   },
   {
-    prefixes: ['accounting.get_trial_balance', 'accounting.trial_balance'],
+    prefixes: ['accounting.get_trial_balance'],
     target: { path: '/accounting/trial', labelKey: 'ai.actions.openTrialBalance' },
   },
   {
@@ -47,15 +47,15 @@ const TOOL_ROUTES: Array<{ prefixes: string[]; target: RouteTarget }> = [
     target: { path: '/accounting/cashflow', labelKey: 'ai.actions.openCashFlow' },
   },
   {
-    prefixes: ['read.ar_aging', 'sales.get_ar_aging'],
+    prefixes: ['sales.get_ar_aging'],
     target: { path: '/reports/customer-statement', labelKey: 'ai.actions.openCustomerStatement' },
   },
   {
-    prefixes: ['read.ap_aging', 'purchases.get_ap_aging_total'],
+    prefixes: ['purchases.get_ap_aging_total'],
     target: { path: '/reports/supplier-statement', labelKey: 'ai.actions.openSupplierStatement' },
   },
   {
-    prefixes: ['read.low_stock_alert', 'inventory.low_stock_alert'],
+    prefixes: ['inventory.low_stock_alert'],
     target: { path: '/reports/low-stock-alert', labelKey: 'ai.actions.openLowStock' },
   },
   {
@@ -63,7 +63,7 @@ const TOOL_ROUTES: Array<{ prefixes: string[]; target: RouteTarget }> = [
     target: { path: '/reports/stock-valuation', labelKey: 'ai.actions.openStockValuation' },
   },
   {
-    prefixes: ['read.sales_analysis', 'sales.revenue_analysis'],
+    prefixes: ['sales.revenue_analysis'],
     target: { path: '/reports/sales-analysis', labelKey: 'ai.actions.openSalesAnalysis' },
   },
   {

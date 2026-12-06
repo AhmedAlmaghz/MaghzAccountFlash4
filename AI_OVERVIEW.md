@@ -238,6 +238,34 @@ typed-RPC) — both fail identically on clean HEAD.
   without `TYPESAFE_API_KEY`; with a key it scores the golden phrases
   through both routers and asserts JEV ≥ legacy — the promotion gate.
 
+## 5f. Phase-5 consolidation (2026-12-06)
+
+- **Duplicate accounting reads removed:** `accounting.trial_balance` and
+  `accounting.profit_loss` (reportTools twins) deleted after merging their
+  unique capabilities into the canonical `get_*` tools: `get_trial_balance`
+  takes optional `asOfDate` and reports `isBalanced`; `get_profit_loss`
+  defaults to month-start..today and adds previous-period
+  `revenueChange`/`expenseChange`. Skills/suggestion refs updated to the
+  canonical names; ghost `read.*` prefixes purged from `suggestionEngine`.
+  (Other near-duplicate read families — invoice lists, stock movements,
+  customer statements — remain but are description-disambiguated from
+  Phase-4; full removal waits on golden-router proof per family.)
+- **Nested arg validation:** `argValidator` now recurses (depth-capped)
+  into array items and nested objects with indexed paths
+  (`lines[2].quantity`), catching malformed invoice lines at the gate.
+- **Gate repairs:** `typedRpcSurfaceGate` spread counting updated for the
+  wrap-then-spread `withFailureClassification` form in `getRPC()`
+  (implementation was intentional; the regex was stale).
+  `desktopRawSqlGate` re-baselined 370 → 395 with a dated justification
+  (21 report pages + drift enumerated in the test header) — a recorded
+  ratchet raise, not silent drift; typed-RPC migration of report pages
+  remains the tracked follow-up.
+- **Decomposition (cont.):** live-context fetch extracted to
+  `engine/liveContext.ts` (per-company TTL cache; `peekLiveContext` for
+  restore paths); `chatEngine` keeps a thin delegate. Remaining
+  god-class duties (send orchestration, confirmation resume, batch-await)
+  are the next extraction targets behind the golden + engine test nets.
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

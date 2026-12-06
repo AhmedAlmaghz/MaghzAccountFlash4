@@ -34,8 +34,8 @@ export const reportSmartAssistantSkill: Skill = {
 | "تقرير حركة منتج معين" | \`inventory.product_ledger_detailed\` |
 | "كشف حساب العميل" | \`sales.customer_statement\` |
 | "تقرير ضريبة القيمة المضافة" | \`sales.vat_summary\` |
-| "ميزان المراجعة" | \`accounting.trial_balance\` |
-| "قائمة الدخل" | \`accounting.profit_loss\` |
+| "ميزان المراجعة" | \`accounting.get_trial_balance\` |
+| "قائمة الدخل" | \`accounting.get_profit_loss\` |
 | "تقرير رواتب شهر معين" | \`hr.payroll_report\` بـ month/year |
 | "كم لي من الموردين؟" | \`purchases.invoices_detailed\` بـ supplierId + paymentType=credit |
 | "حركة المخزون في مستودع X" | \`inventory.movements_detailed\` بـ warehouseId |

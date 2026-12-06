@@ -102,10 +102,13 @@ describe('typed RPC surfaces are wired everywhere', () => {
       // `db.<surface>` rather than on a variable name.
       if (!new RegExp(`db\\.${surface}\\b`).test(adapter)) notRead.push(surface);
     }
-    // and the returned object must spread one alias per surface
+    // and the returned object must spread one alias per surface. Each alias
+    // is spread through withFailureClassification(...) — wrap-then-spread per
+    // surface keeps the original receiver (`this._cid()` in the e2e shim);
+    // count call-form spreads, not bare-alias spreads (Phase-5 gate fix).
     const getRpcStart = adapter.indexOf('function getRPC()');
     const body = adapter.slice(getRpcStart, adapter.indexOf('\n}', getRpcStart));
-    const spreads = [...body.matchAll(/\.\.\.(\w+),/g)].map((m) => m[1]);
+    const spreads = [...body.matchAll(/\.\.\.\s*withFailureClassification\(/g)];
     const surfaceCount = surfacesOf().length;
     expect({ missingType }, 'surface missing from the ElectronDB type').toEqual({ missingType: [] });
     expect({ notRead }, 'getRPC() never reads the surface from window.electronDB').toEqual({ notRead: [] });

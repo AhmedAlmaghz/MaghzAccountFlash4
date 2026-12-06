@@ -81,21 +81,72 @@ export function validateToolArgs(parameters: unknown, args: Record<string, unkno
     if (!prop) continue;
     const value = args[field];
     if (value === undefined || value === null) continue;
-
-    if (Array.isArray(prop.enum) && prop.enum.length > 0) {
-      const ok = prop.enum.some((e) => e === value || String(e) === String(value));
-      if (!ok) {
-        const allowed = prop.enum.slice(0, 8).map((e) => String(e)).join('، ');
-        issues.push(`الحقل "${field}" يجب أن يكون أحد: ${allowed}`);
-        continue; // enum failure subsumes type noise for this field
-      }
-    }
-
-    if (typeof prop.type === 'string') {
-      const issue = typeIssue(field, prop.type, value);
-      if (issue) issues.push(issue);
-    }
+    checkValue(field, prop, value, issues, 0);
+    if (issues.length >= 6) break;
   }
 
   return issues.slice(0, 6);
+}
+
+/**
+ * Recursive one/two-level check (Phase-5): array items and nested object
+ * properties are validated with their full paths (`lines[2].quantity`) so
+ * a malformed invoice line is caught at the gate instead of silently
+ * dropping to NaN/0 inside the tool. Depth-capped; same conservative rules.
+ */
+function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: string[], depth: number): void {
+  if (issues.length >= 6) return;
+
+  if (Array.isArray(prop.enum) && prop.enum.length > 0) {
+    const ok = prop.enum.some((e) => e === value || String(e) === String(value));
+    if (!ok) {
+      const allowed = prop.enum.slice(0, 8).map((e) => String(e)).join('، ');
+      issues.push(`الحقل "${path}" يجب أن يكون أحد: ${allowed}`);
+      return; // enum failure subsumes type noise for this field
+    }
+  }
+
+  if (typeof prop.type === 'string') {
+    const issue = typeIssue(path, prop.type, value);
+    if (issue) {
+      issues.push(issue);
+      return;
+    }
+  }
+
+  if (depth >= 2) return;
+
+  // Array items: { type:'array', items:{...} }
+  if (prop.type === 'array' && Array.isArray(value)) {
+    const itemSchema = asRecord(prop.items);
+    if (itemSchema) {
+      for (let i = 0; i < Math.min(value.length, 25); i++) {
+        checkValue(`${path}[${i}]`, itemSchema, value[i], issues, depth + 1);
+        if (issues.length >= 6) return;
+      }
+    }
+    return;
+  }
+
+  // Nested object: { type:'object', properties:{...}, required:[...] }
+  if (prop.type === 'object') {
+    const rec = asRecord(value);
+    if (!rec) return;
+    const nestedProps = asRecord(prop.properties) ?? {};
+    if (Array.isArray(prop.required)) {
+      for (const f of prop.required) {
+        if (typeof f === 'string' && isMissing(rec[f])) {
+          issues.push(`الحقل الإلزامي "${path}.${f}" مفقود أو فارغ`);
+        }
+      }
+    }
+    for (const [f, rawSub] of Object.entries(nestedProps)) {
+      const sub = asRecord(rawSub);
+      if (!sub) continue;
+      const v = rec[f];
+      if (v === undefined || v === null) continue;
+      checkValue(`${path}.${f}`, sub, v, issues, depth + 1);
+      if (issues.length >= 6) return;
+    }
+  }
 }

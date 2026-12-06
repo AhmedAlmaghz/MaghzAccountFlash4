@@ -17,6 +17,7 @@ import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
+import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { TaskLedger } from './taskLedger';
 import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
@@ -38,7 +39,6 @@ import { registerAiSessionDisposer } from './sessionBoundary';
 import { needsEntityResolution } from '../entityResolver';
 import { planRequest, renderPlannedSlots } from './requestPlanner';
 import { resolveEntities, renderEntityBlock } from './entityService';
-import { getInvoiceTaxConfig } from '../tools/writeTools/shared';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmStreamChunk, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
 import {
@@ -266,62 +266,9 @@ class ChatEngine {
     };
   }
 
-  /**
-   * Live financial context for the system prompt (VAT rate + invoice
-   * display flags). Cached for LIVE_CONTEXT_TTL_MS — the engine rebuilds
-   * the prompt on every send, and a settings round-trip per message would
-   * be wasteful; one settings read per minute is plenty fresh.
-   */
-  private liveContextCache: { at: number; data: LiveCompanyContext } | null = null;
-  private static readonly LIVE_CONTEXT_TTL_MS = 60_000;
-
+  /** Live-context fetch delegated to ./liveContext (Phase-5 extraction). */
   private async fetchLiveContext(): Promise<LiveCompanyContext> {
-    const { companyId } = this.ctx;
-    if (!companyId) return {};
-    const now = Date.now();
-    if (this.liveContextCache && now - this.liveContextCache.at < ChatEngine.LIVE_CONTEXT_TTL_MS) {
-      return this.liveContextCache.data;
-    }
-    try {
-      const tax = await getInvoiceTaxConfig(companyId);
-      let countryCode: string | undefined;
-      let tokenBudget: number | undefined;
-      try {
-        const { getDbAdapter } = await import('@/core/database/adapters');
-        const adapter = await getDbAdapter();
-        const ccRes = await adapter.query<{ key: string; value: string }>(
-          `SELECT key, value FROM settings WHERE company_id = $1 AND key IN ('tax.country_code', 'ai.token_budget_per_session')`,
-          [companyId],
-        );
-        if (ccRes.success && ccRes.rows) {
-          for (const row of ccRes.rows) {
-            if (row.key === 'tax.country_code') {
-              const raw = row.value ? String(row.value).trim().toUpperCase() : '';
-              if (raw) countryCode = raw;
-            } else if (row.key === 'ai.token_budget_per_session') {
-              const n = Number(row.value);
-              if (Number.isFinite(n) && n > 0) tokenBudget = Math.floor(n);
-            }
-          }
-        }
-      } catch {
-        /* ignore — the prompt handles an unset country by asking the user;
-           an unreadable budget means unlimited */
-      }
-      const data: LiveCompanyContext = {
-        // vatUnset ⇒ settings unreadable: the rate is UNKNOWN, not zero —
-        // omit it so the prompt tells the model to ASK the user instead of
-        // booking VAT on a guess (the write layer books 0 in that case).
-        ...(tax.vatRate > 0 && !tax.vatUnset ? { vatRate: tax.vatRate } : {}),
-        vatOnInvoices: tax.showVat,
-        ...(countryCode ? { countryCode } : {}),
-        ...(tokenBudget ? { tokenBudget } : {}),
-      };
-      this.liveContextCache = { at: now, data };
-      return data;
-    } catch {
-      return {};
-    }
+    return fetchLiveContext(this.ctx.companyId);
   }
 
   /**
@@ -616,7 +563,7 @@ class ChatEngine {
       this.abortRequested = false; // fresh request — previous stop is consumed
       this.sendUsage = emptyUsage();
       // Refresh the session budget from live context (cached ≤60s).
-      this.sessionTokenBudget = this.liveContextCache?.data?.tokenBudget ?? null;
+      this.sessionTokenBudget = liveContext.tokenBudget ?? null;
       // Planner wiring (Phase 0): the deterministic write tool is guaranteed
       // advertisement for this send's cycles (see routeCycleToolsAsync).
       this.plannedWriteTool = planned.writeTool;
@@ -1036,7 +983,7 @@ class ChatEngine {
     this.zeroResultSearches = 0;
     this.extraAdvertisedTools.clear();
     this.fabricationRetries = 0;
-    this.liveContextCache = null;
+    clearLiveContextCache();
     this.scopedCompanyId = null;
     this.ledger.clear();
     this.sendUsage = emptyUsage();
@@ -1122,7 +1069,7 @@ class ChatEngine {
     this.iterationCount = 0;
     this.successfulWritesThisSend.clear();
     this.failedWriteAttempts.clear();
-    this.liveContextCache = null;
+    clearLiveContextCache();
     this.extraAdvertisedTools.clear();
     // سجل المهمة يخص مستأجراً واحداً — طلبه وكياناته لا يعبَران عبر الشركات.
     this.ledger.clear();
@@ -1217,7 +1164,7 @@ class ChatEngine {
       .join(' ');
     const activeSkills = this.activeSkillsForMessage(aggregatedUserText);
 
-    const liveContext = this.liveContextCache?.data ?? {};
+    const liveContext = peekLiveContext(this.ctx.companyId) ?? {};
 
     history.push({
       role: 'system',
@@ -1322,7 +1269,7 @@ class ChatEngine {
     const companyId = this.ctx.companyId;
     const [memoryBlock, restoredLiveContext] = await Promise.all([
       deadlineOr(loadMemoryBlock(companyId, this.ctx.userId), 3000, null, 'restore-memory').catch(() => null),
-      deadlineOr(this.fetchLiveContext(), 3000, this.liveContextCache?.data ?? {}, 'restore-live').catch(() => this.liveContextCache?.data ?? {}),
+      deadlineOr(this.fetchLiveContext(), 3000, peekLiveContext(companyId) ?? {}, 'restore-live').catch(() => peekLiveContext(companyId) ?? {}),
     ]);
     if (restoreEpoch !== this.recoveryCount) return;
     if (this.history.length > 0 && this.history[0]?.role === 'system') {

@@ -100,37 +100,7 @@ export const reportTools: ToolDefinition[] = [
   // ═══════════════════════════════════════════════════════════════════════════
   // المحاسبة — Accounting Reports
   // ═══════════════════════════════════════════════════════════════════════════
-  {
-    name: 'accounting.trial_balance',
-    labelAr: 'ميزان المراجعة',
-    descriptionAr: 'يعرض ميزان المراجعة لكافة الحسابات حتى تاريخ معين: دين، دائن، ورصيد لكل حساب. — نفس بيانات accounting.get_trial_balance القانونية؛ فضّلها عند التعارض.',
-    permission: 'accounting.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        asOfDate: { type: 'string', description: 'تاريخ حتى (YYYY-MM-DD، اختياري — افتراضياً حتى اليوم)' },
-      },
-    },
-    execute: async (args, _ctx) => {
-      // Use service layer instead of direct API for better business logic enforcement
-      const res = await accountingService.getTrialBalance(typeof args.asOfDate === 'string' ? args.asOfDate : undefined);
-      if (!res.success || !res.data) return { error: 'فشل جلب ميزان المراجعة' };
-      const totalDebit = res.data.reduce((s: number, r: Record<string, unknown>) => s + num(r.debit), 0);
-      const totalCredit = res.data.reduce((s: number, r: Record<string, unknown>) => s + num(r.credit), 0);
-      return {
-        accountCount: res.data.length,
-        totalDebit: Math.round(totalDebit * 100) / 100,
-        totalCredit: Math.round(totalCredit * 100) / 100,
-        isBalanced: Math.abs(totalDebit - totalCredit) < 0.01,
-        accounts: res.data.slice(0, 100).map((a: Record<string, unknown>) => ({
-          code: String(a.code), name: String(a.account_name),
-          debit: num(a.debit), credit: num(a.credit), balance: num(a.balance),
-        })),
-        note: res.data.length > 100 ? `أول 100 حساب من ${res.data.length}` : undefined,
-      };
-    },
-  },
+
 
   {
     name: 'accounting.balance_sheet',
@@ -162,62 +132,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'accounting.profit_loss',
-    labelAr: 'قائمة الأرباح والخسائر',
-    descriptionAr: 'يعرض قائمة الدخل (الأرباح والخسائر) لفترة محددة: الإيرادات، المصروفات، وصافي الربح مع المقارنة بالفترة السابقة. — نفس بيانات accounting.get_profit_loss القانونية؛ فضّلها عند التعارض.',
-    permission: 'accounting.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        startDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD (اختياري)' },
-        endDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD (اختياري)' },
-      },
-    },
-    execute: async (args, _ctx) => {
-      const { from, to } = dateRange(args.startDate as string | undefined, args.endDate as string | undefined);
-      // Use service layer instead of direct API for better business logic enforcement
-      const res = await accountingService.getProfitLoss(from, to);
-      if (!res.success || !res.data) return { error: 'فشل جلب قائمة الدخل' };
 
-      const revenues = res.data.filter((a: Record<string, unknown>) => a.type === 'revenue');
-      const expenses = res.data.filter((a: Record<string, unknown>) => a.type === 'expense');
-      const totalRevenue = revenues.reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-      const totalExpenses = expenses.reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-
-      // Previous period for comparison (same length, prior period)
-      const daysDiff = (new Date(to).getTime() - new Date(from).getTime()) / (1000 * 86400);
-      const prevTo = new Date(from);
-      prevTo.setDate(prevTo.getDate() - 1);
-      const prevFrom = new Date(prevTo);
-      prevFrom.setDate(prevFrom.getDate() - Math.max(Math.round(daysDiff), 1));
-      const prevRes = await accountingService.getProfitLoss(
-        toDateString(prevFrom) ?? localToday(), toDateString(prevTo) ?? localToday());
-
-      let prevRevenue = 0;
-      let prevExpenses = 0;
-      if (prevRes.success && prevRes.data) {
-        prevRevenue = prevRes.data.filter((a: Record<string, unknown>) => a.type === 'revenue').reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-        prevExpenses = prevRes.data.filter((a: Record<string, unknown>) => a.type === 'expense').reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-      }
-
-      return {
-        period: { from, to },
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
-        totalExpenses: Math.round(totalExpenses * 100) / 100,
-        netProfit: Math.round((totalRevenue - totalExpenses) * 100) / 100,
-        revenueChange: prevRevenue > 0 ? Math.round(((totalRevenue - prevRevenue) / prevRevenue) * 10000) / 100 : undefined,
-        expenseChange: prevExpenses > 0 ? Math.round(((totalExpenses - prevExpenses) / prevExpenses) * 10000) / 100 : undefined,
-        revenueCount: revenues.length, expenseCount: expenses.length,
-        // P3 fix: the service returns RAW snake_case rows (name_ar/balance) —
-        // the old mapping read camelCase nameAr and rendered every account
-        // name as undefined (totals were right, labels were not).
-        revenues: revenues.slice(0, 50).map(a => ({ code: a.code, name: (a.name_ar ?? a.nameAr) as unknown, amount: a.balance })),
-        expenses: expenses.slice(0, 50).map(a => ({ code: a.code, name: (a.name_ar ?? a.nameAr) as unknown, amount: a.balance })),
-      };
-    },
-  },
 
   {
     name: 'accounting.account_ledger',
