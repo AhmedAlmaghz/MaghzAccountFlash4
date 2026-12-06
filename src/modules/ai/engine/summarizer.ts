@@ -12,7 +12,10 @@ import { llmTextOf, stripUntrustedFences } from './llmParts';
  * Two layers:
  *   1. extractiveDigest — deterministic, free, instant: keeps user asks,
  *      executed writes (tool name + key args + outcome), and assistant
- *      conclusions. Runs on every send, no LLM call.
+ *      conclusions. Runs on every send, no LLM call. Phase-2: selection is
+ *      RECENT-weighted (newest dropped turns win the line/char budget) —
+ *      the durable cross-window memory is the TaskLedger; the digest covers
+ *      what the ledger does not (asks/outcomes just past the window edge).
  *   2. LLM re-summarization is intentionally NOT done here: a provider call
  *      per send adds cost + latency + a failure mode for marginal gain over
  *      the extractive digest. The digest is capped and stable.
@@ -59,16 +62,23 @@ function digestLine(m: LlmMessage): string | null {
  * Returns null when there is nothing worth remembering (short/generic).
  */
 export function extractiveDigest(dropped: LlmMessage[]): string | null {
-  const lines: string[] = [];
-  for (const m of dropped) {
-    if (lines.length >= MAX_DIGEST_LINES) break;
-    const line = digestLine(m);
-    if (line) lines.push(line);
+  // Phase-2 fix (recent-weighted): the old head-first walk froze the digest
+  // on the session's FIRST ~60 lines forever — as the dropped prefix grew,
+  // newer dropped turns fell out of BOTH the window and the digest. Walk
+  // newest-first under the same caps, then restore chronological order;
+  // character truncation keeps the TAIL (most recent) end.
+  const collected: string[] = [];
+  for (let i = dropped.length - 1; i >= 0 && collected.length < MAX_DIGEST_LINES; i--) {
+    const line = digestLine(dropped[i]);
+    if (line) collected.push(line);
   }
-  if (lines.length === 0) return null;
-  let digest = lines.join('\n');
+  if (collected.length === 0) return null;
+  collected.reverse();
+  let digest = collected.join('\n');
   if (digest.length > MAX_DIGEST_CHARS) {
-    digest = `${digest.slice(0, MAX_DIGEST_CHARS)}\n… (اقتُطع)`;
+    const tail = digest.slice(digest.length - MAX_DIGEST_CHARS);
+    const firstBreak = tail.indexOf('\n');
+    digest = `… (اقتُطع من البداية)\n${firstBreak >= 0 ? tail.slice(firstBreak + 1) : tail}`;
   }
   return digest;
 }

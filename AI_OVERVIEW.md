@@ -133,6 +133,45 @@ typed-RPC) — both fail identically on clean HEAD.
   `accountingExpertise` skills now route through the resolution block /
   `ai.resolve_entities` (always-on cash_boxes/product_units/accounts stay).
 
+## 5c. Phase-2 decomposition + shared core (2026-12-06)
+
+- **Shared transport core:** `api/providerPolicy.js` (+ `.d.ts`) is now the
+  single source for timeouts (90s/110s/30s), transient classification, the
+  hourly cap math (`'0'` disables; unset falls back — the empty-string case
+  is pinned by test), and `buildFailoverPlan`. Electron main imports it
+  directly (`../src/modules/ai/api/providerPolicy.js`); the renderer
+  imports it via `providers.ts`/`browserBridge.ts`/`transientProvider.ts`
+  shims. Hand-mirrored copies and their substring drift tests are gone;
+  `providerPolicy.test.ts` pins behavior (both transports execute it).
+- **Context management:** windowing extracted to pure
+  `engine/contextWindow.ts` (`windowHistory` wire view +
+  `compactHistory` stored view — `chatEngine.history` is now actually
+  trimmed to 90 at send/restore; was wire-only). The extractive digest is
+  **recent-weighted** (newest dropped turns win the budget; was frozen on
+  the session's first ~60 lines forever). Token metering falls back to a
+  local estimate (`estimatedRawUsage`, ~3.5 chars/token) when a provider
+  omits `usage`, so `ai.token_budget_per_session` can actually fire.
+- **Epoch guards:** `finally setProcessing(false)` is epoch-aware in
+  send/resolveConfirmation/resumeBatchById (a late-finishing abandoned
+  cycle can no longer clear a newer send's flag); `runToolCalls` rechecks
+  the epoch after posting checks and per card; `resolveArgsForCard`
+  enrichment is epoch-guarded; `recoverStuck` terminates pending cards
+  honestly (error cards + matching tool results) instead of leaving them
+  blocking every future send.
+- **Router:** keyword intent matching runs on normalized Arabic
+  (ة/ه + alef folds) in `toolRouter`; ≤2-char keywords match as whole
+  tokens only (kills `لم`⊂علم and `z`⊂UUID false positives).
+  `jevToolRouter` tier-1 slicing is now per-domain round-robin like
+  `toolRouter` (was one shared bucket = registry-order slicing bug).
+- **Dormant twin deleted:** `electron/preload.js` removed (456 lines,
+  maintained only by parity tests). `preload.cjs` is the sole loaded
+  preload; `preloadParity`, `dbIpcParity`, `preload.session`,
+  `typedRpcSurfaceGate`, `desktopRawSqlGate` and prep-commit scripts
+  updated accordingly. (`typedRpcSurfaceGate` getRPC-spread and
+  `desktopRawSqlGate` ratchet failures pre-date Phase-2 — verified
+  identical on the Phase-0+1 commit; ratchet re-baselining is an owner
+  decision, not folded in here.)
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

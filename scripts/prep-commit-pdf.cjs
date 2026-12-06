@@ -12,7 +12,6 @@ const files = [
   'src/core/utils/printDocument.test.ts',
   'electron/dbHandler.js',
   'electron/preload.cjs',
-  'electron/preload.js',
 ];
 execSync(`git add ${files.map((f) => `"${f}"`).join(' ')}`, { cwd });
 fs.writeFileSync('commit-msg-pdf.txt', [

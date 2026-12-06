@@ -8,6 +8,12 @@ import {
   resolveProviderId,
   validateModelForProvider,
 } from './providers';
+import {
+  REQUEST_TIMEOUT_MS,
+  STREAM_TIMEOUT_MS,
+  TEST_TIMEOUT_MS,
+  providerCallCap as policyProviderCallCap,
+} from './providerPolicy.js';
 import type {
   AiChatSessionSummary,
   AiPublicConfig,
@@ -103,9 +109,8 @@ function pruneRateLog(userId: string): { log: number[]; now: number } {
  * missing → default; finite values are floored; <= 0 disables.
  */
 function providerCallCap(settings: Record<string, string>): number {
-  const raw = Number(settings[RATE_LIMIT_SETTING]);
-  if (!Number.isFinite(raw)) return AI_RATE_LIMIT_HOUR;
-  return Math.floor(raw);
+  // Phase-2: cap math lives in the shared policy core (providerPolicy.js).
+  return policyProviderCallCap(settings[RATE_LIMIT_SETTING], AI_RATE_LIMIT_HOUR);
 }
 
 /**
@@ -208,11 +213,9 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/opena
 // Default model — see electron/aiHandler.js (kept in sync by
 // providerDefaults.test.ts) and the gemini preset in providers.ts.
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const REQUEST_TIMEOUT_MS = 90000;
-// Streaming budget — must stay below the renderer watchdog (120s) and above
-// the plain request budget (see aiHandler.js STREAM_TIMEOUT_MS).
-const STREAM_TIMEOUT_MS = 110000;
-const TEST_TIMEOUT_MS = 30000;
+// REQUEST_TIMEOUT_MS/STREAM_TIMEOUT_MS/TEST_TIMEOUT_MS now come from
+// ./providerPolicy.js (Phase-2 shared core — single source for both
+// transports; streaming stays below the 120s renderer watchdog).
 
 // Same allow-list as aiHandler.js — prevents SSRF / key exfiltration.
 const DEFAULT_PROVIDER_HOSTS = new Set([

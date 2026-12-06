@@ -275,12 +275,26 @@ export async function jevRouteToolsForCycle(
     return 2;
   };
 
+  // Phase-2 round-robin parity with engine/toolRouter: tier-1 position is
+  // counted PER INTENT DOMAIN (declaration order), not one shared 'matched'
+  // bucket — the shared bucket silently reintroduced the registry-order
+  // slicing bug (first domains eat the cap) that toolRouter fixed long ago.
+  const domainTierOf = (name: string): number => {
+    const entries = Object.entries(INTENT_TO_PREFIXES);
+    for (let i = 0; i < entries.length; i++) {
+      const [intent, prefixes] = entries[i];
+      if (!intentsToRoute.has(intent as JevIntent)) continue;
+      if (prefixes.some((p) => name.startsWith(p) || name === p)) return i;
+    }
+    return -1;
+  };
   const posInTier = new Map<string, number>();
   {
     const counters = new Map<string, number>();
     for (const t of visible) {
       if (!selected.has(t.name)) continue;
-      const key = tierOf(t.name) === 0 ? 'core' : tierOf(t.name) === 1 ? 'matched' : 'adaptive';
+      const tier = tierOf(t.name);
+      const key = tier === 0 ? 'core' : tier === 1 ? `d${domainTierOf(t.name)}` : 'adaptive';
       const n = counters.get(key) ?? 0;
       counters.set(key, n + 1);
       posInTier.set(t.name, n);

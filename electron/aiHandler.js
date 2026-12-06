@@ -1,5 +1,14 @@
 import { ipcMain, safeStorage } from 'electron';
 import { getPool, authenticateIpcSession } from './dbHandler.js';
+// Phase-2 shared policy core: timeouts, transient classification, cap math.
+// Single source imported by BOTH transports (was hand-mirrored copies).
+import {
+  REQUEST_TIMEOUT_MS,
+  STREAM_TIMEOUT_MS,
+  TEST_TIMEOUT_MS,
+  providerCallCap as policyProviderCallCap,
+  isTransientProviderError as isTransientProviderErrorMain,
+} from '../src/modules/ai/api/providerPolicy.js';
 
 /**
  * AI Harness — LLM proxy (Electron main process).
@@ -32,13 +41,8 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/opena
 // Default model (kept in sync with src/modules/ai/api/browserBridge.ts and
 // the gemini preset in providers.ts — enforced by providerDefaults.test.ts).
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const REQUEST_TIMEOUT_MS = 90000;
-// Streaming gets a longer budget than a single completion because a legitimate
-// long report streams for minutes. Must stay BELOW the renderer watchdog
-// (STREAM_TOTAL_TIMEOUT_MS = 120s) so the transport aborts first and the
-// engine's non-streaming fallback still has time to run.
-const STREAM_TIMEOUT_MS = 110000;
-const TEST_TIMEOUT_MS = 30000;
+// REQUEST_TIMEOUT_MS / STREAM_TIMEOUT_MS / TEST_TIMEOUT_MS: imported from
+// the shared policy core above (streaming stays below the 120s watchdog).
 
 const ENC_PREFIX = 'enc:v1:';
 
@@ -114,10 +118,8 @@ function pruneRateLog(userId) {
   return { log, now };
 }
 function providerCallCap(settings) {
-  // Phase-0 fix: '0' must disable — `Number(x) || 120` turned '0' into 120.
-  const raw = Number(settings['ai.rate_limit_hour']);
-  if (!Number.isFinite(raw)) return AI_RATE_LIMIT_HOUR;
-  return Math.floor(raw);
+  // Phase-2: cap math delegated to the shared policy core (providerPolicy.js).
+  return policyProviderCallCap(settings['ai.rate_limit_hour'], AI_RATE_LIMIT_HOUR);
 }
 function isRateLimited(userId, settings) {
   const cap = providerCallCap(settings);
@@ -204,17 +206,10 @@ async function resolveApiKey(companyId) {
 }
 
 // ─── Failover (B3) ──────────────────────────────────────────────────────
-// Mirrors src/modules/ai/api/providers.ts (isTransientProviderError +
-// buildFailoverPlan) — duplicated here because the main process cannot
-// import the renderer's TS module. Keep the two in sync: transient means
+// Phase-2: transient classification is IMPORTED from the shared policy core
+// (src/modules/ai/api/providerPolicy.js, aliased above) — one implementation
+// for both transports, no hand-mirroring. Transient means
 // 429/503/529/timeout/overload ONLY; auth/model/validation fail fast.
-const TRANSIENT_TEXT_RE_MAIN =
-  /\b(429|503|529)\b|انتهت\s+مهلة|انتهت\s+المهلة|مهلة|timeout|timed\s*out|انتهت\s+حصة|انتهت\s+الحصة|overloaded|مهلة\s+الاتصال|مثقل|fetch\s+failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket\s+hang\s+up|network\s+error|Failed\s+to\s+fetch|temporarily\s+unavailable/i;
-
-function isTransientProviderErrorMain(message) {
-  if (!message) return false;
-  return TRANSIENT_TEXT_RE_MAIN.test(message);
-}
 
 /**
  * Resolve the stored fallback trip, or null when unconfigured/identical.

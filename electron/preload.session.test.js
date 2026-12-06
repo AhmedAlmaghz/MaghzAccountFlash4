@@ -61,7 +61,7 @@ function lastCall(channel) {
   return found?.payload;
 }
 
-for (const rel of ['./preload.cjs', './preload.js']) {
+for (const rel of ['./preload.cjs']) {
   describe(`preload session persistence (${rel})`, () => {
     beforeEach(() => {
       sessionStorage.clear();

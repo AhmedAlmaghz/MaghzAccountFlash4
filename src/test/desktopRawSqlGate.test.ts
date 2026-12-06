@@ -387,7 +387,7 @@ describe('desktop-reachable raw SQL is a ratchet', () => {
 
     expect(api, 'getUserById must consult the bridge before its raw fallback')
       .toContain('mainAuth.getUserById(id)');
-    for (const twin of ['electron/preload.cjs', 'electron/preload.js']) {
+    for (const twin of ['electron/preload.cjs']) {
       const p = readFileSync(join(ROOT, twin), 'utf8');
       expect(p, twin + ' must expose auth:get-user-by-id').toContain("'auth:get-user-by-id'");
     }

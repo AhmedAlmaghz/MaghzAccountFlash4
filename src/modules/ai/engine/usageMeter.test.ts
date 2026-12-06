@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addUsage, checkBudget, emptyUsage, formatUsage } from './usageMeter';
+import { addUsage, checkBudget, emptyUsage, estimateTokensFromText, estimatedRawUsage, formatUsage } from './usageMeter';
 
 /** B2: token metering — pure accumulator behind the session budget. */
 describe('usageMeter (B2)', () => {
@@ -50,5 +50,18 @@ describe('usageMeter (B2)', () => {
     expect(checkBudget(999, 1000)).toBe('warn');
     expect(checkBudget(1000, 1000)).toBe('exceeded');
     expect(checkBudget(5000, 1000)).toBe('exceeded');
+  });
+
+  it('Phase-2 estimate: non-empty text estimates >0 tokens; empty is 0', () => {
+    expect(estimateTokensFromText('')).toBe(0);
+    expect(estimateTokensFromText('x'.repeat(350))).toBe(100);
+    expect(estimateTokensFromText('مرحبا بالعالم')).toBeGreaterThan(0);
+    const raw = estimatedRawUsage('a'.repeat(70), 'b'.repeat(35));
+    expect(raw.prompt_tokens).toBe(20);
+    expect(raw.completion_tokens).toBe(10);
+    expect(raw.total_tokens).toBe(30);
+    // Estimated usage makes the budget enforceable when providers omit it.
+    const acc = addUsage(emptyUsage(), raw);
+    expect(checkBudget(acc.totalTokens, 30)).toBe('exceeded');
   });
 });

@@ -171,9 +171,9 @@ export function validateModelForProvider(
 // One extra attempt on a SECOND provider when the primary fails
 // transiently (429/503/529/timeout). Non-transient failures (auth, model,
 // validation) fail fast — retrying them on another provider only burns
-// quota. Both transports (Electron main + browser bridge) implement the
-// same rule; the main-process copy is a duplicate (JS cannot import
-// this TS module) and points back here. One source:
+// quota. Both transports (Electron main + browser bridge) import the
+// SAME implementation from ./providerPolicy.js (Phase-2 shared core) —
+// no mirrored copies remain. One source:
 export { isTransientProviderError, isTransientProviderStatus } from '../engine/transientProvider';
 
 export interface TripConfig {
@@ -191,28 +191,11 @@ export interface FailoverPlan {
 }
 
 /**
- * Build the failover plan from resolved configs. Returns null (no failover)
- * when the fallback is unconfigured OR identical to the primary endpoint —
- * retrying the same URL+model is the engine's retry job, not failover's.
- * Key comparison is the caller's job (keys are secret); endpoint equality
- * here covers host+model.
+ * Build the failover plan from resolved configs. Phase-2: the implementation
+ * lives in the shared plain-JS policy core (./providerPolicy.js) imported by
+ * BOTH transports — re-exported here so existing imports keep their path.
+ * Returns null (no failover) when the fallback is unconfigured OR identical
+ * to the primary endpoint — retrying the same URL+model is the engine's
+ * retry job, not failover's.
  */
-export function buildFailoverPlan(
-  primary: TripConfig | null,
-  fallback: { baseUrl?: string; model?: string; apiKey?: string } | null,
-): FailoverPlan | null {
-  if (!primary || !primary.baseUrl || !primary.model || !primary.apiKey) return null;
-  const baseUrl = (fallback?.baseUrl || '').replace(/\/+$/, '');
-  const model = (fallback?.model || '').trim();
-  const apiKey = fallback?.apiKey || '';
-  if (!baseUrl || !model || !apiKey) return null;
-  const sameEndpoint =
-    baseUrl.toLowerCase() === primary.baseUrl.replace(/\/+$/, '').toLowerCase() &&
-    model === primary.model;
-  if (sameEndpoint) return null;
-  let host = baseUrl;
-  try {
-    host = new URL(baseUrl).hostname;
-  } catch { /* keep raw */ }
-  return { primary, fallback: { baseUrl, model, apiKey, label: host } };
-}
+export { buildFailoverPlan } from './providerPolicy.js';

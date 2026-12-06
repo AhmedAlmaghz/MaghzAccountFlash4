@@ -5,11 +5,10 @@ import { resolve } from 'node:path';
 /**
  * CI GATE — preload parity (P2 class).
  *
- * electron/preload.cjs is the loaded file (main.js), preload.js is the
- * dormant twin. The two drifted silently once already (purgeOldSessions
- * missing from preload.js — the PII retention sweep would have thrown
- * `undefined is not a function` the moment anyone repointed the loader).
- * A textual diff of the exposed API surfaces pins them together.
+ * electron/preload.cjs is the loaded file (main.js). The dormant
+ * electron/preload.js twin was deleted in Phase-2 — a single source
+ * cannot drift. This gate pins the loaded preload AI surface
+ * (and the e2e stub mirror) below.
  */
 const ROOT = resolve(__dirname, '../../../..');
 
@@ -25,18 +24,7 @@ function exposedMethods(src: string): string[] {
 
 describe('preload parity gate (CI)', () => {
   const cjs = readFileSync(resolve(ROOT, 'electron/preload.cjs'), 'utf-8');
-  const js = readFileSync(resolve(ROOT, 'electron/preload.js'), 'utf-8');
 
-  it('exposes identical bridge method sets (cjs vs js)', () => {
-    const a = exposedMethods(cjs);
-    const b = exposedMethods(js);
-    const onlyCjs = a.filter((x) => !b.includes(x));
-    const onlyJs = b.filter((x) => !a.includes(x));
-    expect(
-      { onlyCjs, onlyJs },
-      'preload.js and preload.cjs drifted — the dormant twin must mirror the loaded one',
-    ).toEqual({ onlyCjs: [], onlyJs: [] });
-  });
 
   it('the AI surface covers every channel the renderer calls', () => {
     // Channels required by src/modules/ai/api/index.ts (non-optional).
@@ -48,7 +36,7 @@ describe('preload parity gate (CI)', () => {
       'batchCreate', 'batchClaim', 'batchItemDone', 'batchItemFail',
       'batchSetStatus', 'batchClear', 'batchRetryFailed', 'batchRecover', 'batchRelease', 'batchGet', 'batchList',
     ];
-    for (const src of [cjs, js]) {
+    for (const src of [cjs]) {
       const methods = exposedMethods(src);
       const missing = required.filter((r) => !methods.includes(r));
       expect(missing, `preload missing AI bridge methods: ${missing.join(', ')}`).toEqual([]);

@@ -29,7 +29,6 @@ const files = [
   'e2e/vite-e2e-plugin.ts',
   'electron/dbHandler.js',
   'electron/preload.cjs',
-  'electron/preload.js',
   'src/app/onboarding/OnboardingWizard.tsx',
   'src/core/backup/backupTables.ts',
   'src/core/database/adapters/electronPgAdapter.ts',

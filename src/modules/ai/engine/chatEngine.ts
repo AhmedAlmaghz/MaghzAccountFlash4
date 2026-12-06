@@ -16,7 +16,7 @@ import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
 import { buildUserParts, llmTextOf, pruneMediaForWire, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
-import { extractiveDigest, digestMessage } from './summarizer';
+import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { TaskLedger } from './taskLedger';
 import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
@@ -29,7 +29,7 @@ import { resolveArgsForCard } from './cardResolvers';
 import { DOC_ANY_RE, NOUN_EN, claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
-import { addUsage, checkBudget, emptyUsage, formatUsage, type TokenUsage } from './usageMeter';
+import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
 import { expandDialectText } from './dialectMap';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
@@ -379,6 +379,11 @@ class ChatEngine {
     // Tenant guard: a company switch since the last send discards the old
     // tenant's LLM history before anything reads it.
     this.ensureCompanyScope(this.ctx.companyId);
+    // Phase-2 stored-history compaction: the wire window (30) always bounded
+    // requests, but `this.history` itself grew forever and every iteration
+    // re-sliced it. Trim storage to the recent tail here (pending-write
+    // guard above guarantees no dangling tool_call pair can be cut).
+    this.history = compactHistory(this.history, HISTORY_KEEP_MESSAGES);
     const sendEpoch = this.recoveryCount;
 
     try {
@@ -621,7 +626,10 @@ class ChatEngine {
       this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
     } finally {
       traceSend('cycle-end');
-      this.store().setProcessing(false);
+      // Phase-2 epoch guard: an abandoned send finishing late must not clear
+      // the processing flag of a NEWER live send (recoverStuck already
+      // cleared it for this epoch when it bumped the counter).
+      if (sendEpoch === this.recoveryCount) this.store().setProcessing(false);
     }
   }
 
@@ -847,7 +855,8 @@ class ChatEngine {
       const errorText = e instanceof Error ? e.message : String(e);
       this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
     } finally {
-      this.store().setProcessing(false);
+      // Phase-2 epoch guard (same rationale as send's finally).
+      if (myEpoch === this.recoveryCount) this.store().setProcessing(false);
     }
   }
 
@@ -970,6 +979,7 @@ class ChatEngine {
     }
     store.setProcessing(true);
     this.touchProgress();
+    const resumeEpoch = this.recoveryCount;
     try {
       const got = await getBatch(batchId, { companyId: this.ctx.companyId, userId: this.ctx.userId });
       if (!got.success || !got.data) {
@@ -1062,7 +1072,8 @@ class ChatEngine {
       this.history.push({ role: 'assistant', content: msg });
       return { started: false, message: msg };
     } finally {
-      store.setProcessing(false);
+      // Phase-2 epoch guard (same rationale as send's finally).
+      if (resumeEpoch === this.recoveryCount) store.setProcessing(false);
     }
   }
 
@@ -1351,7 +1362,8 @@ class ChatEngine {
       }
     }
 
-    this.history = history;
+    // Phase-2: bound stored history on restore too (long persisted sessions).
+    this.history = compactHistory(history, HISTORY_KEEP_MESSAGES);
     // This restored history belongs to the currently active company (the
     // persistence layer already scoped the load by companyId). Pin it so the
     // tenant guard does not wipe it on the next send.
@@ -1422,7 +1434,8 @@ class ChatEngine {
    * system prompt (index 0) plus the most recent messages, SNAPPED to a
    * safe boundary so we never orphan a tool result from its tool_call.
    */
-  private static readonly CONTEXT_WINDOW_MESSAGES = 30;
+  // Wire/storage budgets live in ./contextWindow (Phase-2 extraction):
+  // CONTEXT_WINDOW_MESSAGES (30/wire) + HISTORY_KEEP_MESSAGES (90/stored).
 
   /**
    * Slice history to the context budget without breaking conversation
@@ -1440,41 +1453,11 @@ class ChatEngine {
     // Defensive: filter any undefined / malformed entries that may have slipped
     // in from a corrupted persisted session — the reported "Cannot read
     // properties of undefined (reading 'role')" came from a hole here.
+    // Phase-2: windowing itself lives in ./contextWindow (pure, tested);
+    // this keeps the stored-history hole cleanup, then delegates.
     const h = (this.history || []).filter((m): m is LlmMessage => !!m && typeof (m as LlmMessage).role === 'string');
-    if (h.length <= ChatEngine.CONTEXT_WINDOW_MESSAGES) {
-      // keep filtered copy in place so the hole never resurfaces
-      if (h.length !== this.history.length) this.history = h;
-      return h;
-    }
-
-    const system = h[0]?.role === 'system' ? [h[0]] : [];
-    const rest = system.length ? h.slice(1) : h;
-
-    // Reserve one slot for the digest block so system + digest + tail never
-    // exceed the budget. (When nothing is dropped there is no digest and the
-    // fast path above already returned.)
-    let start = rest.length - (ChatEngine.CONTEXT_WINDOW_MESSAGES - system.length - 1);
-    if (start < 0) start = 0;
-
-    // Progressive summary: compress everything the window drops into one
-    // small context block instead of losing it outright.
-    let prefix: LlmMessage[] = [];
-    if (start > 0) {
-      const digest = extractiveDigest(rest.slice(0, start));
-      if (digest) {
-        prefix = [digestMessage(digest)];
-      } else {
-        // Nothing worth remembering — reclaim the reserved slot.
-        start = Math.max(0, rest.length - (ChatEngine.CONTEXT_WINDOW_MESSAGES - system.length));
-      }
-      // Snap to a safe boundary: never START on an orphaned tool result
-      // (its assistant tool_call partner was just dropped). Tool results
-      // arrive contiguously after their call, so advancing past them keeps
-      // every pair on the same side of the cut. Never drop the tail itself.
-      while (start < rest.length - 1 && rest[start]?.role === 'tool') start++;
-    }
-
-    return [...system, ...prefix, ...rest.slice(start)];
+    if (h.length !== this.history.length) this.history = h;
+    return windowHistory(h);
   }
 
   /**
@@ -1643,6 +1626,24 @@ class ChatEngine {
     console.warn('[ai] stall watchdog: no engine progress for', sig.msSinceProgress, 'ms — forcing recovery', sig);
     this.abortRequested = true;
     this.failedWriteAttempts.clear();
+    // Phase-2: terminate pending confirmation cards honestly instead of
+    // leaving them blocking every future send (the pending guard) while
+    // their loop is dead. Cards flip to error in the UI and the wire gets
+    // a matching tool result so no tool_call is left dangling.
+    for (const pending of this.pendingWriteCalls) {
+      const msgId = this.store().messages.find((m) => m.toolCall?.callId === pending.callId)?.id;
+      if (msgId) {
+        this.store().updateToolCall(msgId, {
+          status: 'error',
+          resultSummary: 'أُلغيت العملية باسترداد الجلسة (انتهت المهلة) — لم تُنفَّذ',
+        });
+      }
+      this.pushToolResultAfterPartner(
+        pending.callId,
+        'خطأ: أُلغيت العملية باسترداد الجلسة بعد انتهاء مهلة التنفيذ — لم تُنفَّذ. لا تعِد إنشاءها دون طلب جديد صريح من المستخدم.',
+      );
+    }
+    this.pendingWriteCalls = [];
     this.recoveryCount++;
     this.store().addMessage({ role: 'assistant', kind: 'error', content: message });
     this.store().setProcessing(false);
@@ -1951,8 +1952,17 @@ class ChatEngine {
    */
   private recordAssistantTurn(data: LlmCompletionData, streamingId: string | null, streamedContent: boolean): void {
     // Token metering (B2): EVERY provider round-trip funnels through here.
-    this.sendUsage = addUsage(this.sendUsage, data.usage);
-    this.sessionUsage = addUsage(this.sessionUsage, data.usage);
+    // Phase-2: when the provider omits usage, fall back to a local estimate
+    // (windowed history serialized + reply text) so the session budget can
+    // actually fire instead of metering silent zeroes forever.
+    const reported = data.usage && ((data.usage.total_tokens ?? 0) > 0 || (data.usage.prompt_tokens ?? 0) > 0 || (data.usage.completion_tokens ?? 0) > 0)
+      ? data.usage
+      : estimatedRawUsage(
+          JSON.stringify(this.windowedHistory()),
+          JSON.stringify(data.content ?? '') + JSON.stringify(data.toolCalls ?? []),
+        );
+    this.sendUsage = addUsage(this.sendUsage, reported);
+    this.sessionUsage = addUsage(this.sessionUsage, reported);
     // 80% notice — once per session, as a visible assistant bubble (honest
     // and testable; toasts are a UI-layer concern the engine must not own).
     if (!this.budgetWarned && checkBudget(this.sessionUsage.totalTokens, this.sessionTokenBudget) === 'warn') {
@@ -2302,8 +2312,12 @@ class ChatEngine {
           await checkJevPostingTool(this.ctx.companyId, tc.name, tool, tc.arguments),
         );
       }));
+      // Phase-2 epoch guard: a watchdog recovery during the posting checks
+      // must not resurrect stale confirmation cards into the new session.
+      if (myEpoch !== this.recoveryCount) return false;
 
       for (const tc of confirmable) {
+        if (myEpoch !== this.recoveryCount) return false;
         const tool = resolveTool(tc.name);
         const postingCheck = postingChecks.get(tc.id);
         const baseSummary = await Promise.resolve(tool?.summarizeArgs?.(tc.arguments, this.ctx)).catch(() => undefined);
@@ -2352,6 +2366,9 @@ class ChatEngine {
         });
 
         void resolveArgsForCard(tc.arguments, this.ctx).then((labels) => {
+          // Phase-2 epoch guard: labels resolving after a recovery belong
+          // to a dead session — never mutate its cards.
+          if (myEpoch !== this.recoveryCount) return;
           if (labels.length === 0) return;
           this.store().updateToolCall(messageId, {
             argsSummary: [pending.argsSummary, ...labels].filter(Boolean).join(' — '),
