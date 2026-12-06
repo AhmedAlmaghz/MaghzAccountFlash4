@@ -9,7 +9,7 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { routeToolsForCycle } from './toolRouter';
 import { jevRouteToolsForCycle } from '../jev/jevToolRouter';
 import { recordJevMetric, recordJevRoute, estimateJevCost } from '../jev/jevMetrics';
-import { jevGuardCheck, runInputGuard } from '../jev/jevGuard';
+import { jevGuardCheck } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
@@ -19,9 +19,9 @@ import { runBatchToCompletion } from './batchAwait';
 import { resumeBatch } from './batchResume';
 import { resolveConfirmationFlow } from './confirmationResolve';
 import { regenerateLastTurn } from './regenerateTurn';
-import { buildUserParts, llmTextOf, trimAttachmentsToBudget } from './llmParts';
+import { runSendTurn } from './sendTurn';
+import { llmTextOf } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
-import { assembleSendContext } from './sendContext';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { buildRestoredTurns } from './historyRestore';
@@ -37,11 +37,8 @@ import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, estimateTokensFromText, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
 import { persistUsageLog } from './usageLog';
-import { expandDialectText } from './dialectMap';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
-import { needsEntityResolution } from '../entityResolver';
-import { planRequest } from './requestPlanner';
 import { resolveEntities } from './entityService';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmStreamChunk, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
@@ -65,14 +62,8 @@ export { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 // Room for: searches → write confirmation → resume → up to 2 anti-fabrication
 // correction cycles (value lives in ./runLoop).
 
-/**
- * Budget for the pre-LLM preamble (live settings read + entity resolution).
- * These awaits run BEFORE the first provider byte and own NO timeout of
- * their own — a wedged settings/DB read would spin the "thinking" indicator
- * forever with zero chunks and zero errors. On expiry the send proceeds
- * degraded (raw text, default context) instead of hanging.
- */
-const PRE_LLM_DEADLINE_MS = 30_000;
+// PRE_LLM_DEADLINE_MS (the pre-LLM preamble budget) lives in ./sendTurn
+// with the send orchestration since the Phase-14 extraction.
 
 /**
  * A1 outer bound for the per-cycle JEV tool router. The sync keyword
@@ -305,220 +296,53 @@ class ChatEngine {
    * message so history stays meaningful after the binary expires.
    */
   async send(text: string, attachments: PreparedAttachment[] = []): Promise<void> {
-    ensureToolsRegistered();
-    const store = this.store();
-
-    if (store.isProcessing) return;
-
-    // P0-2 fix: unresolved write-confirmation cards must be answered BEFORE a
-    // new user turn. A new turn pushed after a dangling assistant(tool_calls)
-    // (no tool result yet) permanently breaks the wire protocol — providers
-    // reject "assistant message with tool_calls must be followed by tool
-    // messages" on EVERY subsequent request until reset(); on the flatten
-    // path the model re-reads "no result yet" and re-issues the same write
-    // (duplicate document). Block loudly instead of corrupting the session.
-    if (this.pendingWriteCalls.length > 0) {
-      store.addMessage({
-        role: 'assistant',
-        kind: 'error',
-        content: 'توجد عمليات بانتظار تأكيدك — وافق أو ارفض بطاقات التأكيد أعلاه قبل إرسال رسالة جديدة.',
-      });
-      return;
-    }
-
-    // Tenant guard: a company switch since the last send discards the old
-    // tenant's LLM history before anything reads it.
-    this.ensureCompanyScope(this.ctx.companyId);
-    // Phase-2 stored-history compaction: the wire window (30) always bounded
-    // requests, but `this.history` itself grew forever and every iteration
-    // re-sliced it. Trim storage to the recent tail here (pending-write
-    // guard above guarantees no dangling tool_call pair can be cut).
-    this.history = compactHistory(this.history, HISTORY_KEEP_MESSAGES);
-    const sendEpoch = this.recoveryCount;
-
-    try {
-      // P1 fix: setProcessing(true) lives INSIDE try — previously it ran
-      // before try, so a throw from trimAttachmentsToBudget/addMessage below
-      // skipped the finally and left isProcessing=true FOREVER (dead chat).
-      store.setProcessing(true);
-      this.touchProgress();
-      traceSend('press-received');
-
-      // Optimistic UI: the user's bubble appears INSTANTLY, before the
-      // (deadline-guarded but still slow on weak transports) settings/entity
-      // preamble. Previously the bubble waited behind up to 60s of DB reads —
-      // pressing send looked completely dead.
-      const trimmedAttachments = trimAttachmentsToBudget(attachments);
-      store.addMessage({
-        role: 'user',
-        kind: 'text',
-        content: text,
-        ...(trimmedAttachments.length > 0
-          ? { attachments: trimmedAttachments.map((a) => a.meta) }
-          : {}),
-      });
-      traceSend('user-stored');
-
-      // Always (re)build the system prompt so trigger-based skills
-      // match the latest user message. The system message lives at
-      // index 0 of history and is reused on every API call.
-      const tools = getVisibleTools();
-      const activeSkills = this.activeSkillsForMessage(text);
-      traceSend('prefix-sync-done');
-      // سجّل الطلب قبل بناء البرومبت ليظهر نصه الكامل في سجل المهمة من أول
-      // دورة — النص الخام كما كتبه المستخدم هو المرجع (ليس النص المطبَّع).
-      this.ledger.recordRequest(text);
-
-      // Dialect first (sync) — the canonical text feeds the plan, the
-      // resolution gate, and the entity pass below.
-      let userText = text;
-      let dialectChanged: string[] = [];
-      try {
-        const expanded = expandDialectText(text);
-        userText = expanded.text;
-        dialectChanged = expanded.changed;
-      } catch {
-        // Dialect expansion is best-effort — never block the message
-      }
-
-      // Filler follow-ups ("استمر"، "شكراً") skip resolution entirely.
-      // Fail-open to true when the import is stubbed (unit-test mocks).
-      let wantsSearch = true;
-      try {
-        wantsSearch = needsEntityResolution(userText);
-      } catch {
-        wantsSearch = true;
-      }
-
-      // A1 parallel preamble: live context + memory + entity resolution race
-      // ONE shared ceiling instead of three sequential 30s ceilings (90s
-      // worst case before the first provider byte). All three are
-      // independent (settings read / memory read / entity reads) — the only
-      // ordering that matters is ledger.recordRequest above (sync, done).
-      const liveP = deadlineOr(this.fetchLiveContext(), PRE_LLM_DEADLINE_MS, {}, 'live-context');
-      // الحقائق المثبتة (C2): مخزن معطوب يعني "بلا حقائق"، لا تعليق أبداً.
-      const memoryP = deadlineOr(loadMemoryBlock(this.ctx.companyId, this.ctx.userId), PRE_LLM_DEADLINE_MS, null, 'memory')
-        .catch(() => null);
-      const planned = planRequest(userText);
-      // Giant task lists (>2000 chars) are handled by the batch flow via
-      // search tools — pre-resolving their blob wastes fetches and (before
-      // the entityService skip guard) produced bogus "missing" verdicts.
-      const entitiesP = wantsSearch && userText.length <= 2000
-        ? deadlineOr(
-          resolveEntities(planned.entityRequests, this.ctx.companyId),
-          PRE_LLM_DEADLINE_MS,
-          null,
-          'entities',
-        )
-        : Promise.resolve(null);
-      this.touchProgress();
-      const [liveContext, memoryBlock, resolved] = await Promise.all([liveP, memoryP, entitiesP]);
-      // reset/recoverStuck/ensureCompanyScope during the preamble invalidates
-      // this send: never write a late system prompt/user turn into new state.
-      if (sendEpoch !== this.recoveryCount) return;
-      this.touchProgress();
-      if (wantsSearch && !resolved) {
-        console.warn('[ai] entity resolution timed out — proceeding with raw text');
-      }
-      const systemContent = buildSystemPrompt({
-        tools,
-        activeSkills,
-        liveContext,
-        ledgerBlock: this.ledger.render(),
-        memoryBlock,
-      });
-      traceSend('context-ready');
-
-      // Ensure history is a clean array — a previous crash may have left
-      // undefined holes (e.g. sparse array) that would throw on `m.role`.
-      this.history = (this.history || []).filter((m): m is LlmMessage => !!m && typeof (m as LlmMessage).role === 'string');
-      if (this.history.length === 0) {
-        this.history.push({ role: 'system', content: systemContent });
-      } else if (this.history[0]?.role === 'system') {
-        // Update the system message in place so trigger skills reflect the
-        // current user message (skills content is large; mutating in place
-        // avoids duplicating blocks across turns).
-        this.history[0] = { ...this.history[0], content: systemContent };
-      } else {
-        this.history.unshift({ role: 'system', content: systemContent });
-      }
-
-      // ── Guard + unified entity block ────────────────────────────────
-      // The guard runs AFTER the parallel preamble (security, not search):
-      // a block ends the turn before the model ever sees the resolved IDs.
-      // Resolution itself already finished above (entitiesP); here we only
-      // render its authoritative block (rule 52). Resolution NEVER rewrites
-      // the user's text — IDs ride in the block, the text stays.
-      try {
-        // Phase-11: guard + honest metrics live in jevGuard.runInputGuard;
-        // the engine only renders the outcome (block ends the turn here).
-        const guard = await runInputGuard(this.ctx.companyId, userText);
-        if (guard?.action === 'block') {
-          const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
-          store.addMessage({ role: 'assistant', kind: 'error', content: blockMsg });
-          store.setProcessing(false);
-          traceSend('cycle-end');
-          return;
-        }
-        if (guard?.action === 'review') {
-          // Advisory — prepend warning chip, but continue
-          store.addMessage({
-            role: 'assistant', kind: 'text',
-            content: `⚠️ تنبيه حراسة: الرسالة تحتوي على محتوى قد يكون توجيهاً للنظام (injection ${guard.injectionScore.toFixed(2)}). سيتم التعامل معها بحذر.`,
-          });
-        }
-      } catch { /* guard best-effort */ }
-
-      // Deterministic send context assembled in ./sendContext (Phase-8):
-      // entity block + planner slots + missing-field directive. The model
-      // turn rides history (Phase-0 P0-1); the correction bubble is UI-only.
-      const assembled = assembleSendContext({ wantsSearch, resolved, planned, dialectChangedCount: dialectChanged.length });
-      traceSend('entities-done');
-
-      // Append the user turn to the LLM history (UI bubble stored optimistically above).
-      this.history.push({ role: 'user', content: buildUserParts(userText, trimmedAttachments) });
-      if (assembled.modelContext) {
-        this.history.push({
-          role: 'user',
-          content: `[سياق حتمي مُحلَّل آلياً من قاعدة البيانات لهذا الطلب — اعتمده كما هو ولا تعيد البحث عنه]:\n${assembled.modelContext}`,
-        });
-      }
-      if (assembled.correctionMsg) {
-        store.addMessage({
-          role: 'assistant',
-          kind: 'text',
-          content: assembled.correctionMsg,
-        });
-      }
-
-      this.iterationCount = 0;
-      this.successfulWritesThisSend.clear();
-      this.fabricationRetries = 0;
-      this.failedWriteAttempts.clear();
-      this.extraAdvertisedTools.clear();
-      this.readCallCache.clear();
-      this.writeCounter = 0;
-      this.zeroResultSearches = 0;
-      this.abortRequested = false; // fresh request — previous stop is consumed
-      this.sendUsage = emptyUsage();
-      // Refresh the session budget from live context (cached ≤60s).
-      this.sessionTokenBudget = liveContext.tokenBudget ?? null;
-      // Planner wiring (Phase 0): the deterministic write tool is guaranteed
-      // advertisement for this send's cycles (see routeCycleToolsAsync).
-      this.plannedWriteTool = planned.writeTool;
-
-      await this.runLoop();
-    } catch (e) {
-      if (sendEpoch !== this.recoveryCount) return;
-      const errorText = e instanceof Error ? e.message : String(e);
-      this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
-    } finally {
-      traceSend('cycle-end');
-      // Phase-2 epoch guard: an abandoned send finishing late must not clear
-      // the processing flag of a NEWER live send (recoverStuck already
-      // cleared it for this epoch when it bumped the counter).
-      if (sendEpoch === this.recoveryCount) this.store().setProcessing(false);
-    }
+    // Orchestration lives in ./sendTurn (Phase-14 extraction); this
+    // wires engine state (store/history/ledger/cycle fields) into its
+    // deps. Cycle-state reset stays engine-side (the fields are ours);
+    // sendTurn only supplies the budget/write-tool values.
+    return runSendTurn(
+      {
+        companyId: this.ctx.companyId,
+        userId: this.ctx.userId,
+        ensureToolsRegistered: () => ensureToolsRegistered(),
+        isProcessing: () => this.store().isProcessing,
+        hasPendingWrites: () => this.pendingWriteCalls.length > 0,
+        ensureCompanyScope: () => this.ensureCompanyScope(this.ctx.companyId),
+        epoch: () => this.recoveryCount,
+        touchProgress: () => this.touchProgress(),
+        setProcessing: (v) => this.store().setProcessing(v),
+        addMessage: (msg) => this.store().addMessage(msg),
+        getHistory: () => this.history,
+        setHistory: (h) => { this.history = h; },
+        getVisibleTools: () => getVisibleTools(),
+        activeSkillsForMessage: (t) => this.activeSkillsForMessage(t),
+        recordRequest: (t) => this.ledger.recordRequest(t),
+        renderLedger: () => this.ledger.render(),
+        fetchLiveContext: () => this.fetchLiveContext(),
+        loadMemoryBlock: () => loadMemoryBlock(this.ctx.companyId, this.ctx.userId),
+        resolveEntities: (requests) => resolveEntities(requests, this.ctx.companyId),
+        resetCycleState: ({ tokenBudget, plannedWriteTool }) => {
+          this.iterationCount = 0;
+          this.successfulWritesThisSend.clear();
+          this.fabricationRetries = 0;
+          this.failedWriteAttempts.clear();
+          this.extraAdvertisedTools.clear();
+          this.readCallCache.clear();
+          this.writeCounter = 0;
+          this.zeroResultSearches = 0;
+          this.abortRequested = false; // fresh request — previous stop is consumed
+          this.sendUsage = emptyUsage();
+          // Refresh the session budget from live context (cached <=60s).
+          this.sessionTokenBudget = tokenBudget;
+          // Planner wiring (Phase 0): the deterministic write tool is
+          // guaranteed advertisement for this send's cycles.
+          this.plannedWriteTool = plannedWriteTool;
+        },
+        runLoop: () => this.runLoop(),
+      },
+      text,
+      attachments,
+    );
   }
 
   private claimMatchesExecutedWrite(content: string): boolean {

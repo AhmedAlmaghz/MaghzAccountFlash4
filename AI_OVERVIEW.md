@@ -512,6 +512,43 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `regenerateTurn` 11, `chatEngine` 33. Tool count unchanged:
   286.
 
+## 5o. Phase-14 send-turn extraction (2026-12-07)
+
+- **Send orchestration extracted:** `engine/sendTurn.ts` —
+  `runSendTurn(deps, text, attachments)` owns the full pre-loop turn:
+  pending-write protocol guard, tenant scope, stored-history
+  compaction, optimistic bubble, dialect normalization, the A1
+  parallel preamble (live context + memory + entity resolution under
+  one 30s ceiling), system-prompt install, input-guard rendering,
+  deterministic context assembly, and the `runLoop` hand-off — epoch
+  guards and try/finally processing semantics verbatim (incl. the
+  guard-block path's explicit `setProcessing(false)` + double
+  `cycle-end` trace). `chatEngine.send` is a thin wiring delegate; the
+  12-assignment cycle-state reset stays engine-side behind
+  `resetCycleState` (the unit supplies budget/write-tool values).
+  `PRE_LLM_DEADLINE_MS` moved with the unit (send was its only
+  consumer); seven orphaned imports removed from `chatEngine`.
+- **History-freshness invariant:** the unit fetches history fresh per
+  segment (`getHistory()`), never caching a reference across an await —
+  a reset during the preamble/guard swaps the array, and late pushes
+  must land in the CURRENT one. This was already true of the
+  engine-resident code (`this.history.push`); the extraction makes it
+  an explicit contract, documented in the module header.
+- **Tests:** `sendTurnFlow.test.ts` (9): happy path end-to-end,
+  already-processing no-op, pending-write loud block, guard block
+  (no history user turn / no cycle reset), guard review chip,
+  epoch-bumped-during-preamble drop, filler skip-resolution,
+  runLoop rejection bubble, attachment bubble metadata.
+- **Remaining core:** `runLoop()` is now the only large body left in
+  the engine (plus `restoreHistorySync` glue and the stall watchdog).
+  Splitting the loop itself needs stage seams and full-loop doubles —
+  deferred by decision; behavior stays frozen under
+  `chatEngine.test.ts` (33 tests, green through this extraction).
+- **Version:** remains `0.39.0` (Phase 14 landed after the cut; the
+  next release would be `0.40.0`). Tool count unchanged: 286.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sendTurnFlow` 9, `chatEngine` 33. JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
