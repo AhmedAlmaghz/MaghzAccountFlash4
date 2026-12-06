@@ -103,7 +103,7 @@ export const reportTools: ToolDefinition[] = [
   {
     name: 'accounting.trial_balance',
     labelAr: 'ميزان المراجعة',
-    descriptionAr: 'يعرض ميزان المراجعة لكافة الحسابات حتى تاريخ معين: دين، دائن، ورصيد لكل حساب.',
+    descriptionAr: 'يعرض ميزان المراجعة لكافة الحسابات حتى تاريخ معين: دين، دائن، ورصيد لكل حساب. — نفس بيانات accounting.get_trial_balance القانونية؛ فضّلها عند التعارض.',
     permission: 'accounting.view',
     dangerLevel: 'read',
     parameters: {
@@ -165,7 +165,7 @@ export const reportTools: ToolDefinition[] = [
   {
     name: 'accounting.profit_loss',
     labelAr: 'قائمة الأرباح والخسائر',
-    descriptionAr: 'يعرض قائمة الدخل (الأرباح والخسائر) لفترة محددة: الإيرادات، المصروفات، وصافي الربح مع المقارنة بالفترة السابقة.',
+    descriptionAr: 'يعرض قائمة الدخل (الأرباح والخسائر) لفترة محددة: الإيرادات، المصروفات، وصافي الربح مع المقارنة بالفترة السابقة. — نفس بيانات accounting.get_profit_loss القانونية؛ فضّلها عند التعارض.',
     permission: 'accounting.view',
     dangerLevel: 'read',
     parameters: {
@@ -408,7 +408,7 @@ export const reportTools: ToolDefinition[] = [
   {
     name: 'sales.customer_statement',
     labelAr: 'كشف حساب عميل',
-    descriptionAr: 'يعرض كشف حساب مفصل لعميل معين: الفواتير، سندات القبض، والرصيد المستحق مع تفصيل الأعمار.',
+    descriptionAr: 'يعرض كشف حساب مفصل لعميل معين: الفواتير، سندات القبض، والرصيد المستحق مع تفصيل الأعمار. — نطاق أوسع (أول 100 حركة + أعمار الديون)؛ للكشف المختصر الأخير استخدم sales.get_customer_statement.',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {
@@ -528,7 +528,7 @@ export const reportTools: ToolDefinition[] = [
   {
     name: 'sales.invoice_register',
     labelAr: 'سجل فواتير المبيعات',
-    descriptionAr: 'يعرض سجل تفصيلي لفواتير المبيعات مع إمكانية التصفية حسب الحالة أو العميل. يشمل بنود كل فاتورة.',
+    descriptionAr: 'يعرض سجل تفصيلي لفواتير المبيعات مع إمكانية التصفية حسب الحالة أو العميل. يشمل بنود كل فاتورة. — للبنود التفصيلية استخدم sales.invoices_detailed، وللقائمة المختصرة sales.get_invoices.',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {

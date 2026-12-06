@@ -93,7 +93,7 @@ function base64OfDataUrl(dataUrl: string): string {
  * text, otherwise a parts array (text + image/audio binaries).
  */
 export function buildUserParts(text: string, attachments: PreparedAttachment[]): string | LlmContentPart[] {
-  const live = attachments.filter((a) => a.dataUrl);
+  const live = attachments.filter((a) => a.dataUrl || (a.extraImageDataUrls?.length ?? 0) > 0);
   const blocks = attachments.map((a) =>
     attachmentContextBlock(a.meta.name, a.meta.kind, a.meta.extractedText),
   );
@@ -110,6 +110,10 @@ export function buildUserParts(text: string, attachments: PreparedAttachment[]):
         type: 'input_audio',
         input_audio: { data: base64OfDataUrl(url), format: audioFormatOf(a.meta.mime, a.meta.name) },
       });
+    }
+    // Phase-4: rendered scanned-PDF pages ride as vision image parts.
+    for (const extraUrl of a.extraImageDataUrls ?? []) {
+      parts.push({ type: 'image_url', image_url: { url: extraUrl } });
     }
   }
   return parts.length === 1 ? fullText : parts;

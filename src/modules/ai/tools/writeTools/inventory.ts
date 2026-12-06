@@ -598,7 +598,7 @@ export const inventoryWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل تسوية مخزون',
     descriptionAr: 'يُرحّل تسوية مخزون — يُغير حالتها إلى posted ويُحدث المخزون تلقائياً. استخدم inventory.get_stock_adjustments أولاً.',
     permission: 'inventory.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -961,7 +961,7 @@ export const inventoryWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل تحويل مخزني',
     descriptionAr: 'ينشئ تحويل مخزون بين مستودعين ويعتمده (completed). المستودعان مختلفان حتماً.',
     permission: 'inventory.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     route: '/inventory/transfers',
     parameters: {
       type: 'object',

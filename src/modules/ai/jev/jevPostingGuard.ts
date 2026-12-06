@@ -47,7 +47,7 @@ export interface PostingGuardResult {
 
 export interface PostingToolMetadata {
   name: string;
-  dangerLevel: 'read' | 'write';
+  dangerLevel: 'read' | 'write' | 'post';
   permission?: string;
   labelAr?: string;
   descriptionAr?: string;
@@ -123,7 +123,7 @@ export function isFinancialPostingTool(
   tool: PostingToolMetadata | undefined,
   args: Record<string, unknown> = {},
 ): boolean {
-  if (!tool || tool.dangerLevel !== 'write') return false;
+  if (!tool || tool.dangerLevel === 'read') return false; // write|post are posting-capable
 
   const name = tool.name || toolName;
   if (name === 'sales.create_customer' || name === 'purchases.create_supplier') {

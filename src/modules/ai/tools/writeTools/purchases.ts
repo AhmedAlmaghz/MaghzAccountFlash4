@@ -362,7 +362,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل فاتورة مشتريات',
     descriptionAr: 'يُرحّل فاتورة مشتريات من حالة draft إلى posted. يُنشئ القيد المحاسبي تلقائياً.',
     permission: 'purchases.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -389,7 +389,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل مردود مشتريات',
     descriptionAr: 'يُرحّل مردود مشتريات من حالة draft إلى posted. يُحدّث رصيد المورد والمخزون تلقائياً.',
     permission: 'purchases.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

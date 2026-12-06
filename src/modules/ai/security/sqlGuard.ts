@@ -61,11 +61,34 @@ const AI_FORBIDDEN_PATTERNS = [
 // DELETE / INTO / VALUES — those flows MUST go through the module API.
 const SQL_COMMENT_RE = /(?:--[^\n]*|\/\*[\s\S]*?\*\/)/g;
 
+export interface SqlGuardOptions {
+  /** Bound parameters of the statement (for company predicate verification). */
+  params?: unknown[];
+  /**
+   * Expected session company. When provided, the parameterized
+   * `company_id = $N` predicate MUST bind exactly this value — the guard
+   * verifies the binding, not merely the presence of the word company_id
+   * (Phase-4: `WHERE x='company_id'` / `IS NOT NULL` / `OR 1=1` bypasses).
+   */
+  companyId?: string;
+}
+
 export type SqlGuardVerdict =
-  | { ok: true }
+  | { ok: true; sql: string }
   | { ok: false; reason: string };
 
-export function assertSqlOperation(sql: string): SqlGuardVerdict {
+/** Sensitive columns never readable through the AI layer. */
+const SENSITIVE_COLUMN_RE = /\b(password_hash|api_key|secret|token_hash)\b/i;
+/** Side-effecting / DoS-capable functions. */
+const DANGEROUS_FN_RE = /\b(pg_sleep|pg_read_file|pg_write_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|dblink|setval|nextval)\s*\(/i;
+/** Tautological predicates used to fake tenant scoping. */
+const TAUTOLOGY_RE = /\bor\s+(1\s*=\s*1|true\b|'[^']*'\s*=\s*'[^']*')/i;
+/** Locking reads have no place in AI reports (and break LIMIT injection). */
+const LOCKING_RE = /\bfor\s+(update|share)\b/i;
+/** Parameterized company predicate: `company_id = $N`, `= ANY($N)`, `IN ($N…)`. */
+const COMPANY_PREDICATE_RE = /\bcompany_id\s*(?:=\s*(?:any\s*)?\$(\d+)|in\s*\(\s*\$(\d+))/i;
+
+export function assertSqlOperation(sql: string, opts?: SqlGuardOptions): SqlGuardVerdict {
   if (!sql || typeof sql !== 'string' || sql.trim() === '') {
     return { ok: false, reason: 'empty SQL' };
   }
@@ -100,13 +123,44 @@ export function assertSqlOperation(sql: string): SqlGuardVerdict {
     }
   }
 
-  // Tenant scoping is enforced, not assumed. Every business table is
-  // company-scoped; a SELECT without `company_id` is a cross-tenant read.
-  if (!/\bcompany_id\b/.test(trimmed)) {
-    return { ok: false, reason: 'missing company_id tenant scope' };
+  // Phase-4 bans: sensitive columns, dangerous functions, SELECT…INTO,
+  // tautologies, locking reads.
+  if (SENSITIVE_COLUMN_RE.test(trimmed)) {
+    return { ok: false, reason: 'sensitive column blocked (password/api_key material)' };
+  }
+  if (DANGEROUS_FN_RE.test(trimmed)) {
+    return { ok: false, reason: 'dangerous function blocked' };
+  }
+  if (/\binto\b/.test(trimmed)) {
+    return { ok: false, reason: 'SELECT…INTO is not permitted' };
+  }
+  if (TAUTOLOGY_RE.test(trimmed)) {
+    return { ok: false, reason: 'tautological predicate blocked' };
+  }
+  if (LOCKING_RE.test(trimmed)) {
+    return { ok: false, reason: 'locking reads (FOR UPDATE/SHARE) are not permitted' };
   }
 
-  return { ok: true } as { ok: true };
+  // Tenant scoping is enforced, not assumed. Every business table is
+  // company-scoped; a SELECT without a PARAMETERIZED company predicate is
+  // a cross-tenant read. The word `company_id` alone (in a string literal,
+  // IS NOT NULL, or a bare column list) no longer passes.
+  const pred = trimmed.match(COMPANY_PREDICATE_RE);
+  if (!pred) {
+    return { ok: false, reason: 'missing parameterized company_id tenant scope' };
+  }
+  if (opts?.companyId) {
+    const idx = Number(pred[1] ?? pred[2]);
+    const bound = opts.params?.[idx - 1];
+    if (bound === undefined || String(bound) !== opts.companyId) {
+      return { ok: false, reason: 'company_id parameter does not match the session company' };
+    }
+  }
+
+  // Bound the result set: append LIMIT when the statement has none, so a
+  // code-composed mistake cannot stream a whole table into the LLM context.
+  const bounded = /\blimit\s+(\d+|\$)/i.test(trimmed) ? sql : `${sql.trim()} LIMIT 1000`;
+  return { ok: true, sql: bounded };
 }
 
 /**
@@ -114,12 +168,15 @@ export function assertSqlOperation(sql: string): SqlGuardVerdict {
  * Returns a convenience object mirroring the adapter query result on
  * success, or a failure envelope on rejection.
  */
-export function guardSqlQuery(sql: string): { ok: false; error: string } | { ok: true; sql: string } {
-  const verdict = assertSqlOperation(sql);
+export function guardSqlQuery(
+  sql: string,
+  opts?: SqlGuardOptions,
+): { ok: false; error: string } | { ok: true; sql: string } {
+  const verdict = assertSqlOperation(sql, opts);
   if (!verdict.ok) {
     return { ok: false, error: `SQL operation not permitted (${verdict.reason})` };
   }
-  return { ok: true, sql };
+  return { ok: true, sql: verdict.sql };
 }
 
 export function extractTableNames(sql: string): Set<string> {
@@ -128,12 +185,44 @@ export function extractTableNames(sql: string): Set<string> {
   const CTE_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
   for (const m of sql.matchAll(CTE_PATTERN)) ctes.add(m[1]);
 
-  const TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
+  const TARGET_PATTERN = /\b(?:from|join|into|update)\s+(?:only\s+)?(?:"?[a-z_][a-z0-9_]*"?\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?/gi;
   const NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'as', 'on', 'set', 'group', 'order']);
   for (const m of sql.matchAll(TARGET_PATTERN)) {
     const name = m[1];
     if (ctes.has(name) || NON_TABLE_TOKENS.has(name)) continue;
     names.add(name);
+  }
+
+  // Phase-4: comma joins — `FROM allowed, secret_table` hid the second
+  // table from the single-token pattern above. Parse each FROM clause
+  // (up to WHERE/GROUP/ORDER/LIMIT/JOIN/UNION) and take the first
+  // identifier of every top-level comma segment (paren-aware).
+  const FROM_CLAUSE_RE = /\bfrom\b([\s\S]*?)(?=\bwhere\b|\bgroup\s+by\b|\border\s+by\b|\blimit\b|\bjoin\b|\bunion\b|\bleft\b|\bright\b|\binner\b|\bcross\b|\bfull\b|$)/gi;
+  for (const m of sql.matchAll(FROM_CLAUSE_RE)) {
+    const clause = m[1];
+    let depth = 0;
+    let segment = '';
+    const segments: string[] = [];
+    for (const ch of clause) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      if (ch === ',' && depth === 0) {
+        segments.push(segment);
+        segment = '';
+      } else {
+        segment += ch;
+      }
+    }
+    segments.push(segment);
+    for (const seg of segments) {
+      const frag = seg.trim();
+      if (!frag || frag.startsWith('(')) continue; // subquery — inner FROMs already captured
+      const idm = frag.match(/^(?:only\s+)?(?:"?([a-z_][a-z0-9_]*)"?\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?/i);
+      if (!idm) continue;
+      const name = idm[2];
+      if (ctes.has(name) || NON_TABLE_TOKENS.has(name)) continue;
+      names.add(name);
+    }
   }
   return names;
 }

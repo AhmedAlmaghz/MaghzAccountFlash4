@@ -10,12 +10,16 @@ import { crmApi } from '@/modules/crm/api';
 import { hrApi } from '@/modules/hr/api';
 import { useAppStore } from '@/core/store';
 
-/** SELECT-only guarded query (same guard the report tools use). */
+/** SELECT-only guarded query (same guard the report tools use).
+ *  Phase-4: session-company binding verified by the guard, and the
+ *  guard's bounded SQL (LIMIT-appended) is what actually executes —
+ *  the old wrapper passed the raw sql through. */
 async function guardedQuery(sql: string, params: unknown[]): Promise<{ success: boolean; rows?: Array<Record<string, unknown>>; error?: string }> {
-  const verdict = guardSqlQuery(sql);
+  const expectedCompanyId = useAppStore.getState().activeCompany?.id || undefined;
+  const verdict = guardSqlQuery(sql, { params, companyId: expectedCompanyId });
   if (!verdict.ok) return { success: false, error: verdict.error };
   const adapter = await getDbAdapter();
-  return adapter.query(sql, params as []) as unknown as { success: boolean; rows?: Array<Record<string, unknown>>; error?: string };
+  return adapter.query(verdict.sql, params as []) as unknown as { success: boolean; rows?: Array<Record<string, unknown>>; error?: string };
 }
 
 /**

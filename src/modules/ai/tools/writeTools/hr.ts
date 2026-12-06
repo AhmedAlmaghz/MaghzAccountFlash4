@@ -323,7 +323,7 @@ export const hrWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل مسير رواتب',
     descriptionAr: 'يُرحّل مسير رواتب من حالة مسودة (draft) إلى مرحّلة (posted) ويُنشئ القيد المحاسبي إجمالياً تلقائياً. يرفض ترحيل غير المسودات. استخدم search.payroll_runs أولاً.',
     permission: 'hr.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

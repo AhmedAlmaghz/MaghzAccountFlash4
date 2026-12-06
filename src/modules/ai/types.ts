@@ -184,7 +184,21 @@ export interface ToolContext {
   idempotencyKey?: string;
 }
 
-export type ToolDangerLevel = 'read' | 'write';
+/**
+ * Danger levels (Phase-4): 'read' executes silently; 'write' creates/
+ * edits drafts and needs confirmation; 'post' is a write whose effect is
+ * POSTING (pay_/post_/apply_ financial actions — JE created, stock moved,
+ * balances settled). 'post' shares every write safeguard (confirmation,
+ * audit, idempotency, write rate bucket, write timeout) and additionally
+ * marks the card/audit trail as a posting. Use isWriteDanger() for the
+ * write-like checks — never compare against 'write' alone.
+ */
+export type ToolDangerLevel = 'read' | 'write' | 'post';
+
+/** True for write-like levels ('write' | 'post') — everything a read is not. */
+export function isWriteDanger(level: ToolDangerLevel | undefined): boolean {
+  return level !== undefined && level !== 'read';
+}
 
 export interface ToolDefinition {
   /** Unique tool name sent to the LLM, e.g. 'sales.get_invoices'. */

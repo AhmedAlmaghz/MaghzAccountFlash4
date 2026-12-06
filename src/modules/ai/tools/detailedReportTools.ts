@@ -12,7 +12,7 @@ export const detailedReportTools: ToolDefinition[] = [
   {
     name: 'sales.invoices_detailed',
     labelAr: 'فواتير مبيعات تفصيلية',
-    descriptionAr: 'سجل فواتير المبيعات بفلترة متقدمة: فترة، عميل، منتج، نقد/أجل، مستخدم، مع تجميعات (الإجمالي، المدفوع، عدد نقدي/آجل).',
+    descriptionAr: 'سجل فواتير المبيعات بفلترة متقدمة: فترة، عميل، منتج، نقد/أجل، مستخدم، مع تجميعات (الإجمالي، المدفوع، عدد نقدي/آجل). — القائمة التفصيلية بالبنود كاملة؛ للقائمة المختصرة استخدم sales.get_invoices.',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {

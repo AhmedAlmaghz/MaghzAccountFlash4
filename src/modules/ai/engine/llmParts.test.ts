@@ -76,6 +76,17 @@ describe('buildUserParts', () => {
     expect(parts[1].type).toBe('image_url');
   });
 
+  it('Phase-4: scanned-PDF rendered pages ride as image parts even without dataUrl', () => {
+    const pdf = att('scan.pdf', 'pdf', 'ملف PDF ممسوح ضوئياً', null);
+    pdf.extraImageDataUrls = ['data:image/jpeg;base64,page1', 'data:image/jpeg;base64,page2'];
+    const out = buildUserParts('سجّل هذه الفاتورة', [pdf]);
+    expect(Array.isArray(out)).toBe(true);
+    const parts = out as Array<{ type: string; image_url?: { url: string } }>;
+    const images = parts.filter((p) => p.type === 'image_url');
+    expect(images).toHaveLength(2);
+    expect(images[0].image_url?.url).toBe('data:image/jpeg;base64,page1');
+  });
+
   it('builds input_audio parts for live audio', () => {
     const out = buildUserParts('نفّذ', [att('v.mp3', 'audio', null, 'data:audio/mp3;base64,yy')]);
     const parts = out as Array<{ type: string; input_audio?: { data: string; format: string } }>;

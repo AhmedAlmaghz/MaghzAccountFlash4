@@ -15,7 +15,7 @@ import {
   putAttachmentBlob,
 } from './attachmentBlobs';
 import { buildAttachmentDraftBlock } from './draftBuilder';
-import { renderSheetDraft } from './extract';
+import { renderSheetDraft, pdfTextIsScannedLike } from './extract';
 import type { ChatAttachmentMeta } from './attachmentTypes';
 
 describe('classifyAttachment', () => {
@@ -45,6 +45,15 @@ describe('classifyAttachment', () => {
     expect(classifyAttachment('setup.exe', 'application/x-msdownload')).toBe('other');
     expect(classifyAttachment('notes.txt', 'text/plain')).toBe('other');
     expect(classifyAttachment('noext', '')).toBe('other');
+  });
+});
+
+describe('pdfTextIsScannedLike (Phase-4 scanned-PDF routing)', () => {
+  it('flags empty/short text layers, passes real text', () => {
+    expect(pdfTextIsScannedLike('')).toBe(true);
+    expect(pdfTextIsScannedLike('  \n ')).toBe(true);
+    expect(pdfTextIsScannedLike('short')).toBe(true);
+    expect(pdfTextIsScannedLike('فاتورة مبيعات رقم ١٢٣ بتاريخ اليوم والمبلغ الإجمالي كذا')).toBe(false);
   });
 });
 

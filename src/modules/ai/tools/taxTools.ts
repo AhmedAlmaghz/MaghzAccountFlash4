@@ -262,7 +262,7 @@ export const taxTools: ToolDefinition[] = [
     labelAr: 'ترحيل مخصص الإجازات',
     descriptionAr: 'يرحّل مخصص الإجازات السنوية غير المستخدمة لسنة منتهية (Dr مصروف الرواتب / Cr مخصص 21504) بتسوية الفرق فقط — مرفوض للسنة الجارية والمكرر.',
     permission: 'hr.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

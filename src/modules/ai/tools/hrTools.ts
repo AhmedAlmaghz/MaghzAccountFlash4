@@ -412,7 +412,7 @@ export const hrTools: ToolDefinition[] = [
     labelAr: 'دفع مستحقات نهاية خدمة',
     descriptionAr: 'يسدد مستحقات نهاية خدمة معتمدة من خزنة محددة وينشئ قيد التسوية تلقائياً. يجب أن يكون الحساب معتمداً (approved) أولاً عبر hr.update_end_of_service_status. احصل على معرف الخزنة من search.cash_boxes.',
     permission: 'hr.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

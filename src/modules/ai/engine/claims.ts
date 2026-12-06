@@ -12,6 +12,7 @@
  * numbers (RV-000002…), "مرحّل Posted" status lines, even account codes —
  * while NOTHING was written to the DB.
  */
+import type { LlmMessage } from '../types';
 
 /**
  * Any document-looking token (≥1 digit): real sequences are zero-padded but
@@ -156,3 +157,53 @@ export const NOUN_EN: Record<string, string> = {
   تشغيل: 'work_order', إصدار: 'issue', مصروف: 'expense', مصروفات: 'expense',
   إيصال: 'receipt', عقد: 'contract', وردية: 'shift', شحنة: 'shipment',
 };
+
+/**
+ * Cross-check a claim against recent SUCCESSFUL tool payloads in history
+ * (Phase-4 extraction from chatEngine; pure). Numbered claims need the
+ * document token (raw or separator-squashed); numberless claims pass on
+ * an entity-noun match (AR↔EN bridge via NOUN_EN).
+ */
+export function claimMatchesExecutedWrite(history: LlmMessage[], content: string): boolean {
+  const claimed = new Set<string>();
+  const re = new RegExp(DOC_ANY_RE.source, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    claimed.add(m[0].toUpperCase());
+  }
+  const squash = (s: string): string => s.replace(/[\s-]+/g, '');
+  // Recent SUCCESSFUL tool payloads only (failures/rejections are not evidence).
+  const evidence: string[] = [];
+  for (let i = history.length - 1; i >= 0 && evidence.length < 15; i--) {
+    const h = history[i];
+    if (h.role !== 'tool' || typeof h.content !== 'string') continue;
+    // Failure results start with "خطأ:" / rejection text — only success
+    // payloads count as evidence.
+    if (/^\s*(خطأ:|تم رفض العملية)/.test(h.content)) continue;
+    evidence.push(h.content.toUpperCase());
+  }
+  if (claimed.size > 0) {
+    for (const flat of evidence) {
+      const flatSquashed = squash(flat);
+      for (const doc of claimed) {
+        // Match raw AND separator-insensitive ("PV-000123" ≡ "PV 000123")
+        // — comparing only squashed forms broke the common hyphenated case.
+        if (doc && (flat.includes(doc) || flatSquashed.includes(squash(doc)))) return true;
+      }
+    }
+    return false;
+  }
+  // Numberless claim ("أنشأت العميل بنجاح"): pass only when a recent
+  // successful tool result mentions the same entity noun — an honest
+  // follow-up summary after a real write. Otherwise it is fabrication.
+  // (Numbered claims above stay strict: invented numbers need numbers.)
+  const nouns = extractClaimedEntities(content);
+  if (nouns.length === 0) return false;
+  return evidence.some((flat) =>
+    nouns.some((n) => {
+      const up = n.toUpperCase();
+      const en = NOUN_EN[n]?.toUpperCase();
+      return flat.includes(up) || (en !== undefined && flat.includes(en));
+    }),
+  );
+}

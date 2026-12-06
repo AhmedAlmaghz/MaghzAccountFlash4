@@ -17,7 +17,7 @@ import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
-import { buildWireMessages } from './wireMessages';
+import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { TaskLedger } from './taskLedger';
 import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
@@ -27,7 +27,7 @@ import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { classifyToolError, renderErrorGuidance } from './errorTaxonomy';
 import { attachmentContextBlock } from './llmParts';
 import { resolveArgsForCard } from './cardResolvers';
-import { DOC_ANY_RE, NOUN_EN, claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
@@ -635,79 +635,12 @@ class ChatEngine {
     }
   }
 
-  /**
-   * Cross-check a business-action claim against EVIDENCE: does any claimed
-   * document number appear in a successful write tool result already present
-   * in history? An honest follow-up summary of an earlier real write ("شو
-   * صار؟" → "أنشأت PV-000123") must pass the anti-fabrication guard instead
-   * of being deleted as a lie (which pressured the model to re-execute and
-   * mint duplicates). Only claims with ZERO supporting evidence correct.
-   */
   private claimMatchesExecutedWrite(content: string): boolean {
-    const claimed = new Set<string>();
-    const re = new RegExp(DOC_ANY_RE.source, 'gi');
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(content)) !== null) {
-      claimed.add(m[0].toUpperCase());
-    }
-    const squash = (s: string): string => s.replace(/[\s-]+/g, '');
-    // Recent SUCCESSFUL tool payloads only (failures/rejections are not evidence).
-    const evidence: string[] = [];
-    for (let i = this.history.length - 1; i >= 0 && evidence.length < 15; i--) {
-      const h = this.history[i];
-      if (h.role !== 'tool' || typeof h.content !== 'string') continue;
-      // Failure results start with "خطأ:" / rejection text — only success
-      // payloads count as evidence.
-      if (/^\s*(خطأ:|تم رفض العملية)/.test(h.content)) continue;
-      evidence.push(h.content.toUpperCase());
-    }
-    if (claimed.size > 0) {
-      for (const flat of evidence) {
-        const flatSquashed = squash(flat);
-        for (const doc of claimed) {
-          // Match raw AND separator-insensitive ("PV-000123" ≡ "PV 000123")
-          // — comparing only squashed forms broke the common hyphenated case.
-          if (doc && (flat.includes(doc) || flatSquashed.includes(squash(doc)))) return true;
-        }
-      }
-      return false;
-    }
-    // Numberless claim ("أنشأت العميل بنجاح"): pass only when a recent
-    // successful tool result mentions the same entity noun — an honest
-    // follow-up summary after a real write. Otherwise it is fabrication.
-    // (Numbered claims above stay strict: invented numbers need numbers.)
-    const nouns = extractClaimedEntities(content);
-    if (nouns.length === 0) return false;
-    return evidence.some((flat) =>
-      nouns.some((n) => {
-        const up = n.toUpperCase();
-        const en = NOUN_EN[n]?.toUpperCase();
-        return flat.includes(up) || (en !== undefined && flat.includes(en));
-      }),
-    );
+    return claimMatchesExecutedWrite(this.history, content);
   }
 
-  /**
-   * Insert a tool result RIGHT AFTER its partner assistant(tool_calls)
-   * message instead of the history tail. OpenAI-compatible providers require
-   * the tool response to immediately follow its tool_call; appending at the
-   * tail (after newer user/assistant turns) produced a dangling call → a
-   * "tool message after user message" wire that providers reject forever.
-   * The partner is located by scanning back for the assistant message that
-   * carries this exact callId; fallback = tail (previous behaviour).
-   */
   private pushToolResultAfterPartner(callId: string, content: string): void {
-    const msg = { role: 'tool' as const, content, tool_call_id: callId };
-    for (let i = this.history.length - 1; i >= 0; i--) {
-      const m = this.history[i];
-      if (m.role !== 'assistant') continue;
-      const calls = (m as { tool_calls?: Array<{ id?: string }> }).tool_calls;
-      if (Array.isArray(calls) && calls.some((tc) => tc && tc.id === callId)) {
-        this.history.splice(i + 1, 0, msg);
-        return;
-      }
-    }
-    this.history.push(msg);
+    this.history = insertToolResultAfterPartner(this.history, callId, content);
   }
 
   /**
@@ -2253,7 +2186,7 @@ class ChatEngine {
               args: tc.arguments,
               argsSummary: [baseSummary, badge || reason].filter(Boolean).join(' — '),
               status: 'error',
-              dangerLevel: 'write',
+              dangerLevel: tool?.dangerLevel ?? 'write',
               resultSummary: reason,
             },
           });
@@ -2270,7 +2203,7 @@ class ChatEngine {
           args: tc.arguments,
           argsSummary: [baseSummary, badge].filter(Boolean).join(' — '),
           status: 'pending-confirmation',
-          dangerLevel: 'write',
+          dangerLevel: tool?.dangerLevel ?? 'write',
           ...(tc.function?.thought_signature ? { thoughtSignature: String(tc.function.thought_signature) } : {}),
         };
         this.pendingWriteCalls.push(pending);

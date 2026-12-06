@@ -5,7 +5,8 @@ import { sanitizeToolArgs } from './argNormalizers';
 import { validateToolArgs } from './argValidator';
 import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
 import { classifyToolError, type ToolErrorClassification } from './errorTaxonomy';
-import type { ToolContext, ToolDefinition } from '../types';
+import type { ToolContext, ToolDefinition, ToolDangerLevel } from '../types';
+import { isWriteDanger } from '../types';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
 import { stableStringify } from './stableStringify';
 import { buildIdempotencyKey } from './batchQueue';
@@ -136,10 +137,12 @@ function userRateKey(ctx: ToolContext, dangerLevel: string): string {
   return `${ctx.userId}:${dangerLevel}`;
 }
 
-function allowCall(ctx: ToolContext, dangerLevel: 'read' | 'write'): boolean {
-  const limit = dangerLevel === 'write' ? TOOL_RATE_LIMIT_WRITE_PER_MINUTE : TOOL_RATE_LIMIT_READ_PER_MINUTE;
+function allowCall(ctx: ToolContext, dangerLevel: ToolDangerLevel): boolean {
+  // Phase-4: 'post' shares the WRITE bucket (60/min combined write+post),
+  // never the generous read bucket.
+  const limit = isWriteDanger(dangerLevel) ? TOOL_RATE_LIMIT_WRITE_PER_MINUTE : TOOL_RATE_LIMIT_READ_PER_MINUTE;
   const now = Date.now();
-  const key = userRateKey(ctx, dangerLevel);
+  const key = userRateKey(ctx, dangerLevel === 'read' ? 'read' : 'write');
   const stamps = (callCounter.get(key) || []).filter((t) => now - t < TOOL_RATE_WINDOW_MS);
   if (stamps.length >= limit) return false;
   stamps.push(now);
@@ -221,7 +224,7 @@ export async function executeToolCall(
     return { ok: false, error, errorClass: classifyToolError(error, 'INVALID_VALUE') };
   }
 
-  if (!isTest && tool.dangerLevel === 'write') {
+  if (!isTest && isWriteDanger(tool.dangerLevel)) {
     try {
       const postingCheck = await checkJevPostingTool(ctx.companyId, name, tool, cleanArgs);
       if (postingCheck.result.verdict === 'block') {
@@ -246,10 +249,10 @@ export async function executeToolCall(
   }
 
   try {
-    const budget = tool.dangerLevel === 'write' ? WRITE_TIMEOUT_MS : TOOL_TIMEOUT_MS;
+    const budget = isWriteDanger(tool.dangerLevel) ? WRITE_TIMEOUT_MS : TOOL_TIMEOUT_MS;
     const controller = new AbortController();
     const execCtx: ToolContext =
-      tool.dangerLevel === 'write'
+      isWriteDanger(tool.dangerLevel)
         ? { ...ctx, idempotencyKey: buildIdempotencyKey(name, cleanArgs) }
         : { ...ctx };
     // Pass an abort signal to tools that support cancellation. Timeout still
@@ -287,8 +290,8 @@ export async function executeToolCall(
       };
     }
 
-    if (tool.dangerLevel === 'write') {
-      // Invalidate all cache after write — data may have changed
+    if (isWriteDanger(tool.dangerLevel)) {
+      // Invalidate all cache after write/post — data may have changed
       invalidateToolCache();
 
       const user = useAuthStore.getState().user;
@@ -377,11 +380,11 @@ export function auditActionFor(toolName: string): 'create' | 'update' | 'delete'
  * the unhandled-rejection path is guarded by the .catch(() => {}) noop so a
  * late failure after timeout can never crash the renderer.
  */
-function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: 'read' | 'write', controller?: AbortController): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: ToolDangerLevel, controller?: AbortController): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       const secs = Math.round(ms / 1000);
-      const hint = dangerLevel === 'write'
+      const hint = isWriteDanger(dangerLevel)
         ? ` — إن تكرر، قسّم الدفعة لأجزاء أصغر أو أعد المحاولة لاحقاً`
         : ` — جرّب طلباً أصغر أو أعِد المحاولة`;
       try { controller?.abort(); } catch { /* abort is best-effort */ }

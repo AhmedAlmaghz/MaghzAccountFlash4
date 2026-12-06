@@ -562,7 +562,7 @@ async function runBatchInner(
           // honest result_data record + audit trail keep the truth.
           const isTimeout = !execution.blocked && outcome.errorClass?.code === 'TIMEOUT';
           const toolDef = getTool(item.toolName);
-          const isWrite = toolDef?.dangerLevel === 'write';
+          const isWrite = toolDef ? toolDef.dangerLevel !== 'read' : false; // write|post: timeout may have committed
           const retryable = execution.blocked
             ? false
             : isTimeout && isWrite

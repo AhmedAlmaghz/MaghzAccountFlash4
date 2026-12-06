@@ -202,6 +202,42 @@ typed-RPC) — both fail identically on clean HEAD.
   delegates. Remaining god-class duties (send orchestration, confirmation
   resume, batch-await) stay for incremental extraction behind the test net.
 
+## 5e. Phase-4 hardening (2026-12-06)
+
+- **sqlGuard:** tenant binding is verified, not textual — the parameterized
+  `company_id = $N` predicate must bind the SESSION company (wrappers derive
+  it from the app store, independently of params; diagnosticTools binds $2).
+  Banned: sensitive columns (password_hash/api_key/…), dangerous functions
+  (pg_sleep/dblink/setval/…), SELECT…INTO, tautologies (`OR 1=1`),
+  locking reads. Comma-join and schema-quoted tables are extracted and
+  allow-checked. Missing LIMIT gets `LIMIT 1000` appended by the guard;
+  `readTools` wrapper now executes the guard's bounded SQL (was raw).
+  Bypass corpus pinned in `sqlGuard.test.ts`.
+- **Danger level 'post':** posting tools (12: post_invoice/return,
+  post_journal_entry, post vouchers, post_stock_*, post_payroll_run,
+  post_leave_provision, pay_end_of_service) are `dangerLevel:'post'` —
+  write safeguards everywhere (confirmation, audit, idempotency, 60/min
+  write bucket, 60s timeout, batch enqueue + no-retry-on-timeout, JEV
+  posting gate) via `isWriteDanger()`; cards preserve the level.
+  `toolsContract` treats write|post as the write class.
+- **Skills budget:** `selectActiveSkills` caps at ~20K rendered chars by
+  priority (whole-skill drops); triggers ≤3 chars match whole tokens only
+  ('sa' no longer fires inside "sales").
+- **Scanned PDFs:** textless PDFs render up to 3 pages as vision images
+  (`renderPdfPagesAsImages`, rides `extraImageDataUrls` → image parts) with
+  an explanatory extracted-text note — previously an empty fence (silent
+  loss). Best-effort: no canvas ⇒ text-only behavior, never a crash.
+- **Decomposition (cont.):** `claimMatchesExecutedWrite` → `claims.ts`
+  (pure), `insertToolResultAfterPartner` → `wireMessages.ts` (pure);
+  chatEngine keeps thin delegates.
+- **Duplicate-read disambiguation:** canonical pointers in descriptions
+  (trial_balance/profit_loss → get_*; customer_statement window split;
+  invoice list trio). Full tool removal waits for golden-router coverage
+  of the replacement names (Phase-5 candidate).
+- **JEV measurement harness:** `eval/jevRouterCompare.test.ts` is skipped
+  without `TYPESAFE_API_KEY`; with a key it scores the golden phrases
+  through both routers and asserts JEV ≥ legacy — the promotion gate.
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

@@ -47,7 +47,7 @@ describe('AI tools contract gate (CI)', () => {
 
   it('every write tool is gated by a WRITE permission (never *.view/*.own)', () => {
     const violations = tools.filter(
-      (t) => t.dangerLevel === 'write' && VIEW_PERMISSIONS.has(t.permission),
+      (t) => t.dangerLevel !== 'read' && VIEW_PERMISSIONS.has(t.permission),
     );
     expect(
       violations.map((v) => `${v.name} -> ${v.permission}`),
@@ -60,7 +60,7 @@ describe('AI tools contract gate (CI)', () => {
     // settings.edit/users/roles, core.edit, ai.* — never a pure read grant.
     const WRITE_GRANTS = /^(?:core\.edit|settings\.(?:edit|users|roles)|ai\.(?:use|settings)|[a-z]+\.(?:create|edit|delete|post))$/;
     const violations = tools
-      .filter((t) => t.dangerLevel === 'write')
+      .filter((t) => t.dangerLevel !== 'read')
       .filter((t) => !WRITE_GRANTS.test(t.permission));
     expect(
       violations.map((v) => `${v.name} -> ${v.permission}`),
@@ -89,7 +89,7 @@ describe('AI tools contract gate (CI)', () => {
 
   it('every write tool defines summarizeArgs (confirmation-card substance)', () => {
     const violations = tools
-      .filter((t) => t.dangerLevel === 'write')
+      .filter((t) => t.dangerLevel !== 'read')
       .filter((t) => typeof t.summarizeArgs !== 'function');
     expect(
       violations.map((v) => v.name),
@@ -118,7 +118,7 @@ describe('AI tools contract gate (CI)', () => {
       'accounting.create_journal_flow': 'accounting.post',
     };
     const violations: string[] = [];
-    for (const t of tools.filter((x) => x.dangerLevel === 'write')) {
+    for (const t of tools.filter((x) => x.dangerLevel !== 'read')) {
       const [module, ...rest] = t.name.split('.');
       const verb = rest.join('_').split('_')[0];
       const suffix = t.permission.split('.').pop() ?? '';

@@ -799,7 +799,7 @@ export const accountingWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل قيد يومي',
     descriptionAr: 'يرحّل قيداً يومياً (يغير حالته إلى posted) ليصبح نافذاً في الدفاتر.',
     permission: 'accounting.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -968,7 +968,7 @@ export const accountingWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل سند قبض',
     descriptionAr: 'يرحّل سند قبض من حالة draft إلى posted. لا يمكن تعديل السند بعد الترحيل.',
     permission: 'accounting.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -995,7 +995,7 @@ export const accountingWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل سند صرف',
     descriptionAr: 'يرحّل سند صرف من حالة draft إلى posted. — نفس تنبيه سند القبض.',
     permission: 'accounting.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

@@ -1,6 +1,7 @@
 import { getDbAdapter } from '@/core/database/adapters';
 import { guardSqlQuery } from '../security/sqlGuard';
 import { localToday, localTodayOr, localMonthStart } from '../engine/dateUtils';
+import { useAppStore } from '@/core/store';
 
 /**
  * Shared helpers for AI read/report tools.
@@ -26,8 +27,12 @@ export function dateRange(from?: string, to?: string): { from: string; to: strin
 }
 
 // Run every SQL statement through the allow-list guard before hitting the DB.
+// Phase-4: the expected company comes from the SESSION (active company),
+// independently of the params — the guard verifies the parameterized
+// company_id predicate actually binds the session company.
 export async function guardedQuery(sql: string, params: unknown[]) {
-  const check = guardSqlQuery(sql);
+  const expectedCompanyId = useAppStore.getState().activeCompany?.id || undefined;
+  const check = guardSqlQuery(sql, { params, companyId: expectedCompanyId });
   if (!check.ok) return { success: false as const, error: check.error, rows: [] as unknown[] };
   const adapter = await getDbAdapter();
   return adapter.query(check.sql, params);

@@ -221,7 +221,7 @@ export const salesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل فاتورة مبيعات',
     descriptionAr: 'يرحّل فاتورة مبيعات مسودة (تصبح نافذة محاسبياً). الآجل: يُقيَّد على المدينين ويُحدَّث رصيد العميل. النقدية: يُقيَّد على خزنة الفاتورة ولا يُسجَّل أي دين على العميل. يتطلب معرف الفاتورة — من sales.get_invoices.',
     permission: 'sales.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -450,7 +450,7 @@ export const salesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل مردود مبيعات',
     descriptionAr: 'يُرحّل مردود مبيعات من حالة draft إلى posted. يُحدّث رصيد العميل والمخزون تلقائياً. استخدم search.sales_invoices أولاً.',
     permission: 'sales.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {

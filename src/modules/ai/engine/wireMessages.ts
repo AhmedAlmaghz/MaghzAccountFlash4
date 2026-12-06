@@ -99,3 +99,25 @@ export function buildWireMessages(history: LlmMessage[]): LlmMessage[] {
 
   return pruneMediaForWire(result);
 }
+
+/**
+ * Insert a tool result RIGHT AFTER its partner assistant(tool_calls)
+ * message (pure: returns a new array, input untouched). Providers require
+ * the tool response to immediately follow its tool_call; the partner is
+ * located scanning back for the exact callId; fallback = tail append.
+ */
+export function insertToolResultAfterPartner(history: LlmMessage[], callId: string, content: string): LlmMessage[] {
+  const msg: LlmMessage = { role: 'tool', content, tool_call_id: callId };
+  const out = [...history];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i];
+    if (m.role !== 'assistant') continue;
+    const calls = (m as { tool_calls?: Array<{ id?: string }> }).tool_calls;
+    if (Array.isArray(calls) && calls.some((tc) => tc && tc.id === callId)) {
+      out.splice(i + 1, 0, msg);
+      return out;
+    }
+  }
+  out.push(msg);
+  return out;
+}

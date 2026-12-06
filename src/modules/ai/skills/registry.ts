@@ -51,9 +51,18 @@ export function getTriggeredSkills(
   // Arabic-fold + lowercase: triggers written "شركة"/"الأمان" match user
   // "شركه"/"الامان"; no toLowerCase-only matching that misses Arabic variants.
   const msg = normalizeArabic(userMessage.toLowerCase());
+  // Phase-4: short triggers (≤3 normalized chars — 'sa','ae','pos','كم')
+  // match as WHOLE TOKENS only. Substring matching fired the tax skill on
+  // the English word "sales" (contains 'sa') and similar noise.
+  const tokens = new Set(msg.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  const triggerMatches = (raw: string): boolean => {
+    const t = normalizeArabic(raw.toLowerCase());
+    if (!t) return false;
+    return t.length <= 3 ? tokens.has(t) : msg.includes(t);
+  };
   return getAllSkills()
     .filter((s) => s.loadingMode === 'trigger')
-    .filter((s) => (s.triggers || []).some((t) => msg.includes(normalizeArabic(t.toLowerCase()))))
+    .filter((s) => (s.triggers || []).some(triggerMatches))
     .filter((s) => (s.appliesWithTools ? s.appliesWithTools(visibleTools) : true));
 }
 
@@ -67,12 +76,26 @@ export function getTriggeredSkills(
  *
  * De-duplicates by id.
  */
+/**
+ * Phase-4 skills budget: rendered skills block is capped so a trigger pile-up
+ * cannot blow the system-prompt ceiling (worst case was ~15–25K extra tokens
+ * per request). Priority order wins; skills beyond the budget are dropped
+ * whole (never truncated mid-skill). ~20K chars ≈ 5–6K tokens.
+ */
+export const SKILLS_BUDGET_CHARS = 20000;
+
+function renderedSkillChars(s: Skill): number {
+  const examplesChars = (s.examples ?? []).reduce((n, ex) => n + ex.user.length + ex.assistant.length + 24, 0);
+  return s.content.length + examplesChars + 160; // header/description/separators estimate
+}
+
 export function selectActiveSkills(opts: {
   userMessage: string;
   visibleTools: ToolDefinition[];
   manualIds?: string[];
+  budgetChars?: number;
 }): Skill[] {
-  const { userMessage, visibleTools, manualIds = [] } = opts;
+  const { userMessage, visibleTools, manualIds = [], budgetChars = SKILLS_BUDGET_CHARS } = opts;
   const map = new Map<string, Skill>();
 
   for (const s of getAlwaysOnSkills()) {
@@ -90,7 +113,15 @@ export function selectActiveSkills(opts: {
     if (s) map.set(id, s);
   }
 
-  return [...map.values()].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  const sorted = [...map.values()].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  if (!(budgetChars > 0)) return sorted;
+  let used = 0;
+  return sorted.filter((s) => {
+    const cost = renderedSkillChars(s);
+    if (used + cost > budgetChars) return false;
+    used += cost;
+    return true;
+  });
 }
 
 /** Render a list of skills as a Markdown block ready for the system prompt. */

@@ -64,7 +64,7 @@ export async function enqueueBatch(
   for (let i = 0; i < opts.items.length; i++) {
     const tool = getTool(opts.items[i].tool);
     if (!tool) return { success: false, error: `العنصر ${i}: أداة غير معروفة ${opts.items[i].tool}` };
-    if (tool.dangerLevel !== 'write') {
+    if (tool.dangerLevel === 'read') {
       return { success: false, error: `العنصر ${i}: ${opts.items[i].tool} أداة قراءة — الدفعات للعمليات الكتابية فقط` };
     }
     if (!canExecute(tool)) {
