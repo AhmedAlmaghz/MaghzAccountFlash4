@@ -114,8 +114,8 @@ export const jevTools: ToolDefinition[] = [
   },
   {
     name: 'jev.rank_customers_churn',
-    descriptionAr: 'رتّب العملاء حسب خطر التسرب عبر JEV — Map-Reduce على دفعات 20 عميلاً في كل طلب',
-    labelAr: 'ترتيب خطر التسرب (JEV)',
+    descriptionAr: 'رتّب العملاء حسب خطر التسرب بدرجة حتمية شفافة من بيانات الفوترة الفعلية (أيام منذ آخر فاتورة مبيعات + عدد الفواتير + الرصيد المستحق) — لا نموذج احتمالي يخمّن من المعرفات. تُعاد الميزات مع كل درجة لتبريرها',
+    labelAr: 'ترتيب خطر التسرب',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {
@@ -127,29 +127,74 @@ export const jevTools: ToolDefinition[] = [
     },
     summarizeArgs: (a) => `ترتيب تسرب: ${Array.isArray(a.customerIds) ? (a.customerIds as string[]).length : 'الكل'} عميل`,
     execute: async (args, ctx) => {
+      // Phase-0 replacement: the old implementation asked JEV about raw
+      // customer UUIDs (`{customerId}` only) — a probability invented from
+      // an identifier, presented as churn analytics. This version is
+      // deterministic and auditable: risk rises with silence since the
+      // last sales invoice. Same SQL shapes as sales.purchase_analysis.
       const { getDbAdapter } = await import('@/core/database/adapters');
       const adapter = await getDbAdapter();
-      let ids = args.customerIds as string[] | undefined;
-      if (!ids || ids.length === 0) {
-        const res = await adapter.query<{ id: string }>(`SELECT id FROM customers WHERE company_id = $1 LIMIT 100`, [ctx.companyId]);
-        ids = (res.rows ?? []).map((r) => r.id);
+      const ids = (Array.isArray(args.customerIds) ? (args.customerIds as string[]) : [])
+        .filter((x) => typeof x === 'string' && x.length > 0)
+        .slice(0, 100);
+      const limit = Math.min(Math.max(Number(args.limit ?? 10) || 10, 1), 50);
+      const params: unknown[] = [ctx.companyId];
+      let idFilter = '';
+      if (ids.length > 0) {
+        params.push(ids);
+        idFilter = `AND c.id = ANY($2::uuid[])`;
       }
-      const limit = Math.min(Math.max(Number(args.limit ?? 10), 1), 50);
-      // For now, rank via simple heuristic + JEV Noul per customer (fan-out)
-      const { jevMapNoul } = await import('./jevMapReduce');
-      const items = ids.slice(0, 50).map((id) => ({ id }));
-      const result = await jevMapNoul(ctx.companyId, {
-        items,
-        question: 'هل هذا العميل معرّض لخطر التسرب قريباً؟',
-        extractState: (it) => ({ customerId: (it as { id: string }).id }),
-        label: 'rank-churn',
-      });
-      const ranked = result.results.sort((a, b) => b.value - a.value).slice(0, limit);
+      const res = await adapter.query<{
+        id: string; name: string | null;
+        invoice_count: number | string | null;
+        total_outstanding: number | string | null;
+        last_invoice_date: string | null;
+      }>(
+        `SELECT c.id, c.name,
+                COUNT(i.id)::int AS invoice_count,
+                COALESCE(SUM(i.total_amount - i.paid_amount), 0) AS total_outstanding,
+                MAX(i.date) AS last_invoice_date
+         FROM customers c
+         LEFT JOIN sales_invoices i
+           ON c.id = i.customer_id AND i.company_id = c.company_id AND i.status != 'cancelled'
+         WHERE c.company_id = $1::uuid ${idFilter}
+         GROUP BY c.id, c.name
+         LIMIT 100`,
+        params,
+      );
+      if (!res.success) return { error: res.error || 'فشل جلب بيانات العملاء' };
+      const now = Date.now();
+      const ranked = (res.rows ?? []).map((r) => {
+        const invoiceCount = Number(r.invoice_count ?? 0);
+        const outstanding = Math.round(Number(r.total_outstanding ?? 0) * 100) / 100;
+        const lastTs = r.last_invoice_date ? Date.parse(String(r.last_invoice_date)) : NaN;
+        const daysSinceLastInvoice = Number.isFinite(lastTs)
+          ? Math.max(0, Math.floor((now - lastTs) / 86_400_000))
+          : null;
+        // Transparent deterministic bands — every feature ships with the
+        // score so the model/user can justify or dispute it.
+        let churnRisk: number;
+        if (daysSinceLastInvoice === null) churnRisk = 0.5; // never invoiced: unknown, not "churning"
+        else if (daysSinceLastInvoice >= 180) churnRisk = 0.9;
+        else if (daysSinceLastInvoice >= 90) churnRisk = 0.65;
+        else if (daysSinceLastInvoice >= 45) churnRisk = 0.4;
+        else if (daysSinceLastInvoice >= 20) churnRisk = 0.2;
+        else churnRisk = 0.05;
+        return {
+          customerId: r.id,
+          name: r.name,
+          churnRisk,
+          daysSinceLastInvoice,
+          invoiceCount,
+          outstanding,
+        };
+      }).sort((a, b) => b.churnRisk - a.churnRisk).slice(0, limit);
       return {
-        ranked: ranked.map((r) => ({ customerId: (r.item as { id: string }).id, churnProb: r.value })),
-        jevUsed: result.jevUsed,
-        jevCalls: result.jevCalls,
-        costUsd: result.totalCostUsd,
+        ranked,
+        basis: 'deterministic: daysSinceLastInvoice bands (>=180d:0.9, >=90d:0.65, >=45d:0.4, >=20d:0.2, else:0.05; never invoiced:0.5 unknown)',
+        jevUsed: false,
+        jevCalls: 0,
+        costUsd: 0,
       };
     },
   },

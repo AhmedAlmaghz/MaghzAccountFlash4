@@ -61,7 +61,79 @@ confirmation card**. Long jobs run as idempotent batches under **one approval**.
 `sqlNumbering` ($N ↔ params) · `providerDefaults` (main↔bridge parity) ·
 `preloadParity` (cjs↔js↔e2e-stub) · `aiGuards` (rate limit, purge, VAT-null).
 
-## 5. Verification ladder (this machine)
+## 5. Phase-0 hardening (2026-12-06)
+
+Decisions: JEV is **advisory-only** until the golden eval set proves it beats
+deterministic checks; browser/PGlite is a real **multi-tenant** surface
+(session-derived identity + per-method permissions in `browserAiBridge`, fail
+closed); Gemini stays the default primary (no provider churn without evals).
+
+- **Deterministic context delivery (P0-1):** the pre-resolved entity block +
+  planner slots + missing-field directive are pushed into the LLM `history`
+  (`chatEngine.ts` send path) — rules 52/55/56 now describe IDs the model
+  actually sees. Planner `writeTool` is guaranteed advertised every cycle
+  (`ensurePlannedToolAdvertised`); `plan:'ask'` rides as an authoritative
+  ask-don't-guess directive (execution-level tool validation stays the hard
+  gate — an engine hard-block broke context/catalog-filling flows).
+- **Claims guard:** global-completion trips on failed ledger items even
+  after partial writes; English past-tense claims detected; interrogatives
+  excluded. `deadlineOr` normalizes non-promise inputs; the streaming
+  fallback can no longer escape `drainStreaming` (fixes the long-failing
+  `chatEngine.stall` P1 test).
+- **Rate limit:** reserve-at-gate + refund-on-failure in BOTH transports
+  (`acquireProviderCall`/`refundProviderCall`); `'0'` truly disables;
+  `test-connection` is metered in both transports.
+- **Browser streaming failover** rebuilds the body with the fallback model
+  (was: primary model on fallback host) and fails over on connect throws.
+- **appendOnly honored in both transports:** renderer tracks persisted
+  count + prefix fingerprint (`persistence.ts`); bridges continue
+  `sort_order` from `MAX+1` (was: createdAt high-water mark + restart at 0).
+- **JEV:** posting guard verdicts demoted `block → review` (advisory prefix);
+  `jev.rank_customers_churn` replaced with a deterministic, feature-carrying
+  ranking (no JEV call on bare UUIDs); entity-linker name/id contract fixed
+  in `entityService` (winner's own id promoted). Relay `api/jev-systemone.ts`:
+  same-origin-only (no wildcard CORS), per-IP rate limit, 256K body cap,
+  HTTPS-only upstream.
+- **Dead-tool fix:** `settings.update_company` now sends `ctx.companyId` as
+  `data.id` (was always rejected by `coreApi.updateCompany`'s guard).
+
+Known pre-existing failures (verified at HEAD, unrelated): 4 tests in
+`tools/batchTools.test.ts` around `{{ref}}` enqueue preflight; 4 tests in
+`src/modules/purchases/api.test.ts` (postInvoice discount leg + supplier
+typed-RPC) — both fail identically on clean HEAD.
+
+## 5b. Phase-1 contracts (2026-12-06)
+
+- **Schema gate:** `engine/argValidator.ts` validates LLM args against each
+  tool's declared parameters (required/enum/container types — conservative:
+  alias keys and coercible scalars pass) inside `executeToolCall`, with an
+  Arabic self-correction error. Wire schemas are closed
+  (`additionalProperties:false` in `registry.toLlmTools`).
+  `searchParam` no longer declares `query` required (empty = browse-head).
+- **VAT canonicalized:** `sales.vat_summary` now reads posted journal legs
+  on the default VAT accounts (net of returns) — identical definition to
+  `tax.vat_return` (`computeVatReturn`). Header sums (drafts included) gone.
+- **Purchases idempotency (0013):** migration + partial unique index on
+  `purchase_invoices.idempotency_key`; `purchasesApi.createInvoice` (adapter
+  fallback AND Electron RPC in `dbHandler.js`) arbitrates via
+  ON CONFLICT … DO NOTHING and returns the existing id on retry;
+  `purchases.create_invoice` + both create-and-post wizards forward
+  `ctx.idempotencyKey` (sales wizard now forwards too).
+- **Entity window ceiling broken:** `entityResolver` searchers for
+  customers/suppliers/employees/products/invoices fall back to server-side
+  search (`filters.search` / `invoiceNumber`) when the cached 200-row
+  window yields nothing ≥0.55 — beyond-window entities no longer present
+  as "missing → create it".
+- **Composite-tool permissions:** `ToolDefinition.alsoRequires` enforced in
+  registry visibility AND executor. Wizards: sales create+post,
+  purchases create+edit, journal create+post, payroll hr.create +
+  accounting.post, stock transfer create+edit.
+- **Guidance de-contradicted:** non-advertised `search.*` prescriptions in
+  wizard/hr/pos tools, system-prompt rules 42/45/47, `searchExpertise` and
+  `accountingExpertise` skills now route through the resolution block /
+  `ai.resolve_entities` (always-on cash_boxes/product_units/accounts stay).
+
+## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).
 Proven fallback, in order: `tsc -b` → `eslint --max-warnings=0` → in-process

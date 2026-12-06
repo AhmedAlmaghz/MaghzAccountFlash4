@@ -327,6 +327,8 @@ export const createPurchaseInvoiceSchema = z.object({
   baseCurrencyPaid: currencyAmountSchema.optional(),
   paymentType: z.enum(['cash', 'credit']).optional(),
   cashBoxId: uuidSchema.optional(),
+  /** Phase-1 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   status: z.enum(['draft', 'posted', 'paid', 'partially_paid', 'cancelled']).default('draft'),
   notes: z.string().max(2000).optional(),
   lines: z.array(z.object({

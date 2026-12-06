@@ -82,7 +82,11 @@ describe('sticky-skills history scan (second-request freeze regression)', () => 
     const states = useAiStore.getState();
     expect(states.isProcessing).toBe(false);
     expect(states.messages.filter((m) => m.role === 'user').length).toBe(2);
-  }, 15000);
+    // 25s (not 15s): the mock stream generator is exhausted on send #2, so
+    // the fallback fails and the engine's legitimate ONE transient retry
+    // sleeps 15s before answering honestly. A synchronous infinite scan
+    // would still blow any bound — that is what this gate exists for.
+  }, 25000);
 
   it('a second send after a restored session resolves', async () => {
     const engine = getChatEngine();

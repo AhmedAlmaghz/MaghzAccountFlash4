@@ -26,6 +26,8 @@ export interface PurchaseInvoice {
   invoiceNumber: string;
   /** Optional paper-document reference number. */
   reference?: string;
+  /** Phase-1 idempotency key (0013) — AI write retries never duplicate. */
+  idempotencyKey?: string | null;
   supplierId: string;
   supplier?: Supplier;
   purchaseOrderId?: string;

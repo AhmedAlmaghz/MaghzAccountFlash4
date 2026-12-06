@@ -7261,8 +7261,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const cid = session.user.companyId;
       const uid = session.user.id;
       const lr = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
-      const params = [cid, String(p.invoiceNumber || ''), String(p.supplierId), p.purchaseOrderId || null, p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null];
-      let sql = `WITH inv AS (INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, purchase_order_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, reference) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::date, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::varchar, $13::numeric, $14::numeric, $15::numeric, $16::varchar, $17, $18::uuid, $19, $20::uuid, $21::uuid, $22) RETURNING id)`;
+      const idemKey = p.idempotencyKey || null;
+      const params = [cid, String(p.invoiceNumber || ''), String(p.supplierId), p.purchaseOrderId || null, p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, idemKey];
+      // Phase-1 idempotency (0013): ON CONFLICT must repeat the partial-index
+      // predicate (WHERE idempotency_key IS NOT NULL) to be inferable.
+      let sql = `WITH inv AS (INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, purchase_order_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, idempotency_key) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::date, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::varchar, $13::numeric, $14::numeric, $15::numeric, $16::varchar, $17, $18::uuid, $19, $20::uuid, $21::uuid, $22, $23::varchar) ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id)`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -7275,7 +7278,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         }
         sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true)`;
       }
-      sql += ' SELECT id FROM inv';
+      // Terminal SELECT last (sales parity): an idempotent retry that hit
+      // ON CONFLICT DO NOTHING finds the existing row instead of no row.
+      sql += `
+        ,ins AS (SELECT id FROM inv)
+        SELECT id FROM ins
+        UNION ALL
+        SELECT id FROM purchase_invoices WHERE idempotency_key = $23::varchar AND company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
+        LIMIT 1`;
       return { sql, params };
     },
     paramCount: null,

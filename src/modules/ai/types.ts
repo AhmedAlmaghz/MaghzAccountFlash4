@@ -195,6 +195,13 @@ export interface ToolDefinition {
   labelAr: string;
   /** RBAC permission required to execute — checked before every run. */
   permission: Permission;
+  /**
+   * Phase-1: additional permissions a COMPOSITE tool needs beyond its
+   * primary gate (e.g. create_and_post needs create AND post). Visibility
+   * (registry) and execution (executor) require ALL of them — a wizard
+   * must never widen authority past its strongest declared step.
+   */
+  alsoRequires?: Permission[];
   /** 'write' tools always require explicit user confirmation. */
   dangerLevel: ToolDangerLevel;
   /** JSON Schema object describing the tool parameters (sent to the LLM). */

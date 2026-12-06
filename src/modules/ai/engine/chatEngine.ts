@@ -180,6 +180,15 @@ class ChatEngine {
   private extraAdvertisedTools = new Set<string>();
 
   /**
+   * Planner's named write tool for the CURRENT send (Phase-0 wiring):
+   * requestPlanner computes it deterministically, but until now nothing
+   * read it — the router never learned the intent, so the one tool the
+   * turn needs could be sliced off by the 48-cap. routeCycleToolsAsync
+   * guarantees it is advertised every cycle of this send.
+   */
+  private plannedWriteTool: string | null = null;
+
+  /**
    * READ-LOOP GUARD state (per `send()`): key (tool+args) → the write
    * counter at the time of the first identical call. A second identical
    * read with NO successful write in between is a loop — the model gets a
@@ -518,8 +527,15 @@ class ChatEngine {
 
       // Render the pre-resolved entity block (resolved in the parallel
       // preamble above — no second DB pass here).
+      // Phase-0 P0 fix: this block (and the planner slots below) must reach
+      // the MODEL's history — previously they were rendered only as a UI
+      // bubble while system-prompt rules 52/55/56 told the model the IDs
+      // were "final and binding" in its instructions. The model never saw
+      // them on the first turn and had to re-resolve everything itself.
+      let entityBlockText: string | null = null;
       if (wantsSearch && resolved && resolved.length > 0) {
         const block = renderEntityBlock(resolved);
+        entityBlockText = block;
         if (block) {
           correctionMsg = dialectChanged.length > 0
             ? block.replace(
@@ -548,6 +564,31 @@ class ChatEngine {
       // of truth); the editable textarea draft is advisory.
       this.history.push({ role: 'user', content: buildUserParts(userText, trimmedAttachments) });
 
+      // P0-1 (continued): deliver the deterministic context to the model —
+      // resolved entity IDs + planner slots as their own user-role context
+      // turn right after the ask. The UI bubble below remains purely for
+      // the human; the model must never again be told about IDs it cannot
+      // see. Consecutive user turns are legal on both wire paths
+      // (flatten + thought-signature) — buildMessages handles them.
+      // Planner 'ask' wiring (refined after regression evidence): a hard
+      // engine-level block breaks legitimate flows — the model can fill a
+      // gap from conversation context or the item card, and planner intent
+      // detection has false positives. Instead the missing fields ride as
+      // an authoritative directive: ask ONE question if still unknown,
+      // never guess. Execution-level validation in the tools remains the
+      // hard gate for truly absent scalars (amounts, journal legs).
+      const missingDirective =
+        planned.plan === 'ask' && planned.missing.length > 0
+          ? `⚠️ **حقول ناقصة في الطلب**: ${planned.missing.map((m) => m.questionAr).join('؛ ')} — إن لم تظهر قيمتها من كتلة الحل أعلاه أو سياق المحادثة أو بطاقة الصنف، اسأل المستخدم سؤالاً واحداً عنها أولاً، ولا تخمّنها أبداً قبل عرض أي بطاقة كتابة.`
+          : null;
+      if (entityBlockText || slotsHint || missingDirective) {
+        const modelContext = [entityBlockText, slotsHint, missingDirective].filter(Boolean).join('\n\n');
+        this.history.push({
+          role: 'user',
+          content: `[سياق حتمي مُحلَّل آلياً من قاعدة البيانات لهذا الطلب — اعتمده كما هو ولا تعيد البحث عنه]:\n${modelContext}`,
+        });
+      }
+
       // If we corrected something, show a notification to the user
       if (correctionMsg) {
         store.addMessage({
@@ -569,6 +610,9 @@ class ChatEngine {
       this.sendUsage = emptyUsage();
       // Refresh the session budget from live context (cached ≤60s).
       this.sessionTokenBudget = this.liveContextCache?.data?.tokenBudget ?? null;
+      // Planner wiring (Phase 0): the deterministic write tool is guaranteed
+      // advertisement for this send's cycles (see routeCycleToolsAsync).
+      this.plannedWriteTool = planned.writeTool;
 
       await this.runLoop();
     } catch (e) {
@@ -1614,6 +1658,23 @@ class ChatEngine {
    * ~80ms) first; on miss/timeout/disabled falls back to keyword router.
    * Never blocks chat — every failure path returns legacy routing.
    */
+  /**
+   * Guarantee the planner's named write tool is advertised this cycle.
+   * The 48-cap slicing is tier-round-robin, so a broad intent can still
+   * slice the one tool this turn deterministically needs — replacing the
+   * LAST (lowest-tier) advertised tool costs nothing vs. a wasted cycle
+   * plus an app.find_tools rediscovery round-trip.
+   */
+  private ensurePlannedToolAdvertised(llmTools: LlmTool[]): LlmTool[] {
+    const name = this.plannedWriteTool;
+    if (!name || llmTools.some((t) => t.function.name === name)) return llmTools;
+    const def = getVisibleTools().find((t) => t.name === name);
+    if (!def) return llmTools;
+    const [lit] = toLlmTools([def]);
+    if (llmTools.length === 0) return lit ? [lit] : llmTools;
+    return lit ? [...llmTools.slice(0, -1), lit] : llmTools;
+  }
+
   private async routeCycleToolsAsync(): Promise<LlmTool[]> {
     const start = Date.now();
     this.touchProgress();
@@ -1624,7 +1685,9 @@ class ChatEngine {
       // A wedged getJevConfig DB read delayed the first provider byte
       // forever. On expiry the sync keyword router below serves instantly.
       const jevRouted = await deadlineOr(
-        jevRouteToolsForCycle(this.ctx.companyId, this.history, this.extraAdvertisedTools),
+        jevRouteToolsForCycle(this.ctx.companyId, this.history, this.plannedWriteTool
+          ? new Set([...this.extraAdvertisedTools, this.plannedWriteTool])
+          : this.extraAdvertisedTools),
         ROUTER_DEADLINE_MS,
         null,
         'jev-router',
@@ -1655,13 +1718,15 @@ class ChatEngine {
         } else if (jevRouted.confidence > 0) {
           console.info(`[ai][jev] router intent=${jevRouted.intent} conf=${jevRouted.confidence.toFixed(2)} ${latencyMs}ms`);
         }
-        return toLlmTools(jevRouted.tools);
+        return this.ensurePlannedToolAdvertised(toLlmTools(jevRouted.tools));
       }
     } catch (e) {
       console.warn('[ai][jev] router failed, falling back to keyword router', e);
     }
     // Fallback — legacy keyword router (always succeeds)
-    const routed = routeToolsForCycle(this.history, this.extraAdvertisedTools);
+    const routed = routeToolsForCycle(this.history, this.plannedWriteTool
+      ? new Set([...this.extraAdvertisedTools, this.plannedWriteTool])
+      : this.extraAdvertisedTools);
     const latencyMs = Date.now() - start;
     recordJevMetric({
       at: Date.now(),
@@ -1678,7 +1743,7 @@ class ChatEngine {
         `(routedByIntent=${routed.routedByIntent}); advertised=${routed.tools.length}`,
       );
     }
-    return toLlmTools(routed.tools);
+    return this.ensurePlannedToolAdvertised(toLlmTools(routed.tools));
   }
 
 
@@ -1862,7 +1927,17 @@ class ChatEngine {
       streamedContent = false;
       contentAcc = '';
       this.touchProgress();
-      response = await this.completeFallback(llmTools);
+      // Never-throws contract (see method doc): if the fallback itself
+      // fails, surface an honest failed response for runLoop's
+      // transient-retry/error path instead of escaping drainStreaming.
+      try {
+        response = await this.completeFallback(llmTools);
+      } catch (fallbackErr) {
+        response = {
+          success: false,
+          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+        };
+      }
     }
 
     return { outcome: 'responded', response, streamingId, streamedContent };
@@ -1963,9 +2038,13 @@ class ChatEngine {
     // "تم إنجاز كافة المهام" مع بنود فاشلة في جدول السجل = كذب بالإغفال
     // حتى لو بعض البنود نُفذت فعلاً (دليل جزئي لا يبرر "كافة"). يُصحح
     // بذكر الفاشل بأسمائه ليعرضه النموذج ويقترح إصلاحه بدل دفنه.
-    if (this.successfulWritesThisSend.size === 0 && claimsGlobalCompletion(raw)) {
+    // Phase-0 fix: the old `size === 0` gate disabled this guard exactly
+    // in the partial-success case it exists for. Now: failed ledger items
+    // ALWAYS trip it; with a clean ledger it trips only when no write
+    // actually executed this send and no executed write backs the claim.
+    if (claimsGlobalCompletion(raw)) {
       const failedNames = this.ledger.getFailedTaskNames(6);
-      if (failedNames.length > 0 || !this.claimMatchesExecutedWrite(raw)) {
+      if (failedNames.length > 0 || (this.successfulWritesThisSend.size === 0 && !this.claimMatchesExecutedWrite(raw))) {
         const extra = failedNames.length > 0
           ? ` بنود ما زالت فاشلة في هذه الجلسة (من جدول المهام): ${failedNames.join('؛ ')} — اذكرها صراحة واسأل المستخدم عن إصلاحها، ولا تدّعِ اكتمالها أبداً.`
           : '';

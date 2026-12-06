@@ -2,6 +2,7 @@ import { getTool, getAllTools } from '../tools/registry';
 import { useAuthStore } from '@/modules/auth/store';
 import { logAudit } from '@/core/utils/auditLogger';
 import { sanitizeToolArgs } from './argNormalizers';
+import { validateToolArgs } from './argValidator';
 import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
 import { classifyToolError, type ToolErrorClassification } from './errorTaxonomy';
 import type { ToolContext, ToolDefinition } from '../types';
@@ -99,7 +100,11 @@ export function resolveTool(name: string): ToolDefinition | undefined {
 }
 
 export function canExecute(tool: ToolDefinition): boolean {
-  return useAuthStore.getState().hasPermission(tool.permission);
+  const { hasPermission } = useAuthStore.getState();
+  return (
+    hasPermission(tool.permission) &&
+    (tool.alsoRequires ?? []).every((p) => hasPermission(p))
+  );
 }
 
 /**
@@ -195,7 +200,8 @@ export async function executeToolCall(
   }
 
   if (!canExecute(tool)) {
-    const error = `ليس لديك صلاحية تنفيذ هذه العملية (${tool.permission})`;
+    const needed = [tool.permission, ...(tool.alsoRequires ?? [])].join(' + ');
+    const error = `ليس لديك صلاحية تنفيذ هذه العملية (${needed})`;
     return { ok: false, error, errorClass: classifyToolError(error) };
   }
 
@@ -203,6 +209,17 @@ export async function executeToolCall(
   // free-form dates ("12-8", "15 أغسطس 2026") are normalized before any
   // tool sees them — present and future tools inherit this for free.
   const { args: cleanArgs } = sanitizeToolArgs(args);
+
+  // Phase-1 schema gate: validate against the tool's DECLARED parameters
+  // (required/enum/container types) before any execution path — a malformed
+  // call self-corrects in one round-trip instead of executing with silently
+  // dropped/garbage args. Conservative by design (see argValidator.ts):
+  // undeclared alias keys and coercible scalars pass untouched.
+  const argIssues = validateToolArgs(tool.parameters, cleanArgs);
+  if (argIssues.length > 0) {
+    const error = `وسائط غير صالحة لأداة "${tool.labelAr}": ${argIssues.join('؛ ')}. صحّح الوسائط وفق مخطط الأداة ثم أعد الاستدعاء.`;
+    return { ok: false, error, errorClass: classifyToolError(error, 'INVALID_VALUE') };
+  }
 
   if (!isTest && tool.dangerLevel === 'write') {
     try {

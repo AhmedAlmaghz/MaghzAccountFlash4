@@ -13,15 +13,21 @@ export function deadlineOr<T>(p: Promise<T>, ms: number, fallback: T, label = 'o
   const timeout = new Promise<T>((_, reject) => {
     timer = setTimeout(() => reject(new Error('__deadline__')), ms);
   });
+  // Phase-0: normalize through Promise.resolve — a synchronously-returned
+  // value (or a throwing .then access) must degrade through the fallback,
+  // never blow up the caller with a TypeError. This was the root cause of
+  // the long-failing stall test: the mocked complete() returned a plain
+  // object, `p.then` was undefined, and the fallback answer was swallowed.
+  const promise = Promise.resolve(p);
   return Promise.race([
-    p.then(
+    promise.then(
       (v) => { clearTimeout(timer); return v; },
       (e) => { clearTimeout(timer); throw e; },
     ),
     timeout,
   ]).catch((e) => {
     if (e instanceof Error && e.message === '__deadline__') {
-      p.catch(() => { /* detached loser stays unobserved */ });
+      promise.catch(() => { /* detached loser stays unobserved */ });
       console.warn(`[ai] deadline hit: ${label} — proceeding degraded`);
       traceSend(`deadline-hit:${label}`);
       return fallback;

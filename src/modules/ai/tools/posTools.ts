@@ -17,7 +17,7 @@ async function resolvePosProduct(
   const byId = str(raw.productId);
   if (byId) return { id: byId };
   const name = str(raw.productName) ?? str(raw.name) ?? str(raw.code) ?? str(raw.barcode);
-  if (!name) return { error: 'كل صنف يحتاج productId أو productName — استخدم search.products أولاً' };
+  if (!name) return { error: 'كل صنف يحتاج productId أو productName — استخدم ai.resolve_entities (kind=product) أولاً' };
   try {
     const res = await posApi.getProducts(companyId, undefined, 200);
     const list = res.success && res.data ? res.data : [];
@@ -38,7 +38,7 @@ async function resolvePosProduct(
       }))
       .filter((x) => x.s >= 0.5)
       .sort((a, b) => b.s - a.s)[0]?.p;
-    if (!hit) return { error: `المنتج "${name}" غير موجود — ابحث بـ search.products أولاً` };
+    if (!hit) return { error: `المنتج "${name}" غير موجود — ابحث بـ ai.resolve_entities (kind=product) أولاً` };
     return { id: hit.id, salePrice: hit.salePrice };
   } catch {
     return { error: 'تعذر قراءة المنتجات — أعد المحاولة' };
@@ -60,7 +60,7 @@ async function resolvePosCustomer(
         .map((c) => ({ c, s: fuzzyMatchScore(norm, `${c.name ?? ''} ${c.phone ?? ''}`) }))
         .filter((x) => x.s >= 0.5)
         .sort((a, b) => b.s - a.s)[0]?.c;
-    if (!hit) return { error: `العميل "${v}" غير موجود — ابحث بـ search.customers أولاً` };
+    if (!hit) return { error: `العميل "${v}" غير موجود — ابحث بـ ai.resolve_entities (kind=customer) أولاً` };
     return { id: hit.id };
   } catch {
     return { error: 'تعذر قراءة العملاء — أعد المحاولة' };
@@ -306,7 +306,7 @@ export const posTools: ToolDefinition[] = [
         customerId = resolved.id;
       }
       if (creditAmount > 0 && !customerId) {
-        return { error: 'البيع الآجل يتطلب customerId أو customerName — استخدم search.customers أولاً' };
+        return { error: 'البيع الآجل يتطلب customerId أو customerName — استخدم ai.resolve_entities (kind=customer) أولاً' };
       }
       const currencyCode = str(args.currencyCode);
       if (currencyCode && currencyCode.length !== 3) return { error: 'كود العملة يجب أن يكون 3 أحرف' };

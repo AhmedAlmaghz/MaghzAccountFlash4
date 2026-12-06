@@ -30,6 +30,10 @@ export const purchaseInvoices = pgTable('purchase_invoices', {
   invoiceNumber: varchar('invoice_number', { length: 50 }).notNull(),
   /** Optional paper-document number entered by the user. */
   reference: varchar('reference', { length: 100 }),
+  // Phase-1 idempotency (0013): AI tools forward ctx.idempotencyKey here;
+  // INSERT uses ON CONFLICT (company_id, idempotency_key) DO NOTHING so
+  // retries never duplicate — parity with sales_invoices (0012).
+  idempotencyKey: varchar('idempotency_key', { length: 200 }),
   supplierId: uuid('supplier_id').notNull(),
   purchaseOrderId: uuid('purchase_order_id'),
   date: date('date').notNull(),

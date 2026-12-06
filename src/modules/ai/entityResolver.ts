@@ -186,7 +186,11 @@ async function searchCustomers(query: string, companyId: string): Promise<Entity
     cached = res.data.items.map((c) => toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await salesApi.getCustomersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((c) => toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' }));
+  });
 }
 
 async function searchSuppliers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -198,7 +202,11 @@ async function searchSuppliers(query: string, companyId: string): Promise<Entity
     cached = res.data.items.map((s) => toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await purchasesApi.getSuppliersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((s) => toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' }));
+  });
 }
 
 async function searchEmployees(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -211,7 +219,12 @@ async function searchEmployees(query: string, companyId: string): Promise<Entity
       toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await hrApi.getEmployeesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((e) =>
+      toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone' }));
+  });
 }
 
 async function searchProducts(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -224,7 +237,12 @@ async function searchProducts(query: string, companyId: string): Promise<EntityM
       toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await inventoryApi.getProductsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((p) =>
+      toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku' }));
+  });
 }
 
 async function searchWarehouses(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -272,7 +290,18 @@ async function searchInvoices(query: string, companyId: string): Promise<EntityM
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['invoiceNumber', 'customerName']);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await salesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((i) => {
+      const inv = str(i, 'invoiceNumber');
+      return {
+        ...toMatch(i, 'invoice', 'فاتورة مبيعات', { customerName: 'customerName', total: 'totalAmount', date: 'date', status: 'status' }),
+        name: inv ? `فاتورة ${inv}` : String(i.id ?? '').slice(0, 8),
+        code: inv || undefined,
+      };
+    });
+  }, ['invoiceNumber', 'customerName']);
 }
 
 async function searchPurchaseInvoices(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -291,7 +320,18 @@ async function searchPurchaseInvoices(query: string, companyId: string): Promise
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['invoiceNumber', 'supplierName']);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await purchasesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((i) => {
+      const inv = str(i, 'invoiceNumber');
+      return {
+        ...toMatch(i, 'purchaseInvoice', 'فاتورة مشتريات', { supplierName: 'supplierName', total: 'totalAmount', date: 'date', status: 'status' }),
+        name: inv ? `فاتورة مشتريات ${inv}` : String(i.id ?? '').slice(0, 8),
+        code: inv || undefined,
+      };
+    });
+  }, ['invoiceNumber', 'supplierName']);
 }
 
 async function searchQuotations(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -520,6 +560,38 @@ function rankMatches(
 
   results.sort((a, b) => b.confidence - a.confidence);
   return results.slice(0, 10);
+}
+
+/**
+ * Phase-1: break the 200-row window ceiling. Searchers cache page 1 (200
+ * rows) of each master list — an entity beyond it was invisible, scored
+ * 'missing', and the model was told to CREATE it (duplicate). When the
+ * window yields nothing at/above the missing threshold (0.55, the same
+ * bar entityService uses), ask the server with the query term (ILIKE on
+ * the paginated APIs) and re-rank the union. Costs one extra query only
+ * on window-miss; never throws (falls back to window results).
+ */
+function needsServerSearch(matches: EntityMatch[]): boolean {
+  return matches.length === 0 || matches[0].confidence < 0.55;
+}
+
+async function rankWithServerFallback(
+  query: string,
+  cached: EntityMatch[],
+  fetchExtra: () => Promise<EntityMatch[]>,
+  altFields: string[] = [],
+): Promise<EntityMatch[]> {
+  const ranked = rankMatches(query, cached, altFields);
+  if (!query?.trim() || !needsServerSearch(ranked)) return ranked;
+  try {
+    const extra = await fetchExtra();
+    if (!extra.length) return ranked;
+    const seen = new Set(cached.map((m) => m.id));
+    const union = [...cached, ...extra.filter((m) => m.id && !seen.has(m.id))];
+    return rankMatches(query, union, altFields);
+  } catch {
+    return ranked;
+  }
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────

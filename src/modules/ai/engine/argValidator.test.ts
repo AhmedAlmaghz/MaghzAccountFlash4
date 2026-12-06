@@ -1,0 +1,107 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+vi.mock('@/core/utils/auditLogger', () => ({
+  logAudit: vi.fn(() => Promise.resolve()),
+}));
+
+import { validateToolArgs } from './argValidator';
+import { executeToolCall } from './toolExecutor';
+import { registerTool, clearToolRegistry } from '../tools/registry';
+import { useAuthStore } from '@/modules/auth/store';
+import type { ToolDefinition } from '../types';
+import type { User } from '@/modules/auth/types';
+
+const adminUser: User = { id: '1', username: 'admin', email: 'a@b.com', role: 'admin', isActive: true };
+
+describe('validateToolArgs (Phase-1 schema gate)', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      customerId: { type: 'string' },
+      amount: { type: 'number' },
+      lines: { type: 'array' },
+      paymentType: { type: 'string', enum: ['cash', 'credit'] },
+      meta: { type: 'object' },
+    },
+    required: ['customerId', 'amount'],
+  };
+
+  it('passes a well-formed call, including alias/extra keys and numeric strings', () => {
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: 500, lines: [], nameAr: 'x' })).toEqual([]);
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: '500' })).toEqual([]);
+  });
+
+  it('flags missing required fields', () => {
+    const issues = validateToolArgs(schema, { lines: [] });
+    expect(issues.join(' ')).toContain('customerId');
+    expect(issues.join(' ')).toContain('amount');
+  });
+
+  it('flags enum violations with the allowed values', () => {
+    const issues = validateToolArgs(schema, { customerId: 'c1', amount: 1, paymentType: 'barter' });
+    expect(issues.join(' ')).toContain('paymentType');
+    expect(issues.join(' ')).toContain('cash');
+  });
+
+  it('flags container/scalar clashes but not coercible scalars', () => {
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: 1, lines: 'x' }).join(' ')).toContain('lines');
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: true }).join(' ')).toContain('amount');
+    expect(validateToolArgs(schema, { customerId: { id: 'c1' }, amount: 1 }).join(' ')).toContain('customerId');
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: 1, meta: [] }).join(' ')).toContain('meta');
+    // number-for-string is coercible — not an issue.
+    expect(validateToolArgs(schema, { customerId: 42, amount: 1 })).toEqual([]);
+  });
+
+  it('ignores malformed/non-object schemas instead of throwing', () => {
+    expect(validateToolArgs(null, {})).toEqual([]);
+    expect(validateToolArgs({ type: 'function' }, {})).toEqual([]);
+    expect(validateToolArgs(undefined, { a: 1 })).toEqual([]);
+  });
+});
+
+describe('executeToolCall schema gate integration', () => {
+  beforeEach(() => {
+    clearToolRegistry();
+    useAuthStore.getState().logout();
+    vi.clearAllMocks();
+  });
+
+  function toolWithSchema(execute: ToolDefinition['execute']): ToolDefinition {
+    return {
+      name: 'test.schema',
+      labelAr: 'أداة مخطط',
+      descriptionAr: 'وصف',
+      permission: 'sales.view',
+      dangerLevel: 'read',
+      parameters: {
+        type: 'object',
+        properties: {
+          customerId: { type: 'string' },
+          amount: { type: 'number' },
+        },
+        required: ['customerId', 'amount'],
+      },
+      execute,
+    };
+  }
+
+  it('rejects a call missing required args WITHOUT executing', async () => {
+    useAuthStore.getState().login(adminUser);
+    const execute = vi.fn(async () => ({ ok: true }));
+    registerTool(toolWithSchema(execute));
+    const outcome = await executeToolCall('test.schema', { customerId: 'c1' }, { companyId: 'co1', userId: 'u1' });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toContain('وسائط غير صالحة');
+    expect(outcome.error).toContain('amount');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('executes when args satisfy the schema', async () => {
+    useAuthStore.getState().login(adminUser);
+    const execute = vi.fn(async () => ({ ok: true }));
+    registerTool(toolWithSchema(execute));
+    const outcome = await executeToolCall('test.schema', { customerId: 'c1', amount: 10 }, { companyId: 'co1', userId: 'u1' });
+    expect(outcome.ok).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+});

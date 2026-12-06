@@ -29,6 +29,19 @@ const ENTITY_NOUN_RE =
   /(العميل|العملاء|عميل|عملاء|المورد|الموردين|مورد|موردين|المنتج|المنتجات|منتج|منتجات|الصنف|الأصناف|صنف|أصناف|الفاتورة|الفواتير|فاتورة|فواتير|السند|السندات|سند|سندات|القيد|القيود|قيد|قيود|الموظف|الموظفين|موظف|موظفين|الراتب|الرواتب|راتب|رواتب|المسير|الإجازة|الإجازات|إجازة|إجازات|المهمة|المهام|مهمة|مهام|الفرصة|الفرص|فرصة|فرص|العرض|العروض|عرض|عروض|المردود|المرتجع|مردود|مرتجع|الطلب|الطلبات|طلب|طلبات|الدفعة|الدفعات|دفعة|دفعات|الحساب|الحسابات|حساب|حسابات|المخزون|مخزون|المستودع|المستودعات|مستودع|مستودعات|الخزينة|الخزائن|خزينة|خزائن|الأصل|الأصول|أصل|أصول|القسم|الأقسام|قسم|أقسام|المحتمل|التشغيل|الإصدار|المصروف|المصروفات|مصروف|مصروفات|الإيصال|العقد|الوردية|الشحنة|customer|supplier|product|invoice|voucher|order|employee|payroll|leave|task|opportunity|quotation|return|payment|account|asset|department)/i;
 const ACTION_CLAIM_RE =
   /(قمت\s+ب?\s*(إنشاء|تسجيل|ترحيل|إصدار|صرف|قبض|سداد|دفع))|(تم\s+(الآن\s+)?(إنشاء|تسجيل|ترحيل|إصدار|صرف|قبض|سداد|إنجاز|إكمال|إتمام|استكمال))|(أنشأت|سجّلت|سجلت|رحّلت|رحلت|أصدرت|صرفت|قبضت|سدّدت|سددت|دفعت|أنجزت|أنجز|أكملت|أكمل|أتممت|أتم)/;
+/**
+ * English past-tense business actions ("Created invoice INV-1", "Posted
+ * successfully"). Phase-0 audit: the Arabic-only regex let English
+ * fabrications pass silently. Word boundaries + a claim verb — evidence
+ * matching downstream still decides truth, so honest English summaries
+ * after real writes are not harmed.
+ */
+const ACTION_CLAIM_RE_EN =
+  /\b(created|posted|issued|recorded|paid|completed|saved|generated)\b/i;
+/** English global-completion scope ("all tasks completed", "everything done"). */
+const GLOBAL_SCOPE_RE_EN =
+  /\b(all|every|everything)\b[^.\n]{0,40}\b(tasks?|done|completed|finished|requirements?)\b|\b(tasks?|everything)\b[^.\n]{0,30}\b(completed|done|finished)\b/i;
+const COMPLETION_VERB_RE_EN = /\b(completed|finished|done|all set)\b/i;
 
 /**
  * ادعاء إنجاز شامل ("تم إنجاز كافة المهام"، "أكملت كل المطلوب") — الجلسة
@@ -47,14 +60,21 @@ export function claimsGlobalCompletion(content: string): boolean {
   const t = content.trim();
   // Interrogatives ("هل اكتملت…؟") ask — they assert nothing.
   if (/^(هل\b)/.test(t) || t.includes('؟') || t.includes('?')) return false;
-  return COMPLETION_VERB_RE.test(content) && GLOBAL_SCOPE_RE.test(content);
+  if (COMPLETION_VERB_RE.test(content) && GLOBAL_SCOPE_RE.test(content)) return true;
+  // English twin ("all tasks are completed now").
+  return COMPLETION_VERB_RE_EN.test(content) && GLOBAL_SCOPE_RE_EN.test(content);
 }
 
 /** True when the reply asserts a completed business action. */
 export function claimsBusinessAction(content: string): boolean {
   if (!content) return false;
-  if (!ACTION_CLAIM_RE.test(content)) return false;
-  return DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content);
+  // Interrogatives ask — assert nothing (mirrors claimsGlobalCompletion).
+  const t = content.trim();
+  if (/^(هل\b)/.test(t) || t.includes('؟')) return false;
+  const hasDocOrEntity =
+    DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content);
+  if (!hasDocOrEntity) return false;
+  return ACTION_CLAIM_RE.test(content) || ACTION_CLAIM_RE_EN.test(content);
 }
 
 /** Entity nouns mentioned in a claim (normalized, ال/لل stripped) — for evidence matching. */

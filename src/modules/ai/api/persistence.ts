@@ -108,9 +108,18 @@ interface PersistenceSnapshot {
 }
 
 let lastSavedFingerprint: string | null = null;
-/** P1 append-only: highest sort_order persisted so far; only messages above
- *  it are INSERTed on the next save (no DELETE + full rewrite). */
-let lastMaxSortOrder: number | null = null;
+/**
+ * Phase-0 append-only tracking (count-based, replaces the old createdAt
+ * high-water mark — createdAt is a millisecond timestamp, NOT a sort
+ * position: messages sharing the max millisecond were silently filtered
+ * out of appends, and sort_order restarted at 0 in the bridge).
+ * `lastSavedCount` = number of persisted messages for the current
+ * session; `lastSavedPrefixFingerprint` = fingerprint of exactly those
+ * messages, so appends happen only when the persisted prefix is
+ * byte-identical (any edit/regeneration falls back to a full replace).
+ */
+let lastSavedCount: number | null = null;
+let lastSavedPrefixFingerprint: string | null = null;
 let saveInFlight: Promise<boolean> | null = null;
 let saveRequestedWhileInFlight = false;
 let persistenceGeneration = 0;
@@ -133,13 +142,18 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
   const fingerprint = snapshotFingerprint(sessionId, messages);
   if (fingerprint === lastSavedFingerprint) return true;
 
-  // P1 append-only persistence: INSERT only messages newer than the last
-  // saved sort_order, skipping DELETE + header UPDATE. Falls back to full
-  // replace when only older messages changed (edits) so nothing is lost.
-  const lastSort = lastMaxSortOrder ?? -1;
-  const newMessages = messages.filter((m) => (m.createdAt ?? 0) > lastSort);
-  const saveMessages = newMessages.length > 0 ? newMessages : messages;
-  const appendOnly = newMessages.length > 0 && !!sessionId;
+  // Append-only persistence (Phase-0, count-based): INSERT only the tail
+  // beyond the persisted prefix, and only when that prefix is unchanged
+  // (fingerprint match). Edits/regenerations of older messages change the
+  // prefix fingerprint → full replace, so nothing is ever lost.
+  const canAppend =
+    !!sessionId &&
+    lastSavedCount !== null &&
+    lastSavedCount > 0 &&
+    messages.length > lastSavedCount &&
+    snapshotFingerprint(sessionId, messages.slice(0, lastSavedCount)) === lastSavedPrefixFingerprint;
+  const saveMessages = canAppend ? messages.slice(lastSavedCount as number) : messages;
+  const appendOnly = canAppend;
 
   const title = deriveTitle(saveMessages);
 
@@ -166,9 +180,9 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
     // messages and overwrite its row — sessions silently merging/dying.
     if (useAiStore.getState().sessionId === sessionId) {
       setSessionId(res.data.sessionId);
-      // Track the highest persisted sort_order for append-only next time.
-      const maxSort = Math.max(...messages.map((m) => m.createdAt ?? 0), -1);
-      if (maxSort >= 0) lastMaxSortOrder = maxSort;
+      // Track the persisted prefix for count-based appends next time.
+      lastSavedCount = messages.length;
+      lastSavedPrefixFingerprint = snapshotFingerprint(res.data.sessionId, messages);
     }
     sessionId = res.data.sessionId;
   }
@@ -181,6 +195,8 @@ function invalidatePendingSaves(): void {
   pendingSnapshot = null;
   saveRequestedWhileInFlight = false;
   lastSavedFingerprint = null;
+  lastSavedCount = null;
+  lastSavedPrefixFingerprint = null;
   saveInFlight = null;
 }
 
@@ -252,8 +268,11 @@ export const aiPersistence = {
     invalidatePendingSaves();
     useAiStore.getState().loadSession(sessionId, normalizeLoadedMessages(res.data));
     // Different conversation in the store now — the saved fingerprint (if any)
-    // belongs to the previous one.
+    // belongs to the previous one. The loaded set IS the persisted prefix,
+    // so count-based appends can safely continue from here.
     lastSavedFingerprint = snapshotFingerprint(sessionId, useAiStore.getState().messages);
+    lastSavedCount = useAiStore.getState().messages.length;
+    lastSavedPrefixFingerprint = lastSavedFingerprint;
     return true;
   },
 

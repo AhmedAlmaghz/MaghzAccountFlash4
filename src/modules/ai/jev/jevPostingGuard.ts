@@ -377,15 +377,23 @@ export async function jevPostingGuard(
   let verdict: PostingVerdict = 'allow';
   let reason = 'الفحص الضوئي سليم — مسموح بالترحيل';
 
+  // Phase-0 decision (best-practice): JEV posting verdicts are ADVISORY
+  // ONLY. The guard sees only tool args — it cannot know whether the
+  // period is truly closed (that is a DB fact, checked deterministically
+  // by diagnose.posting_blockers / the posting service). A hallucinated
+  // probability must never block a legitimate posting: every former
+  // 'block' is demoted to 'review' with an explicit advisory prefix.
+  // Re-promotion requires measured evidence from the golden eval set
+  // (Phase 4) that JEV-on beats the deterministic checks.
   if (periodClosed > 0.65) {
-    verdict = 'block';
-    reason = `الفترة ${input.period ?? ''} تبدو مقفلة (احتمال ${periodClosed.toFixed(2)}) — راجع إعدادات الفترات`;
+    verdict = 'review';
+    reason = `تنبيه استشاري (JEV لا يمنع وحده): الفترة ${input.period ?? ''} تبدو مقفلة (احتمال ${periodClosed.toFixed(2)}) — تحقق حتمياً من حالة الفترة قبل الترحيل`;
   } else if (vatOk < 0.35) {
     verdict = 'review';
     reason = `المعالجة الضريبية تحتاج مراجعة (احتمال الصحة ${vatOk.toFixed(2)})`;
   } else if (riskScore >= RISK_BLOCK && confidence > 0.70) {
-    verdict = 'block';
-    reason = `مخاطرة عالية (${riskScore.toFixed(1)}/3) بثقة ${confidence.toFixed(2)} — راجع البيانات قبل الترحيل`;
+    verdict = 'review';
+    reason = `تنبيه استشاري (JEV لا يمنع وحده): مخاطرة عالية (${riskScore.toFixed(1)}/3) بثقة ${confidence.toFixed(2)} — راجع البيانات قبل الترحيل`;
   } else if (riskScore >= RISK_REVIEW) {
     verdict = 'review';
     reason = `مخاطرة متوسطة (${riskScore.toFixed(1)}/3) — يُنصح بالمراجعة`;

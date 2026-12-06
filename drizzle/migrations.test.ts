@@ -43,6 +43,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0010_returns_currency.sql',
       '0011_stock_adjustment_lines.sql',
       '0012_idempotency_keys.sql',
+      '0013_purchase_invoice_idempotency.sql',
     ]);
   });
 

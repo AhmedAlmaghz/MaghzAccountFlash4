@@ -263,7 +263,7 @@ describe('jev posting guard enforcement helpers', () => {
     expect(vi.mocked(jevSystemOne)).not.toHaveBeenCalled();
   });
 
-  it('preserves a known JEV block as an enforceable result', async () => {
+  it('demotes a JEV block to an advisory review (Phase-0: JEV never blocks alone)', async () => {
     mocks.getJevConfig.mockResolvedValue(ENABLED);
     vi.mocked(jevSystemOne).mockResolvedValue({
       model: 'jev-1.13.0',
@@ -276,8 +276,12 @@ describe('jev posting guard enforcement helpers', () => {
     } as unknown as Awaited<ReturnType<typeof jevSystemOne>>);
 
     const check = await checkJevPostingTool('c1', postingTool.name, postingTool, { invoiceId: 'inv-1' });
-    expect(check.result.verdict).toBe('block');
+    // The guard sees only tool args (no DB period state), so its verdict is
+    // advisory: 'review' with the signal preserved — never an enforceable
+    // 'block'. Deterministic period checks live in the posting service.
+    expect(check.result.verdict).toBe('review');
     expect(check.result.jevUsed).toBe(true);
     expect(check.result.reason).toContain('مقفلة');
+    expect(check.result.reason).toContain('استشاري');
   });
 });

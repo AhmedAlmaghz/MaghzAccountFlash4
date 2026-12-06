@@ -112,6 +112,7 @@ import schemaPaperReference from '@root/drizzle/0009_paper_reference.sql?raw';
 import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
 import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
 import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
+import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoice_idempotency.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -132,6 +133,8 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   // Missing it made every write that names the column fail with 42703 — which
   // the renderer reported as the generic "خطأ في قاعدة البيانات".
   { name: '0012_idempotency_keys', sql: schemaIdempotencyKeys },
+  // 0013 adds purchase_invoices.idempotency_key (Phase-1 parity with 0012).
+  { name: '0013_purchase_invoice_idempotency', sql: schemaPurchaseInvoiceIdempotency },
 ];
 
 /**

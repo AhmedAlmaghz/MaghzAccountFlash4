@@ -113,8 +113,14 @@ function pruneRateLog(userId) {
   }
   return { log, now };
 }
+function providerCallCap(settings) {
+  // Phase-0 fix: '0' must disable — `Number(x) || 120` turned '0' into 120.
+  const raw = Number(settings['ai.rate_limit_hour']);
+  if (!Number.isFinite(raw)) return AI_RATE_LIMIT_HOUR;
+  return Math.floor(raw);
+}
 function isRateLimited(userId, settings) {
-  const cap = Number(settings['ai.rate_limit_hour']) || AI_RATE_LIMIT_HOUR;
+  const cap = providerCallCap(settings);
   if (cap <= 0) return false; // explicitly disabled
   const { log } = pruneRateLog(userId);
   return log.length >= cap;
@@ -124,6 +130,27 @@ function isRateLimited(userId, settings) {
 function recordProviderCall(userId) {
   const { log, now } = pruneRateLog(userId);
   log.push(now);
+  userCallLog.set(userId, log);
+}
+// Reserve-at-gate acquisition (mirror of browserBridge): closes the
+// concurrent-burst race of check-then-record-on-success. Callers refund
+// on failure returns. Returns false=limited, null=disabled, number=stamp.
+function acquireProviderCall(userId, settings) {
+  if (!userId) return null;
+  const cap = providerCallCap(settings);
+  if (cap <= 0) return null;
+  const { log, now } = pruneRateLog(userId);
+  if (log.length >= cap) return false;
+  log.push(now);
+  userCallLog.set(userId, log);
+  return now;
+}
+function refundProviderCall(userId, stamp) {
+  if (!userId || typeof stamp !== 'number') return;
+  const log = userCallLog.get(userId);
+  if (!log) return;
+  const idx = log.lastIndexOf(stamp);
+  if (idx >= 0) log.splice(idx, 1);
   userCallLog.set(userId, log);
 }
 
@@ -620,7 +647,7 @@ function truncateToolCallForPersist(toolCall) {
  * Title is written on INSERT only — renameSession is the sole title writer.
  * Autosaves always rewrite title from deriveTitle, so writing it on UPDATE
  * would silently clobber every user rename on the next background save. */
-async function persistSession({ companyId, userId, sessionId, title, messages }) {
+async function persistSession({ companyId, userId, sessionId, title, messages, appendOnly = false }) {
   const pool = getPool();
   if (!pool) throw new Error('Database not available');
 
@@ -629,13 +656,26 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
     await client.query('BEGIN');
 
     let sid = sessionId || null;
+    // Phase-0: appendOnly is now HONORED (it was destructured away and
+    // every save rewrote the whole transcript). Appended rows continue
+    // the persisted sort_order sequence (MAX+1...), mirroring the bridge.
+    let sortOffset = 0;
+    if (sid && appendOnly) {
+      const maxRes = await client.query(
+        `SELECT MAX(sort_order) AS max_sort FROM ai_chat_messages
+          WHERE session_id = $1::uuid AND company_id = $2::uuid`,
+        [sid, companyId]
+      );
+      const maxSort = Number(maxRes.rows[0]?.max_sort ?? -1);
+      sortOffset = Number.isFinite(maxSort) && maxSort >= 0 ? maxSort + 1 : 0;
+    }
     if (sid) {
       const upd = await client.query(
         `UPDATE ai_chat_sessions
             SET message_count = $3, updated_at = NOW()
           WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid
         RETURNING id`,
-        [sid, companyId, messages.length, userId]
+        [sid, companyId, appendOnly ? sortOffset + messages.length : messages.length, userId]
       );
       if (upd.rows.length === 0) sid = null; // stale/foreign session — create new
     }
@@ -648,7 +688,8 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
         [companyId, userId, title, messages.length]
       );
       sid = ins.rows[0].id;
-    } else {
+      sortOffset = 0;
+    } else if (!appendOnly) {
       await client.query(
         'DELETE FROM ai_chat_messages WHERE session_id = $1::uuid AND company_id = $2::uuid',
         [sid, companyId]
@@ -659,7 +700,7 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
       const batch = messages.slice(start, start + MESSAGE_BATCH_SIZE);
       const sql = buildMessageBatchInsert(batch.length);
       const flatParams = [];
-      batch.forEach((m, i) => flatParams.push(...messageRowParams(companyId, sid, m, start + i)));
+      batch.forEach((m, i) => flatParams.push(...messageRowParams(companyId, sid, m, sortOffset + start + i)));
       await client.query(sql, flatParams);
     }
 
@@ -857,6 +898,10 @@ export function registerAiHandlers() {
       if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
 
       const settings = await readAiSettings(companyId);
+      // Metered (Phase-0): test-connection is a paid provider ping and was
+      // previously an unmetered free route.
+      const testStamp = acquireProviderCall(auth.session.user.id, settings);
+      if (testStamp === false) return { success: false, error: rateLimitMessage() };
       const result = await callChatCompletion({
         baseUrl: baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
         apiKey: key,
@@ -865,7 +910,10 @@ export function registerAiHandlers() {
         maxTokens: 1,
         timeoutMs: TEST_TIMEOUT_MS,
       });
-      if (!result.success) return result;
+      if (!result.success) {
+        refundProviderCall(auth.session.user.id, testStamp);
+        return result;
+      }
       return { success: true, data: { model: model || settings[MODEL_SETTING] || DEFAULT_MODEL } };
     } catch (err) {
       return { success: false, error: err.message };
@@ -874,6 +922,8 @@ export function registerAiHandlers() {
 
   // Main completion endpoint used by the chat engine.
   ipcMain.handle('ai:complete', async (event, payload = {}) => {
+    let acquiredStamp = null;
+    let meterUserId = null;
     try {
       const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
       if (!auth.ok) return { success: false, error: auth.error };
@@ -895,12 +945,15 @@ export function registerAiHandlers() {
       if (settings[ENABLED_SETTING] === 'false') {
         return { success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' };
       }
-      if (isRateLimited(auth.session.user.id, settings)) {
+      meterUserId = auth.session.user.id;
+      acquiredStamp = acquireProviderCall(meterUserId, settings);
+      if (acquiredStamp === false) {
         return { success: false, error: rateLimitMessage() };
       }
 
       const apiKey = await resolveApiKey(companyId);
       if (!apiKey) {
+        refundProviderCall(meterUserId, acquiredStamp);
         return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
       }
 
@@ -916,19 +969,24 @@ export function registerAiHandlers() {
         maxTokens,
       });
       if (completion.success) {
-        recordProviderCall(auth.session.user.id);
         return completion;
       }
       // B3 failover: ONE extra attempt on the fallback route when the
       // primary fails transiently. Anything else fails fast.
-      if (!isTransientProviderErrorMain(completion.error)) return completion;
+      if (!isTransientProviderErrorMain(completion.error)) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return completion;
+      }
       const host = mainHostOf(primaryBaseUrl);
       const plan = await resolveFallbackTrip(companyId, settings, {
         baseUrl: primaryBaseUrl,
         model: primaryModel,
         apiKey,
       });
-      if (!plan) return completion;
+      if (!plan) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return completion;
+      }
       console.warn(`[ai] failover: primary ${host} failed transiently — retrying once on ${plan.fallback.label}`);
       const second = await callChatCompletion({
         baseUrl: plan.fallback.baseUrl,
@@ -940,11 +998,12 @@ export function registerAiHandlers() {
         maxTokens,
       });
       if (second.success) {
-        recordProviderCall(auth.session.user.id);
         return { success: true, data: { ...second.data, failoverFrom: host } };
       }
+      refundProviderCall(meterUserId, acquiredStamp);
       return completion;
     } catch (err) {
+      refundProviderCall(meterUserId, acquiredStamp);
       return { success: false, error: err.message };
     }
   });
@@ -961,7 +1020,8 @@ export function registerAiHandlers() {
       const key = typeof apiKey === 'string' && apiKey.trim() ? apiKey.trim() : null;
       if (!key) return { success: false, error: 'JEV API key required — أدخل المفتاح في إعدادات JEV' };
       const settings = await readAiSettings(auth.session.user.companyId).catch(() => ({}));
-      if (isRateLimited(auth.session.user.id, settings)) {
+      const jevStamp = acquireProviderCall(auth.session.user.id, settings);
+      if (jevStamp === false) {
         return { success: false, error: rateLimitMessage() };
       }
       const result = await callSystemOne({
@@ -972,7 +1032,7 @@ export function registerAiHandlers() {
         questions,
         timeoutMs: 20000,
       });
-      if (result.success) recordProviderCall(auth.session.user.id);
+      if (!result.success) refundProviderCall(auth.session.user.id, jevStamp);
       return result;
     } catch (err) {
       return { success: false, error: err.message };
@@ -1031,6 +1091,8 @@ export function registerAiHandlers() {
       if (streamId) forgetStream(streamId);
       if (senderAlive()) event.sender.send(doneCh, result);
     };
+    let acquiredStamp = null;
+    let meterUserId = null;
     try {
       const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
       if (!auth.ok) {
@@ -1068,13 +1130,16 @@ export function registerAiHandlers() {
         sendDone({ success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' });
         return;
       }
-      if (isRateLimited(auth.session.user.id, settings)) {
+      meterUserId = auth.session.user.id;
+      acquiredStamp = acquireProviderCall(meterUserId, settings);
+      if (acquiredStamp === false) {
         sendDone({ success: false, error: rateLimitMessage() });
         return;
       }
 
       const apiKey = await resolveApiKey(companyId);
       if (!apiKey) {
+        refundProviderCall(meterUserId, acquiredStamp);
         sendDone({ success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' });
         return;
       }
@@ -1115,7 +1180,10 @@ export function registerAiHandlers() {
 
       try {
         const outcome = await runWith({ baseUrl: primaryBaseUrl, apiKey, model: primaryModel });
-        if (outcome === 'abandoned') return;
+        if (outcome === 'abandoned') {
+          refundProviderCall(meterUserId, acquiredStamp);
+          return;
+        }
       } catch (err) {
         // Pre-chunk transient failure ⇒ ONE fallback attempt from scratch.
         const host = mainHostOf(primaryBaseUrl);
@@ -1129,11 +1197,14 @@ export function registerAiHandlers() {
         if (!plan) throw err;
         console.warn(`[ai] failover: primary ${host} failed pre-stream — retrying once on ${plan.fallback.label}`);
         const retry = await runWith(plan.fallback);
-        if (retry === 'abandoned') return;
+        if (retry === 'abandoned') {
+          refundProviderCall(meterUserId, acquiredStamp);
+          return;
+        }
       }
-      recordProviderCall(auth.session.user.id);
       sendDone({ success: true });
     } catch (err) {
+      refundProviderCall(meterUserId, acquiredStamp);
       sendDone({ success: false, error: err.message });
     }
   });

@@ -1072,7 +1072,9 @@ describe('ChatEngine', () => {
     expect(toolCall.function.name).toBe('correct.name');
     expect(toolCall.function.arguments).toBe('{"foo":"bar"}');
     expect(toolCall.function.thought_signature).toBe('sig-xyz');
-  });
+    // 25s: resolveConfirmation's resume hits the exhausted stream mock ->
+    // fallback fails -> the one legitimate 15s transient retry runs first.
+  }, 25000);
 
   // ── المرحلة 21: العقل التنفيذي المنظم ────────────────────────────────────
 

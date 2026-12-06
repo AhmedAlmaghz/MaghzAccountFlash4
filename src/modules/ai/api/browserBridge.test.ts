@@ -15,6 +15,10 @@ describe('browser AI bridge (PGlite)', () => {
     expect(seed.success).toBe(true);
     const companyId = seed.companyId!;
 
+    useAuthStore.getState().login(
+      { id: seed.adminId!, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
     const save = await browserAiBridge.saveConfig({
       companyId,
       provider: 'openai',
@@ -73,6 +77,45 @@ describe('browser AI bridge (PGlite)', () => {
     expect(del.success).toBe(true);
     const list2 = await browserAiBridge.listSessions({ companyId, userId });
     expect(list2.data?.find((x) => x.id === save.data!.sessionId)).toBeUndefined();
+  }, 120000);
+
+  it('Phase-0: appendOnly continues sort_order instead of restarting at 0', async () => {
+    const adapter = await getDbAdapter();
+    const seed = await adapter.seedDefault('admin1234');
+    const companyId = seed.companyId!;
+    const userId = seed.adminId!;
+    useAuthStore.getState().login(
+      { id: userId, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
+    const now = Date.now();
+    const first = await browserAiBridge.saveSession({
+      companyId, userId, title: 'append',
+      messages: [
+        { id: 'a1', role: 'user', kind: 'text', content: 'أول', createdAt: now },
+        { id: 'a2', role: 'assistant', kind: 'text', content: 'ثاني', createdAt: now },
+      ],
+    });
+    expect(first.success).toBe(true);
+    const sid = first.data!.sessionId;
+
+    // Same createdAt millisecond on purpose: the old createdAt-based
+    // high-water mark dropped exactly these from appends.
+    const appended = await browserAiBridge.saveSession({
+      companyId, userId, sessionId: sid, title: 'append', appendOnly: true,
+      messages: [
+        { id: 'a3', role: 'user', kind: 'text', content: 'ثالث', createdAt: now },
+        { id: 'a4', role: 'assistant', kind: 'text', content: 'رابع', createdAt: now },
+      ],
+    });
+    expect(appended.success).toBe(true);
+
+    const msgs = await browserAiBridge.getSessionMessages({ companyId, sessionId: sid });
+    expect(msgs.success).toBe(true);
+    expect(msgs.data!.map((m) => m.content)).toEqual(['أول', 'ثاني', 'ثالث', 'رابع']);
+    const list = await browserAiBridge.listSessions({ companyId, userId });
+    expect(list.data!.find((s) => s.id === sid)?.messageCount).toBe(4);
+    await browserAiBridge.deleteSession({ companyId, userId, sessionId: sid });
   }, 120000);
 
   it('autosaves never clobber a user-renamed title', async () => {
@@ -174,6 +217,10 @@ describe('browser AI bridge (PGlite)', () => {
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
 
+    useAuthStore.getState().login(
+      { id: seed.adminId!, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
     const save = await browserAiBridge.saveConfig({
       companyId,
       provider: 'gemini',
@@ -202,17 +249,29 @@ describe('browser AI bridge (PGlite)', () => {
     expect(cfg.data?.maskedKey).not.toContain('abcdef1234567890');
 
     // Kill-switch blocks LLM traffic...
+    useAuthStore.getState().login(
+      { id: seed.adminId!, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
     const off = await browserAiBridge.saveConfig({ companyId, browserDisabled: true });
     expect(off.success).toBe(true);
     const blocked = await browserAiBridge.testConnection({ companyId });
     expect(blocked.success).toBe(false);
 
     // ...and re-enabling restores it (stored key untouched).
+    useAuthStore.getState().login(
+      { id: seed.adminId!, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
     await browserAiBridge.saveConfig({ companyId, browserDisabled: false });
     const cfg2 = await browserAiBridge.getConfig(companyId);
     expect(cfg2.data?.hasApiKey).toBe(true);
 
     // Revocation deletes the row entirely.
+    useAuthStore.getState().login(
+      { id: seed.adminId!, companyId, username: 'admin', email: 'admin@demo.ye', role: 'admin', isActive: true },
+      []
+    );
     const revoked = await browserAiBridge.saveConfig({ companyId, revokeKey: true });
     expect(revoked.success).toBe(true);
     const cfg3 = await browserAiBridge.getConfig(companyId);
@@ -301,6 +360,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '1');
+    loginAs(companyId, 'setup');
     const save = await browserAiBridge.saveConfig({
       companyId,
       provider: 'openai',
@@ -347,6 +407,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '2');
+    loginAs(companyId, 'setup');
     await browserAiBridge.saveConfig({
       companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
     });
@@ -368,6 +429,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '1');
+    loginAs(companyId, 'setup');
     await browserAiBridge.saveConfig({
       companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
     });
@@ -389,6 +451,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '0');
+    loginAs(companyId, 'setup');
     await browserAiBridge.saveConfig({
       companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
     });
@@ -406,6 +469,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '1');
+    loginAs(companyId, 'setup');
     await browserAiBridge.saveConfig({
       companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
     });
@@ -437,6 +501,7 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const seed = await adapter.seedDefault('admin1234');
     const companyId = seed.companyId!;
     await setCap(companyId, '1');
+    loginAs(companyId, 'setup');
     await browserAiBridge.saveConfig({
       companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
     });

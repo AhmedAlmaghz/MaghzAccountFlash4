@@ -15,6 +15,7 @@ import {
   dateRange,
   BASE_AMOUNT_SUM,
 } from './reportCommon';
+import { getDefaultAccountId } from '@/core/utils/journalEntryGenerator';
 
 const EMPTY_PARAMS: Record<string, unknown> = { type: 'object', properties: {} };
 async function fetchInvoiceAnalysis(companyId: string, from: string, to: string) {
@@ -464,7 +465,7 @@ export const reportTools: ToolDefinition[] = [
   {
     name: 'sales.vat_summary',
     labelAr: 'ملخص ضريبة القيمة المضافة',
-    descriptionAr: 'يعرض ملخص ضريبة القيمة المضافة للفترة: ضريبة المخرجات والمدخلات والصافي. وظيفة محاسبية تمتد على المبيعات والمشتريات معاً.',
+    descriptionAr: 'يعرض ملخص ضريبة القيمة المضافة للفترة من أرجل القيود المرحّلة على حسابي ضريبة المخرجات والمدخلات (نفس تعريف tax.vat_return، صافي المرتجعات) — المسودات لا تدخل. للإقرار الرسمي لفترات مسجّلة استخدم tax.vat_return.',
     // P2 decision: VAT filing is accounting's job and this tool aggregates
     // BOTH sales output-VAT and purchase input-VAT — sales.view alone would
     // expose purchase-side aggregates. Gated accounting.view (documented
@@ -480,36 +481,44 @@ export const reportTools: ToolDefinition[] = [
     },
     execute: async (args, ctx) => {
       const { from, to } = dateRange(args.startDate as string | undefined, args.endDate as string | undefined);
-      
 
-      // Sales VAT
-      const salesRes = await guardedQuery(`
-        SELECT COALESCE(SUM(subtotal), 0) AS taxable, COALESCE(SUM(vat_amount), 0) AS vat
-        FROM sales_invoices WHERE company_id = $1::uuid AND date BETWEEN $2 AND $3 AND status != 'cancelled'
-      `, [ctx.companyId, from, to]);
+      // Phase-1 canonical VAT definition — identical to tax.vat_return
+      // (computeVatReturn in modules/tax/engine): posted journal legs on
+      // the default output/input VAT accounts, net of return reversals.
+      // The old header-sum (status != 'cancelled') counted DRAFTS and
+      // missed return netting, so the same question got two answers.
+      const [outId, inId] = await Promise.all([
+        getDefaultAccountId(ctx.companyId, 'default_vat_output'),
+        getDefaultAccountId(ctx.companyId, 'default_vat_input'),
+      ]);
+      if (!outId || !inId) {
+        return { error: 'حسابات الضريبة الافتراضية غير مُهيأة (default_vat_output/default_vat_input) — عيّنها من إعدادات الحسابات أو استخدم tax.vat_return بعد التهيئة' };
+      }
+      const legsRes = await guardedQuery(`
+        SELECT je.account_id, COALESCE(SUM(je.credit), 0) AS cr, COALESCE(SUM(je.debit), 0) AS dr
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+         WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
+           AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
+         GROUP BY je.account_id
+      `, [ctx.companyId, outId, inId, from, to]);
+      if (!legsRes.success) return { error: legsRes.error || 'فشل حساب ملخص الضريبة' };
 
-      // Purchases VAT
-      const purchasesRes = await guardedQuery(`
-        SELECT COALESCE(SUM(subtotal), 0) AS taxable, COALESCE(SUM(vat_amount), 0) AS vat
-        FROM purchase_invoices WHERE company_id = $1::uuid AND date BETWEEN $2 AND $3 AND status != 'cancelled'
-      `, [ctx.companyId, from, to]);
-
-      const salesTaxable = num(salesRes.rows?.[0]?.taxable || 0);
-      const salesVat = num(salesRes.rows?.[0]?.vat || 0);
-      const purchTaxable = num(purchasesRes.rows?.[0]?.taxable || 0);
-      const purchVat = num(purchasesRes.rows?.[0]?.vat || 0);
+      const legOf = (accountId: string) =>
+        (legsRes.rows || []).find((r: Record<string, unknown>) => String(r.account_id) === String(accountId)) || {};
+      const outRow = legOf(outId) as Record<string, unknown>;
+      const inRow = legOf(inId) as Record<string, unknown>;
+      const salesVat = Math.round(((num(outRow.cr) - num(outRow.dr))) * 100) / 100;
+      const purchVat = Math.round(((num(inRow.dr) - num(inRow.cr))) * 100) / 100;
 
       return {
         period: { from, to },
+        basis: 'posted journal legs on default VAT accounts (net of returns) — same definition as tax.vat_return',
         salesVat: {
-          taxableAmount: Math.round(salesTaxable * 100) / 100,
-          vatAmount: Math.round(salesVat * 100) / 100,
-          effectiveRate: salesTaxable > 0 ? Math.round((salesVat / salesTaxable) * 10000) / 100 : 0,
+          vatAmount: salesVat,
         },
         inputVat: {
-          taxableAmount: Math.round(purchTaxable * 100) / 100,
-          vatAmount: Math.round(purchVat * 100) / 100,
-          effectiveRate: purchTaxable > 0 ? Math.round((purchVat / purchTaxable) * 10000) / 100 : 0,
+          vatAmount: purchVat,
         },
         netVatPayable: Math.round((salesVat - purchVat) * 100) / 100,
       };

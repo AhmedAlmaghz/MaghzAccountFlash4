@@ -112,13 +112,13 @@ export const hrTools: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        employeeId: { type: 'string', description: 'معرف الموظف (من search.employees) — إلزامي' },
+        employeeId: { type: 'string', description: 'معرف الموظف (من ai.resolve_entities (kind=employee)) — إلزامي' },
       },
       required: ['employeeId'],
     },
     execute: async (args, ctx) => {
       const employeeId = str(args.employeeId);
-      if (!employeeId) return { error: 'employeeId مطلوب — استخدم search.employees أولاً' };
+      if (!employeeId) return { error: 'employeeId مطلوب — استخدم ai.resolve_entities (kind=employee) أولاً' };
       const res = await hrApi.getLeaveBalances(ctx.companyId, employeeId);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب أرصدة الإجازات' };
       return { balances: res.data.map(serializeBalance) };
@@ -135,13 +135,13 @@ export const hrTools: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        employeeId: { type: 'string', description: 'معرف الموظف (من search.employees) — إلزامي' },
+        employeeId: { type: 'string', description: 'معرف الموظف (من ai.resolve_entities (kind=employee)) — إلزامي' },
       },
       required: ['employeeId'],
     },
     execute: async (args, ctx) => {
       const employeeId = str(args.employeeId);
-      if (!employeeId) return { error: 'employeeId مطلوب — استخدم search.employees أولاً' };
+      if (!employeeId) return { error: 'employeeId مطلوب — استخدم ai.resolve_entities (kind=employee) أولاً' };
       const res = await hrApi.getEmployeeById(employeeId, ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'الموظف غير موجود' };
       const e = res.data;
@@ -169,7 +169,7 @@ export const hrTools: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        employeeId: { type: 'string', description: 'معرف الموظف (من search.employees) — إلزامي' },
+        employeeId: { type: 'string', description: 'معرف الموظف (من ai.resolve_entities (kind=employee)) — إلزامي' },
         terminationDate: { type: 'string', description: 'تاريخ الانتهاء YYYY-MM-DD (إلزامي)' },
         reason: { type: 'string', enum: ['resignation', 'termination', 'contract_end', 'retirement'], description: 'سبب إنهاء الخدمة (إلزامي)' },
       },
@@ -179,7 +179,7 @@ export const hrTools: ToolDefinition[] = [
       const employeeId = str(args.employeeId);
       const terminationDate = str(args.terminationDate);
       const reason = str(args.reason) as 'resignation' | 'termination' | 'contract_end' | 'retirement';
-      if (!employeeId) return { error: 'employeeId مطلوب — استخدم search.employees أولاً' };
+      if (!employeeId) return { error: 'employeeId مطلوب — استخدم ai.resolve_entities (kind=employee) أولاً' };
       if (!terminationDate) return { error: 'تاريخ الانتهاء مطلوب' };
       if (!reason || !['resignation', 'termination', 'contract_end', 'retirement'].includes(reason)) return { error: 'سبب إنهاء خدمة غير صحيح' };
       const res = await hrApi.previewEndOfService(ctx.companyId, employeeId, terminationDate, reason);
@@ -303,7 +303,7 @@ export const hrTools: ToolDefinition[] = [
           items: {
             type: 'object',
             properties: {
-              employeeId: { type: 'string', description: 'معرف الموظف (من search.employees)' },
+              employeeId: { type: 'string', description: 'معرف الموظف (من ai.resolve_entities (kind=employee))' },
               checkIn: { type: 'string', description: 'وقت الدخول "YYYY-MM-DD HH:mm" (اختياري)' },
               checkOut: { type: 'string', description: 'وقت الخروج "YYYY-MM-DD HH:mm" (اختياري)' },
               status: { type: 'string', enum: ['present', 'absent', 'late', 'on_leave'], description: 'الحالة (افتراضي present)' },
@@ -356,7 +356,7 @@ export const hrTools: ToolDefinition[] = [
             .filter((x) => x.s >= 0.5)
             .sort((a, b) => b.s - a.s)[0];
           if (!best) {
-            return { error: `الموظف "${String(r.employeeName)}" غير موجود — ابحث بـ search.employees أو أنشئه بـ hr.create_employee أولاً` };
+            return { error: `الموظف "${String(r.employeeName)}" غير موجود — ابحث بـ ai.resolve_entities (kind=employee) أو أنشئه بـ hr.create_employee أولاً` };
           }
           employeeId = best.e.id;
         }
@@ -416,7 +416,7 @@ export const hrTools: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'معرف حساب نهاية الخدمة (من search.end_of_services) — إلزامي' },
+        id: { type: 'string', description: 'معرف حساب نهاية الخدمة (من ai.resolve_entities) — إلزامي' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — إلزامي' },
       },
       required: ['id', 'cashBoxId'],
@@ -425,7 +425,7 @@ export const hrTools: ToolDefinition[] = [
     execute: async (args, ctx) => {
       const id = str(args.id);
       const cashBoxId = str(args.cashBoxId);
-      if (!id) return { error: 'id مطلوب — استخدم search.end_of_services أولاً' };
+      if (!id) return { error: 'id مطلوب — استخدم ai.resolve_entities أولاً' };
       if (!cashBoxId) return { error: 'cashBoxId مطلوب — استخدم search.cash_boxes أولاً' };
       const res = await hrApi.payEndOfService(id, ctx.companyId, cashBoxId, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل دفع مستحقات نهاية الخدمة' };
@@ -437,20 +437,20 @@ export const hrTools: ToolDefinition[] = [
   {
     name: 'hr.delete_payroll_run',
     labelAr: 'حذف مسير رواتب',
-    descriptionAr: 'يحذف مسير رواتب مسودة — المسيرات المرحّلة محفوظة للسلامة المالية ولا تُحذف. استخدم search.payroll_runs أولاً.',
+    descriptionAr: 'يحذف مسير رواتب مسودة — المسيرات المرحّلة محفوظة للسلامة المالية ولا تُحذف. استخدم ai.resolve_entities أولاً.',
     permission: 'hr.delete',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'معرف مسير الرواتب (من search.payroll_runs) — إلزامي' },
+        id: { type: 'string', description: 'معرف مسير الرواتب (من ai.resolve_entities) — إلزامي' },
       },
       required: ['id'],
     },
     summarizeArgs: (a) => `حذف مسير رواتب: ${String(a.id).slice(0, 8)}…`,
     execute: async (args, ctx) => {
       const id = str(args.id);
-      if (!id) return { error: 'id مطلوب — استخدم search.payroll_runs أولاً' };
+      if (!id) return { error: 'id مطلوب — استخدم ai.resolve_entities أولاً' };
       const res = await hrApi.deletePayrollRun(id, ctx.companyId, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف المسير (المسيرات المرحّلة لا تُحذف)' };
       return { deleted: true, payrollRunId: id };
@@ -461,7 +461,7 @@ export const hrTools: ToolDefinition[] = [
   {
     name: 'hr.create_department',
     labelAr: 'إنشاء قسم',
-    descriptionAr: 'ينشئ قسماً جديداً باسمه ومديره (اختياري). استخدم search.departments أولاً للتأكد من عدم التكرار.',
+    descriptionAr: 'ينشئ قسماً جديداً باسمه ومديره (اختياري). استخدم ai.resolve_entities أولاً للتأكد من عدم التكرار.',
     permission: 'hr.create',
     dangerLevel: 'write',
     parameters: {
@@ -489,13 +489,13 @@ export const hrTools: ToolDefinition[] = [
   {
     name: 'hr.update_department',
     labelAr: 'تعديل قسم',
-    descriptionAr: 'يُعدّل اسم قسم أو مديره. استخدم search.departments أولاً للحصول على المعرف.',
+    descriptionAr: 'يُعدّل اسم قسم أو مديره. استخدم ai.resolve_entities أولاً للحصول على المعرف.',
     permission: 'hr.edit',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'معرف القسم (من search.departments) — إلزامي' },
+        id: { type: 'string', description: 'معرف القسم (من ai.resolve_entities) — إلزامي' },
         name: { type: 'string', description: 'الاسم الجديد (اختياري)' },
         managerId: { type: 'string', description: 'معرف المدير الجديد — أرسل null لإزالة المدير (اختياري)' },
       },
@@ -504,7 +504,7 @@ export const hrTools: ToolDefinition[] = [
     summarizeArgs: (a) => `تعديل قسم: ${String(a.id).slice(0, 8)}…`,
     execute: async (args, ctx) => {
       const id = str(args.id);
-      if (!id) return { error: 'id مطلوب — استخدم search.departments أولاً' };
+      if (!id) return { error: 'id مطلوب — استخدم ai.resolve_entities أولاً' };
       const data: { name?: string; managerId?: string | null } = {};
       if (args.name !== undefined) {
         const name = str(args.name);
@@ -525,20 +525,20 @@ export const hrTools: ToolDefinition[] = [
   {
     name: 'hr.delete_department',
     labelAr: 'حذف قسم',
-    descriptionAr: 'يحذف قسماً — يرفض النظام حذف قسم به موظفون مرتبطون ويطالب بنقلهم أولاً. استخدم search.departments أولاً.',
+    descriptionAr: 'يحذف قسماً — يرفض النظام حذف قسم به موظفون مرتبطون ويطالب بنقلهم أولاً. استخدم ai.resolve_entities أولاً.',
     permission: 'hr.delete',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        id: { type: 'string', description: 'معرف القسم (من search.departments) — إلزامي' },
+        id: { type: 'string', description: 'معرف القسم (من ai.resolve_entities) — إلزامي' },
       },
       required: ['id'],
     },
     summarizeArgs: (a) => `حذف قسم: ${String(a.id).slice(0, 8)}…`,
     execute: async (args, ctx) => {
       const id = str(args.id);
-      if (!id) return { error: 'id مطلوب — استخدم search.departments أولاً' };
+      if (!id) return { error: 'id مطلوب — استخدم ai.resolve_entities أولاً' };
       const res = await hrApi.deleteDepartment(id, ctx.companyId);
       if (!res.success) return { error: res.error || 'فشل حذف القسم' };
       return { deleted: true, departmentId: id };

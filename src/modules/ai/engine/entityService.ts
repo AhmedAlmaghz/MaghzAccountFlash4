@@ -141,12 +141,12 @@ function toCandidates(matches: EntityMatch[], limit = 3): ResolvedEntity['candid
  * over the local shortlist — never a fresh DB fan-out. Returns the winner's
  * confidence, or null when JEV is unavailable/misses (caller → 'confirm').
  */
-async function jevFallbackConfidence(
+async function jevFallbackWinner(
   companyId: string,
   label: string,
   token: string,
   matches: EntityMatch[],
-): Promise<number | null> {
+): Promise<{ winner: EntityMatch; confidence: number } | null> {
   try {
     const { jevLinkGroups } = await import('../jev/jevEntityLinker');
     const links = await jevLinkGroups(
@@ -161,9 +161,16 @@ async function jevFallbackConfidence(
     );
     const link = links?.[0];
     if (!link || link.choice === '__none__') return null;
-    const winner = matches.find((m) => m.id === link.choice);
-    if (!winner) return null;
-    return typeof link.confidence === 'number' ? link.confidence : null;
+    // Phase-0 contract fix: the linker keys Choice criteria by candidate
+    // NAME and returns the name (jevEntityLinker.ts), never the id. The old
+    // `m.id === link.choice` match could therefore NEVER hit — the JEV
+    // fallback was silently dead. Match by name, and refuse when two
+    // distinct entities share that name (ambiguous by construction).
+    const byName = matches.filter((m) => m.name === link.choice);
+    if (byName.length !== 1) return null;
+    return typeof link.confidence === 'number'
+      ? { winner: byName[0], confidence: link.confidence }
+      : null;
   } catch {
     return null;
   }
@@ -228,19 +235,23 @@ async function resolveOne(
   }
   // Ambiguous band (0.55–0.85) or near-tie: single JEV fallback, then confirm.
   if (opts?.jevFallback !== false) {
-    const conf = await jevFallbackConfidence(
+    const picked = await jevFallbackWinner(
       companyId,
       KIND_LABEL_AR[req.kind] ?? req.kind,
       text,
       matches,
     );
-    if (typeof conf === 'number' && conf >= JEV_PROMOTE_CONFIDENCE && !rival) {
+    // Promote the JEV WINNER's own id/name (the old code returned best.id
+    // even when JEV picked a different candidate). A rival no longer vetoes
+    // here: disambiguating a near-tie is precisely this fallback's job —
+    // the confidence bar (0.70) is the gate.
+    if (picked && picked.confidence >= JEV_PROMOTE_CONFIDENCE) {
       return {
         request: req,
         status: 'same',
-        id: best.id,
-        name: best.name,
-        score: best.confidence,
+        id: picked.winner.id,
+        name: picked.winner.name,
+        score: picked.winner.confidence,
         candidates: toCandidates(matches),
       };
     }

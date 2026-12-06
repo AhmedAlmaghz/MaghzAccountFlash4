@@ -86,6 +86,31 @@ describe('claimsBusinessAction — full document-number coverage', () => {
   });
 });
 
+describe('claims — Phase-0 English + interrogative coverage', () => {
+  it('NOW catches English past-tense business claims (was Arabic-only)', () => {
+    expect(claimsBusinessAction('Created invoice INV-1042 successfully')).toBe(true);
+    expect(claimsBusinessAction('The voucher has been posted')).toBe(true);
+    expect(claimsBusinessAction('I created the customer John')).toBe(true);
+    expect(claimsBusinessAction('Payment recorded for supplier')).toBe(true);
+  });
+
+  it('does NOT fire on English non-claims without a business anchor', () => {
+    expect(claimsBusinessAction('I created a summary of the report')).toBe(false);
+    expect(claimsBusinessAction('The search completed with no results')).toBe(false);
+  });
+
+  it('does NOT fire on Arabic interrogatives (questions assert nothing)', () => {
+    expect(claimsBusinessAction('هل أنشأت العميل؟')).toBe(false);
+    expect(claimsBusinessAction('هل تم ترحيل الفاتورة INV-0001؟')).toBe(false);
+  });
+
+  it('NOW catches English global completion', () => {
+    expect(claimsGlobalCompletion('All tasks are completed now')).toBe(true);
+    expect(claimsGlobalCompletion('Everything is done — all requirements finished')).toBe(true);
+    expect(claimsGlobalCompletion('I finished the search')).toBe(false);
+  });
+});
+
 describe('claimsGlobalCompletion — global-completion claims (session 2026-09-24)', () => {
   it('fires on global completion assertions', () => {
     expect(claimsGlobalCompletion('تم إنجاز كافة المهام المطلوبة بنجاح')).toBe(true);

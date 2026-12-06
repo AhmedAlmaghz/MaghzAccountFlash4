@@ -1,4 +1,5 @@
 import { getDbAdapter } from '@/core/database/adapters';
+import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { decryptApiKey, encryptApiKey, isEncryptedEnvelope } from './keyVault';
 import {
@@ -96,25 +97,83 @@ function pruneRateLog(userId: string): { log: number[]; now: number } {
   return { log, now };
 }
 
-function isRateLimited(userId: string | null | undefined, settings: Record<string, string>): boolean {
-  if (!userId) return false; // no identity → nothing to meter against
-  const cap = Number(settings[RATE_LIMIT_SETTING]) || AI_RATE_LIMIT_HOUR;
-  if (cap <= 0) return false; // explicitly disabled
-  const { log } = pruneRateLog(userId);
-  return log.length >= cap;
+/**
+ * Phase-0 fix: `'0'` must disable (the old `Number(x) || 120` turned '0'
+ * into 120 — the documented opt-out could never trigger). Non-numeric or
+ * missing → default; finite values are floored; <= 0 disables.
+ */
+function providerCallCap(settings: Record<string, string>): number {
+  const raw = Number(settings[RATE_LIMIT_SETTING]);
+  if (!Number.isFinite(raw)) return AI_RATE_LIMIT_HOUR;
+  return Math.floor(raw);
 }
 
-// Recorded ONLY on successful provider completions — failures, timeouts
-// and validation rejections must not burn the hourly budget.
-function recordProviderCall(userId: string | null | undefined): void {
-  if (!userId) return;
+/**
+ * Reserve-at-gate acquisition (Phase-0): the old check-then-record-on-
+ * success pattern let N concurrent calls all pass the gate before any
+ * recorded. Acquiring pushes the timestamp BEFORE the provider call;
+ * callers refund it on failure paths via refundProviderCall, so honest
+ * failures still don't burn budget — but the race window is closed.
+ * Returns: false = limited, null = disabled/no-identity, number = stamp.
+ */
+function acquireProviderCall(userId: string | null | undefined, settings: Record<string, string>): number | null | false {
+  if (!userId) return null;
+  const cap = providerCallCap(settings);
+  if (cap <= 0) return null;
   const { log, now } = pruneRateLog(userId);
+  if (log.length >= cap) return false;
   log.push(now);
+  userCallLog.set(userId, log);
+  return now;
+}
+
+function refundProviderCall(userId: string | null | undefined, stamp: number | null | false): void {
+  if (!userId || typeof stamp !== 'number') return;
+  const log = userCallLog.get(userId);
+  if (!log) return;
+  const idx = log.lastIndexOf(stamp);
+  if (idx >= 0) log.splice(idx, 1);
   userCallLog.set(userId, log);
 }
 
 function rateLimitMessage(): string {
   return 'انتهت حصة الذكاء الاصطناعي لهذا المستخدم خلال الساعة (120 طلباً) — انتظر قليلاً ثم أعد المحاولة. يمكن للمسؤول رفع الحد من إعدادات ai.rate_limit_hour.';
+}
+
+/**
+ * Session authorization boundary (Phase-0, multi-tenant decision).
+ * The bridge previously trusted caller-supplied companyId/userId in every
+ * payload — any page script could read/overwrite any company's AI config
+ * and spend any company's key in PGlite mode. Now identity and company
+ * come from the authenticated session (auth store + active company),
+ * payload values must MATCH the session, and each method declares its
+ * permission. Fail-closed: no session → refused. This mirrors the
+ * Electron transport, where authenticateIpcSession derives identity
+ * sender-side per channel. (In web-relay mode relayGuard additionally
+ * enforces tenant+permission per statement — defense in depth.)
+ */
+function bridgeAuthError(
+  payload: { companyId?: string; userId?: string },
+  permissions: readonly string[],
+): string | null {
+  const auth = useAuthStore.getState();
+  const user = auth.user;
+  if (!user) return 'غير مسجل الدخول — لا يمكن تنفيذ عمليات الذكاء الاصطناعي';
+  let activeCompanyId: string | undefined;
+  try {
+    activeCompanyId = useAppStore.getState().activeCompany?.id;
+  } catch { /* store unavailable in some test envs */ }
+  const sessionCompanyId = activeCompanyId || user.companyId || null;
+  if (payload.companyId && sessionCompanyId && payload.companyId !== sessionCompanyId) {
+    return 'تعارض الشركة: الطلب لا يخص الشركة الحالية في الجلسة';
+  }
+  if (payload.userId && payload.userId !== user.id) {
+    return 'تعارض المستخدم: لا يمكن تنفيذ العملية نيابة عن مستخدم آخر';
+  }
+  if (!permissions.some((p) => auth.hasPermission(p))) {
+    return 'ليس لديك صلاحية تنفيذ هذه العملية';
+  }
+  return null;
 }
 
 /** Test-only: clear the per-user call log (module-level state shared across tests). */
@@ -449,35 +508,65 @@ function untrackController(streamId: string | undefined): void {
  * resolve `false` so the caller does not burn the hourly provider budget.
  */
 async function runStream(opts: CallOptions & { streamId?: string }): Promise<boolean> {
-  const body: Record<string, unknown> = {
-    model: opts.model,
-    messages: opts.messages,
-    temperature: opts.temperature ?? 0.2,
-    max_tokens: opts.maxTokens ?? 2048,
-    stream: true,
-    stream_options: { include_usage: true },
+  // Phase-0 fix: the body is built PER ATTEMPT with that attempt's model.
+  // The old code built it once with the primary model and reused it on
+  // the fallback host — a different-model fallback (the normal case)
+  // sent an unknown model name and 404'd.
+  const makeBody = (model: string): Record<string, unknown> => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: opts.messages,
+      temperature: opts.temperature ?? 0.2,
+      max_tokens: opts.maxTokens ?? 2048,
+      stream: true,
+      stream_options: { include_usage: true },
+    };
+    if (Array.isArray(opts.tools) && opts.tools.length > 0) {
+      body.tools = opts.tools;
+      body.tool_choice = 'auto';
+    }
+    return body;
   };
-  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
-    body.tools = opts.tools;
-    body.tool_choice = 'auto';
-  }
 
   const controller = new AbortController();
   trackController(opts.streamId, controller);
   // Streaming has a longer budget than a plain completion (see STREAM_TIMEOUT_MS).
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? STREAM_TIMEOUT_MS);
-  const openStream = async (baseUrl: string, apiKey: string): Promise<Response> =>
+  const openStream = async (baseUrl: string, apiKey: string, model: string): Promise<Response> =>
     fetch(`${normalizeBaseUrl(baseUrl)}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(makeBody(model)),
       signal: controller.signal,
     });
+  const fallbackPlan = () => {
+    if (!opts.fallback) return null;
+    let host = opts.baseUrl;
+    try {
+      host = new URL(opts.baseUrl).hostname;
+    } catch { /* keep raw */ }
+    return buildFailoverPlan(
+      { baseUrl: opts.baseUrl, model: opts.model, apiKey: opts.apiKey, label: host },
+      opts.fallback,
+    );
+  };
   try {
-    let res = await openStream(opts.baseUrl, opts.apiKey);
+    let res: Response;
+    try {
+      res = await openStream(opts.baseUrl, opts.apiKey, opts.model);
+    } catch (connectErr) {
+      // Connect-phase throw (reset/timeout before any byte): safe to retry
+      // once on the fallback, mirroring aiHandler.js. The old browser path
+      // failed over only on HTTP !ok at open and lost these entirely.
+      const plan = fallbackPlan();
+      if (!plan) throw connectErr;
+      console.warn(`[ai] failover: primary connection failed pre-stream — retrying once on ${plan.fallback.label}`);
+      res = await openStream(plan.fallback.baseUrl, plan.fallback.apiKey, plan.fallback.model);
+      opts = { ...opts, baseUrl: plan.fallback.baseUrl, model: plan.fallback.model, apiKey: plan.fallback.apiKey };
+    }
     // B3 failover — pre-chunk only: nothing has been read yet at this
     // point, so re-opening the SAME request on the fallback is safe. Once
     // bytes flow there is no resume protocol — the turn stays primary.
@@ -489,13 +578,10 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
         try {
           host = new URL(opts.baseUrl).hostname;
         } catch { /* keep raw */ }
-        const plan = buildFailoverPlan(
-          { baseUrl: opts.baseUrl, model: opts.model, apiKey: opts.apiKey, label: host },
-          opts.fallback,
-        );
+        const plan = fallbackPlan();
         if (plan) {
           console.warn(`[ai] failover: primary ${host} failed pre-stream — retrying once on ${plan.fallback.label}`);
-          res = await openStream(plan.fallback.baseUrl, plan.fallback.apiKey);
+          res = await openStream(plan.fallback.baseUrl, plan.fallback.apiKey, plan.fallback.model);
           // Swap identity so usage/attribution follow the serving route.
           opts = { ...opts, baseUrl: plan.fallback.baseUrl, model: plan.fallback.model, apiKey: plan.fallback.apiKey };
         }
@@ -694,6 +780,10 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
     if (!upd.success || !upd.rows || upd.rows.length === 0) sid = null;
   }
 
+  // Phase-0 append fix: appended rows must CONTINUE the existing
+  // sort_order sequence (MAX+1...). The old code restarted at 0, so
+  // loads ordered by sort_order interleaved old and new messages.
+  let sortOffset = 0;
   if (!sid) {
     const ins = await adapter.query(
       `INSERT INTO ai_chat_sessions (company_id, user_id, title, message_count)
@@ -703,7 +793,20 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
     );
     if (!ins.success || !ins.rows || ins.rows.length === 0) throw new Error(ins.error || 'Failed to create session');
     sid = String((ins.rows[0] as { id: unknown }).id);
-  } else if (!appendOnly) {
+  } else if (appendOnly) {
+    const maxRes = await adapter.query<{ max_sort: number | null }>(
+      `SELECT MAX(sort_order) AS max_sort FROM ai_chat_messages
+        WHERE session_id = $1::uuid AND company_id = $2::uuid`,
+      [sid, companyId],
+    );
+    const maxSort = maxRes.success ? Number(maxRes.rows?.[0]?.max_sort ?? -1) : -1;
+    sortOffset = Number.isFinite(maxSort) && maxSort >= 0 ? maxSort + 1 : 0;
+    await adapter.query(
+      `UPDATE ai_chat_sessions SET message_count = $3, updated_at = NOW()
+        WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid`,
+      [sid, companyId, sortOffset + messages.length, userId],
+    );
+  } else {
     await adapter.query(
       'DELETE FROM ai_chat_messages WHERE session_id = $1::uuid AND company_id = $2::uuid',
       [sid, companyId]
@@ -734,7 +837,7 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
         // on fresh databases (older DBs predate the constraint, which is why
         // this only surfaced on new installs). Empty must serialize as '[]'.
         Array.isArray(m.attachments) && m.attachments.length > 0 ? JSON.stringify(m.attachments) : '[]',
-        start + i,
+        sortOffset + start + i,
         new Date(m.createdAt).toISOString()
       );
     });
@@ -755,6 +858,8 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
 export const browserAiBridge = {
   async getConfig(companyId: string): Promise<{ success: boolean; data?: AiPublicConfig; error?: string }> {
     try {
+      const authErr = bridgeAuthError({ companyId }, ['ai.use', 'ai.settings']);
+      if (authErr) return { success: false, error: authErr };
       const settings = await readAiSettingsFast(companyId);
       const { key: apiKey, storage } = await readApiKey(companyId, settings);
       const fallbackCfg = await readFallbackConfig(companyId, settings);
@@ -788,6 +893,8 @@ export const browserAiBridge = {
     try {
       const { companyId } = payload;
       if (!companyId) return { success: false, error: 'companyId is required' };
+      const authErr = bridgeAuthError({ companyId }, ['ai.settings', 'settings.edit']);
+      if (authErr) return { success: false, error: authErr };
       // Fail fast on catalog-fake model names (B1): a typo'd model 404s at
       // first chat with a cryptic provider error — catch it here with a hint.
       if (payload.model !== undefined) {
@@ -870,6 +977,8 @@ export const browserAiBridge = {
     apiKey?: string;
   }): Promise<{ success: boolean; data?: { model: string }; error?: string }> {
     try {
+      const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.settings', 'settings.edit']);
+      if (authErr) return { success: false, error: authErr };
       const settings = await readAiSettingsFast(payload.companyId);
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const baseUrl = payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
@@ -881,6 +990,11 @@ export const browserAiBridge = {
       const apiKey = stored.key;
       if (!apiKey) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
 
+      // Metered like every other paid ping (Phase-0: test-connection was
+      // an unmetered free route): reserve at the gate, refund on failure.
+      const meterUserId = useAuthStore.getState().user?.id;
+      const stamp = acquireProviderCall(meterUserId, settings);
+      if (stamp === false) return { success: false, error: rateLimitMessage() };
       const result = await callChatCompletion({
         baseUrl,
         apiKey,
@@ -888,7 +1002,10 @@ export const browserAiBridge = {
         messages: [{ role: 'user', content: 'ping' }],
         timeoutMs: TEST_TIMEOUT_MS,
       });
-      if (!result.success) return { success: false, error: result.error };
+      if (!result.success) {
+        refundProviderCall(meterUserId, stamp);
+        return { success: false, error: result.error };
+      }
       return { success: true, data: { model } } as { success: boolean; data: { model: string } };
     } catch (err) {
       return { success: false, error: (err as Error).message };
@@ -902,7 +1019,11 @@ export const browserAiBridge = {
     temperature?: number;
     maxTokens?: number;
   }): Promise<{ success: boolean; data?: LlmCompletionData; error?: string }> {
+    let acquiredStamp: number | null | false = null;
+    let meterUserId: string | undefined;
     try {
+      const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       if (!isValidMessages(payload.messages)) {
         return { success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' };
       }
@@ -911,11 +1032,12 @@ export const browserAiBridge = {
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const { key: apiKey } = await readApiKey(payload.companyId, settings);
       if (!apiKey) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
-      // Per-user hourly provider-call budget (mirror of aiHandler.js): every
-      // rejection above is free — the gate and the record live only on the
-      // real provider-call path below.
-      const userId = useAuthStore.getState().user?.id;
-      if (isRateLimited(userId, settings)) return { success: false, error: rateLimitMessage() };
+      // Per-user hourly provider-call budget (mirror of aiHandler.js):
+      // RESERVED at the gate (closes the concurrent-burst race), refunded
+      // on every failure return below so honest failures stay free.
+      meterUserId = useAuthStore.getState().user?.id;
+      acquiredStamp = acquireProviderCall(meterUserId, settings);
+      if (acquiredStamp === false) return { success: false, error: rateLimitMessage() };
       const baseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
       const model = settings[MODEL_SETTING] || DEFAULT_MODEL;
 
@@ -929,13 +1051,15 @@ export const browserAiBridge = {
       };
       const first = await callChatCompletion({ ...attempt, apiKey });
       if (first.success) {
-        recordProviderCall(userId);
         return first;
       }
       // B3 failover: ONE extra attempt on the fallback route when the
       // primary fails transiently (429/503/529/timeout). Auth/model/
       // validation failures fail fast — another provider won't fix them.
-      if (!isTransientProviderError(first.error)) return first;
+      if (!isTransientProviderError(first.error)) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return first;
+      }
       let host = baseUrl;
       try {
         host = new URL(baseUrl).hostname;
@@ -944,15 +1068,19 @@ export const browserAiBridge = {
         { baseUrl, model, apiKey, label: host },
         await readFallbackConfig(payload.companyId, settings),
       );
-      if (!plan) return first;
+      if (!plan) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return first;
+      }
       console.warn(`[ai] failover: primary ${host} failed transiently — retrying once on ${plan.fallback.label}`);
       const second = await callChatCompletion({ ...attempt, ...plan.fallback });
       if (second.success && second.data) {
-        recordProviderCall(userId);
         return { success: true, data: { ...second.data, failoverFrom: host } };
       }
+      refundProviderCall(meterUserId, acquiredStamp);
       return second.success ? second : first;
     } catch (err) {
+      refundProviderCall(meterUserId, acquiredStamp);
       return { success: false, error: (err as Error).message };
     }
   },
@@ -966,7 +1094,14 @@ export const browserAiBridge = {
     streamId?: string;
   }): void {
     void (async () => {
+      let acquiredStamp: number | null | false = null;
+      let meterUserId: string | undefined;
       try {
+        const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.use']);
+        if (authErr) {
+          emitDone({ success: false, error: authErr }, payload.streamId);
+          return;
+        }
         if (!isValidMessages(payload.messages)) {
           emitDone({ success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' }, payload.streamId);
           return;
@@ -990,9 +1125,11 @@ export const browserAiBridge = {
         }
         // Per-user hourly provider-call budget (mirror of aiHandler's
         // ai:start-stream gate): streaming is the renderer's PRIMARY call
-        // path, so it must be metered too.
-        const userId = useAuthStore.getState().user?.id;
-        if (isRateLimited(userId, settings)) {
+        // path, so it must be metered too. Reserved at the gate (Phase-0
+        // race fix), refunded when the stream does not complete.
+        meterUserId = useAuthStore.getState().user?.id;
+        acquiredStamp = acquireProviderCall(meterUserId, settings);
+        if (acquiredStamp === false) {
           emitDone({ success: false, error: rateLimitMessage() }, payload.streamId);
           return;
         }
@@ -1010,9 +1147,10 @@ export const browserAiBridge = {
           fallback: await readFallbackConfig(payload.companyId, settings),
         });
         // Only a stream that actually completed (success done-event) burns
-        // budget — aborted/failed streams are free, exactly like main.
-        if (streamed) recordProviderCall(userId);
+        // budget — aborted/failed streams refund their reservation.
+        if (!streamed) refundProviderCall(meterUserId, acquiredStamp);
       } catch (err) {
+        refundProviderCall(meterUserId, acquiredStamp);
         emitDone({ success: false, error: (err as Error).message }, payload.streamId);
       }
     })();
@@ -1065,6 +1203,8 @@ export const browserAiBridge = {
 
   async listSessions(payload: { companyId: string; userId: string }): Promise<{ success: boolean; data?: AiChatSessionSummary[]; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const result = await adapter.query<{
         id: string;
@@ -1097,6 +1237,8 @@ export const browserAiBridge = {
 
   async getSessionMessages(payload: { companyId: string; sessionId: string }): Promise<{ success: boolean; data?: ChatMessage[]; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const userId = useAuthStore.getState().user?.id;
       if (!userId) return { success: false, error: 'No authenticated user' };
       const adapter = await getDbAdapter();
@@ -1135,6 +1277,8 @@ export const browserAiBridge = {
 
   async saveSession(payload: AiSaveSessionPayload): Promise<{ success: boolean; data?: { sessionId: string }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       if (!isValidChatMessages(payload.messages)) return { success: false, error: 'messages must be a valid chat array' };
       const sid = await persistSession(payload);
       return { success: true, data: { sessionId: sid } };
@@ -1145,6 +1289,8 @@ export const browserAiBridge = {
 
   async renameSession(payload: { sessionId: string; title: string; companyId: string; userId: string }): Promise<{ success: boolean; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       if (!payload.companyId || !payload.userId) {
         return { success: false, error: 'companyId and userId are required' };
       }
@@ -1166,6 +1312,8 @@ export const browserAiBridge = {
 
   async deleteSession(payload: { companyId: string; userId: string; sessionId: string }): Promise<{ success: boolean; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         'DELETE FROM ai_chat_sessions WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid',
@@ -1180,6 +1328,8 @@ export const browserAiBridge = {
   /** PII retention — mirrors ai:purge-old-sessions (default 90 days, '0' = keep forever). */
   async purgeOldSessions(payload: { companyId: string; userId: string }): Promise<{ success: boolean; data?: { purged: number; purgedBatches?: number; retentionDays: number; keptForever?: boolean }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const settings = await readAiSettings(payload.companyId);
       const days = Number(settings['ai.retention_days']);
@@ -1230,6 +1380,8 @@ export const browserAiBridge = {
     sessionId?: string | null; items: JobBatchItemInput[];
   }): Promise<{ success: boolean; data?: { batchId: string; total: number; inserted: number }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const { companyId, userId, items } = payload;
       if (!Array.isArray(items) || items.length === 0) return { success: false, error: 'items must be a non-empty array' };
       if (items.length > BATCH_CREATE_CHUNK) return { success: false, error: 'items exceeds 500 per call — enqueue in chunks' };
@@ -1283,6 +1435,8 @@ export const browserAiBridge = {
 
   async batchClaim(payload: { companyId: string; userId: string; batchId: string; limit?: number; workerId?: string }): Promise<{ success: boolean; data?: JobBatchItem[]; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const take = Math.max(1, Math.min(Number(payload.limit) || 10, BATCH_CLAIM_LIMIT));
       const workerId = typeof payload.workerId === 'string' && payload.workerId ? payload.workerId.slice(0, 64) : null;
       const adapter = await getDbAdapter();
@@ -1370,6 +1524,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string; itemId: string; resultRef?: string | null; resultData?: Record<string, string | number | boolean> | null;
   }): Promise<{ success: boolean; data?: { finalStatus: string | null }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       let resultJson: string | null = null;
       try {
@@ -1421,6 +1577,8 @@ export const browserAiBridge = {
     error?: string; errorCode?: string | null; retryable?: boolean;
   }): Promise<{ success: boolean; data?: { retried: boolean; attempts?: number; skipped?: number; finalStatus?: string | null }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const cur = await adapter.query<{ seq: number; attempts: number }>(
         `SELECT i.seq, i.attempts FROM ai_job_items i
@@ -1506,6 +1664,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string; status: 'paused' | 'running' | 'cancelled';
   }): Promise<{ success: boolean; data?: { status: string; skipped: number }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const allowed: Record<string, string[]> = {
         paused: ['pending', 'running'],
         running: ['paused'],
@@ -1559,6 +1719,8 @@ export const browserAiBridge = {
     companyId: string; userId: string;
   }): Promise<{ success: boolean; data?: { cancelled: number; skipped: number; cleared: number }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const cleared = await adapter.query<{ cancelled: string; skipped: string }>(
         `WITH live AS (
@@ -1606,6 +1768,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string;
   }): Promise<{ success: boolean; data?: { recoveredFailed: number; recoveredSkipped: number; finalStatus: string | null }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const res = await adapter.query<{ failed: string; skipped: string }>(
         `WITH RECURSIVE stale AS (
@@ -1675,6 +1839,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string;
   }): Promise<{ success: boolean; data?: { requeued: number; unskipped: number }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const requeued = await adapter.query(
         `UPDATE ai_job_items SET status = 'queued', attempts = 0,
@@ -1728,6 +1894,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string; workerId: string; itemIds: string[];
   }): Promise<{ success: boolean; data?: { released: number }; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const ids = Array.isArray(payload.itemIds) ? payload.itemIds.filter((x) => typeof x === 'string' && x) : [];
       if (ids.length === 0) return { success: true, data: { released: 0 } };
       if (ids.length > BATCH_CLAIM_LIMIT) return { success: false, error: 'too many itemIds' };
@@ -1758,6 +1926,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; batchId: string;
   }): Promise<{ success: boolean; data?: JobBatchDetail; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const header = await adapter.query<{
         id: string; kind: string; title: string | null; total_count: number;
@@ -1826,6 +1996,8 @@ export const browserAiBridge = {
     companyId: string; userId: string; status?: string;
   }): Promise<{ success: boolean; data?: JobBatchSummary[]; error?: string }> {
     try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
       const adapter = await getDbAdapter();
       const params: unknown[] = [payload.companyId, payload.userId];
       let where = 'WHERE company_id = $1::uuid AND user_id = $2::uuid';

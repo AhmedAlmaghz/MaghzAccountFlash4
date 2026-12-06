@@ -163,6 +163,9 @@ export const purchasesWriteTools: ToolDefinition[] = [
         reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // Phase-1 idempotency (0013): forward ctx.idempotencyKey so retries
+        // never duplicate the purchase invoice (sales parity).
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
       const mismatchNotesPur = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);

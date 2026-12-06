@@ -329,6 +329,65 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     expect(insert.params[15]).toBe(400 * 500);
   });
 
+  it('Phase-1: createInvoice forwards idempotencyKey with ON CONFLICT arbitration', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-IDEM', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+      idempotencyKey: 'purchases.create_invoice:abc123',
+    } as never);
+    expect(res.success).toBe(true);
+    const insert = captured.find(c => c.sql.includes('INSERT INTO purchase_invoices'))!;
+    expect(insert.sql).toContain('idempotency_key');
+    expect(insert.sql).toContain('ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING');
+    expect(insert.params).toContain('purchases.create_invoice:abc123');
+  });
+
+  it('Phase-1: an idempotent retry (conflict skip) returns the EXISTING invoice id', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.includes('SELECT id FROM purchase_invoices WHERE idempotency_key')) {
+        return { success: true, rows: [{ id: INVOICE_ID }] };
+      }
+      // INSERT ... ON CONFLICT DO NOTHING with no RETURNING row = retry.
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-IDEM', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+      idempotencyKey: 'purchases.create_invoice:abc123',
+    } as never);
+    expect(res.success).toBe(true);
+    expect(res.id).toBe(INVOICE_ID);
+  });
+
+  it('Phase-1: keyboard-less creates keep the legacy SQL (no idempotency column)', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-LEGACY', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+    } as never);
+    expect(res.success).toBe(true);
+    const insert = captured.find(c => c.sql.includes('INSERT INTO purchase_invoices'))!;
+    expect(insert.sql).not.toContain('ON CONFLICT');
+  });
+
   it('updateInvoice rejects changes to a posted invoice paid floor', async () => {
     const adapter = makeMockAdapter(async (sql) => {
       if (sql.startsWith('SELECT')) {

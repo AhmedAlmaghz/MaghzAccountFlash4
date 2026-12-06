@@ -26,6 +26,28 @@ const UPSTREAM_HOSTS = new Set([
 
 const MAX_QUESTIONS = 40;
 const UPSTREAM_TIMEOUT_MS = 20000;
+// Phase-0 hardening: body-size cap + per-IP rate limit (best-effort in a
+// serverless instance; the same-origin gate below is the primary control).
+const MAX_BODY_CHARS = 262_144;
+const RATE_LIMIT_PER_MINUTE = 60;
+const ipCallLog = new Map<string, number[]>();
+
+function rateLimited(ip: string): boolean {
+  const now = Date.now();
+  const cutoff = now - 60_000;
+  const log = (ipCallLog.get(ip) || []).filter((t) => t > cutoff);
+  if (log.length >= RATE_LIMIT_PER_MINUTE) {
+    ipCallLog.set(ip, log);
+    return true;
+  }
+  log.push(now);
+  ipCallLog.set(ip, log);
+  if (ipCallLog.size > 1000) {
+    const oldest = ipCallLog.keys().next().value;
+    if (oldest !== undefined) ipCallLog.delete(oldest);
+  }
+  return false;
+}
 
 type JsonRecord = Record<string, unknown>;
 
@@ -34,10 +56,29 @@ function json(res: { status: (c: number) => unknown; json: (b: unknown) => unkno
 }
 
 export default async function handler(
-  req: { method?: string; body?: unknown },
+  req: { method?: string; body?: unknown; headers?: Record<string, string | string[] | undefined> },
   res: { status: (code: number) => { json: (body: unknown) => unknown }; setHeader: (k: string, v: string) => void },
 ): Promise<void> {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  // Phase-0: NO wildcard CORS. This relay exists for same-origin browser
+  // calls only — reflect the Origin solely when it matches our own Host
+  // (same-site), otherwise refuse. A foreign website can no longer use
+  // this deployment as a free proxy to TypeSafe.
+  const hostHeader = String(req.headers?.host || '');
+  const originHeader = String(req.headers?.origin || '');
+  let sameOrigin = false;
+  if (originHeader) {
+    try {
+      sameOrigin = new URL(originHeader).host === hostHeader;
+    } catch { /* malformed Origin → refuse below */ }
+  } else {
+    sameOrigin = true; // non-browser caller (no Origin): rate limit + key still apply
+  }
+  if (!sameOrigin) {
+    json(res, 403, { success: false, error: 'cross-origin relay use not allowed' });
+    return;
+  }
+  res.setHeader('Access-Control-Allow-Origin', originHeader || hostHeader);
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') {
@@ -48,7 +89,19 @@ export default async function handler(
     json(res, 405, { success: false, error: 'POST only' });
     return;
   }
+  const forwardedFor = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  const clientIp = forwardedFor || String(req.headers?.['x-real-ip'] || 'unknown');
+  if (rateLimited(clientIp)) {
+    json(res, 429, { success: false, error: 'rate limit exceeded — slow down' });
+    return;
+  }
   const body = (req.body ?? {}) as JsonRecord;
+  try {
+    if (JSON.stringify(body).length > MAX_BODY_CHARS) {
+      json(res, 413, { success: false, error: 'request body too large' });
+      return;
+    }
+  } catch { /* circular/unserializable — upstream validation will reject */ }
   const { state, questions } = body as { state?: unknown; questions?: Record<string, unknown> };
   const model = typeof body.model === 'string' && body.model.length > 0 && body.model.length <= 80
     ? body.model
@@ -71,7 +124,14 @@ export default async function handler(
   }
   let host = '';
   try {
-    host = new URL(baseUrl.replace(/\/+$/, '')).hostname.toLowerCase();
+    const parsed = new URL(baseUrl.replace(/\/+$/, ''));
+    host = parsed.hostname.toLowerCase();
+    // HTTPS-only upstream: the Bearer key must never travel in cleartext
+    // on a downgraded http:// URL (allowlisted host or not).
+    if (parsed.protocol !== 'https:') {
+      json(res, 403, { success: false, error: 'upstream must use HTTPS' });
+      return;
+    }
   } catch {
     json(res, 400, { success: false, error: 'invalid baseUrl' });
     return;

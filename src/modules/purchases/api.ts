@@ -878,8 +878,17 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       const invoiceId = crypto.randomUUID();
-      const params: unknown[] = [invoiceId, data.companyId, data.invoiceNumber, data.supplierId, data.purchaseOrderId || null, data.date, data.dueDate, data.subtotal, data.discountAmount, data.vatAmount, data.totalAmount, data.paidAmount, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyPaid, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null];
-      let sql = `WITH inv AS (INSERT INTO purchase_invoices (id,company_id,invoice_number,supplier_id,purchase_order_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::uuid,$20,$21::uuid,$22::uuid,$23) RETURNING id)`;
+      // Phase-1 idempotency (0013, parity with sales): when the caller
+      // supplies a key, the partial unique index arbitrates retries —
+      // ON CONFLICT must repeat the WHERE predicate to be inferable.
+      const idemKey = data.idempotencyKey || null;
+      const idemCol = idemKey ? ',idempotency_key' : '';
+      const idemVal = idemKey ? ',$24::varchar' : '';
+      const idemConflict = idemKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING'
+        : '';
+      const params: unknown[] = [invoiceId, data.companyId, data.invoiceNumber, data.supplierId, data.purchaseOrderId || null, data.date, data.dueDate, data.subtotal, data.discountAmount, data.vatAmount, data.totalAmount, data.paidAmount, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyPaid, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null, ...(idemKey ? [idemKey] : [])];
+      let sql = `WITH inv AS (INSERT INTO purchase_invoices (id,company_id,invoice_number,supplier_id,purchase_order_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,reference${idemCol}) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::uuid,$20,$21::uuid,$22::uuid,$23${idemVal})${idemConflict} RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -909,6 +918,17 @@ export const purchasesApi = {
       const result = await adapter.query(sql, params);
       if (result.success && result.rows?.[0]) {
         return { success: true, id: result.rows[0].id as string };
+      }
+      // ON CONFLICT DO NOTHING skipped the insert — an idempotent retry:
+      // return the EXISTING invoice id instead of an error (sales parity).
+      if (idemKey) {
+        const existing = await adapter.query(
+          'SELECT id FROM purchase_invoices WHERE idempotency_key = $1::varchar AND company_id = $2::uuid',
+          [idemKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
       }
       // Surface the PG error verbatim so the UI toast can show it
       // (constraint name, column name, etc.). Without this, the user only
