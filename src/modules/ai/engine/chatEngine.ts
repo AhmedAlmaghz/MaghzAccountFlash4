@@ -18,6 +18,7 @@ import { isAnyBatchActive } from './batchRunner';
 import { runBatchToCompletion } from './batchAwait';
 import { resumeBatch } from './batchResume';
 import { resolveConfirmationFlow } from './confirmationResolve';
+import { regenerateLastTurn } from './regenerateTurn';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { assembleSendContext } from './sendContext';
@@ -689,45 +690,17 @@ class ChatEngine {
    * No-op while processing or when no previous user turn exists.
    */
   async regenerate(): Promise<void> {
-    const store = this.store();
-    if (store.isProcessing || this.pendingWriteCalls.length > 0) return;
-    const messages = store.messages;
-    let lastUserIdx = -1;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m && m.role === 'user' && m.kind === 'text') {
-        lastUserIdx = i;
-        break;
-      }
-    }
-    if (lastUserIdx < 0) return;
-    const text = String(messages[lastUserIdx]?.content ?? '');
-    if (!text.trim()) return;
-    // Drop the user turn and everything after it (its assistant reply,
-    // cards, follow-ups) from the transcript…
-    store.truncateMessages(lastUserIdx);
-    // …and the matching tail from the LLM history (system prompt at [0]
-    // is preserved; drop trailing user/assistant/tool turns).
-    const h = this.history.length;
-    const isUserTurn = (idx: number): boolean => {
-      const m = this.history[idx];
-      return !!m && m.role === 'user';
-    };
-    // Find the last user turn in LLM history and cut from there.
-    let cutAt = -1;
-    for (let i = h - 1; i >= 0; i--) {
-      if (isUserTurn(i)) {
-        cutAt = i;
-        break;
-      }
-    }
-    if (cutAt > 0) {
-      this.history = this.history.slice(0, cutAt);
-    } else if (cutAt === 0) {
-      // Only the system message may precede it — keep index 0 intact.
-      this.history = this.history.slice(0, this.history[0]?.role === 'system' ? 1 : 0);
-    }
-    await this.send(text);
+    // Orchestration lives in ./regenerateTurn (Phase-13 extraction);
+    // this wires engine state (store/history/send) into its deps.
+    await regenerateLastTurn({
+      isProcessing: () => this.store().isProcessing,
+      hasPendingWrites: () => this.pendingWriteCalls.length > 0,
+      messages: () => this.store().messages,
+      truncateMessages: (fromIndex) => this.store().truncateMessages(fromIndex),
+      history: () => this.history,
+      setHistoryLength: (len) => { this.history = this.history.slice(0, len); },
+      send: (text) => this.send(text),
+    });
   }
 
   /**

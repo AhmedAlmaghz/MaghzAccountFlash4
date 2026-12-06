@@ -484,6 +484,34 @@ typed-RPC) — both fail identically on clean HEAD.
   `confirmationResolveFlow` 10, `chatEngine` 33. Tool count unchanged:
   286.
 
+## 5n. Phase-13 regenerate extraction + release v0.39.0 (2026-12-06)
+
+- **Post-restart integrity:** verified before any write (git clean at
+  `cf4964b`; NUL + UTF-8 scan over the Phase-11/12 files: clean) — the
+  §5l recipe applied as routine.
+- **Regenerate extracted:** `engine/regenerateTurn.ts` —
+  `findLastUserTextIndex` + `historyCutLength` (pure scans, incl. the
+  system-prompt-at-index-0 edge) and `regenerateLastTurn(deps)` owning
+  the busy/pending/blank guards, transcript truncation, history cut,
+  and re-send; `chatEngine.regenerate` is a thin wiring delegate.
+  11 tests (`regenerateTurn.test.ts`). Guards and cut semantics are
+  verbatim from the original (the one mechanical difference: history
+  is re-sliced to the computed length even when unchanged — same
+  content, new array identity).
+- **Remaining engine core:** `send()`'s orchestration tail and
+  `runLoop()` are the last large stateful bodies. Every pure/leaf unit
+  around them is already extracted; further extraction now requires
+  full-loop test doubles for diminishing returns — deferred by
+  decision, with behavior frozen under `chatEngine.test.ts` (33 tests).
+- **Release:** `v0.39.0` cut at the end of Phase 13 — the first tag to
+  include Phases 9–13 (`v0.38.0` covered Phases 0–8 only). Includes the
+  dependency-audit-to-zero overrides with packaging verification.
+- **JEV key:** still absent in this environment; the keyed promotion
+  measurement remains blocked.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `regenerateTurn` 11, `chatEngine` 33. Tool count unchanged:
+  286.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
