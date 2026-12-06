@@ -583,6 +583,40 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `toolRoutingFlow` 9, `chatEngine` 33. Tool count unchanged:
   286. Version remains `0.39.0`; JEV key still absent.
 
+## 5q. Phase-16 session-restore extraction (2026-12-07)
+
+- **Restore extracted:** `engine/sessionRestore.ts` —
+  `restoreSessionHistory(deps, messages)` owns the saved-session
+  restore around the pure `buildRestoredTurns` (which stays in
+  `historyRestore.ts`): ledger clear/rebuild, sticky-skill seeding
+  from the last 3 user text turns (`aggregateRecentUserText`, pure),
+  system-prompt install, history compaction + tenant-scope pin,
+  batch hydration (`hydrateLedgerBatches`: concurrent, cap 10,
+  best-effort per batch — done items enter the duplicate guard,
+  failures stay re-creatable), then the deadline-guarded
+  memory/fresh-live refresh of `history[0]`.
+  `chatEngine.restoreHistorySync` is a thin delegate; the private
+  `hydrateLedgerBatches` method is gone (sole caller was restore).
+  Epoch sampling/check points preserved exactly (sampled after the
+  synchronous install; checked after hydration and after the
+  memory/live await). Six orphaned imports removed from
+  `chatEngine`; `buildSystemPrompt` now type-only there
+  (`LiveCompanyContext` still used by the fetch wrapper).
+- **Tests:** `sessionRestoreFlow.test.ts` (9): pure helpers (last-3
+  aggregation, batch-id collection), happy path (ledger rebuild,
+  install+refresh prompts, scope pinned), concurrent hydration with
+  one failing read, cap-10, epoch abort during hydration and during
+  memory/live, corrupt-memory degradation to null, empty session.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) over
+  `runToolCalls` (~275), `drainStreaming` (~170),
+  `recordAssistantTurn`, `finalizeText`, `completeFallback`, the
+  stall watchdog cluster, and `ensureCompanyScope`. Each remains
+  extractable under the deps pattern; none is pure enough to move
+  without flow tests of the kind added in Phases 12–16.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sessionRestoreFlow` 9, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

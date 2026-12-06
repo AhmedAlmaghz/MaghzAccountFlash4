@@ -9,7 +9,7 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { jevGuardCheck } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
-import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
+import type { LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
 import { isAnyBatchActive } from './batchRunner';
 import { runBatchToCompletion } from './batchAwait';
@@ -18,14 +18,13 @@ import { resolveConfirmationFlow } from './confirmationResolve';
 import { regenerateLastTurn } from './regenerateTurn';
 import { runSendTurn } from './sendTurn';
 import { routeCycleTools } from './toolRouting';
+import { restoreSessionHistory } from './sessionRestore';
 import { llmTextOf } from './llmParts';
-import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
+import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
-import { buildRestoredTurns } from './historyRestore';
 import { TaskLedger } from './taskLedger';
-import { completedKeysOf, buildIdempotencyKey } from './batchQueue';
-import { getBatch } from '../api/batch';
+import { buildIdempotencyKey } from './batchQueue';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { renderErrorGuidance } from './errorTaxonomy';
@@ -615,99 +614,24 @@ class ChatEngine {
    * flatten it safely when thought_signature is absent (Gemini-safe).
    */
   async restoreHistorySync(messages: ChatMessage[]): Promise<void> {
-    const history: LlmMessage[] = [];
-
-    // سجل المهمة: يُعاد بناؤه من رسائل الجلسة المحفوظة قبل بناء البرومبت —
-    // الطلبات الكاملة تُحقن فوراً، وتفاصيل الدفعات تُرطَّب من قاعدة البيانات
-    // خلفياً (فلا ينسى المساعد المهمة بعد إعادة فتح الجلسة).
-    this.ledger.clear();
-    this.ledger.rebuildFromMessages(messages ?? []);
-
-    // Inject a fresh system prompt first so the LLM has current context
-    // (company, currency, date, user info, available tools, active skills).
-    // Use the full recent user history to seed sticky trigger skills, not just
-    // the last message — otherwise "استمر" drops the domain skill.
-    const tools = getVisibleTools();
-    const aggregatedUserText = messages
-      .filter((m) => m && m.role === 'user' && m.kind === 'text')
-      .slice(-3)
-      .map((m) => String(m.content || ''))
-      .join(' ');
-    const activeSkills = this.activeSkillsForMessage(aggregatedUserText);
-
-    const liveContext = peekLiveContext(this.ctx.companyId) ?? {};
-
-    history.push({
-      role: 'system',
-      content: buildSystemPrompt({
-        tools,
-        activeSkills,
-        liveContext,
-        ledgerBlock: this.ledger.render(),
-      }),
-    });
-
-    history.push(...buildRestoredTurns(messages ?? []));
-    // Phase-2: bound stored history on restore too (long persisted sessions).
-    this.history = compactHistory(history, HISTORY_KEEP_MESSAGES);
-    // This restored history belongs to the currently active company (the
-    // persistence layer already scoped the load by companyId). Pin it so the
-    // tenant guard does not wipe it on the next send.
-    this.scopedCompanyId = this.ctx.companyId || null;
-
-    // ترطيب غير متزامن: تفاصيل الدفعات (المنفَّذ فعلاً فقط يدخل حارس
-    // التكرار) تُجلب من قاعدة البيانات وتُضاف إلى الذاكرة — best-effort.
-    const persistedBatchIds = (messages ?? [])
-      .map((m) => (m?.toolCall?.toolName === 'ai.enqueue_batch' ? m.toolCall.batchId : undefined))
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-    // P1 batch DB reads: hydrate batches concurrently + await before
-    // rendering the ledger, then re-check epoch before mutating history[0].
-    const restoreEpoch = this.recoveryCount;
-    if (persistedBatchIds.length > 0) {
-      await this.hydrateLedgerBatches(persistedBatchIds);
-      if (restoreEpoch !== this.recoveryCount) return;
-    }
-
-    // Restore must inject pinned memory + fresh live context too, not rely
-    // on the next send() to rebuild history[0]. Deadline-guarded + epoch-safe.
-    const companyId = this.ctx.companyId;
-    const [memoryBlock, restoredLiveContext] = await Promise.all([
-      deadlineOr(loadMemoryBlock(companyId, this.ctx.userId), 3000, null, 'restore-memory').catch(() => null),
-      deadlineOr(this.fetchLiveContext(), 3000, peekLiveContext(companyId) ?? {}, 'restore-live').catch(() => peekLiveContext(companyId) ?? {}),
-    ]);
-    if (restoreEpoch !== this.recoveryCount) return;
-    if (this.history.length > 0 && this.history[0]?.role === 'system') {
-      this.history[0] = {
-        ...this.history[0],
-        content: buildSystemPrompt({
-          tools,
-          activeSkills,
-          liveContext: restoredLiveContext,
-          ledgerBlock: this.ledger.render(),
-          memoryBlock,
-        }),
-      };
-    }
-  }
-
-  /**
-   * ترطيب سجل المهمة بعد استعادة جلسة محفوظة: لكل بطاقة enqueue_batch ناجحة
-   * تُجلب تفاصيلها من قاعدة البيانات ويُسجَّل تقدمها في "ما نُفّذ" — الكيانات
-   * المنفَّذة (done فقط) تدخل حارس التكرار، والفاشل يبقى قابلاً لإعادة الإنشاء.
-   */
-  private async hydrateLedgerBatches(batchIds: string[]): Promise<void> {
-    // P1 batch DB reads: parallel reads (was sequential for..await), keep
-    // cap 10, best-effort per batch, shared Ledger mutations applied on completion.
-    await Promise.all(
-      batchIds.slice(0, 10).map(async (batchId) => {
-        try {
-          const got = await getBatch(batchId, { companyId: this.ctx.companyId, userId: this.ctx.userId });
-          if (got.success && got.data) {
-            this.ledger.recordFromBatchDetail(got.data);
-            this.ledger.registerCompletedKeys(completedKeysOf(got.data));
-          }
-        } catch { /* الذاكرة خدمة إضافية — لا تعيق الاستعادة أبداً */ }
-      })
+    // Orchestration lives in ./sessionRestore (Phase-16 extraction);
+    // this wires engine state (ledger/epoch/history/scope) into deps.
+    return restoreSessionHistory(
+      {
+        companyId: this.ctx.companyId,
+        userId: this.ctx.userId,
+        epoch: () => this.recoveryCount,
+        ledger: this.ledger,
+        getVisibleTools: () => getVisibleTools(),
+        activeSkillsForMessage: (t) => this.activeSkillsForMessage(t),
+        peekLiveContext: () => peekLiveContext(this.ctx.companyId) ?? {},
+        fetchLiveContext: () => this.fetchLiveContext(),
+        loadMemoryBlock: () => loadMemoryBlock(this.ctx.companyId, this.ctx.userId),
+        getHistory: () => this.history,
+        setHistory: (h) => { this.history = h; },
+        setScopedCompanyId: (id) => { this.scopedCompanyId = id; },
+      },
+      messages,
     );
   }
 
