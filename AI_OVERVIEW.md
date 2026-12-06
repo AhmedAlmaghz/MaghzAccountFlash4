@@ -322,6 +322,32 @@ typed-RPC) — both fail identically on clean HEAD.
   extraction from chatEngine, per-family removals for the other duplicate
   branches under golden proof, and the keyed JEV router measurement.
 
+## 5i. Phase-8 decomposition + valuation consolidation (2026-12-06)
+
+- **Send context extracted:** `engine/sendContext.ts` —
+  `assembleSendContext` (pure) owns entity-block/slots/missing-directive
+  assembly for both the model-context turn and the UI bubble;
+  `chatEngine.send` delegates. Pinned by `sendContext.test.ts`.
+- **Batch final line extracted:** `batchQueue.composeBatchFinalContent`
+  (pure, named failures) used by `startBatchRun`; duplicated
+  resume-loop blocks in `resolveConfirmation` unified into
+  `resumeLoopIfDrained()`.
+- **Valuation family merged (293 → 291 tools):**
+  `read.inventory_valuation` deleted — `inventory.stock_valuation` is
+  strictly more correct (SQL over the stock table with whole-company
+  aggregates vs JS over denormalized product quantities).
+  `read.inventory_kpis` deleted after folding its raw payload into
+  `inventory.inventory_analysis.kpis`. Router/suggestion prefixes and
+  contract pins updated; golden gained an `inventory-valuation` case
+  proving `stock_valuation` survives the 48-cap for the natural phrase.
+- **Integrity note:** a server restart mid-write zeroed
+  `toolRouter.ts`/`jevToolRouter.ts`/`suggestionEngine.ts` and truncated
+  `toolsContract.test.ts`/`goldenData.ts`; all were restored from HEAD
+  (`dc6d4ea`) and Phase-8 deltas re-applied via single-file edits.
+  Post-recovery NUL scan over every changed file: clean. Batch python
+  rewrites across many files should be followed by a NUL/parse check
+  after any session interruption.
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

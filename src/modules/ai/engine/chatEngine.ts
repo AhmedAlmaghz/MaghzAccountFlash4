@@ -17,10 +17,11 @@ import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
+import { assembleSendContext } from './sendContext';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { TaskLedger } from './taskLedger';
-import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
+import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey, composeBatchFinalContent } from './batchQueue';
 import { getBatch } from '../api/batch';
 import { planBatchResume } from './batchQueue';
 import type { JobBatchDetail } from '../api/batchTypes';
@@ -37,8 +38,8 @@ import { expandDialectText } from './dialectMap';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { needsEntityResolution } from '../entityResolver';
-import { planRequest, renderPlannedSlots } from './requestPlanner';
-import { resolveEntities, renderEntityBlock } from './entityService';
+import { planRequest } from './requestPlanner';
+import { resolveEntities } from './entityService';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmStreamChunk, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
 import {
@@ -367,7 +368,6 @@ class ChatEngine {
       // Dialect first (sync) — the canonical text feeds the plan, the
       // resolution gate, and the entity pass below.
       let userText = text;
-      let correctionMsg: string | null = null;
       let dialectChanged: string[] = [];
       try {
         const expanded = expandDialectText(text);
@@ -475,76 +475,25 @@ class ChatEngine {
         }
       } catch { /* guard best-effort */ }
 
-      // Render the pre-resolved entity block (resolved in the parallel
-      // preamble above — no second DB pass here).
-      // Phase-0 P0 fix: this block (and the planner slots below) must reach
-      // the MODEL's history — previously they were rendered only as a UI
-      // bubble while system-prompt rules 52/55/56 told the model the IDs
-      // were "final and binding" in its instructions. The model never saw
-      // them on the first turn and had to re-resolve everything itself.
-      let entityBlockText: string | null = null;
-      if (wantsSearch && resolved && resolved.length > 0) {
-        const block = renderEntityBlock(resolved);
-        entityBlockText = block;
-        if (block) {
-          correctionMsg = dialectChanged.length > 0
-            ? block.replace(
-              '⚡ **حلّ الكيانات تلقائياً:**\n',
-              `⚡ **حلّ الكيانات تلقائياً:**\n- **لهجة**: تم توحيد ${dialectChanged.length} مصطلحاً محلياً بالمصطلح النظامي لضمان فهم دقيق\n`,
-            )
-            : block;
-        } else if (dialectChanged.length > 0) {
-          correctionMsg = `🔍 **تمت معالجة طلبك تلقائياً:**\n- **لهجة**: تم توحيد ${dialectChanged.length} مصطلحاً محلياً بالمصطلح النظامي لضمان فهم دقيق\n\n_تم تحديث طلبك بالمصطلحات الصحيحة._`;
-        }
-      } else if (dialectChanged.length > 0) {
-        correctionMsg = `🔍 **تمت معالجة طلبك تلقائياً:**\n- **لهجة**: تم توحيد ${dialectChanged.length} مصطلحاً محلياً بالمصطلح النظامي لضمان فهم دقيق\n\n_تم تحديث طلبك بالمصطلحات الصحيحة._`;
-      }
-      // Planner slots were previously computed then discarded — the model
-      // re-parsed numbers from prose and misread multi-line invoices. Append
-      // the extracted lines/date/cash hint so the first write uses them.
-      const slotsHint = renderPlannedSlots(planned);
-      if (slotsHint) {
-        correctionMsg = correctionMsg ? `${correctionMsg}\n\n${slotsHint}` : slotsHint;
-      }
+      // Deterministic send context assembled in ./sendContext (Phase-8):
+      // entity block + planner slots + missing-field directive. The model
+      // turn rides history (Phase-0 P0-1); the correction bubble is UI-only.
+      const assembled = assembleSendContext({ wantsSearch, resolved, planned, dialectChangedCount: dialectChanged.length });
       traceSend('entities-done');
 
-      // Append the (possibly corrected) user turn to the LLM history. The UI
-      // bubble was already stored optimistically at press time above.
-      // Canonical extraction blocks ride with the wire content (chip = source
-      // of truth); the editable textarea draft is advisory.
+      // Append the user turn to the LLM history (UI bubble stored optimistically above).
       this.history.push({ role: 'user', content: buildUserParts(userText, trimmedAttachments) });
-
-      // P0-1 (continued): deliver the deterministic context to the model —
-      // resolved entity IDs + planner slots as their own user-role context
-      // turn right after the ask. The UI bubble below remains purely for
-      // the human; the model must never again be told about IDs it cannot
-      // see. Consecutive user turns are legal on both wire paths
-      // (flatten + thought-signature) — buildMessages handles them.
-      // Planner 'ask' wiring (refined after regression evidence): a hard
-      // engine-level block breaks legitimate flows — the model can fill a
-      // gap from conversation context or the item card, and planner intent
-      // detection has false positives. Instead the missing fields ride as
-      // an authoritative directive: ask ONE question if still unknown,
-      // never guess. Execution-level validation in the tools remains the
-      // hard gate for truly absent scalars (amounts, journal legs).
-      const missingDirective =
-        planned.plan === 'ask' && planned.missing.length > 0
-          ? `⚠️ **حقول ناقصة في الطلب**: ${planned.missing.map((m) => m.questionAr).join('؛ ')} — إن لم تظهر قيمتها من كتلة الحل أعلاه أو سياق المحادثة أو بطاقة الصنف، اسأل المستخدم سؤالاً واحداً عنها أولاً، ولا تخمّنها أبداً قبل عرض أي بطاقة كتابة.`
-          : null;
-      if (entityBlockText || slotsHint || missingDirective) {
-        const modelContext = [entityBlockText, slotsHint, missingDirective].filter(Boolean).join('\n\n');
+      if (assembled.modelContext) {
         this.history.push({
           role: 'user',
-          content: `[سياق حتمي مُحلَّل آلياً من قاعدة البيانات لهذا الطلب — اعتمده كما هو ولا تعيد البحث عنه]:\n${modelContext}`,
+          content: `[سياق حتمي مُحلَّل آلياً من قاعدة البيانات لهذا الطلب — اعتمده كما هو ولا تعيد البحث عنه]:\n${assembled.modelContext}`,
         });
       }
-
-      // If we corrected something, show a notification to the user
-      if (correctionMsg) {
+      if (assembled.correctionMsg) {
         store.addMessage({
           role: 'assistant',
           kind: 'text',
-          content: correctionMsg,
+          content: assembled.correctionMsg,
         });
       }
 
@@ -584,6 +533,16 @@ class ChatEngine {
 
   private pushToolResultAfterPartner(callId: string, content: string): void {
     this.history = insertToolResultAfterPartner(this.history, callId, content);
+  }
+
+  /** Resume the loop once every pending write has been resolved (shared by
+   *  the posting-blocked early return and the confirmation tail — Phase-8
+   *  dedupe of two identical blocks). */
+  private async resumeLoopIfDrained(): Promise<void> {
+    if (this.pendingWriteCalls.length === 0) {
+      this.iterationCount = 0;
+      await this.runLoop();
+    }
   }
 
   /**
@@ -632,10 +591,7 @@ class ChatEngine {
           const key = ChatEngine.writeAttemptKey(pending.toolName, pending.args);
           this.failedWriteAttempts.set(key, (this.failedWriteAttempts.get(key) ?? 0) + 1);
           this.pushToolResultAfterPartner(callId, `خطأ: ${reason}`);
-          if (this.pendingWriteCalls.length === 0) {
-            this.iterationCount = 0;
-            await this.runLoop();
-          }
+          await this.resumeLoopIfDrained();
           return;
         }
         if (myEpoch !== this.recoveryCount) return;
@@ -724,10 +680,7 @@ class ChatEngine {
 
       // OpenAI-compatible providers require one tool response per emitted call.
       // Resume only after every pending write call has been resolved.
-      if (this.pendingWriteCalls.length === 0) {
-        this.iterationCount = 0;
-        await this.runLoop();
-      }
+      await this.resumeLoopIfDrained();
     } catch (e) {
       if (myEpoch !== this.recoveryCount) return;
       const errorText = e instanceof Error ? e.message : String(e);
@@ -779,18 +732,8 @@ class ChatEngine {
         line,
       );
       // الإصلاح الاستباقي: الفاشلة بأسمائها وأسبابها في الرسالة نفسها —
-      // "اكتملت جزئياً... فشل: كنافة (السبب)" لا "اسألني عن تفاصيل الفاشلة".
-      const failedNamed = final.items
-        .filter((i) => i.status === 'failed')
-        .slice(0, 6)
-        .map((i) => `${batchItemLabel(i)} (${(i.lastError ?? '؟').slice(0, 80)})`);
-      const failedNote = failedNamed.length > 0 ? ` — فشل: ${failedNamed.join('؛ ')}` : '';
-      const finalContent =
-        final.status === 'done'
-          ? `اكتملت الدفعة: ${line}`
-          : final.status === 'partial'
-            ? `اكتملت الدفعة جزئياً: ${line}${failedNote} — إن كان المفقود/الفاشل كياناً جديداً فاسأل المستخدم إن أراد إنشاءه ثم أعد الفاشلة`
-            : `توقفت الدفعة (${final.status}): ${line} — قل "تابع" للاستئناف في أي وقت`;
+      // composition lives in batchQueue.composeBatchFinalContent (Phase-8).
+      const finalContent = composeBatchFinalContent(final, line);
       store.addMessage({
         role: 'assistant',
         kind: final.status === 'done' ? 'text' : 'error',

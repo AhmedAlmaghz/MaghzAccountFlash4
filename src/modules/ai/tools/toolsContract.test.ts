@@ -210,12 +210,10 @@ describe('AI tools contract gate (CI)', () => {
     };
     // Tools in the `read.` namespace that touch a specific module's data.
     const READ_TOOL_VIEW: Record<string, string> = {
-      'read.inventory_valuation': 'inventory.view',
       'read.employee_payroll_history': 'hr.view',
       'read.attendance_summary': 'hr.view',
       'read.end_of_service': 'hr.view',
       'read.hr_kpis': 'hr.view',
-      'read.inventory_kpis': 'inventory.view',
     };
     // search.* by ENTITY — the searched entity's owning module must grant.
     const SEARCH_ENTITY_VIEW: Record<string, string> = {

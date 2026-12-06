@@ -45,7 +45,7 @@ export type JevIntent = keyof typeof JEV_INTENT_CRITERIA;
 const INTENT_TO_PREFIXES: Record<JevIntent, readonly string[]> = {
   sales: ['sales.', 'jev.rank_customers_churn'],
   purchases: ['purchases.'],
-  inventory: ['inventory.', 'read.inventory_kpis', 'read.inventory_valuation', 'jev.score_stock'],
+  inventory: ['inventory.', 'jev.score_stock'],
   hr: ['hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service', 'read.hr_kpis'],
   crm: ['crm.', 'manufacturing.check_bom_availability', 'jev.score_lead'],
   manufacturing: ['manufacturing.'],

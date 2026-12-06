@@ -536,33 +536,7 @@ export const readTools: ToolDefinition[] = [
   },
 
   // ─── AI Analytics Read Tools ─────────────────────────────────────────────
-  {
-    name: 'read.inventory_valuation',
-    labelAr: 'تقييم المخزون',
-    descriptionAr: 'يعرض تقييم المخزون: إجمالي قيمة المخزون حسب المنتج مع سعر التكلفة والكمية والقيمة الإجمالية لكل منتج.',
-    // P0-6 fix: this tool reads module data gated by inventory.view — ai.use alone
-    // leaked it to every AI user (e.g. sales_rep without hr.view).
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: EMPTY_PARAMS,
-    execute: async (_args, ctx) => {
-      const res = await inventoryApi.getProducts(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب المخزون' };
-      const withStock = res.data.filter((p) => num(p.quantity) > 0 || num(p.costPrice) > 0);
-      const totalValue = withStock.reduce((s, p) => s + num(p.quantity) * num(p.costPrice), 0);
-      return {
-        totalValue: Math.round(totalValue * 100) / 100,
-        productCount: withStock.length,
-        products: withStock.slice(0, 25).map((p) => ({
-          code: p.code,
-          name: p.nameAr || p.nameEn,
-          quantity: p.quantity,
-          costPrice: p.costPrice,
-          lineValue: Math.round(num(p.quantity) * num(p.costPrice) * 100) / 100,
-        })),
-      };
-    },
-  },
+
   {
     name: 'read.employee_payroll_history',
     labelAr: 'سجل رواتب الموظف',
@@ -709,17 +683,5 @@ export const readTools: ToolDefinition[] = [
     },
   },
   // ─── Inventory: KPIs ─────────────────────────────────────────────────────
-  {
-    name: 'read.inventory_kpis',
-    labelAr: 'مؤشرات المخزون',
-    descriptionAr: 'يعرض مؤشرات المخزون الرئيسية: قيمة المخزون، عدد المنتجات منخفضة المخزون، عدد المستودعات، عدد حركات المخزون.',
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: { type: 'object', properties: {}, required: [] },
-    execute: async (_args, ctx) => {
-      const res = await inventoryApi.getInventoryKpis(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب مؤشرات المخزون' };
-      return res.data;
-    },
-  },
+
 ];

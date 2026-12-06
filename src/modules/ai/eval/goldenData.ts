@@ -68,6 +68,7 @@ export const ROUTER_CASES: RouterCase[] = [
   { id: 'tax-vat', text: 'ما هي ضريبة القيمة المضافة هذا الشهر؟', expectPrefix: 'tax.' },
   { id: 'manufacturing-order', text: 'سجل أمر تشغيل جديد', expectTool: 'manufacturing.create_work_order' },
   { id: 'inventory-movements', text: 'اعرض حركات المخزون هذا الشهر', expectTool: 'inventory.movements_detailed' },
+  { id: 'inventory-valuation', text: 'ما قيمة المخزون الحالي؟', expectTool: 'inventory.stock_valuation' },
 ];
 
 export interface EntityCase {

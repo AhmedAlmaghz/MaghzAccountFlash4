@@ -735,6 +735,37 @@ export function summarizeBatchOutcomeForModel(
 }
 
 /**
+ * Final UI/model-facing completion line for a finished batch (Phase-8
+ * extraction from chatEngine.startBatchRun; pure). Failures are NAMED with
+ * reasons in the message itself — never a bare "ask me for details".
+ */
+export function composeBatchFinalContent(
+  final: {
+    status?: string;
+    items?: Array<{
+      seq?: number;
+      toolName?: string;
+      label?: string | null;
+      args?: Record<string, unknown> | null;
+      status?: string;
+      lastError?: string | null;
+    }>;
+  },
+  line: string,
+): string {
+  const failedNamed = (final.items ?? [])
+    .filter((i) => i.status === 'failed')
+    .slice(0, 6)
+    .map((i) => `${batchItemLabel(i)} (${(i.lastError ?? '؟').slice(0, 80)})`);
+  const failedNote = failedNamed.length > 0 ? ` — فشل: ${failedNamed.join('؛ ')}` : '';
+  return final.status === 'done'
+    ? `اكتملت الدفعة: ${line}`
+    : final.status === 'partial'
+      ? `اكتملت الدفعة جزئياً: ${line}${failedNote} — إن كان المفقود/الفاشل كياناً جديداً فاسأل المستخدم إن أراد إنشاءه ثم أعد الفاشلة`
+      : `توقفت الدفعة (${final.status}): ${line} — قل "تابع" للاستئناف في أي وقت`;
+}
+
+/**
  * Failure codes that a re-run reproduces IDENTICALLY — resuming them is a
  * futile cycle (requeue → instant same failure → partial again), which users
  * rightly read as "resume never works".

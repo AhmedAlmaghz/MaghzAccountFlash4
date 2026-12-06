@@ -874,6 +874,7 @@ export const reportTools: ToolDefinition[] = [
 
       const kpi = kpiRes.data;
       return {
+        kpis: kpi ?? undefined,
         stockValue: kpi ? Math.round(kpi.stockValue * 100) / 100 : 0,
         lowStockItems: kpi?.lowStockItems || 0,
         warehouseCount: num(warehouseRes.rows?.[0]?.count || 0),

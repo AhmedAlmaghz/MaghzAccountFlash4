@@ -128,7 +128,7 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
     // P1 (JEV): jev.score_stock rides the inventory intent.
     // Phase 1: search.* removed from advertisement (see sales group note).
     prefixes: [
-      'inventory.', 'read.inventory_kpis', 'read.inventory_valuation', 'jev.score_stock',
+      'inventory.', 'jev.score_stock',
     ],
     keywords: [
       'مخزن', 'مخازن', 'مخزون', 'منتج', 'منتجات', 'صنف', 'أصناف', 'مستودع', 'مستودعات',

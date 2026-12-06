@@ -59,7 +59,7 @@ const TOOL_ROUTES: Array<{ prefixes: string[]; target: RouteTarget }> = [
     target: { path: '/reports/low-stock-alert', labelKey: 'ai.actions.openLowStock' },
   },
   {
-    prefixes: ['read.inventory_valuation', 'inventory.stock_valuation'],
+    prefixes: ['inventory.stock_valuation'],
     target: { path: '/reports/stock-valuation', labelKey: 'ai.actions.openStockValuation' },
   },
   {
@@ -67,7 +67,7 @@ const TOOL_ROUTES: Array<{ prefixes: string[]; target: RouteTarget }> = [
     target: { path: '/reports/sales-analysis', labelKey: 'ai.actions.openSalesAnalysis' },
   },
   {
-    prefixes: ['read.inventory_kpis', 'inventory.inventory_analysis'],
+    prefixes: ['inventory.inventory_analysis'],
     target: { path: '/reports/inventory-analysis', labelKey: 'ai.actions.openInventoryAnalysis' },
   },
   {
