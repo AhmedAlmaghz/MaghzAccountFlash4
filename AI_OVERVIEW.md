@@ -400,9 +400,50 @@ typed-RPC) — both fail identically on clean HEAD.
   post-restart NUL scan over every changed file: clean (the Phase-8
   lesson held — no corrupted writes this time).
 
+## 5l. Phase-11 extraction + HR KPI merge + encoding integrity (2026-12-06)
+
+- **Batch resume extracted:** `engine/batchResume.ts` —
+  `resumeBatch(deps, batchId)` owns the full resume decision order
+  (busy/duplicate-worker → not found → done → cancelled → terminal
+  deduped message → permanent-failure refusal → retry failed / unpause →
+  run) behind callback deps (epoch/store/history);
+  `chatEngine.resumeBatchById` is a thin wiring delegate (~100 lines moved,
+  orphaned imports removed). Flow proven by `batchResumeFlow.test.ts` (6
+  cases: busy guard, done, terminal-dedupe, permanent refusal, paused
+  unpause+start, epoch guard) with mocked batch APIs.
+- **Input guard extracted:** `jev/jevGuard.ts` gained
+  `runInputGuard(companyId, text)` — the 2s deadline + honest metrics
+  (measured latency, payload-estimated tokens) live with the guard;
+  `chatEngine.send` only renders the outcome (block ends the turn, review
+  posts the advisory chip). +3 tests in `jevGuard.test.ts` (block/review/
+  pass mapping, metric recording, disabled→null).
+- **HR KPIs merged (287 → 286):** `read.hr_kpis` deleted;
+  `hr.employees_report` already fetched `getHrKpis`, so its result now
+  also carries `pendingLeaves` + `totalPayrollAmount`. Router lists in
+  `toolRouter.ts`/`jevToolRouter.ts` and the contract-test row updated.
+- **electron-builder:** `npm update electron-builder` within the declared
+  range is a no-op (already at range max 26.18.0; zero git diff) and the
+  audit stays at 11 (10 moderate + 1 high `tar` in the builder chain).
+  The major-upgrade + packaging test remains deferred by decision.
+- **Integrity lesson II (encoding):** appending to `jevGuard.ts` via
+  PowerShell `Add-Content` (PS 5.1 default ANSI) silently re-encoded the
+  two em-dashes in the new comments as single bytes `0x97` — invalid
+  UTF-8. `tsc`/`eslint`/`vitest` all passed, but rolldown failed the
+  build (`UNLOADABLE_DEPENDENCY … stream did not contain valid UTF-8`).
+  Fixed by re-encoding those bytes to proper UTF-8. Rule: never append
+  to UTF-8/Arabic sources through PowerShell — use the file tools or
+  python with explicit UTF-8; and the post-restart scan now checks UTF-8
+  validity in addition to NUL bytes (NUL scan alone missed this).
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests green: `batchResumeFlow` 6, `jevGuard` 15, `chatEngine` 33,
+  `toolsContract` 14, `goldenEval` 5. Tool count: 286.
+
 ## 6. Verification ladder (this machine)
 
-Vitest workers are environmentally dead here (60s spawn timeout, both pools).
-Proven fallback, in order: `tsc -b` → `eslint --max-warnings=0` → in-process
-esbuild-bundle checks of the real sources (`C:\Users\AbuEmad\AppData\Local\Temp\opencode\verify-phaseA\`)
-→ `vite build` → Playwright (works) → full `vitest` in CI.
+Combined/multi-file `vitest run` invocations frequently hit the 60s
+worker-spawn timeout on this machine, but single-file runs pass reliably
+(~10–35s each) — run tests one file at a time. Ladder: `tsc -b` →
+`eslint --max-warnings=0` → single-file `vitest run …` → `vite build` →
+Playwright (works) → full `vitest` in CI. After any interruption, scan
+changed files for NUL bytes AND invalid UTF-8 before trusting a green
+type-check (Phase-11 encoding lesson, §5l).

@@ -719,24 +719,7 @@ export const readTools: ToolDefinition[] = [
     },
   },
   // ─── HR: KPIs ────────────────────────────────────────────────────────────
-  {
-    name: 'read.hr_kpis',
-    labelAr: 'مؤشرات الموارد البشرية',
-    descriptionAr: 'يعرض مؤشرات HR الرئيسية: عدد الموظفين، نسبة الحضور، إجمالي مسيرات الرواتب، إلخ.',
-    permission: 'hr.view',
-    dangerLevel: 'read',
-    parameters: { type: 'object', properties: {}, required: [] },
-    execute: async (_args, ctx) => {
-      const res = await hrApi.getHrKpis(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب مؤشرات HR' };
-      return {
-        totalEmployees: res.data.totalEmployees,
-        activeEmployees: res.data.activeEmployees,
-        pendingLeaves: res.data.pendingLeaves,
-        totalPayrollAmount: res.data.totalPayrollAmount,
-      };
-    },
-  },
+
   // ─── Inventory: KPIs ─────────────────────────────────────────────────────
 
 ];

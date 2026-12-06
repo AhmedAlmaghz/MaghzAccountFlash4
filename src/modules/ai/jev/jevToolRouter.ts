@@ -46,7 +46,7 @@ const INTENT_TO_PREFIXES: Record<JevIntent, readonly string[]> = {
   sales: ['sales.', 'jev.rank_customers_churn'],
   purchases: ['purchases.'],
   inventory: ['inventory.', 'jev.score_stock'],
-  hr: ['hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service', 'read.hr_kpis'],
+  hr: ['hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service'],
   crm: ['crm.', 'manufacturing.check_bom_availability', 'jev.score_lead'],
   manufacturing: ['manufacturing.'],
   pos: ['pos.'],

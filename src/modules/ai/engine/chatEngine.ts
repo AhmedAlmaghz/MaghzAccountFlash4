@@ -9,13 +9,14 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { routeToolsForCycle } from './toolRouter';
 import { jevRouteToolsForCycle } from '../jev/jevToolRouter';
 import { recordJevMetric, recordJevRoute, estimateJevCost } from '../jev/jevMetrics';
-import { jevGuardCheck } from '../jev/jevGuard';
+import { jevGuardCheck, runInputGuard } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
-import { isBatchActive, isAnyBatchActive, batchProgressLine } from './batchRunner';
+import { isAnyBatchActive } from './batchRunner';
 import { runBatchToCompletion } from './batchAwait';
+import { resumeBatch } from './batchResume';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { assembleSendContext } from './sendContext';
@@ -23,9 +24,8 @@ import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './live
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { buildRestoredTurns } from './historyRestore';
 import { TaskLedger } from './taskLedger';
-import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
+import { summarizeBatchOutcomeForModel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
-import { planBatchResume } from './batchQueue';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { renderErrorGuidance } from './errorTaxonomy';
@@ -448,36 +448,22 @@ class ChatEngine {
       // render its authoritative block (rule 52). Resolution NEVER rewrites
       // the user's text — IDs ride in the block, the text stays.
       try {
-        const guardStart = Date.now();
-        const guard = await deadlineOr(
-          jevGuardCheck(this.ctx.companyId, userText),
-          2000,
-          null,
-          'jev-guard-input',
-        );
-        // Guard first — block ends the turn before any DB-backed resolution.
-        if (guard?.jevUsed) {
-          // Phase-10 honest metrics: measured latency + tokens estimated
-          // from the actual user text (was fabricated 120ms/180tok).
-          const estGuardTokens = estimateTokensFromText(userText);
-          recordJevMetric({
-            at: Date.now(), label: 'guard-input', latencyMs: Math.max(1, Date.now() - guardStart), inputTokens: estGuardTokens, outputTokens: 0,
-            costUsd: estimateJevCost(estGuardTokens), confidence: guard.scores.injection, jevUsed: true,
+        // Phase-11: guard + honest metrics live in jevGuard.runInputGuard;
+        // the engine only renders the outcome (block ends the turn here).
+        const guard = await runInputGuard(this.ctx.companyId, userText);
+        if (guard?.action === 'block') {
+          const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
+          store.addMessage({ role: 'assistant', kind: 'error', content: blockMsg });
+          store.setProcessing(false);
+          traceSend('cycle-end');
+          return;
+        }
+        if (guard?.action === 'review') {
+          // Advisory — prepend warning chip, but continue
+          store.addMessage({
+            role: 'assistant', kind: 'text',
+            content: `⚠️ تنبيه حراسة: الرسالة تحتوي على محتوى قد يكون توجيهاً للنظام (injection ${guard.injectionScore.toFixed(2)}). سيتم التعامل معها بحذر.`,
           });
-          if (guard.verdict === 'block') {
-            const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
-            store.addMessage({ role: 'assistant', kind: 'error', content: blockMsg });
-            store.setProcessing(false);
-            traceSend('cycle-end');
-            return;
-          }
-          if (guard.verdict === 'review') {
-            // Advisory — prepend warning chip, but continue
-            store.addMessage({
-              role: 'assistant', kind: 'text',
-              content: `⚠️ تنبيه حراسة: الرسالة تحتوي على محتوى قد يكون توجيهاً للنظام (injection ${guard.scores.injection.toFixed(2)}). سيتم التعامل معها بحذر.`,
-            });
-          }
         }
       } catch { /* guard best-effort */ }
 
@@ -734,109 +720,28 @@ class ChatEngine {
    * so permanent that re-running reproduces them verbatim).
    */
   async resumeBatchById(batchId: string): Promise<{ started: boolean; message: string }> {
-    const store = this.store();
-    if (store.isProcessing || isBatchActive(batchId)) {
-      // Already driven here — no second loop (P1 double-worker guard).
-      return { started: false, message: 'المعالج مشغول الآن — انتظر انتهاء العملية الحالية ثم أعد المحاولة' };
-    }
-    store.setProcessing(true);
-    this.touchProgress();
-    const resumeEpoch = this.recoveryCount;
-    try {
-      const got = await getBatch(batchId, { companyId: this.ctx.companyId, userId: this.ctx.userId });
-      if (!got.success || !got.data) {
-        const msg = got.error || 'الدفعة غير موجودة';
-        store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-        this.history.push({ role: 'assistant', content: msg });
-        return { started: false, message: msg };
-      }
-      const detail = got.data;
-      if (detail.status === 'done') {
-        const msg = 'الدفعة مكتملة أصلاً — لا شيء لاستئنافه';
-        store.addMessage({ role: 'assistant', kind: 'text', content: msg });
-        this.history.push({ role: 'assistant', content: msg });
-        return { started: false, message: msg };
-      }
-      if (detail.status === 'cancelled') {
-        const msg = 'الدفعة ملغاة — أنشئ دفعة جديدة بدلاً من ذلك';
-        store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-        this.history.push({ role: 'assistant', content: msg });
-        return { started: false, message: msg };
-      }
-      // P5: nothing left to resume — a partial/running batch with no
-      // queued/running items is TERMINAL work; running it again just
-      // re-emits the same summary (6 duplicate "اكتملت جزئياً" messages in
-      // session 2026-09-14 from repeated استمر on a finished partial batch).
-      const pendingItems = (detail.items ?? []).filter(
-        (i) => i.status === 'queued' || i.status === 'running',
-      ).length;
-      if (pendingItems === 0 && (detail.status === 'partial' || detail.status === 'running')) {
-        const failedNamed = (detail.items ?? [])
-          .filter((i) => i.status === 'failed')
-          .slice(0, 6)
-          .map((i) => batchItemLabel(i));
-        const msg = `لا جديد للاستئناف — الدفعة اكتملت جزئياً سابقاً (${batchProgressLine(detail)})${failedNamed.length > 0 ? ` — الفاشل: ${failedNamed.join('؛ ')}` : ''}. قل "أعد الفاشلة" إن أردت التصحيح — ولا تستدعِ الاستئناف مجدداً لهذه الدفعة (تكراره يولّد نفس الرسالة).`;
-        // الجلسة 2026-09-24: "استمر" المتكرر على دفعة منتهية ولّد 5 رسائل
-        // متطابقة تلوث السياق — لا تدفع نفس الرسالة مرتين متتاليتين.
-        const lastContent = store.messages.length > 0
-          ? String(store.messages[store.messages.length - 1]?.content ?? '')
-          : '';
-        if (lastContent === msg) return { started: false, message: msg };
-        store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-        this.history.push({ role: 'assistant', content: msg });
-        return { started: false, message: msg };
-      }
-      if (detail.failedCount > 0) {
-        // Permanent failures (bad ref, posted-document guard, duplicate…)
-        // re-fail IDENTICALLY on every resume — users rightly read that as
-        // "resume never works". Refuse honestly with per-item fixes instead
-        // of burning a worker cycle to land on the same partial state.
-        const failed = (detail.items ?? []).filter((i) => i.status === 'failed');
-        const plan = planBatchResume(failed);
-        if (plan.action === 'refuse-permanent') {
-          store.addMessage({ role: 'assistant', kind: 'error', content: plan.message });
-          this.history.push({ role: 'assistant', content: plan.message });
-          return { started: false, message: plan.message };
-        }
-        const retry = await aiApi.batchRetryFailed(this.ctx.companyId, this.ctx.userId, batchId);
-        if (!retry.success) {
-          const msg = retry.error || 'فشل إعادة العناصر الفاشلة';
-          store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-          this.history.push({ role: 'assistant', content: msg });
-          return { started: false, message: msg };
-        }
-      } else if (detail.status === 'paused') {
-        const unpause = await aiApi.batchSetStatus(this.ctx.companyId, this.ctx.userId, batchId, 'running');
-        if (!unpause.success) {
-          const msg = unpause.error || 'فشل إلغاء الإيقاف';
-          store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-          this.history.push({ role: 'assistant', content: msg });
-          return { started: false, message: msg };
-        }
-      }
-      const messageContent = `استئناف الدفعة: ${detail.title || batchId}`;
-      const messageId = store.addMessage({
-        role: 'assistant',
-        kind: 'text',
-        content: messageContent,
-      });
-      this.history.push({ role: 'assistant', content: messageContent });
-      this.abortRequested = false;
-      await this.startBatchRun(batchId, messageId);
-      return { started: true, message: messageContent };
-    } catch (e) {
-      // P2 fix: this path had try/finally but NO catch — getBatch /
-      // batchRetryFailed / batchSetStatus rejections vanished silently (and
-      // risked unhandled rejections). Surface an honest error instead.
-      const errorText = e instanceof Error ? e.message : String(e);
-      const msg = `فشل استئناف الدفعة: ${errorText}`;
-      store.addMessage({ role: 'assistant', kind: 'error', content: msg });
-      this.history.push({ role: 'assistant', content: msg });
-      return { started: false, message: msg };
-    } finally {
-      // Phase-2 epoch guard (same rationale as send's finally).
-      if (resumeEpoch === this.recoveryCount) store.setProcessing(false);
-    }
+    // Orchestration lives in ./batchResume (Phase-11 extraction); this
+    // wires engine state (epoch/store/history) into its deps.
+    return resumeBatch(
+      {
+        companyId: this.ctx.companyId,
+        userId: this.ctx.userId,
+        epoch: this.recoveryCount,
+        currentEpoch: () => this.recoveryCount,
+        isProcessing: () => this.store().isProcessing,
+        setProcessing: (v) => this.store().setProcessing(v),
+        touchProgress: () => this.touchProgress(),
+        addMessage: (msg) => this.store().addMessage(msg),
+        pushHistoryAssistant: (content) => this.history.push({ role: 'assistant', content }),
+        lastStoreContent: () => {
+          const msgs = this.store().messages;
+          return msgs.length > 0 ? String(msgs[msgs.length - 1]?.content ?? '') : '';
+        },
+        clearAbort: () => { this.abortRequested = false; },
+        startBatchRun: (bid, mid) => this.startBatchRun(bid, mid),
+      },
+      batchId,
+    );
   }
 
   /** Dispose all renderer-side state at an authentication boundary. */

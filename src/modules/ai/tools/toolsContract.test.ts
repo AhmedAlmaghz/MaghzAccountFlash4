@@ -213,7 +213,6 @@ describe('AI tools contract gate (CI)', () => {
       'read.employee_payroll_history': 'hr.view',
       'read.attendance_summary': 'hr.view',
       'read.end_of_service': 'hr.view',
-      'read.hr_kpis': 'hr.view',
     };
     // search.* by ENTITY — the searched entity's owning module must grant.
     const SEARCH_ENTITY_VIEW: Record<string, string> = {

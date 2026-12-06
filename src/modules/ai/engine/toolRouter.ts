@@ -137,7 +137,7 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
   },
   {
     prefixes: [
-      'hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service', 'read.hr_kpis',
+      'hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service',
     ],
     keywords: [
       'موظف', 'موظفين', 'موظفون', 'راتب', 'رواتب', 'مسير', 'حضور', 'غياب', 'انصراف',

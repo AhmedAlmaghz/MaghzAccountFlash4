@@ -1086,6 +1086,9 @@ export const reportTools: ToolDefinition[] = [
       return {
         totalEmployees: hrKpi?.totalEmployees ?? num(a.total),
         activeEmployees: num(a.active),
+        // Phase-11 merge (read.hr_kpis removed): raw KPI fields ride along.
+        pendingLeaves: hrKpi?.pendingLeaves ?? 0,
+        totalPayrollAmount: hrKpi?.totalPayrollAmount ?? 0,
         departments,
         averageBaseSalary: Math.round(num(a.avg_salary) * 100) / 100,
       };
