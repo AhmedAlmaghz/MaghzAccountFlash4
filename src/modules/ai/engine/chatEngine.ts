@@ -1,6 +1,5 @@
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
-import { aiApi } from '../api';
 import { aiPersistence } from '../api/persistence';
 import { useAiStore } from '../store';
 import { getVisibleTools } from '../tools/registry';
@@ -19,6 +18,7 @@ import { regenerateLastTurn } from './regenerateTurn';
 import { runSendTurn } from './sendTurn';
 import { routeCycleTools } from './toolRouting';
 import { restoreSessionHistory } from './sessionRestore';
+import { drainStreamingStage } from './streamStage';
 import { llmTextOf } from './llmParts';
 import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
@@ -37,15 +37,9 @@ import { persistUsageLog } from './usageLog';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
-import type { ChatMessage, LlmCompletionData, LlmMessage, LlmStreamChunk, LlmTool, PendingToolCall, ToolContext } from '../types';
+import type { ChatMessage, LlmCompletionData, LlmMessage, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
-import {
-  MAX_COMPLETION_TOKENS,
-  STREAM_TOTAL_TIMEOUT_MS,
-  reconstructResponseFromChunks,
-  type ProviderResponse,
-  type StreamOutcome,
-} from './streaming';
+import type { StreamOutcome } from './streaming';
 export {
   MAX_COMPLETION_TOKENS,
   STREAM_TOTAL_TIMEOUT_MS,
@@ -791,198 +785,25 @@ class ChatEngine {
   }
 
   /**
-   * Non-streaming provider call shared by the three stream-failure paths
-   * (failed done-result, empty stream, mid-stream throw). Was three
-   * byte-identical inline blocks — the flags reset existed in one twin but
-   * not the others (the swallowed-fallback-answer P1). One definition now.
-   */
-  private async completeFallback(llmTools: LlmTool[]): Promise<ProviderResponse> {
-    this.touchProgress();
-    const response = await deadlineOr(
-      aiApi.complete({
-        companyId: this.ctx.companyId,
-        messages: this.buildMessages(),
-        tools: llmTools.length > 0 ? llmTools : undefined,
-        temperature: 0.2,
-        maxTokens: MAX_COMPLETION_TOKENS,
-      }) as Promise<ProviderResponse | null>,
-      90000,
-      null,
-      'complete-fallback',
-    );
-    if (!response) throw new Error('مهلة 90 ثانية — المزوّد لم يرد على المسار غير المتدفق');
-    this.touchProgress();
-    return response;
-  }
-
-  /**
-   * Streaming stage: opens the provider stream behind a placeholder bubble,
-   * drains it (manual next() so the done-value is captured), and falls back
-   * to completeFallback() on every failure shape. Never throws for provider
-   * failures — they become an honest non-streaming response instead.
+   * Streaming stage: opens the provider stream behind a placeholder
+   * bubble, drains it, and falls back to the non-streaming complete
+   * on every failure shape. Orchestration lives in ./streamStage
+   * (Phase-17 extraction); this wires engine state (store/messages/
+   * abort flag) into its deps.
    */
   private async drainStreaming(llmTools: LlmTool[]): Promise<StreamOutcome> {
-    let response: ProviderResponse;
-    let streamingId: string | null = null;
-    // Tracks whether the streaming placeholder received real text content.
-    // If so, the placeholder IS the final assistant bubble — adding a second
-    // message below would render the same text twice.
-    let streamedContent = false;
-    let contentAcc = '';
-
-    try {
-      traceSend('stream-start');
-      const streamGen = aiApi.startStream({
+    return drainStreamingStage(
+      {
         companyId: this.ctx.companyId,
-        messages: this.buildMessages(),
-        tools: llmTools.length > 0 ? llmTools : undefined,
-        temperature: 0.2,
-        maxTokens: MAX_COMPLETION_TOKENS,
-      });
-
-      // Add a streaming placeholder so the user sees content appear
-      streamingId = this.store().addMessage({
-        role: 'assistant',
-        kind: 'text',
-        content: '',
-      });
-
-      const chunks: LlmStreamChunk[] = [];
-      // Incremental accumulation + rAF-throttled flushes: re-joining every
-      // chunk was O(n²) and each chunk triggered a full message-list render.
-      const sid = streamingId;
-      let flushScheduled = false;
-      const scheduleFlush = () => {
-        if (flushScheduled) return;
-        flushScheduled = true;
-        const run = () => {
-          flushScheduled = false;
-          this.store().updateMessageContent(sid, stripImitationToolBlocks(contentAcc));
-        };
-        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-        else setTimeout(run, 16);
-      };
-
-      // Stream watchdog: race the drain against a hard ceiling. A stuck
-      // `for await` (lost done-event, dead IPC, hung provider) can NOT be
-      // freed by generator.return() — a pending next() stays pending — so
-      // the timed-out drain is ABANDONED, not awaited. Its late settlement,
-      // if any, only touches the placeholder id + local array: harmless
-      // after we fall through to the complete() fallback below.
-      // Returns 'stopped' when the user pressed stop mid-stream.
-      //
-      // P1 fix: the loop is driven with manual next() (not `for await`)
-      // so the generator's DONE VALUE is captured. The main process ends
-      // an aborted stream with {success:false, error} (90s provider abort,
-      // timeouts) — `for await` silently discarded that value, so a
-      // half-delivered report became a successful final response with
-      // finishReason:null. Now a failed done-result routes to the honest
-      // complete() fallback instead of presenting truncation as success.
-      // Holder object (not a captured `let`): TS keeps a `= null`
-      // initializer narrowing across closures, which would make the check
-      // below "unreachable" (never). Property narrowing is reset by the
-      // `await Promise.race` below, so the declared type applies there.
-      const streamDoneBox: { result: { success: boolean; error?: string } | null } = { result: null };
-      const drainStream = async (): Promise<'drained' | 'stopped'> => {
-        for (;;) {
-          const step = await streamGen.next();
-          if (step.done) {
-            const doneValue = step.value as unknown as { success: boolean; error?: string } | undefined;
-            streamDoneBox.result = doneValue ?? null;
-            return 'drained';
-          }
-          const chunk = step.value;
-          // Stop button: finalize the partial text and end the request.
-          if (this.abortRequested) {
-            this.abortRequested = false;
-            // Drain the generator so its cleanup (listener removal) runs.
-            void streamGen.return?.({ success: false, error: 'stopped' }).catch(() => {});
-            if (streamedContent && streamingId) {
-              this.store().updateMessageContent(streamingId, stripImitationToolBlocks(contentAcc));
-            }
-            return 'stopped';
-          }
-          chunks.push(chunk);
-          this.touchProgress();
-          if (chunk.type === 'content' && chunk.content) {
-            if (!streamedContent) traceSend('first-chunk');
-            streamedContent = true;
-            contentAcc += chunk.content;
-            scheduleFlush();
-          }
-        }
-      };
-      const drainOutcome = await Promise.race([
-        drainStream(),
-        new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), STREAM_TOTAL_TIMEOUT_MS)),
-      ]);
-      traceSend(`stream-end:${drainOutcome}`);
-      if (drainOutcome === 'timeout') {
-        void streamGen.return?.({ success: false, error: 'stream timeout' }).catch(() => {});
-        throw new Error('انتهت مهلة البث (120 ثانية) دون اكتمال — تم التحويل للطلب المباشر');
-      }
-      if (drainOutcome === 'stopped') {
-        this.store().addMessage({
-          role: 'assistant',
-          kind: 'text',
-          content: '⏹️ أوقفت التوليد بطلبك — المحتوى أعلاه جزئي.',
-        });
-        return { outcome: 'stopped' };
-      }
-
-      // P1 (paired with the drain fix above): a failed done-result means
-      // the provider aborted mid-report (timeout/overload) — the partial
-      // chunks must NOT be presented as a complete success. Route to the
-      // honest non-streaming fallback; the transient-retry below still
-      // applies to its error text.
-      if (streamDoneBox.result && !streamDoneBox.result.success) {
-        if (streamingId) {
-          this.store().removeMessage(streamingId);
-        }
-        this.touchProgress();
-        // The failed stream's partial text died with its placeholder: reset
-        // the streaming flags so the fallback below renders its FRESH
-        // content as a NEW bubble instead of updating the removed one
-        // (which would silently swallow the answer).
-        streamingId = null;
-        streamedContent = false;
-        contentAcc = '';
-        response = await this.completeFallback(llmTools);
-      } else if (chunks.length > 0) {
-        response = { success: true, data: reconstructResponseFromChunks(chunks) };
-      } else {
-        // Empty stream — fall back to non-streaming, remove placeholder
-        this.store().removeMessage(streamingId);
-        this.touchProgress();
-        response = await this.completeFallback(llmTools);
-      }
-    } catch {
-      // Streaming failed — remove placeholder, fall back to non-streaming.
-      // P1 fix: reset the streaming flags here exactly like the failed-done
-      // path above — otherwise the complete() answer below is written into
-      // the REMOVED placeholder (streamedContent && streamingId stays true)
-      // and the user never sees it.
-      if (streamingId) {
-        this.store().removeMessage(streamingId);
-      }
-      streamingId = null;
-      streamedContent = false;
-      contentAcc = '';
-      this.touchProgress();
-      // Never-throws contract (see method doc): if the fallback itself
-      // fails, surface an honest failed response for runLoop's
-      // transient-retry/error path instead of escaping drainStreaming.
-      try {
-        response = await this.completeFallback(llmTools);
-      } catch (fallbackErr) {
-        response = {
-          success: false,
-          error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
-        };
-      }
-    }
-
-    return { outcome: 'responded', response, streamingId, streamedContent };
+        touchProgress: () => this.touchProgress(),
+        buildMessages: () => this.buildMessages(),
+        consumeAbort: () => this.consumeAbort(),
+        addMessage: (msg) => this.store().addMessage(msg),
+        updateMessageContent: (id, content) => this.store().updateMessageContent(id, content),
+        removeMessage: (id) => this.store().removeMessage(id),
+      },
+      llmTools,
+    );
   }
 
   /**

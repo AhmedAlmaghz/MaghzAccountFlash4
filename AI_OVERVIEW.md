@@ -617,6 +617,42 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `sessionRestoreFlow` 9, `chatEngine` 33. Tool count
   unchanged: 286. Version remains `0.39.0`; JEV key still absent.
 
+## 5r. Phase-17 stream-stage extraction (2026-12-07)
+
+- **Streaming stage extracted:** `engine/streamStage.ts` —
+  `drainStreamingStage(deps, llmTools)` + internal
+  `completeFallback(deps, llmTools)` own the provider stream
+  lifecycle: placeholder bubble, manual-`next()` drain capturing the
+  done-value (failed done = provider aborted mid-report, never
+  presented as success), hard-ceiling watchdog race (stuck drain
+  abandoned, not awaited), stop-button consumption, rAF-throttled
+  placeholder flushes, and the shared non-streaming fallback on
+  every failure shape with placeholder/flag resets (the
+  swallowed-fallback-answer P1 class). Never-throws contract
+  preserved: a failing fallback becomes an honest failed response.
+  `chatEngine.drainStreaming` is a thin delegate; the abort flag is
+  consumed via deps (`consumeAbort`, the engine's existing
+  read+reset primitive — observably identical to the inline
+  access it replaces). Six orphaned imports removed from
+  `chatEngine` (streaming constants/types now type-only there; the
+  re-export block is untouched).
+- **Tests:** `streamStageFlow.test.ts` (7): happy reconstruction,
+  failed done-result fallback, empty-stream fallback, mid-stream
+  throw fallback, fallback-also-fails never-throws (incl. the
+  faithful double-complete-call in the catch), mid-stream stop
+  (partial finalized, later chunks excluded), startStream throwing
+  before any placeholder exists. The 120s timeout race path is
+  transcribed verbatim but not unit-driven (would need fake-timer
+  racing against a never-yielding generator; chatEngine.test covers
+  the integrated loop).
+- **Remaining core:** `runLoop()` orchestration over `runToolCalls`
+  (~275 lines, the largest remaining stage), `recordAssistantTurn`,
+  `finalizeText`, the stall watchdog cluster, and
+  `ensureCompanyScope`.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `streamStageFlow` 7, `chatEngine` 33. Tool count unchanged:
+  286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
