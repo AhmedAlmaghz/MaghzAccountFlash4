@@ -37,6 +37,17 @@ export function prunePendingCall(calls: PendingToolCall[], callId: string): Pend
   return calls.filter((c) => c.callId !== callId);
 }
 
+/**
+ * Append a JEV badge/reason to a card summary (Phase-9 extraction): joins
+ * with ' — ' and never duplicates a badge already present. Empty badge →
+ * summary unchanged ('' when no summary either).
+ */
+export function withBadge(current: string | undefined, badge: string | undefined): string {
+  if (!badge) return current ?? '';
+  if (current?.includes(badge)) return current;
+  return [current, badge].filter(Boolean).join(' — ');
+}
+
 /** True when this exact write already failed enough to stop re-asking. */
 export function hasExhaustedRetries(attempts: Map<string, number>, toolName: string, args: unknown): boolean {
   return (attempts.get(writeAttemptKey(toolName, args)) ?? 0) >= WRITE_RETRY_LIMIT;

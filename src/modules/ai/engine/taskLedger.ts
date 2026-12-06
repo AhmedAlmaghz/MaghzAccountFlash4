@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types';
+import { buildIdempotencyKey } from './batchQueue';
 
 /**
  * سجل المهمة الدائم (Session Task Ledger) — ذاكرة المهمة خارج نافذة السياق.
@@ -322,10 +323,16 @@ export class TaskLedger {
         const entity = extractLedgerEntity({ tool: tc.toolName, args: tc.args });
         if (entity) this.registerEntities([entity]);
         const summary = typeof tc.resultSummary === 'string' ? tc.resultSummary : '';
-        if (/created|done|success/i.test(summary)) {
-          // Persisted summary contains the idempotency evidence — recover
-          // a stable key so the cross-batch guard survives reload.
-          this.registerCompletedKeys([`${tc.toolName}::restored`]);
+        // Phase-9 fix: register the REAL idempotency key (buildIdempotencyKey
+        // sanitizes internally, matching the executor's key for the same
+        // call). The old `${tool}::restored` placeholder never matched any
+        // lookup, and the English-only summary regex missed Arabic success
+        // summaries — the duplicate guard went blind after every reload.
+        // Persisted status is authoritative; the regex is the legacy fallback.
+        if (tc.status === 'success' || /created|done|success/i.test(summary)) {
+          this.registerCompletedKeys([
+            buildIdempotencyKey(tc.toolName, (tc.args ?? {}) as Record<string, unknown>),
+          ]);
         }
       }
     }

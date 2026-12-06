@@ -29,7 +29,7 @@ import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { classifyToolError, renderErrorGuidance } from './errorTaxonomy';
 import { attachmentContextBlock } from './llmParts';
 import { resolveArgsForCard } from './cardResolvers';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards, buildFabricationCorrectionMessage } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
@@ -118,6 +118,7 @@ import {
   WRITE_RETRY_LIMIT,
   writeAttemptKey as writeAttemptKeyFn,
   readAttemptKey as readAttemptKeyFn,
+  withBadge,
 } from './confirmations';
 export { WRITE_RETRY_LIMIT, findPendingCall, hasExhaustedRetries, prunePendingCall, writeAttemptKey, readAttemptKey } from './confirmations';
 
@@ -585,7 +586,7 @@ class ChatEngine {
           const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
           store.updateToolCall(messageId, {
             status: 'error',
-            argsSummary: [currentSummary, badge || reason].filter(Boolean).join(' — '),
+            argsSummary: withBadge(currentSummary, badge || reason),
             resultSummary: reason,
           });
           const key = ChatEngine.writeAttemptKey(pending.toolName, pending.args);
@@ -598,10 +599,9 @@ class ChatEngine {
         const badge = postingBadge(postingCheck.result);
         if (badge) {
           const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
-          if (!currentSummary?.includes(badge)) {
-            store.updateToolCall(messageId, {
-              argsSummary: [currentSummary, badge].filter(Boolean).join(' — '),
-            });
+          const merged = withBadge(currentSummary, badge);
+          if (merged !== (currentSummary ?? '')) {
+            store.updateToolCall(messageId, { argsSummary: merged });
           }
         }
       }
@@ -1064,9 +1064,7 @@ class ChatEngine {
 
     this.history.push({
       role: 'user',
-      content:
-        '[تنبيه نظام — إلزامي]: ردّك الأخير ادّعى تنفيذ عملية (إنشاء/ترحيل مستند أو قيد) دون استدعاء أي أداة كتابة حقيقية، وهذا ممنوع تماماً ولن يُعرض على المستخدم. أكمل الآن بأحد أمرين فقط: (1) استدعِ الأداة المناسبة فعلياً بالمعطيات المتوفرة عبر function-calls، أو (2) أقرّ بوضوح أن العملية لم تُنفَّذ واذكر السبب.' +
-        (extraContext ?? ''),
+      content: buildFabricationCorrectionMessage(extraContext),
     });
 
     await this.runLoop();
@@ -2043,7 +2041,7 @@ class ChatEngine {
               toolName: tc.name,
               label: tool?.labelAr ?? tc.name,
               args: tc.arguments,
-              argsSummary: [baseSummary, badge || reason].filter(Boolean).join(' — '),
+              argsSummary: withBadge(baseSummary, badge || reason),
               status: 'error',
               dangerLevel: tool?.dangerLevel ?? 'write',
               resultSummary: reason,

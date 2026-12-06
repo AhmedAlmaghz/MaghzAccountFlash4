@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../types';
-import { localToday, localDateParts } from '../engine/dateUtils';
+import { localToday } from '../engine/dateUtils';
 import { toDateString } from '@/core/utils/mapPgRow';
 import { accountingApi } from '@/modules/accounting/api';
 import { accountingService } from '@/modules/accounting/services';
@@ -1058,48 +1058,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'hr.attendance_report',
-    labelAr: 'تقرير الحضور والانصراف',
-    descriptionAr: 'يعرض تقرير الحضور ليوم محدد: عدد الحاضرين، الغائبين، المتأخرين.',
-    permission: 'hr.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        date: { type: 'string', description: 'التاريخ YYYY-MM-DD (اختياري — افتراضياً اليوم)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const dateStr = typeof args.date === 'string' && args.date ? args.date : localToday();
-      // Parse locally (no UTC shift): new Date('YYYY-MM-DD') is UTC midnight
-      // and reads the wrong month/year in western timezones.
-      const parts = localDateParts(dateStr);
-      if (!parts) return { error: 'صيغة التاريخ غير صحيحة — استخدم YYYY-MM-DD' };
-      const { month, year } = parts;
 
-      const res = await hrApi.getAttendance(ctx.companyId, month, year);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب تقرير الحضور' };
-
-      const dayRecords = res.data.filter(a => a.date === dateStr);
-      const present = dayRecords.filter(a => a.status === 'present').length;
-      const late = dayRecords.filter(a => a.status === 'late').length;
-      const absent = dayRecords.filter(a => a.status === 'absent').length;
-      const onLeave = dayRecords.filter(a => a.status === 'on_leave').length;
-
-      // Get total employees from KPIs
-      const kpiRes = await hrApi.getHrKpis(ctx.companyId);
-      const totalEmployees = kpiRes.data?.totalEmployees || dayRecords.length;
-
-      return {
-        date: dateStr,
-        present, late, absent, onLeave,
-        total: totalEmployees,
-        recorded: dayRecords.length,
-        attendanceRate: pct(present + late, totalEmployees),
-      };
-    },
-  },
 
   {
     name: 'hr.leaves_report',

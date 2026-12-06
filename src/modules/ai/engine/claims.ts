@@ -236,6 +236,18 @@ export type FinalTextVerdict =
  *     writes/no evidence on a clean ledger.
  *  3. Textual imitation tool-blocks with zero writes this send.
  */
+/**
+ * Synthetic correction turn injected after a fabrication trip (Phase-9
+ * extraction from chatEngine.correctFabricatedReply; pure string shaping).
+ * The model must either call the real tool or honestly admit nothing ran.
+ */
+export function buildFabricationCorrectionMessage(extraContext?: string): string {
+  return (
+    '[تنبيه نظام — إلزامي]: ردّك الأخير ادّعى تنفيذ عملية (إنشاء/ترحيل مستند أو قيد) دون استدعاء أي أداة كتابة حقيقية، وهذا ممنوع تماماً ولن يُعرض على المستخدم. أكمل الآن بأحد أمرين فقط: (1) استدعِ الأداة المناسبة فعلياً بالمعطيات المتوفرة عبر function-calls، أو (2) أقرّ بوضوح أن العملية لم تُنفَّذ واذكر السبب.' +
+    (extraContext ?? '')
+  );
+}
+
 export function evaluateFinalTextGuards(input: FinalTextGuardInput): FinalTextVerdict {
   const noWrites = input.successfulWritesThisSend === 0;
   if (noWrites && claimsBusinessAction(input.raw) && !input.claimMatchesExecutedWrite) {

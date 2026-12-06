@@ -65,6 +65,7 @@ export const ROUTER_CASES: RouterCase[] = [
   { id: 'pos-shift', text: 'افتح وردية الكاشير', expectTool: 'pos.get_active_shift' },
   { id: 'dialect-egyptian', text: 'عاوز أشوف فواتير البيع', expectTool: 'sales.get_invoices' },
   { id: 'hr-payroll', text: 'طلع لي كشف رواتب الموظفين', expectTool: 'hr.get_employees' },
+  { id: 'hr-attendance-day', text: 'ما هو حضور اليوم؟', expectTool: 'read.attendance_summary' },
   { id: 'tax-vat', text: 'ما هي ضريبة القيمة المضافة هذا الشهر؟', expectPrefix: 'tax.' },
   { id: 'manufacturing-order', text: 'سجل أمر تشغيل جديد', expectTool: 'manufacturing.create_work_order' },
   { id: 'inventory-movements', text: 'اعرض حركات المخزون هذا الشهر', expectTool: 'inventory.movements_detailed' },

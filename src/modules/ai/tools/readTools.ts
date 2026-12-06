@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../types';
-import { localToday, localMonthStart } from '../engine/dateUtils';
+import { localToday, localMonthStart, localDateParts } from '../engine/dateUtils';
 import { guardSqlQuery } from '../security/sqlGuard';
 import { getDbAdapter } from '@/core/database/adapters';
 import { salesApi } from '@/modules/sales/api';
@@ -582,7 +582,7 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'read.attendance_summary',
     labelAr: 'ملخص الحضور',
-    descriptionAr: 'يعرض ملخص الحضور والانصراف لفترة محددة (عدد الحاضرين، الغائبين، المتأخرين، في إجازة ونسبة الحضور). يمكن تحديد الشهر والسنة.',
+    descriptionAr: 'يعرض ملخص الحضور والانصراف لفترة محددة (عدد الحاضرين، الغائبين، المتأخرين، في إجازة ونسبة الحضور). يمكن تحديد الشهر والسنة، أو تمرير date (YYYY-MM-DD) لعرض حضور يوم واحد مع إجمالي الموظفين.',
     // P0-6 fix: this tool reads module data gated by hr.view — ai.use alone
     // leaked it to every AI user (e.g. sales_rep without hr.view).
     permission: 'hr.view',
@@ -592,15 +592,45 @@ export const readTools: ToolDefinition[] = [
       properties: {
         month: { type: 'number', description: 'رقم الشهر (1-12، افتراضي الشهر الحالي)' },
         year: { type: 'number', description: 'السنة (افتراضي السنة الحالية)' },
+        date: { type: 'string', description: 'تاريخ محدد YYYY-MM-DD لعرض حضور يوم واحد بدل ملخص الشهر (اختياري)' },
       },
     },
     execute: async (args, ctx) => {
       const now = new Date();
-      const month = num(args.month) || (now.getMonth() + 1);
-      const year = num(args.year) || now.getFullYear();
+      const dateStr = typeof args.date === 'string' && args.date ? args.date : '';
+      const parsed = dateStr ? localDateParts(dateStr) : null;
+      if (dateStr && !parsed) return { error: 'صيغة التاريخ غير صالحة — استخدم YYYY-MM-DD' };
+      const month = parsed ? parsed.month : (num(args.month) || (now.getMonth() + 1));
+      const year = parsed ? parsed.year : (num(args.year) || now.getFullYear());
       const res = await hrApi.getAttendance(ctx.companyId, month, year);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الحضور' };
       const records = res.data;
+      // Phase-9 merge (hr.attendance_report removed): single-day mode with
+      // company headcount denominator, mirroring the deleted report exactly.
+      if (parsed) {
+        const dayRecords = records.filter((r) => r.date === dateStr);
+        const kpiRes = await hrApi.getHrKpis(ctx.companyId);
+        const totalEmployees = kpiRes.data?.totalEmployees || dayRecords.length;
+        const dPresent = dayRecords.filter((r) => r.status === 'present').length;
+        const dLate = dayRecords.filter((r) => r.status === 'late').length;
+        return {
+          date: dateStr,
+          present: dPresent,
+          late: dLate,
+          absent: dayRecords.filter((r) => r.status === 'absent').length,
+          onLeave: dayRecords.filter((r) => r.status === 'on_leave').length,
+          total: totalEmployees,
+          recorded: dayRecords.length,
+          attendanceRate: totalEmployees ? Math.round(((dPresent + dLate) / totalEmployees) * 10000) / 100 : 0,
+          details: dayRecords.slice(0, 50).map((r) => ({
+            employee: r.employeeName,
+            date: r.date,
+            checkIn: r.checkIn,
+            checkOut: r.checkOut,
+            status: r.status,
+          })),
+        };
+      }
       const present = records.filter((r) => r.status === 'present').length;
       const absent = records.filter((r) => r.status === 'absent').length;
       const late = records.filter((r) => r.status === 'late').length;

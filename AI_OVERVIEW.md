@@ -348,6 +348,28 @@ typed-RPC) — both fail identically on clean HEAD.
   rewrites across many files should be followed by a NUL/parse check
   after any session interruption.
 
+## 5j. Phase-9 ledger fix + attendance merge + dependency audit (2026-12-06)
+
+- **TaskLedger restore keys fixed:** `rebuildFromMessages` registered
+  `${tool}::restored` placeholders gated on an English regex over Arabic
+  summaries — the duplicate guard was blind after every reload. It now
+  registers the REAL `buildIdempotencyKey(tool, args)` for persisted
+  `status:'success'` writes (summary regex kept as legacy fallback).
+- **Attendance merged (291 → 290 tools):** `read.attendance_summary`
+  gained single-day mode (`date` param: day counts + headcount denominator
+  via `getHrKpis`, mirroring the deleted `hr.attendance_report` exactly);
+  the report tool is deleted. Golden gained an attendance-day case.
+- **Decomposition (cont.):** `claims.buildFabricationCorrectionMessage`
+  (pure) and `confirmations.withBadge` (pure) extracted; `chatEngine`
+  delegates; the duplicated resume-if-drained blocks in
+  `resolveConfirmation` unified into `resumeLoopIfDrained()`.
+- **Dependencies:** `npm audit fix` (non-breaking ranges only): 16 → 11
+  vulnerabilities (critical cross-spawn and the dompurify/minimatch/
+  react-router highs resolved via lockfile patches; verified with tsc +
+  vite build). Remaining 11 are the electron-builder chain + tar via
+  electron-builder, fixable only by the electron-builder major bump —
+  deferred to a dedicated packaging test (builder runs at release time).
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).
