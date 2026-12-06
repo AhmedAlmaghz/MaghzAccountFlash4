@@ -183,14 +183,32 @@ export const memoryTools: ToolDefinition[] = [
       }
       // Phase-3 relevance ranking: normalized token overlap (substring is
       // the single-token special case), recency breaks ties.
-      const qTokens = [...new Set(normalizeArabic(q.toLowerCase()).split(/\s+/).filter((t) => t.length >= 2))];
+      // Phase-6 blend: + char-trigram Jaccard so spelling variants and
+      // word-order variants rank sanely (semantic-lite, no embeddings dep).
+      const nq = normalizeArabic(q.toLowerCase());
+      const qTokens = [...new Set(nq.split(/\s+/).filter((t) => t.length >= 2))];
+      const trigrams = (s: string): Set<string> => {
+        const padded = `  ${s} `;
+        const out = new Set<string>();
+        for (let i = 0; i + 3 <= padded.length; i++) out.add(padded.slice(i, i + 3));
+        return out;
+      };
+      const qTri = trigrams(nq);
+      const jaccard = (a: Set<string>, b: Set<string>): number => {
+        if (a.size === 0 || b.size === 0) return 0;
+        let inter = 0;
+        for (const x of a) if (b.has(x)) inter++;
+        return inter / (a.size + b.size - inter);
+      };
       const scored = facts
         .map((f) => {
           const nt = normalizeArabic(f.text.toLowerCase());
           const hits = qTokens.filter((t) => nt.includes(t)).length;
-          return { f, score: qTokens.length ? hits / qTokens.length : 0 };
+          const tokenScore = qTokens.length ? hits / qTokens.length : 0;
+          const triScore = jaccard(qTri, trigrams(nt));
+          return { f, score: 0.6 * tokenScore + 0.4 * triScore, tokenScore, triScore };
         })
-        .filter((s) => s.score > 0)
+        .filter((s) => s.tokenScore > 0 || s.triScore >= 0.3)
         .sort((a, b) => b.score - a.score || b.f.createdAt.localeCompare(a.f.createdAt));
       return { facts: scored.slice(0, 50).map((s) => s.f), totalFacts: facts.length };
     },

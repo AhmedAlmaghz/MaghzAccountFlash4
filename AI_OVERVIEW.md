@@ -266,6 +266,38 @@ typed-RPC) — both fail identically on clean HEAD.
   god-class duties (send orchestration, confirmation resume, batch-await)
   are the next extraction targets behind the golden + engine test nets.
 
+## 5g. Phase-6 consolidation (2026-12-06)
+
+- **Duplicate invoice registers removed (297 → 293 tools):**
+  `sales.invoice_register` and `purchases.purchase_register` were exact
+  re-implementations of `sales.get_invoices`/`purchases.get_invoices`
+  (same paginated API; register's "includes lines" description was
+  false). Merged: canonical `get_invoices` caps raised 25 → 50, sales
+  variant gained `outstanding`+`currency`. Zero external references
+  existed. Remaining near-duplicate families (customer statements with
+  different windows, stock-movement aggregations, invoice detailed vs
+  register-class lists) stay description-disambiguated pending per-family
+  golden proof.
+- **Nested arg validation:** `argValidator` recurses into array items and
+  nested objects with indexed paths (`lines[2].quantity`), depth-capped.
+- **Gate repairs:** `typedRpcSurfaceGate` spread counting follows the
+  intentional wrap-then-spread form in `getRPC()`; `desktopRawSqlGate`
+  re-baselined 370 → 395 with a dated justification (21 report pages +
+  enumerated drift, computed with the gate's own scanner). Both gates
+  green; typed-RPC migration of report pages remains tracked debt.
+- **Decomposition (cont.):** final-text guard decision →
+  `claims.evaluateFinalTextGuards` (pure); sticky skills selection →
+  `skills/registry.selectSkillsForStickyTurns`; live-context fetch →
+  `engine/liveContext.ts` (per-company TTL cache). `chatEngine` keeps
+  thin delegates; send orchestration/confirmation-resume/batch-await
+  remain the next extraction targets.
+- **Memory recall v2:** trigram-Jaccard blended with token overlap
+  (0.6/0.4) — adjacent-phrase facts outrank newer scattered-token ones.
+  No embeddings dependency; honest semantic-lite.
+- **JEV measurement:** `jevRouterCompare` stays key-gated (no key in this
+  environment); run it with TYPESAFE_API_KEY set to produce the
+  promotion numbers. Until then JEV remains advisory (Phase-0 decision).
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

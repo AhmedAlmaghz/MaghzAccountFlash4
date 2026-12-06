@@ -207,3 +207,53 @@ export function claimMatchesExecutedWrite(history: LlmMessage[], content: string
     }),
   );
 }
+
+/** Inputs for the final-text anti-fabrication decision (Phase-6 extraction
+ *  from chatEngine.finalizeText; pure — the engine supplies evidence). */
+export interface FinalTextGuardInput {
+  raw: string;
+  /** Successful writes executed during THIS send. */
+  successfulWritesThisSend: number;
+  /** Failed task names from the session ledger (global-completion check). */
+  failedTaskNames: string[];
+  /** claimMatchesExecutedWrite(history, raw) — evidence-backed claim? */
+  claimMatchesExecutedWrite: boolean;
+  /** stripImitationToolBlocks(raw) !== raw */
+  hasImitationBlocks: boolean;
+}
+
+export type FinalTextVerdict =
+  | { action: 'pass' }
+  | { action: 'correct'; extraContext?: string };
+
+/**
+ * Decide whether a final assistant reply must be corrected before display.
+ * Order matters (first trip wins), preserving the engine's long-standing
+ * semantics:
+ *  1. Business-action claim with zero writes this send and no evidence.
+ *  2. Global-completion claim while ledger items failed (ALWAYS trips —
+ *     partial success + "all done" is a lie by omission), or with no
+ *     writes/no evidence on a clean ledger.
+ *  3. Textual imitation tool-blocks with zero writes this send.
+ */
+export function evaluateFinalTextGuards(input: FinalTextGuardInput): FinalTextVerdict {
+  const noWrites = input.successfulWritesThisSend === 0;
+  if (noWrites && claimsBusinessAction(input.raw) && !input.claimMatchesExecutedWrite) {
+    return { action: 'correct' };
+  }
+  if (claimsGlobalCompletion(input.raw)) {
+    if (input.failedTaskNames.length > 0) {
+      return {
+        action: 'correct',
+        extraContext: ` بنود ما زالت فاشلة في هذه الجلسة (من جدول المهام): ${input.failedTaskNames.join('؛ ')} — اذكرها صراحة واسأل المستخدم عن إصلاحها، ولا تدّعِ اكتمالها أبداً.`,
+      };
+    }
+    if (noWrites && !input.claimMatchesExecutedWrite) {
+      return { action: 'correct' };
+    }
+  }
+  if (input.hasImitationBlocks && noWrites) {
+    return { action: 'correct' };
+  }
+  return { action: 'pass' };
+}

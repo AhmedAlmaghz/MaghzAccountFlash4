@@ -215,4 +215,18 @@ describe('memoryTools (C2)', () => {
     const out = (await tool('ai.recall_facts').execute({ query: 'خصم العملاء' }, ctx)) as { facts: Array<{ id: string }> };
     expect(out.facts.map((f) => f.id)).toEqual(['a', 'b']);
   });
+
+  it('Phase-6: trigram blend ranks the adjacent phrase over a newer token-equal fact', async () => {
+    getSettings.mockResolvedValue({
+      success: true,
+      data: [
+        // Same tokens, scattered wording, NEWER createdAt — recency alone
+        // would rank this first; trigram adjacency must outrank it.
+        settingRow('ai.memory.b', JSON.stringify({ text: 'عملاء بلا خصم يستثنون من العرض', createdAt: '2026-01-05T00:00:00.000Z' })),
+        settingRow('ai.memory.a', JSON.stringify({ text: 'خصم العملاء الدائم خمسة بالمئة', createdAt: '2026-01-01T00:00:00.000Z' })),
+      ],
+    });
+    const out = (await tool('ai.recall_facts').execute({ query: 'خصم العملاء' }, ctx)) as { facts: Array<{ id: string }> };
+    expect(out.facts.map((f) => f.id)).toEqual(['a', 'b']);
+  });
 });

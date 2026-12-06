@@ -143,3 +143,17 @@ export function renderSkillsBlock(skills: Skill[]): string {
 export function clearSkillRegistry(): void {
   skills.clear();
 }
+
+/**
+ * Sticky-turn skill selection (Phase-6 extraction from chatEngine):
+ * recent user texts (newest-first, as collected from history) plus the
+ * current text keep domain skills alive across "استمر / تابع" follow-ups.
+ */
+export function selectSkillsForStickyTurns(
+  recentUserTextsNewestFirst: string[],
+  currentText: string,
+  visibleTools: ToolDefinition[],
+): Skill[] {
+  const combined = [...recentUserTextsNewestFirst].reverse().concat(currentText).join(' ');
+  return selectActiveSkills({ userMessage: combined, visibleTools });
+}

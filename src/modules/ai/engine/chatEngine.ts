@@ -11,7 +11,7 @@ import { jevRouteToolsForCycle } from '../jev/jevToolRouter';
 import { recordJevMetric, recordJevRoute, estimateJevCost } from '../jev/jevMetrics';
 import { jevGuardCheck } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
-import { ensureSkillsRegistered, selectActiveSkills } from '../skills';
+import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
@@ -28,7 +28,7 @@ import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { classifyToolError, renderErrorGuidance } from './errorTaxonomy';
 import { attachmentContextBlock } from './llmParts';
 import { resolveArgsForCard } from './cardResolvers';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
@@ -290,11 +290,7 @@ class ChatEngine {
         if (t) recentUserTexts.push(t);
       } catch { /* ignore malformed content */ }
     }
-    const combined = [...recentUserTexts.reverse(), userText].join(' ');
-    return selectActiveSkills({
-      userMessage: combined,
-      visibleTools: getVisibleTools(),
-    });
+    return selectSkillsForStickyTurns(recentUserTexts, userText, getVisibleTools());
   }
 
   /**
@@ -1822,47 +1818,20 @@ class ChatEngine {
       return;
     }
 
-    // ── Anti-fabrication guard ────────────────────────────────────
-    // A final reply must never CLAIM a business action (document
-    // created/posted, voucher paid…) unless a write tool ACTUALLY
-    // executed during this request. Models drifting off the tool loop
-    // imitate earlier success summaries with invented document numbers —
-    // those replies are removed and the model is forced to either call
-    // the real tool or honestly say nothing was done.
-    //
-    // P1 fix: the guard used to be scoped to THIS send only — an honest
-    // follow-up summary ("أنشأت PV-000123 وهو مرحّل") after a REAL write
-    // in an earlier turn was deleted as "fabrication" and the model was
-    // told its true statement was a lie, pressuring it to RE-EXECUTE
-    // (duplicate document). Before correcting, cross-check the claimed
-    // document number against successful write tool results already in
-    // history — a claim matching real evidence passes through.
-    if (this.successfulWritesThisSend.size === 0 && claimsBusinessAction(raw) && !this.claimMatchesExecutedWrite(raw)) {
-      await this.correctFabricatedReply(streamingId, streamedContent);
-      return;
-    }
-    // ── Global-completion guard (session 2026-09-24) ────────────────
-    // "تم إنجاز كافة المهام" مع بنود فاشلة في جدول السجل = كذب بالإغفال
-    // حتى لو بعض البنود نُفذت فعلاً (دليل جزئي لا يبرر "كافة"). يُصحح
-    // بذكر الفاشل بأسمائه ليعرضه النموذج ويقترح إصلاحه بدل دفنه.
-    // Phase-0 fix: the old `size === 0` gate disabled this guard exactly
-    // in the partial-success case it exists for. Now: failed ledger items
-    // ALWAYS trip it; with a clean ledger it trips only when no write
-    // actually executed this send and no executed write backs the claim.
-    if (claimsGlobalCompletion(raw)) {
-      const failedNames = this.ledger.getFailedTaskNames(6);
-      if (failedNames.length > 0 || (this.successfulWritesThisSend.size === 0 && !this.claimMatchesExecutedWrite(raw))) {
-        const extra = failedNames.length > 0
-          ? ` بنود ما زالت فاشلة في هذه الجلسة (من جدول المهام): ${failedNames.join('؛ ')} — اذكرها صراحة واسأل المستخدم عن إصلاحها، ولا تدّعِ اكتمالها أبداً.`
-          : '';
-        await this.correctFabricatedReply(streamingId, streamedContent, extra);
-        return;
-      }
-    }
-    // Silent stripping of imitation blocks also hides failed attempts:
-    // if the model emitted textual fake tool-calls, correct it too.
-    if (stripImitationToolBlocks(raw) !== raw && this.successfulWritesThisSend.size === 0) {
-      await this.correctFabricatedReply(streamingId, streamedContent);
+    // ── Anti-fabrication guards (pure decision in ./claims) ─────────
+    // Business-action claims without executed writes, global-completion
+    // claims over failed ledger items, and imitation tool-blocks are
+    // corrected before display; evidence-backed honest summaries pass
+    // (see evaluateFinalTextGuards for the exact trip order).
+    const guardVerdict = evaluateFinalTextGuards({
+      raw,
+      successfulWritesThisSend: this.successfulWritesThisSend.size,
+      failedTaskNames: this.ledger.getFailedTaskNames(6),
+      claimMatchesExecutedWrite: this.claimMatchesExecutedWrite(raw),
+      hasImitationBlocks: stripImitationToolBlocks(raw) !== raw,
+    });
+    if (guardVerdict.action === 'correct') {
+      await this.correctFabricatedReply(streamingId, streamedContent, guardVerdict.extraContext);
       return;
     }
 

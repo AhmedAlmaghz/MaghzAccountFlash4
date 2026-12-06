@@ -440,35 +440,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'sales.invoice_register',
-    labelAr: 'سجل فواتير المبيعات',
-    descriptionAr: 'يعرض سجل تفصيلي لفواتير المبيعات مع إمكانية التصفية حسب الحالة أو العميل. يشمل بنود كل فاتورة. — للبنود التفصيلية استخدم sales.invoices_detailed، وللقائمة المختصرة sales.get_invoices.',
-    permission: 'sales.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 20، أقصى 50)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 20, 1), 50);
-      const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await salesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
-      return {
-        total: res.data.total,
-        invoices: res.data.items.map(i => ({
-          number: i.invoiceNumber, customer: i.customer?.name,
-          date: i.date, total: i.totalAmount, paid: i.paidAmount,
-          outstanding: (i.totalAmount || 0) - (i.paidAmount || 0),
-          status: i.status, currency: i.currencyCode,
-        })),
-      };
-    },
-  },
+
 
   {
     name: 'sales.top_customers',
@@ -631,34 +603,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'purchases.purchase_register',
-    labelAr: 'سجل فواتير المشتريات',
-    descriptionAr: 'يعرض سجل تفصيلي لفواتير المشتريات مع التصفية حسب الحالة أو المورد.',
-    permission: 'purchases.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 20)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 20, 1), 50);
-      const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await purchasesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
-      return {
-        total: res.data.total,
-        invoices: res.data.items.map(i => ({
-          number: i.invoiceNumber, supplier: i.supplier?.name,
-          date: i.date, total: i.totalAmount, paid: i.paidAmount,
-          status: i.status,
-        })),
-      };
-    },
-  },
+
 
   {
     name: 'purchases.top_suppliers',

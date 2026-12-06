@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, evaluateFinalTextGuards } from './claims';
 
 /**
  * P1-4 regression: DOC_NUMBER_RE only knew INV/PINV/QTN/RV/PV/JE/SRT/PRT —
@@ -126,5 +126,50 @@ describe('claimsGlobalCompletion — global-completion claims (session 2026-09-2
     expect(claimsGlobalCompletion('هل اكتملت كافة المهام؟')).toBe(false);
     expect(claimsGlobalCompletion('شكراً لك')).toBe(false);
     expect(claimsGlobalCompletion('')).toBe(false);
+  });
+});
+
+
+describe('evaluateFinalTextGuards (Phase-6 pure decision)', () => {
+  const base = {
+    raw: 'تم إنشاء الفاتورة INV-0001 بنجاح',
+    successfulWritesThisSend: 0,
+    failedTaskNames: [] as string[],
+    claimMatchesExecutedWrite: false,
+    hasImitationBlocks: false,
+  };
+
+  it('corrects a business claim with no writes and no evidence', () => {
+    expect(evaluateFinalTextGuards(base).action).toBe('correct');
+  });
+
+  it('passes evidence-backed claims and claims after real writes', () => {
+    expect(evaluateFinalTextGuards({ ...base, claimMatchesExecutedWrite: true }).action).toBe('pass');
+    expect(evaluateFinalTextGuards({ ...base, successfulWritesThisSend: 2 }).action).toBe('pass');
+  });
+
+  it('global completion ALWAYS trips on failed ledger items (partial-success lie)', () => {
+    const v = evaluateFinalTextGuards({
+      ...base,
+      raw: 'تم إنجاز كافة المهام المطلوبة بنجاح',
+      successfulWritesThisSend: 3,
+      failedTaskNames: ['تركيبة الكنافة', 'سند قبض أحمد'],
+    });
+    expect(v.action).toBe('correct');
+    expect(v.action === 'correct' && v.extraContext).toContain('تركيبة الكنافة');
+  });
+
+  it('global completion passes on clean ledger with executed writes', () => {
+    const v = evaluateFinalTextGuards({
+      ...base,
+      raw: 'تم إنجاز كافة المهام المطلوبة بنجاح',
+      successfulWritesThisSend: 2,
+    });
+    expect(v.action).toBe('pass');
+  });
+
+  it('imitation blocks correct only with zero writes', () => {
+    expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true }).action).toBe('correct');
+    expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true, successfulWritesThisSend: 1 }).action).toBe('pass');
   });
 });
