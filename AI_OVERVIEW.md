@@ -549,6 +549,40 @@ typed-RPC) — both fail identically on clean HEAD.
 - **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
   tests: `sendTurnFlow` 9, `chatEngine` 33. JEV key still absent.
 
+## 5p. Phase-15 tool-routing extraction (2026-12-07)
+
+- **Routing extracted:** `engine/toolRouting.ts` —
+  `routeCycleTools(deps)` owns per-cycle advertisement: JEV router
+  under the 8s outer deadline (the then-only unguarded preamble
+  await), honest routing metrics (measured latency; uncached tokens
+  estimated from the actual last user turn; cached hits zero), JEV
+  decline/throw → legacy keyword fallback with its own metric, and
+  `ensurePlannedToolAdvertised` (planner write tool guaranteed: a
+  missing literal REPLACES the last advertised tool, keeping the
+  count bounded). `chatEngine.routeCycleToolsAsync` is a thin
+  delegate; `ROUTER_DEADLINE_MS` moved with the unit; five orphaned
+  imports removed from `chatEngine`. Planned-tool/advertised-set are
+  sampled fresh at each router invocation and at the guarantee —
+  the same instants the original read the fields.
+- **Tests:** `toolRoutingFlow.test.ts` (9): JEV uncached + cached
+  metrics, JEV-declines and JEV-throws fallbacks, advertised-set
+  union reaching the router, replace-last guarantee, already-present
+  and not-visible no-ops, empty-list guarantee, pure helper identity.
+- **Environment note:** this session needed up to 3 attempts per
+  vitest file (worker-spawn timeouts) and one `chatEngine.test`
+  re-run (the same known flaky read-loop test that flaked in
+  Phase 11 at the same lines; 33/33 on retry). No code change was
+  made for either — both are the documented §6 environment profile.
+- **Remaining core:** `runLoop()` (~100 lines of orchestration over
+  stage methods) plus `runToolCalls` (~275 lines), `drainStreaming`
+  (~170), `recordAssistantTurn`, `finalizeText`, and the
+  `restoreHistorySync` tail. Stage extractions continue to be viable
+  one at a time under the established deps pattern; the loop body
+  itself stays engine-resident.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `toolRoutingFlow` 9, `chatEngine` 33. Tool count unchanged:
+  286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

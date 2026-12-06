@@ -3,12 +3,9 @@ import { useAuthStore } from '@/modules/auth/store';
 import { aiApi } from '../api';
 import { aiPersistence } from '../api/persistence';
 import { useAiStore } from '../store';
-import { getVisibleTools, toLlmTools } from '../tools/registry';
+import { getVisibleTools } from '../tools/registry';
 import { ensureToolsRegistered } from '../tools/index';
 import { discoveredToolNamesFromResult } from '../tools/navigationTools';
-import { routeToolsForCycle } from './toolRouter';
-import { jevRouteToolsForCycle } from '../jev/jevToolRouter';
-import { recordJevMetric, recordJevRoute, estimateJevCost } from '../jev/jevMetrics';
 import { jevGuardCheck } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
@@ -20,6 +17,7 @@ import { resumeBatch } from './batchResume';
 import { resolveConfirmationFlow } from './confirmationResolve';
 import { regenerateLastTurn } from './regenerateTurn';
 import { runSendTurn } from './sendTurn';
+import { routeCycleTools } from './toolRouting';
 import { llmTextOf } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
@@ -35,7 +33,7 @@ import { resolveArgsForCard } from './cardResolvers';
 import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards, buildFabricationCorrectionMessage } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
-import { addUsage, checkBudget, emptyUsage, estimateTokensFromText, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
+import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
 import { persistUsageLog } from './usageLog';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
@@ -65,13 +63,8 @@ export { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 // PRE_LLM_DEADLINE_MS (the pre-LLM preamble budget) lives in ./sendTurn
 // with the send orchestration since the Phase-14 extraction.
 
-/**
- * A1 outer bound for the per-cycle JEV tool router. The sync keyword
- * fallback costs ~0ms, so 8s is generous: any healthy JEV answer (cached
- * ~0ms, network ~0.15-2.5s) lands far below it; only a wedged DB read hits
- * the ceiling, and then the fallback serves instantly.
- */
-const ROUTER_DEADLINE_MS = 8_000;
+// ROUTER_DEADLINE_MS (the JEV-router outer bound) lives in ./toolRouting
+// with the routing unit since the Phase-15 extraction.
 
 /**
  * Backoff before the single transient-provider retry (429/503/529/lost
@@ -861,91 +854,17 @@ class ChatEngine {
    * LAST (lowest-tier) advertised tool costs nothing vs. a wasted cycle
    * plus an app.find_tools rediscovery round-trip.
    */
-  private ensurePlannedToolAdvertised(llmTools: LlmTool[]): LlmTool[] {
-    const name = this.plannedWriteTool;
-    if (!name || llmTools.some((t) => t.function.name === name)) return llmTools;
-    const def = getVisibleTools().find((t) => t.name === name);
-    if (!def) return llmTools;
-    const [lit] = toLlmTools([def]);
-    if (llmTools.length === 0) return lit ? [lit] : llmTools;
-    return lit ? [...llmTools.slice(0, -1), lit] : llmTools;
-  }
-
   private async routeCycleToolsAsync(): Promise<LlmTool[]> {
-    const start = Date.now();
-    this.touchProgress();
-    let jevIntent: string | null = null;
-    let jevConfidence: number | undefined;
-    try {
-      // A1: outer deadline — this was the ONLY preamble await with no guard.
-      // A wedged getJevConfig DB read delayed the first provider byte
-      // forever. On expiry the sync keyword router below serves instantly.
-      const jevRouted = await deadlineOr(
-        jevRouteToolsForCycle(this.ctx.companyId, this.history, this.plannedWriteTool
-          ? new Set([...this.extraAdvertisedTools, this.plannedWriteTool])
-          : this.extraAdvertisedTools),
-        ROUTER_DEADLINE_MS,
-        null,
-        'jev-router',
-      );
-      if (jevRouted && jevRouted.jevUsed) {
-        jevIntent = String(jevRouted.intent);
-        jevConfidence = jevRouted.confidence;
-        const latencyMs = Date.now() - start;
-        // Cached hits cost zero tokens — record honestly (no phantom cost).
-        // Phase-10: uncached estimate derives from the actual routed text
-        // (last user turn) instead of a fabricated constant.
-        const lastUserMsg = [...this.history].reverse().find((m) => m.role === 'user');
-        const estTokens = jevRouted.cached ? 0 : estimateTokensFromText(lastUserMsg ? llmTextOf(lastUserMsg.content) : '');
-        recordJevMetric({
-          at: Date.now(),
-          label: jevRouted.cached ? 'router-cached' : 'router',
-          latencyMs,
-          inputTokens: estTokens,
-          outputTokens: 0,
-          costUsd: estimateJevCost(estTokens),
-          confidence: jevConfidence,
-          intent: jevIntent,
-          jevUsed: true,
-        });
-        if (jevIntent) recordJevRoute(jevIntent, jevConfidence ?? 0, latencyMs);
-        if (jevRouted.dropped > 0) {
-          console.warn(
-            `[ai][jev] router dropped ${jevRouted.dropped} tools ` +
-            `(intent=${jevRouted.intent} conf=${jevRouted.confidence.toFixed(2)}); advertised=${jevRouted.tools.length}`,
-          );
-        } else if (jevRouted.confidence > 0) {
-          console.info(`[ai][jev] router intent=${jevRouted.intent} conf=${jevRouted.confidence.toFixed(2)} ${latencyMs}ms`);
-        }
-        return this.ensurePlannedToolAdvertised(toLlmTools(jevRouted.tools));
-      }
-    } catch (e) {
-      console.warn('[ai][jev] router failed, falling back to keyword router', e);
-    }
-    // Fallback — legacy keyword router (always succeeds)
-    const routed = routeToolsForCycle(this.history, this.plannedWriteTool
-      ? new Set([...this.extraAdvertisedTools, this.plannedWriteTool])
-      : this.extraAdvertisedTools);
-    const latencyMs = Date.now() - start;
-    recordJevMetric({
-      at: Date.now(),
-      label: 'router-fallback',
-      latencyMs,
-      inputTokens: 0,
-      outputTokens: 0,
-      costUsd: 0,
-      jevUsed: false,
+    // Routing lives in ./toolRouting (Phase-15 extraction); this wires
+    // engine state (history/planned tool/advertised set) into its deps.
+    return routeCycleTools({
+      companyId: this.ctx.companyId,
+      getHistory: () => this.history,
+      getPlannedWriteTool: () => this.plannedWriteTool,
+      extraAdvertisedTools: () => this.extraAdvertisedTools,
+      touchProgress: () => this.touchProgress(),
     });
-    if (routed.dropped > 0) {
-      console.warn(
-        `[ai] tool-router (fallback) dropped ${routed.dropped} tools this cycle ` +
-        `(routedByIntent=${routed.routedByIntent}); advertised=${routed.tools.length}`,
-      );
-    }
-    return this.ensurePlannedToolAdvertised(toLlmTools(routed.tools));
   }
-
-
 
   /**
    * Non-streaming provider call shared by the three stream-failure paths
