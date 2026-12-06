@@ -113,6 +113,7 @@ import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
 import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
 import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
 import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoice_idempotency.sql?raw';
+import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -135,6 +136,8 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0012_idempotency_keys', sql: schemaIdempotencyKeys },
   // 0013 adds purchase_invoices.idempotency_key (Phase-1 parity with 0012).
   { name: '0013_purchase_invoice_idempotency', sql: schemaPurchaseInvoiceIdempotency },
+  // 0014 adds ai_usage_log (Phase-3 durable token/cost ledger).
+  { name: '0014_ai_usage_log', sql: schemaAiUsageLog },
 ];
 
 /**

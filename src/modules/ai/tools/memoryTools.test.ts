@@ -159,4 +159,60 @@ describe('memoryTools (C2)', () => {
     expect(block).toContain('حقائق مثبتة');
     expect(block).toContain('المالك أحمد');
   });
+
+  it('Phase-3: freshness is by createdAt, not key order (settings return key-ordered rows)', async () => {
+    // Keys sort a..j but createdAt runs REVERSE — the freshest fact has the
+    // lexicographically-first key. Old code sliced the key-ordered array.
+    const rows = Array.from({ length: 10 }, (_, i) =>
+      settingRow(
+        `ai.memory.${String.fromCharCode(97 + i)}`,
+        JSON.stringify({ text: `حقيقة رقم ${i}`, createdAt: `2026-01-${String(10 - i).padStart(2, '0')}T00:00:00.000Z` }),
+      ),
+    );
+    getSettings.mockResolvedValue({ success: true, data: rows });
+    const block = (await loadMemoryBlock('c1'))!;
+    // Freshest (createdAt 2026-01-10, key 'a') must be injected…
+    expect(block).toContain('حقيقة رقم 0');
+    // …and the oldest (2026-01-01) falls outside the freshest-8 window.
+    expect(block).not.toContain('حقيقة رقم 9');
+    const facts = await loadMemoryFacts('c1');
+    expect(facts[0].text).toBe('حقيقة رقم 9'); // sorted oldest first
+    expect(facts[facts.length - 1].text).toBe('حقيقة رقم 0');
+  });
+
+  it('Phase-3: ownership — facts inject only for their owner; legacy facts stay company-wide', async () => {
+    getSettings.mockResolvedValue({
+      success: true,
+      data: [
+        settingRow('ai.memory.mine', JSON.stringify({ text: 'حقيقة خاصة بي', createdAt: 't2', userId: 'u1' })),
+        settingRow('ai.memory.other', JSON.stringify({ text: 'حقيقة زميل آخر', createdAt: 't3', userId: 'u2' })),
+        settingRow('ai.memory.legacy', JSON.stringify({ text: 'حقيقة شركة قديمة', createdAt: 't1' })),
+      ],
+    });
+    const forU1 = (await loadMemoryBlock('c1', 'u1'))!;
+    expect(forU1).toContain('حقيقة خاصة بي');
+    expect(forU1).toContain('حقيقة شركة قديمة');
+    expect(forU1).not.toContain('حقيقة زميل آخر');
+
+    // Forget by id refuses another user's fact; own fact still erasable.
+    setSetting.mockResolvedValue({ success: true });
+    const refused = await tool('ai.forget_fact').execute({ id: 'other' }, ctx);
+    expect(refused).toMatchObject({ error: expect.stringContaining('لمستخدم آخر') });
+    expect(setSetting).not.toHaveBeenCalled();
+    const done = (await tool('ai.forget_fact').execute({ id: 'mine' }, ctx)) as Record<string, unknown>;
+    expect(done.forgotten).toBe(true);
+  });
+
+  it('Phase-3: recall ranks by token relevance, newest breaks ties', async () => {
+    getSettings.mockResolvedValue({
+      success: true,
+      data: [
+        settingRow('ai.memory.a', JSON.stringify({ text: 'خصم العملاء الدائم خمسة بالمئة', createdAt: '2026-01-03T00:00:00.000Z' })),
+        settingRow('ai.memory.b', JSON.stringify({ text: 'الخصم للموردين مختلف', createdAt: '2026-01-02T00:00:00.000Z' })),
+        settingRow('ai.memory.c', JSON.stringify({ text: 'المالك أحمد', createdAt: '2026-01-04T00:00:00.000Z' })),
+      ],
+    });
+    const out = (await tool('ai.recall_facts').execute({ query: 'خصم العملاء' }, ctx)) as { facts: Array<{ id: string }> };
+    expect(out.facts.map((f) => f.id)).toEqual(['a', 'b']);
+  });
 });

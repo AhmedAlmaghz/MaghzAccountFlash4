@@ -51,6 +51,24 @@ export const aiJobBatches = pgTable('ai_job_batches', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`now()`),
 });
 
+// Phase-3: durable per-round-trip usage ledger (migration 0014). Written
+// fire-and-forget by engine/usageLog.ts from recordAssistantTurn; tokens
+// are provider-reported when available, locally estimated otherwise.
+export const aiUsageLog = pgTable('ai_usage_log', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  sessionId: uuid('session_id').references(() => aiChatSessions.id, { onDelete: 'set null' }),
+  providerHost: varchar('provider_host', { length: 200 }),
+  model: varchar('model', { length: 120 }),
+  promptTokens: integer('prompt_tokens').notNull().default(0),
+  completionTokens: integer('completion_tokens').notNull().default(0),
+  totalTokens: integer('total_tokens').notNull().default(0),
+  calls: integer('calls').notNull().default(1),
+  failoverFrom: varchar('failover_from', { length: 200 }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),
+});
+
 export const aiJobItems = pgTable('ai_job_items', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),

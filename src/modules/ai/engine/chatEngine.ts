@@ -15,8 +15,9 @@ import { ensureSkillsRegistered, selectActiveSkills } from '../skills';
 import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
 import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
-import { buildUserParts, llmTextOf, pruneMediaForWire, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
+import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
+import { buildWireMessages } from './wireMessages';
 import { TaskLedger } from './taskLedger';
 import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
@@ -30,6 +31,7 @@ import { DOC_ANY_RE, NOUN_EN, claimsBusinessAction, claimsGlobalCompletion, extr
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
+import { persistUsageLog } from './usageLog';
 import { expandDialectText } from './dialectMap';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
@@ -448,7 +450,7 @@ class ChatEngine {
       // ordering that matters is ledger.recordRequest above (sync, done).
       const liveP = deadlineOr(this.fetchLiveContext(), PRE_LLM_DEADLINE_MS, {}, 'live-context');
       // الحقائق المثبتة (C2): مخزن معطوب يعني "بلا حقائق"، لا تعليق أبداً.
-      const memoryP = deadlineOr(loadMemoryBlock(this.ctx.companyId), PRE_LLM_DEADLINE_MS, null, 'memory')
+      const memoryP = deadlineOr(loadMemoryBlock(this.ctx.companyId, this.ctx.userId), PRE_LLM_DEADLINE_MS, null, 'memory')
         .catch(() => null);
       const planned = planRequest(userText);
       // Giant task lists (>2000 chars) are handled by the batch flow via
@@ -1386,7 +1388,7 @@ class ChatEngine {
     // on the next send() to rebuild history[0]. Deadline-guarded + epoch-safe.
     const companyId = this.ctx.companyId;
     const [memoryBlock, restoredLiveContext] = await Promise.all([
-      deadlineOr(loadMemoryBlock(companyId), 3000, null, 'restore-memory').catch(() => null),
+      deadlineOr(loadMemoryBlock(companyId, this.ctx.userId), 3000, null, 'restore-memory').catch(() => null),
       deadlineOr(this.fetchLiveContext(), 3000, this.liveContextCache?.data ?? {}, 'restore-live').catch(() => this.liveContextCache?.data ?? {}),
     ]);
     if (restoreEpoch !== this.recoveryCount) return;
@@ -1460,108 +1462,10 @@ class ChatEngine {
     return windowHistory(h);
   }
 
-  /**
-   * Build the messages array for the LLM request. Clones each message and its
-   * tool_calls to avoid mutating history. Also ensures that if ANY tool_call
-   * across the ENTIRE history has thought_signature, ALL tool_calls in every
-   * assistant message get it — Gemini requires thought_signature on every
-   * functionCall when using tools, even on older turns.
-   *
-   * If NO thought_signature exists anywhere in history (e.g. after session
-   * restore or when the provider did not emit one), **tool_call+tool-result
-   * pairs are flattened into single assistant text messages** so the LLM
-   * retains execution context without triggering Gemini's 400 rejection.
-   * This also prevents infinite tool-call loops because the LLM can see that
-   * its previous call was already executed.
-   *
-   * The input is first windowed (see CONTEXT_WINDOW_MESSAGES) so unbounded
-   * sessions stop growing every request.
-   */
+  /** Wire shaping lives in ./wireMessages (buildWireMessages); this keeps
+   *  the windowed-history input plumbing. */
   private buildMessages(): LlmMessage[] {
-    const history = this.windowedHistory();
-
-    // First pass: find any thought_signature across all (windowed) assistant messages
-    let globalTs: string | undefined;
-    let hasAnyToolCalls = false;
-    for (const m of history) {
-      if (m.tool_calls && m.tool_calls.length > 0) {
-        hasAnyToolCalls = true;
-        for (const call of m.tool_calls) {
-          if (call.function?.thought_signature) {
-            globalTs = String(call.function.thought_signature);
-            break;
-          }
-        }
-        if (globalTs) break;
-      }
-    }
-
-    // ── Thread-safe path (thought_signature available) ──────────────
-    if (globalTs || !hasAnyToolCalls) {
-      return pruneMediaForWire(history.map((message) => {
-        const tool_calls = message.tool_calls?.map((call) => {
-          const fn = { ...call.function };
-          if (globalTs && !fn.thought_signature) {
-            fn.thought_signature = globalTs;
-          }
-          return { ...call, function: fn };
-        });
-        return { ...message, tool_calls };
-      }));
-    }
-
-    // ── Thought-signature absent → flatten tool_call+tool pairs ────
-    // Each assistant(tool_calls) + tool(...) pair is merged into a single
-    // assistant text message so Gemini sees only user/assistant turns.
-    const result: LlmMessage[] = [];
-    let pendingPreText: string | null = null;   // text before the tool_calls
-    let pendingCallNames: string[] | null = null; // function names to merge
-
-    for (const m of history) {
-      if (!m || typeof m.role !== 'string') continue;
-      if (m.role === 'tool') {
-        // Pair with the preceding assistant tool_call message
-        const names = pendingCallNames?.join(', ') ?? 'tools';
-        const resultText = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
-        const text = pendingPreText
-          ? `${pendingPreText}\n\n[TOOL_RESULT: ${names}]\n${resultText}`
-          : `[TOOL_RESULT: ${names}]\n${resultText}`;
-        result.push({ role: 'assistant', content: text });
-        pendingPreText = null;
-        pendingCallNames = null;
-        continue;
-      }
-
-      if (m.tool_calls && m.tool_calls.length > 0) {
-        try {
-          pendingPreText = llmTextOf(m.content);
-        } catch {
-          pendingPreText = null;
-        }
-        pendingCallNames = m.tool_calls.map((tc) => tc.function?.name ?? 'tool');
-        continue;
-      }
-
-      // Normal user / assistant text message
-      result.push({ ...m, tool_calls: undefined });
-    }
-
-    // Unpaired tool calls at the very end (shouldn't happen, but be safe)
-    if (pendingCallNames) {
-      const tail = pendingPreText
-        ? `${pendingPreText}\n\n[TOOL_CALLED: ${pendingCallNames.join(', ')} — لم يتم إرجاع نتيجة بعد]`
-        : `[TOOL_CALLED: ${pendingCallNames.join(', ')} — لم يتم إرجاع نتيجة بعد]`;
-      result.push({ role: 'assistant', content: tail });
-    }
-
-    // Gemini rejects requests ending with an assistant ("model") turn.
-    // If the last message is assistant, append a synthetic user turn so
-    // the alternation is preserved.
-    if (result.length > 0 && result[result.length - 1].role === 'assistant') {
-      result.push({ role: 'user', content: 'أكمل من فضلك.' });
-    }
-
-    return pruneMediaForWire(result);
+    return buildWireMessages(this.windowedHistory());
   }
 
   /**
@@ -1963,6 +1867,19 @@ class ChatEngine {
         );
     this.sendUsage = addUsage(this.sendUsage, reported);
     this.sessionUsage = addUsage(this.sessionUsage, reported);
+    // Phase-3 durable ledger: one row per round-trip, fire-and-forget.
+    // Host is the failover origin when the fallback served, else 'primary'
+    // (transports do not currently stamp the serving model — honest null).
+    void persistUsageLog({
+      companyId: this.ctx.companyId,
+      userId: this.ctx.userId,
+      sessionId: this.store().sessionId ?? null,
+      providerHost: data.failoverFrom ?? 'primary',
+      promptTokens: reported.prompt_tokens ?? 0,
+      completionTokens: reported.completion_tokens ?? 0,
+      totalTokens: reported.total_tokens ?? 0,
+      failoverFrom: data.failoverFrom ?? null,
+    });
     // 80% notice — once per session, as a visible assistant bubble (honest
     // and testable; toasts are a UI-layer concern the engine must not own).
     if (!this.budgetWarned && checkBudget(this.sessionUsage.totalTokens, this.sessionTokenBudget) === 'warn') {

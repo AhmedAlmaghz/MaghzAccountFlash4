@@ -31,6 +31,8 @@ export interface MemoryFact {
   id: string;
   text: string;
   createdAt: string;
+  /** Phase-3 ownership: user who pinned it (absent on legacy company facts). */
+  userId?: string;
 }
 
 function factIdFromKey(key: string): string {
@@ -40,20 +42,24 @@ function factIdFromKey(key: string): string {
 function parseFact(key: string, value: string | null | undefined): MemoryFact | null {
   if (!value || !value.trim()) return null; // tombstone (forgotten) — content gone
   try {
-    const obj = JSON.parse(value) as { text?: unknown; createdAt?: unknown };
+    const obj = JSON.parse(value) as { text?: unknown; createdAt?: unknown; userId?: unknown };
     const text = typeof obj.text === 'string' ? obj.text.trim() : '';
     if (!text) return null;
     return {
       id: factIdFromKey(key),
       text: text.slice(0, MAX_FACT_CHARS),
       createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : '',
+      ...(typeof obj.userId === 'string' && obj.userId ? { userId: obj.userId } : {}),
     };
   } catch {
     return null;
   }
 }
 
-/** All live (non-forgotten) facts for a company, oldest first. */
+/** All live (non-forgotten) facts for a company, oldest first.
+ *  Phase-3 fix: getSettings orders by KEY (random ids) — the old code
+ *  assumed insertion order, so "freshest 8" injected an arbitrary subset.
+ *  Sort by the stored ISO createdAt (missing = oldest, legacy rows first). */
 export async function loadMemoryFacts(companyId: string): Promise<MemoryFact[]> {
   if (!companyId) return [];
   try {
@@ -65,18 +71,26 @@ export async function loadMemoryFacts(companyId: string): Promise<MemoryFact[]> 
       const fact = parseFact(row.key, row.value);
       if (fact) out.push(fact);
     }
+    out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return out;
   } catch {
     return [];
   }
 }
 
+/** Visible to a user: own facts + legacy company facts (no owner recorded). */
+function visibleTo(fact: MemoryFact, userId?: string): boolean {
+  if (!userId) return true;
+  return !fact.userId || fact.userId === userId;
+}
+
 /**
  * Render the auto-injected prompt block (null = nothing pinned).
  * Best-effort by design: unreadable store ⇒ no block, never an error.
  */
-export async function loadMemoryBlock(companyId: string): Promise<string | null> {
-  const facts = await loadMemoryFacts(companyId);
+export async function loadMemoryBlock(companyId: string, userId?: string): Promise<string | null> {
+  const all = await loadMemoryFacts(companyId);
+  const facts = userId ? all.filter((f) => visibleTo(f, userId)) : all;
   if (facts.length === 0) return null;
   const lines: string[] = [];
   let used = 0;
@@ -137,7 +151,9 @@ export const memoryTools: ToolDefinition[] = [
       const res = await coreApi.setSetting({
         companyId: ctx.companyId,
         key: `${MEMORY_KEY_PREFIX}${id}`,
-        value: JSON.stringify({ text, createdAt: new Date().toISOString() }),
+        // Phase-3: record ownership (legacy rows without userId stay
+        // company-visible; new facts inject only for their owner).
+        value: JSON.stringify({ text, createdAt: new Date().toISOString(), userId: ctx.userId || undefined }),
         category: MEMORY_CATEGORY,
       });
       if (!res.success) return { error: res.error || 'فشل حفظ الحقيقة' };
@@ -158,11 +174,25 @@ export const memoryTools: ToolDefinition[] = [
       },
     },
     execute: async (args, ctx) => {
-      const facts = await loadMemoryFacts(ctx.companyId);
+      const all = await loadMemoryFacts(ctx.companyId);
+      const facts = all.filter((f) => visibleTo(f, ctx.userId));
       const q = typeof args.query === 'string' ? args.query.trim() : '';
-      const nq = q ? normalizeArabic(q.toLowerCase()) : '';
-      const list = nq ? facts.filter((f) => normalizeArabic(f.text.toLowerCase()).includes(nq)) : facts;
-      return { facts: list.slice(0, 50), totalFacts: facts.length };
+      if (!q) {
+        // Newest first so recent facts beyond the 50-cap still surface.
+        return { facts: [...facts].reverse().slice(0, 50), totalFacts: facts.length };
+      }
+      // Phase-3 relevance ranking: normalized token overlap (substring is
+      // the single-token special case), recency breaks ties.
+      const qTokens = [...new Set(normalizeArabic(q.toLowerCase()).split(/\s+/).filter((t) => t.length >= 2))];
+      const scored = facts
+        .map((f) => {
+          const nt = normalizeArabic(f.text.toLowerCase());
+          const hits = qTokens.filter((t) => nt.includes(t)).length;
+          return { f, score: qTokens.length ? hits / qTokens.length : 0 };
+        })
+        .filter((s) => s.score > 0)
+        .sort((a, b) => b.score - a.score || b.f.createdAt.localeCompare(a.f.createdAt));
+      return { facts: scored.slice(0, 50).map((s) => s.f), totalFacts: facts.length };
     },
   },
   {
@@ -191,6 +221,7 @@ export const memoryTools: ToolDefinition[] = [
       if (id) {
         const hit = facts.find((f) => f.id === id);
         if (!hit) return { error: 'لا توجد حقيقة بهذا المعرف — استخدم ai.recall_facts لعرض المعرفات' };
+        if (!visibleTo(hit, ctx.userId)) return { error: 'هذه الحقيقة مسجّلة لمستخدم آخر — لا يمكن حذفها من حسابك' };
         // Tombstone = content erased immediately (no PII remains in the row).
         const res = await coreApi.setSetting({
           companyId: ctx.companyId,
@@ -201,7 +232,7 @@ export const memoryTools: ToolDefinition[] = [
         if (!res.success) return { error: res.error || 'فشل الحذف' };
         return { forgotten: true, id, text: hit.text };
       }
-      const hits = facts.filter((f) => normalizeArabic(f.text.toLowerCase()).includes(normalizeArabic(text.toLowerCase())));
+      const hits = facts.filter((f) => visibleTo(f, ctx.userId) && normalizeArabic(f.text.toLowerCase()).includes(normalizeArabic(text.toLowerCase())));
       if (hits.length === 0) return { error: 'لا توجد حقيقة مطابقة لهذا النص' };
       if (hits.length > 1) {
         return {

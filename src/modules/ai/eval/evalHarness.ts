@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../types';
-import { getAllTools } from '../tools/registry';
+import { getAllTools, getVisibleTools } from '../tools/registry';
 import { ensureToolsRegistered } from '../tools';
 
 /**
@@ -119,6 +119,43 @@ export async function runEvalHarness(): Promise<EvalReport> {
     } catch (e) {
       results.push({ id: c.id, category: c.category, pass: false, detail: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  // Phase-3 golden set (eval/goldenEval.ts): deterministic-layer accuracy
+  // summarized per category as harness cases so the diagnostics page shows
+  // planner/router/entity/claims quality next to the contract checks.
+  // Router scoring depends on the current user's visible tools — in the
+  // live UI that is the signed-in user; the CI gate (goldenEval.test.ts)
+  // runs it as super_admin with the full registry.
+  try {
+    const { runGoldenEval } = await import('./goldenEval');
+    const { routeToolsForCycle } = await import('../engine/toolRouter');
+    // Router scoring needs a signed-in principal (visible tools); without
+    // one the category is skipped rather than scored 0/10 against nobody.
+    const hasVisibleTools = getVisibleTools().length > 0;
+    const golden = runGoldenEval(
+      hasVisibleTools
+        ? (phrase: string) => routeToolsForCycle([{ role: 'user', content: phrase }]).tools.map((t) => t.name)
+        : undefined,
+    );
+    for (const [category, score] of Object.entries(golden.byCategory)) {
+      const catFailures = golden.failures.filter((f) => f.category === category);
+      results.push({
+        id: `golden.${category}`,
+        category: 'golden',
+        pass: score.passed === score.total,
+        detail: catFailures.length
+          ? `${score.passed}/${score.total} — misses: ${catFailures.map((f) => f.id).join(', ')}`
+          : `${score.passed}/${score.total} — accuracy ${(score.total ? ((score.passed / score.total) * 100).toFixed(0) : '100')}%`,
+      });
+    }
+  } catch (e) {
+    results.push({
+      id: 'golden.runner',
+      category: 'golden',
+      pass: false,
+      detail: e instanceof Error ? e.message : String(e),
+    });
   }
   return {
     at: new Date().toISOString(),

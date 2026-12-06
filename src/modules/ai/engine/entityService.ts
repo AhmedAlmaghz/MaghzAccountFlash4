@@ -176,6 +176,34 @@ async function jevFallbackWinner(
   }
 }
 
+export interface EntityDecision {
+  status: 'same' | 'confirm' | 'missing';
+  winner: EntityMatch | null;
+  rival: boolean;
+}
+
+/**
+ * Pure same/confirm/missing decision (Phase-3 extraction for the golden
+ * eval): ≥0.85 with no near-tie rival (gap 0.05) → same; <0.55 → missing;
+ * everything else → confirm (the JEV fallback in resolveOne may still
+ * promote a winner from the confirm band). Matches must be score-sorted
+ * desc (searchEntities guarantees this).
+ */
+export function decideEntityStatus(matches: EntityMatch[]): EntityDecision {
+  const best = matches[0];
+  if (!best) return { status: 'missing', winner: null, rival: false };
+  const rival = matches.some(
+    (m) => m.id !== best.id && m.confidence >= best.confidence - AMBIGUITY_GAP,
+  );
+  if (best.confidence >= ENTITY_SAME_THRESHOLD && !rival) {
+    return { status: 'same', winner: best, rival: false };
+  }
+  if (best.confidence < ENTITY_MISSING_THRESHOLD) {
+    return { status: 'missing', winner: null, rival };
+  }
+  return { status: 'confirm', winner: null, rival };
+}
+
 async function resolveOne(
   req: EntityRequest,
   companyId: string,
@@ -208,22 +236,20 @@ async function resolveOne(
   if (matches.length === 0) {
     return { request: req, status: 'missing', id: null, name: null, score: 0, candidates: [] };
   }
+  const decision = decideEntityStatus(matches);
   const best = matches[0];
-  const rival = matches.find(
-    (m) => m.id !== best.id && m.confidence >= best.confidence - AMBIGUITY_GAP,
-  );
 
-  if (best.confidence >= ENTITY_SAME_THRESHOLD && !rival) {
+  if (decision.status === 'same' && decision.winner) {
     return {
       request: req,
       status: 'same',
-      id: best.id,
-      name: best.name,
-      score: best.confidence,
+      id: decision.winner.id,
+      name: decision.winner.name,
+      score: decision.winner.confidence,
       candidates: toCandidates(matches),
     };
   }
-  if (best.confidence < ENTITY_MISSING_THRESHOLD) {
+  if (decision.status === 'missing') {
     return {
       request: req,
       status: 'missing',

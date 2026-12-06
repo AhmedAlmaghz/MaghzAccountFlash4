@@ -562,6 +562,11 @@ export function planRequest(rawText: string): PlannedRequest {
     slots.prices = [...paired.prices, ...knownPrice];
     slots.lines = paired.lines;
   }
+  // Phase-3 golden catch: vouchers carry the cash hint too ("سند قبض نقدي")
+  // — slots.paymentType is the renderPlannedSlots cash directive source.
+  if ((intent === 'accounting.receipt' || intent === 'accounting.payment') && isCash) {
+    slots.paymentType = 'cash';
+  }
   if (intent === 'manufacturing.work_order') {
     // Quantity matters; unit cost comes from the BOM (never asked here).
     const paired = extractLinePairs(extractDocumentNumbers(text));

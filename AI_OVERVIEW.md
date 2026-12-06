@@ -172,6 +172,36 @@ typed-RPC) — both fail identically on clean HEAD.
   identical on the Phase-0+1 commit; ratchet re-baselining is an owner
   decision, not folded in here.)
 
+## 5d. Phase-3 golden eval, durable usage ledger, memory ownership (2026-12-06)
+
+- **Golden set (`eval/goldenData.ts` + `goldenEval.ts`):** curated Arabic
+  cases for the deterministic layers — planner (20: intent/writeTool/slots
+  incl. dialect + Arabic-Indic digits), router (10 phrases vs the real
+  297-tool registry), entity decision (8 threshold cases via the extracted
+  pure `decideEntityStatus`), claims guard (9). `goldenEval.test.ts` is a
+  CI gate (planner/entity/claims 100%, router ≥90% with named misses);
+  `runEvalHarness` folds per-category golden scores into the diagnostics
+  page (router skipped when no signed-in principal). The set already caught
+  a real gap at creation: voucher intents never set the cash slot —
+  `requestPlanner` now sets `paymentType='cash'` for receipt/payment.
+  JEV-on vs JEV-off router scoring on these same phrases (keyed CI) is the
+  promotion measurement JEV must pass to leave advisory status.
+- **Durable usage ledger (0014):** `ai_usage_log` table (+journal, PGlite
+  registration, Drizzle schema). `engine/usageLog.ts` appends one row per
+  provider round-trip from `recordAssistantTurn` (reported tokens or local
+  estimates; host = failover origin or 'primary'; model unstamped by
+  transports today — column nullable). Fire-and-forget: metering failures
+  never surface in chat.
+- **Memory facts:** freshness is by stored `createdAt` (settings return
+  key-ordered rows — "freshest 8" was arbitrary before); facts carry
+  `userId` ownership (legacy rows stay company-visible), injection and
+  forget are owner-scoped, and `ai.recall_facts` ranks by normalized token
+  overlap with recency tie-break (newest 50 when unfiltered).
+- **Decomposition continues:** wire shaping extracted to pure
+  `engine/wireMessages.ts` (`buildWireMessages`); `chatEngine.buildMessages`
+  delegates. Remaining god-class duties (send orchestration, confirmation
+  resume, batch-await) stay for incremental extraction behind the test net.
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).
