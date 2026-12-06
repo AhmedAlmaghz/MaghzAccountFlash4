@@ -14,25 +14,26 @@ import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import { buildSystemPrompt, type LiveCompanyContext } from './systemPrompt';
 import { executeToolCall, resolveTool } from './toolExecutor';
-import { isBatchActive, isAnyBatchActive, runBatch, batchProgressLine } from './batchRunner';
+import { isBatchActive, isAnyBatchActive, batchProgressLine } from './batchRunner';
+import { runBatchToCompletion } from './batchAwait';
 import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { assembleSendContext } from './sendContext';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
+import { buildRestoredTurns } from './historyRestore';
 import { TaskLedger } from './taskLedger';
-import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey, composeBatchFinalContent } from './batchQueue';
+import { summarizeBatchOutcomeForModel, batchItemLabel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
 import { planBatchResume } from './batchQueue';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
-import { classifyToolError, renderErrorGuidance } from './errorTaxonomy';
-import { attachmentContextBlock } from './llmParts';
+import { renderErrorGuidance } from './errorTaxonomy';
 import { resolveArgsForCard } from './cardResolvers';
 import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards, buildFabricationCorrectionMessage } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
-import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
+import { addUsage, checkBudget, emptyUsage, estimateTokensFromText, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
 import { persistUsageLog } from './usageLog';
 import { expandDialectText } from './dialectMap';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
@@ -447,6 +448,7 @@ class ChatEngine {
       // render its authoritative block (rule 52). Resolution NEVER rewrites
       // the user's text — IDs ride in the block, the text stays.
       try {
+        const guardStart = Date.now();
         const guard = await deadlineOr(
           jevGuardCheck(this.ctx.companyId, userText),
           2000,
@@ -455,9 +457,12 @@ class ChatEngine {
         );
         // Guard first — block ends the turn before any DB-backed resolution.
         if (guard?.jevUsed) {
+          // Phase-10 honest metrics: measured latency + tokens estimated
+          // from the actual user text (was fabricated 120ms/180tok).
+          const estGuardTokens = estimateTokensFromText(userText);
           recordJevMetric({
-            at: Date.now(), label: 'guard-input', latencyMs: 120, inputTokens: 180, outputTokens: 0,
-            costUsd: estimateJevCost(180), confidence: guard.scores.injection, jevUsed: true,
+            at: Date.now(), label: 'guard-input', latencyMs: Math.max(1, Date.now() - guardStart), inputTokens: estGuardTokens, outputTokens: 0,
+            costUsd: estimateJevCost(estGuardTokens), confidence: guard.scores.injection, jevUsed: true,
           });
           if (guard.verdict === 'block') {
             const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
@@ -692,94 +697,30 @@ class ChatEngine {
   }
 
   /**
-   * Run a batch to completion after its single approval. Progress lands on
-   * the same tool card after every chunk; the final summary message closes
-   * the run WITH the named failures (الإصلاح الاستباقي — لا ملخص سلبي دون
-   * اقتراح). Returns the final detail so the caller (Batch-Await) can feed
-   * the true state to the model as the tool result. Stopping the whole
-   * engine also stops the worker via the shared abort flag — the batch row
-   * stays resumable.
+   * Run a batch to completion after its single approval — orchestration
+   * lives in ./batchAwait (Phase-10 extraction); this wires engine state
+   * (epoch, store, history, ledger) into its deps.
    */
   private async startBatchRun(batchId: string, messageId: string): Promise<JobBatchDetail | null> {
-    const runGeneration = this.recoveryCount;
-    const store = this.store();
-    // Pin the batch to its card so MessageBubble renders the live progress
-    // card (persisted inside tool_call JSONB — survives reloads). Resume
-    // flows own a plain TEXT message (no toolCall) — guard first: an
-    // unconditional updateToolCall on a text message either crashes or
-    // silently drops the batchId pin (P2).
-    const hasCard = store.messages.some((m) => m.id === messageId && m.toolCall);
-    if (hasCard) {
-      store.updateToolCall(messageId, { batchId });
-    }
-    try {
-      const final = await runBatch(this.ctx.companyId, this.ctx.userId, batchId, {
+    return runBatchToCompletion(
+      {
+        companyId: this.ctx.companyId,
+        userId: this.ctx.userId,
+        epoch: this.recoveryCount,
+        currentEpoch: () => this.recoveryCount,
         shouldStop: () => this.abortRequested,
-        onProgress: (detail) => {
-          if (runGeneration !== this.recoveryCount) return;
-          this.reportBatchProgress(messageId, 'executing', batchProgressLine(detail));
-        },
-      });
-      if (runGeneration !== this.recoveryCount) return null;
-      if (!final) {
-        store.updateToolCall(messageId, { status: 'error', resultSummary: 'تعذّر قراءة حالة الدفعة' });
-        return null;
-      }
-      const line = batchProgressLine(final);
-      this.reportBatchProgress(
-        messageId,
-        final.status === 'done' || final.status === 'partial' ? 'success' : 'error',
-        line,
-      );
-      // الإصلاح الاستباقي: الفاشلة بأسمائها وأسبابها في الرسالة نفسها —
-      // composition lives in batchQueue.composeBatchFinalContent (Phase-8).
-      const finalContent = composeBatchFinalContent(final, line);
-      store.addMessage({
-        role: 'assistant',
-        kind: final.status === 'done' ? 'text' : 'error',
-        content: finalContent,
-      });
-      // Harness memory: the LLM must remember that this batch finished and
-      // how it finished — otherwise the next "استمر" has no completion to
-      // build on. Mirror the UI message into the LLM history.
-      this.history.push({ role: 'assistant', content: finalContent });
-      // سجل المهمة: الدفعة المنتهية (وحدها) تدخل الذاكرة مع كياناتها المنفَّذة
-      // (status=done فقط) — فلا ينسى المساعد ما نُفّذ ولا يعيد إنشاء كياناته.
-      // ومفاتيح عدم التكرار: نفس العنصر بحرفيته لا يُعاد في دفعة لاحقة
-      // (الجلسة 2026-09-24: فواتير مكررة عبر دفعتين مختلفتين).
-      try {
-        this.ledger.recordFromBatchDetail(final);
-        this.ledger.registerCompletedKeys(completedKeysOf(final));
-      } catch { /* الذاكرة خدمة إضافية — لا تُسقط الدورة أبداً */ }
-      return final;
-    } catch (e) {
-      if (runGeneration !== this.recoveryCount) return null;
-      const errorText = e instanceof Error ? e.message : String(e);
-      this.reportBatchProgress(messageId, 'error', errorText);
-      this.history.push({ role: 'assistant', content: errorText });
-      return null;
-    }
-  }
-
-  /**
-   * Report batch progress onto a message: the tool card when the message
-   * carries one (approval flows), otherwise the message text itself
-   * (resumed runs, which own a plain text message). Never both — the live
-   * BatchProgressCard already shows substance.
-   */
-  private reportBatchProgress(
-    messageId: string,
-    status: 'executing' | 'success' | 'error',
-    line: string,
-  ): void {
-    this.touchProgress();
-    const store = this.store();
-    const hasCard = store.messages.some((m) => m.id === messageId && m.toolCall);
-    if (hasCard) {
-      store.updateToolCall(messageId, { status, resultSummary: line });
-    } else {
-      store.updateMessageContent(messageId, line);
-    }
+        touchProgress: () => this.touchProgress(),
+        hasCard: (id) => this.store().messages.some((m) => m.id === id && m.toolCall),
+        pinBatch: (id, bid) => this.store().updateToolCall(id, { batchId: bid }),
+        updateCard: (id, patch) => this.store().updateToolCall(id, patch),
+        updateMessageContent: (id, content) => this.store().updateMessageContent(id, content),
+        addMessage: (msg) => this.store().addMessage(msg),
+        pushHistoryAssistant: (content) => this.history.push({ role: 'assistant', content }),
+        ledger: this.ledger,
+      },
+      batchId,
+      messageId,
+    );
   }
 
   /**
@@ -1113,74 +1054,7 @@ class ChatEngine {
       }),
     });
 
-    for (const msg of messages) {
-      if (!msg || typeof msg.role !== 'string') continue;
-      if (msg.role === 'user' && msg.kind === 'text') {
-        // Attachments survive reload as metadata + extractedText — rebuild the
-        // same authoritative context blocks the original send used, so the LLM
-        // still sees file extractions after the binary expired.
-        let content: string | null = String(msg.content ?? '');
-        if (msg.attachments && msg.attachments.length > 0) {
-          try {
-            const blocks = msg.attachments
-              .filter((a) => a && a.name && a.kind)
-              .map((a) => attachmentContextBlock(a.name, a.kind, a.extractedText));
-            content = [msg.content, ...blocks].filter(Boolean).join('\n\n');
-          } catch {
-            // attachment block is best-effort
-          }
-        }
-        history.push({ role: 'user', content });
-      } else if (msg.role === 'assistant' && msg.kind === 'text') {
-        if (msg.content) history.push({ role: 'assistant', content: String(msg.content) });
-      } else if (msg.role === 'assistant' && msg.kind === 'error') {
-        if (msg.content) history.push({ role: 'assistant', content: String(msg.content) });
-      } else if (msg.role === 'assistant' && msg.kind === 'tool' && msg.toolCall) {
-        const tc = msg.toolCall;
-        // Skip cards that never reached the LLM (should not happen after
-        // normalization, but guard anyway). Normalized stale cards become
-        // rejected/error and ARE kept — the LLM must see the outcome.
-        // Reconstruct the two-part sequence: assistant(tool_calls) + tool(result)
-        history.push({
-          role: 'assistant',
-          content: null,
-          tool_calls: [
-            {
-              id: tc.callId,
-              type: 'function',
-              function: {
-                name: tc.toolName,
-                arguments: JSON.stringify(tc.args ?? {}),
-                ...(tc.thoughtSignature ? { thought_signature: tc.thoughtSignature } : {}),
-              },
-            },
-          ],
-        });
-        let toolContent: string;
-        if (tc.status === 'success') {
-          toolContent = tc.resultSummary || '✅ تم بنجاح';
-        } else if (tc.status === 'error') {
-          const base = tc.resultSummary || 'خطأ غير معروف';
-          // Re-attach structured guidance so the LLM sees the same help the
-          // live runLoop injected — otherwise retried "استمر" has no fixHint.
-          try {
-            const cls = classifyToolError(base);
-            toolContent = `خطأ: ${base}\n${renderErrorGuidance(cls)}`;
-          } catch {
-            toolContent = `خطأ: ${base}`;
-          }
-        } else if (tc.status === 'rejected') {
-          toolContent = 'تم رفض العملية من المستخدم. لا تحاول التنفيذ مرة أخرى.';
-        } else {
-          // pending-confirmation / executing are normalized on load, but handle
-          toolContent = tc.resultSummary
-            ? `خطأ: ${tc.resultSummary}`
-            : 'انتهت الجلسة قبل تأكيد العملية — لم تُنفّذ';
-        }
-        history.push({ role: 'tool', content: toolContent, tool_call_id: tc.callId });
-      }
-    }
-
+    history.push(...buildRestoredTurns(messages ?? []));
     // Phase-2: bound stored history on restore too (long persisted sessions).
     this.history = compactHistory(history, HISTORY_KEEP_MESSAGES);
     // This restored history belongs to the currently active company (the
@@ -1419,7 +1293,10 @@ class ChatEngine {
         jevConfidence = jevRouted.confidence;
         const latencyMs = Date.now() - start;
         // Cached hits cost zero tokens — record honestly (no phantom cost).
-        const estTokens = jevRouted.cached ? 0 : 250;
+        // Phase-10: uncached estimate derives from the actual routed text
+        // (last user turn) instead of a fabricated constant.
+        const lastUserMsg = [...this.history].reverse().find((m) => m.role === 'user');
+        const estTokens = jevRouted.cached ? 0 : estimateTokensFromText(lastUserMsg ? llmTextOf(lastUserMsg.content) : '');
         recordJevMetric({
           at: Date.now(),
           label: jevRouted.cached ? 'router-cached' : 'router',

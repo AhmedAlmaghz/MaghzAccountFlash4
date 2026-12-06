@@ -165,13 +165,15 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'sales.get_customer_statement',
     labelAr: 'كشف حساب عميل',
-    descriptionAr: 'يعرض كشف حساب عميل محدد (الفواتير والسندات والرصيد). يتطلب معرف العميل customerId — استخدم أداة search.customers لإيجاده من الاسم.',
+    descriptionAr: 'يعرض كشف حساب عميل محدد (الفواتير والسندات والرصيد). افتراضياً آخر 30 حركة؛ بوضع mode="full" يعرض أول limit حركة (افتراضي 100) مع مجاميع المدين/الدائن والمستحق وتفصيل أعمار الديون. يتطلب معرف العميل من كتلة الحل أو ai.resolve_entities.',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {
       type: 'object',
       properties: {
         customerId: { type: 'string', description: 'معرف العميل (UUID)' },
+        mode: { type: 'string', enum: ['recent', 'full'], description: 'recent = آخر 30 حركة (افتراضي)؛ full = أول limit حركة + مجاميع + أعمار ديون' },
+        limit: { type: 'number', description: 'عدد الحركات في وضع full (افتراضي 100، أقصى 200)' },
       },
       required: ['customerId'],
     },
@@ -181,10 +183,11 @@ export const readTools: ToolDefinition[] = [
       const res = await salesApi.getCustomerStatement(customerId, ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الكشف' };
       const rows = res.data;
-      return {
+      const full = args.mode === 'full';
+      const base = {
         rowsCount: rows.length,
         finalBalance: rows.length > 0 ? rows[rows.length - 1].balance : 0,
-        statement: rows.slice(-30).map((r) => ({
+        statement: (full ? rows.slice(0, Math.min(Math.max(num(args.limit) || 100, 1), 200)) : rows.slice(-30)).map((r) => ({
           date: r.date,
           type: r.documentType,
           number: r.documentNumber,
@@ -192,6 +195,28 @@ export const readTools: ToolDefinition[] = [
           credit: r.credit,
           balance: r.balance,
         })),
+      };
+      if (!full) return base;
+      // Phase-10 merge (sales.customer_statement removed): totals + aging.
+      const totalDebit = rows.reduce((s, r) => s + num(r.debit), 0);
+      const totalCredit = rows.reduce((s, r) => s + num(r.credit), 0);
+      const agingBuckets: { label: string; amount: number }[] = [];
+      try {
+        const agingRes = await salesApi.getCustomerArAging(ctx.companyId);
+        if (agingRes.success && agingRes.data) {
+          for (const a of agingRes.data) {
+            if (a.customerId === customerId) {
+              for (const b of a.buckets) agingBuckets.push({ label: b.period, amount: b.amount });
+            }
+          }
+        }
+      } catch { /* aging is supplementary — never fail the statement */ }
+      return {
+        ...base,
+        totalDebit: Math.round(totalDebit * 100) / 100,
+        totalCredit: Math.round(totalCredit * 100) / 100,
+        outstanding: Math.round((totalDebit - totalCredit) * 100) / 100,
+        aging: agingBuckets,
       };
     },
   },

@@ -370,6 +370,36 @@ typed-RPC) — both fail identically on clean HEAD.
   electron-builder, fixable only by the electron-builder major bump —
   deferred to a dedicated packaging test (builder runs at release time).
 
+## 5k. Phase-10 extraction + merges (2026-12-06)
+
+- **Batch orchestration extracted:** `engine/batchAwait.ts` —
+  `runBatchToCompletion(deps, batchId, messageId)` + `reportBatchProgress`
+  own the approval-fold flow (pin, progress, final mirror, ledger absorb)
+  behind an explicit deps interface (epoch/store/history/ledger
+  callbacks); `chatEngine.startBatchRun` is a thin wiring delegate.
+- **Restore rebuild extracted:** `engine/historyRestore.ts` —
+  `buildRestoredTurns(messages)` (pure) rebuilds assistant/tool turns from
+  persisted messages incl. attachment blocks and error guidance;
+  `restoreHistorySync` keeps ledger/hydration/system-prompt duties.
+- **Attendance merged (291 → 290):** `read.attendance_summary` gained
+  single-day mode (`date` param: day counts + headcount denominator via
+  `getHrKpis`, mirroring the deleted tool exactly);
+  `hr.attendance_report` deleted. Golden gained `hr-attendance-day`.
+- **Customer statement merged (290 → 289):** `sales.get_customer_statement`
+  gained `mode:'full'` (first-N rows + debit/credit totals + outstanding +
+  AR aging buckets — the deleted `sales.customer_statement` payload);
+  default recent-30 behavior unchanged. Dead `salesApi` import in
+  reportTools removed; skill table updated.
+- **Honest JEV metrics:** fabricated metric constants (latencyMs:120,
+  inputTokens 180/200/220/250/260/280) replaced with measured latency and
+  payload-estimated tokens (`jevMetrics.estimateJevInputTokens` floor
+  estimate from the serialized state; chatEngine guard/router sites
+  estimate from the actual routed text). Provider-reported usage still
+  wins everywhere it exists.
+- **Integrity:** a second server restart interrupted verification only;
+  post-restart NUL scan over every changed file: clean (the Phase-8
+  lesson held — no corrupted writes this time).
+
 ## 6. Verification ladder (this machine)
 
 Vitest workers are environmentally dead here (60s spawn timeout, both pools).

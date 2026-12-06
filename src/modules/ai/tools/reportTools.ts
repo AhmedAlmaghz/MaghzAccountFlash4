@@ -3,7 +3,6 @@ import { localToday } from '../engine/dateUtils';
 import { toDateString } from '@/core/utils/mapPgRow';
 import { accountingApi } from '@/modules/accounting/api';
 import { accountingService } from '@/modules/accounting/services';
-import { salesApi } from '@/modules/sales/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { hrApi } from '@/modules/hr/api';
@@ -320,62 +319,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'sales.customer_statement',
-    labelAr: 'كشف حساب عميل',
-    descriptionAr: 'يعرض كشف حساب مفصل لعميل معين: الفواتير، سندات القبض، والرصيد المستحق مع تفصيل الأعمار. — نطاق أوسع (أول 100 حركة + أعمار الديون)؛ للكشف المختصر الأخير استخدم sales.get_customer_statement.',
-    permission: 'sales.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        customerId: { type: 'string', description: 'معرف العميل (مطلوب)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const customerId = typeof args.customerId === 'string' && args.customerId ? args.customerId : '';
-      if (!customerId) return { error: 'معرف العميل مطلوب' };
 
-      const [stmtRes, agingRes] = await Promise.all([
-        salesApi.getCustomerStatement(customerId, ctx.companyId),
-        salesApi.getCustomerArAging(ctx.companyId),
-      ]);
-
-      if (!stmtRes.success) return { error: stmtRes.error || 'فشل جلب كشف الحساب' };
-      const stmt = stmtRes.data || [];
-
-      const totalDebit = stmt.reduce((s, r) => s + num(r.debit), 0);
-      const totalCredit = stmt.reduce((s, r) => s + num(r.credit), 0);
-
-      const agingBuckets: { label: string; amount: number }[] = [];
-      if (agingRes.success && agingRes.data) {
-        // Aggregate buckets from all customers for the company
-        for (const a of agingRes.data) {
-          if (a.customerId === customerId) {
-            for (const b of a.buckets) {
-              agingBuckets.push({ label: b.period, amount: b.amount });
-            }
-          }
-        }
-      }
-
-      return {
-        customerId,
-        statement: stmt.slice(0, 100).map(r => ({
-          date: r.date,
-          documentNumber: r.documentNumber,
-          documentType: r.documentType,
-          debit: num(r.debit),
-          credit: num(r.credit),
-          balance: num(r.balance),
-        })),
-        totalDebit: Math.round(totalDebit * 100) / 100,
-        totalCredit: Math.round(totalCredit * 100) / 100,
-        outstanding: Math.round((totalDebit - totalCredit) * 100) / 100,
-        aging: agingBuckets,
-      };
-    },
-  },
 
   {
     name: 'sales.vat_summary',
@@ -570,7 +514,7 @@ export const reportTools: ToolDefinition[] = [
       if (!stmtRes.success) return { error: stmtRes.error || 'فشل جلب كشف الحساب' };
       const stmt = stmtRes.data || [];
 
-      // P2 fix: sum ALL row types (mirrors sales.customer_statement). The old
+      // P2 fix: sum ALL row types (mirrors sales.get_customer_statement full mode). The old
       // code filtered to invoice/payment only, so `outstanding` diverged from
       // the statement's own running balance whenever an opening balance or a
       // posted return existed (the unified statement starts with an OPENING
