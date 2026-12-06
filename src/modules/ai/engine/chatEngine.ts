@@ -17,14 +17,15 @@ import { executeToolCall, resolveTool } from './toolExecutor';
 import { isAnyBatchActive } from './batchRunner';
 import { runBatchToCompletion } from './batchAwait';
 import { resumeBatch } from './batchResume';
-import { buildUserParts, llmTextOf, trimAttachmentsToBudget, untrustedDataBlock } from './llmParts';
+import { resolveConfirmationFlow } from './confirmationResolve';
+import { buildUserParts, llmTextOf, trimAttachmentsToBudget } from './llmParts';
 import { windowHistory, compactHistory, HISTORY_KEEP_MESSAGES } from './contextWindow';
 import { assembleSendContext } from './sendContext';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
 import { buildRestoredTurns } from './historyRestore';
 import { TaskLedger } from './taskLedger';
-import { summarizeBatchOutcomeForModel, completedKeysOf, buildIdempotencyKey } from './batchQueue';
+import { completedKeysOf, buildIdempotencyKey } from './batchQueue';
 import { getBatch } from '../api/batch';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
@@ -542,144 +543,41 @@ class ChatEngine {
    * write tool call. Resumes the agent loop with the tool result (or rejection).
    */
   async resolveConfirmation(callId: string, approved: boolean): Promise<void> {
-    const store = this.store();
-
-    // Idempotency: prune the pending call BEFORE any await. The UI hides the
-    // buttons on the synchronous status flip, but main-thread saturation can
-    // process a second queued activation before React flushes — the old
-    // "prune after execute" window executed the same financial write twice.
-    const pending = findPendingCall(this.pendingWriteCalls, callId);
-    if (!pending) return;
-    const messageId = store.messages.find((m) => m.toolCall?.callId === callId)?.id;
-    if (!messageId) {
-      this.pendingWriteCalls = prunePendingCall(this.pendingWriteCalls, callId);
-      return;
-    }
-    this.pendingWriteCalls = prunePendingCall(this.pendingWriteCalls, callId);
-    if (store.messages.find((m) => m.id === messageId)?.toolCall?.status === 'executing') return;
-
-    store.setProcessing(true);
-    this.touchProgress();
-    const myEpoch = this.recoveryCount;
-
-    try {
-      if (approved) {
-        const postingCheck = await checkJevPostingTool(
-          this.ctx.companyId,
-          pending.toolName,
-          resolveTool(pending.toolName),
-          pending.args,
-        );
-        if (isPostingGuardBlocked(postingCheck.result)) {
-          const reason = `تم منع التنفيذ بواسطة JEV: ${postingCheck.result.reason}`;
-          const badge = postingBadge(postingCheck.result);
-          if (myEpoch !== this.recoveryCount) return;
-          const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
-          store.updateToolCall(messageId, {
-            status: 'error',
-            argsSummary: withBadge(currentSummary, badge || reason),
-            resultSummary: reason,
-          });
-          const key = ChatEngine.writeAttemptKey(pending.toolName, pending.args);
+    // Orchestration lives in ./confirmationResolve (Phase-12 extraction);
+    // this wires engine state (epoch/store/ledger/counters) into its deps.
+    return resolveConfirmationFlow(
+      {
+        companyId: this.ctx.companyId,
+        ctx: this.ctx,
+        epoch: this.recoveryCount,
+        currentEpoch: () => this.recoveryCount,
+        touchProgress: () => this.touchProgress(),
+        setProcessing: (v) => this.store().setProcessing(v),
+        addMessage: (msg) => this.store().addMessage(msg),
+        takePending: (id) => {
+          const pending = findPendingCall(this.pendingWriteCalls, id);
+          if (!pending) return undefined;
+          this.pendingWriteCalls = prunePendingCall(this.pendingWriteCalls, id);
+          return pending;
+        },
+        findMessageIdByCallId: (cid) => this.store().messages.find((m) => m.toolCall?.callId === cid)?.id,
+        toolCallStatus: (mid) => this.store().messages.find((m) => m.id === mid)?.toolCall?.status,
+        toolCallArgsSummary: (mid) => this.store().messages.find((m) => m.id === mid)?.toolCall?.argsSummary,
+        updateToolCall: (mid, patch) => this.store().updateToolCall(mid, patch),
+        pushToolResultAfterPartner: (cid, content) => this.pushToolResultAfterPartner(cid, content),
+        resumeLoopIfDrained: () => this.resumeLoopIfDrained(),
+        startBatchRun: (bid, mid) => this.startBatchRun(bid, mid),
+        registerFailedAttempt: (toolName, args) => {
+          const key = ChatEngine.writeAttemptKey(toolName, args);
           this.failedWriteAttempts.set(key, (this.failedWriteAttempts.get(key) ?? 0) + 1);
-          this.pushToolResultAfterPartner(callId, `خطأ: ${reason}`);
-          await this.resumeLoopIfDrained();
-          return;
-        }
-        if (myEpoch !== this.recoveryCount) return;
-        const badge = postingBadge(postingCheck.result);
-        if (badge) {
-          const currentSummary = store.messages.find((m) => m.id === messageId)?.toolCall?.argsSummary ?? pending.argsSummary;
-          const merged = withBadge(currentSummary, badge);
-          if (merged !== (currentSummary ?? '')) {
-            store.updateToolCall(messageId, { argsSummary: merged });
-          }
-        }
-      }
-
-      store.updateToolCall(messageId, { status: 'executing' });
-
-      if (approved) {
-
-        const outcome = await executeToolCall(pending.toolName, pending.args, this.ctx);
-        if (myEpoch !== this.recoveryCount) return;
-
-        if (outcome.ok) {
-          store.updateToolCall(messageId, {
-            status: 'success',
-            resultSummary: summarizeResult(outcome.result),
-          });
-
-          // Mark as REALLY executed — the anti-fabrication guard allows
-          // success claims only when at least one write landed here.
-          this.successfulWritesThisSend.add(pending.toolName);
-          // Session duplicate guard: a later IDENTICAL singleton (or batch
-          // item) must be refused, not re-executed (live 2026-10-02:
-          // PINV-0004 duplicated PINV-0001 after a batch failure).
-          try {
-            this.ledger.registerCompletedKeys([buildIdempotencyKey(pending.toolName, pending.args)]);
-          } catch { /* ledger is best-effort */ }
-          // READ-LOOP GUARD: a successful write changed the data — repeated
-          // reads after this point are legitimate (fresh balance, fresh
-          // list) and must execute again instead of hitting the cache.
-          this.writeCounter++;
-
-          // Batch tools hand back a batchId to run: the single approval the
-          // user just gave covers the whole batch. Batch-Await: the batch
-          // runs INSIDE the confirmation and the model receives the FINAL
-          // state (progress + named failures) as the tool result — instead
-          // of polling ai.batch_status (12 wasted polls in session
-          // 2026-09-14) until MAX_ITERATIONS killed the loop. No second
-          // approval round is ever requested.
-          const batchId = (outcome.result as { startBatchRun?: unknown } | null)?.startBatchRun;
-          if (typeof batchId === 'string' && batchId) {
-            const detail = await this.startBatchRun(batchId, messageId);
-            const enriched = {
-              ...(outcome.result as Record<string, unknown>),
-              batchOutcome: summarizeBatchOutcomeForModel(detail),
-            };
-            this.pushToolResultAfterPartner(callId, untrustedDataBlock('نتيجة أداة', JSON.stringify(enriched)));
-          } else {
-            this.pushToolResultAfterPartner(callId, untrustedDataBlock('نتيجة أداة', JSON.stringify(outcome.result)));
-          }
-        } else {
-          store.updateToolCall(messageId, {
-            status: 'error',
-            resultSummary: outcome.error ?? 'خطأ غير معروف',
-          });
-
-          // Identical-retry guard bookkeeping: remember this exact call failed
-          // so runLoop stops re-issuing confirmation cards for it forever.
-          const key = ChatEngine.writeAttemptKey(pending.toolName, pending.args);
-          this.failedWriteAttempts.set(key, (this.failedWriteAttempts.get(key) ?? 0) + 1);
-
-          // The failure reaches the model WITH the structured guidance block
-          // (classification + reason + fixHint) so the next reply guides the
-          // user to the resolution instead of repeating the raw error.
-          const guidance = outcome.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : '';
-          this.pushToolResultAfterPartner(callId, `خطأ: ${outcome.error}${guidance}`);
-        }
-      } else {
-        // Rejected
-        store.updateToolCall(messageId, {
-          status: 'rejected',
-          resultSummary: 'تم رفض العملية من المستخدم',
-        });
-
-        this.pushToolResultAfterPartner(callId, 'تم رفض العملية من المستخدم. لا تحاول التنفيذ مرة أخرى.');
-      }
-
-      // OpenAI-compatible providers require one tool response per emitted call.
-      // Resume only after every pending write call has been resolved.
-      await this.resumeLoopIfDrained();
-    } catch (e) {
-      if (myEpoch !== this.recoveryCount) return;
-      const errorText = e instanceof Error ? e.message : String(e);
-      this.store().addMessage({ role: 'assistant', kind: 'error', content: errorText });
-    } finally {
-      // Phase-2 epoch guard (same rationale as send's finally).
-      if (myEpoch === this.recoveryCount) this.store().setProcessing(false);
-    }
+        },
+        markWriteSucceeded: (toolName) => { this.successfulWritesThisSend.add(toolName); },
+        registerCompletedKey: (key) => this.ledger.registerCompletedKeys([key]),
+        bumpWriteCounter: () => { this.writeCounter++; },
+      },
+      callId,
+      approved,
+    );
   }
 
   /**

@@ -438,6 +438,52 @@ typed-RPC) — both fail identically on clean HEAD.
   tests green: `batchResumeFlow` 6, `jevGuard` 15, `chatEngine` 33,
   `toolsContract` 14, `goldenEval` 5. Tool count: 286.
 
+## 5m. Phase-12 confirmation extraction + dependency audit to zero (2026-12-06)
+
+- **Confirmation resolution extracted:** `engine/confirmationResolve.ts` —
+  `resolveConfirmationFlow(deps, callId, approved)` owns the write
+  confirmation lifecycle (prune-before-await idempotency, JEV posting
+  guard block/badge, execution, ledger idempotency registration,
+  read-cache invalidation counter, batch-outcome enrichment, failure
+  guidance, loop resume) behind callback deps;
+  `chatEngine.resolveConfirmation` is a thin wiring delegate (epoch/
+  store/ledger/counters). One documented equivalence: find+prune of the
+  pending call collapsed into a single synchronous `takePending` (the
+  original pruned at two synchronous points with no await between).
+  10 flow tests (`confirmationResolveFlow.test.ts`): unknown call,
+  already-executing dedupe, approved success, batch enrichment, posting
+  block, execution failure + guidance, rejection, epoch-moved drop,
+  ledger-throw swallow, exception bubble. Behavior otherwise verbatim.
+- **Dependency audit 11 → 0 (no builder downgrade):** root cause was a
+  single chain — `app-builder-lib@26.18.1` pins `@electron/asar@3.4.1`
+  (exact) → `glob@^7` (no patched 7.x exists), `temp → rimraf@2 →
+  glob@7`, and `tar@^7.5` (no patched 7.5.x exists; the high-severity
+  tar advisories require 8.x). `npm audit fix` was a no-op (nothing
+  in-range). Fix via targeted `overrides` in `package.json`:
+  `@electron/asar: ^4.3.4` (its own `glob@^14.0.2` resolves to patched
+  14.0.7), `tar: ^8.1.3`, `temp → rimraf: ^6.1.3`. Result:
+  `npm audit` reports **0 vulnerabilities** (was 10 moderate + 1 high).
+- **Packaging verification (the previously deferred test — done):**
+  `npm run electron:build:local` exits 0 (run twice: after the overrides
+  and again on the final code): `@electron/rebuild` completes, the
+  Electron zip extracts through tar 8, `app.asar` is written through
+  asar 4 with integrity resource updated (19,252 entries / 174 MB,
+  verified readable via `npx asar list`), GUI executable produced.
+  Smoke output (`release-local/`) removed after verification.
+- **Accepted residual risk:** the forced majors live only in the
+  build-time chain. The squirrel-windows (`electron-winstaller`/`temp`)
+  and macOS-universal (`@electron/universal` stays 2.0.3, deduped onto
+  asar 4.3.4) paths are NOT exercised by the smoke test and are not
+  targets of this project (`win: nsis + portable`, local `dir`) — if
+  those targets are ever enabled, re-verify them before shipping.
+  `@electron/universal` 2.0.3's asar-3 API use is the main unknown there.
+- **JEV key:** still absent in this environment; promotion measurement
+  remains blocked (`JEV_KEY_ABSENT`).
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  packaging `electron:build:local` 0 · `npm audit` 0 total · tests:
+  `confirmationResolveFlow` 10, `chatEngine` 33. Tool count unchanged:
+  286.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
