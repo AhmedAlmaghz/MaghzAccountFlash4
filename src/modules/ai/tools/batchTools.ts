@@ -2,7 +2,6 @@ import type { ToolDefinition, ToolLedgerView } from '../types';
 import { aiApi } from '../api/index';
 import { enqueueBatch, getBatch, listBatches, clearQueue } from '../api/batch';
 import { planBatchResume, resolveBatchItems, summarizeBatchProgress, summarizeMission, buildIdempotencyKey, batchToolLayer, type BatchItemInput } from '../engine/batchQueue';
-import { BATCH_CREATE_CHUNK } from '../api/batchTypes';
 import { isBatchActive } from '../engine/batchRunner';
 import { getTool } from './registry';
 import { canExecute } from '../engine/toolExecutor';
@@ -358,7 +357,7 @@ export const batchTools: ToolDefinition[] = [
         kind: { type: 'string', description: 'نوع الدفعة: sales_invoice / purchase_invoice / mixed …' },
         items: {
           type: 'array',
-          description: `عناصر الدفعة (حتى ${BATCH_CREATE_CHUNK} عنصر)`,
+          description: 'عناصر الدفعة كلها في دفعة واحدة بلا حد أقصى — لا تُقسَّم أبداً على دفعات متتابعة',
           items: BATCH_ITEM_SCHEMA,
         },
       },
@@ -488,7 +487,7 @@ export const batchTools: ToolDefinition[] = [
       properties: {
         items: {
           type: 'array',
-          description: `عناصر الدفعة المقترحة بنفس صيغة ai.enqueue_batch (حتى ${BATCH_CREATE_CHUNK} عنصر)`,
+          description: 'عناصر الدفعة المقترحة بنفس صيغة ai.enqueue_batch — كلها في دفعة واحدة بلا حد أقصى',
           items: BATCH_ITEM_SCHEMA,
         },
       },

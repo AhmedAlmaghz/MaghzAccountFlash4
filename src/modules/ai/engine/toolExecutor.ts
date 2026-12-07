@@ -385,7 +385,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?
     const timer = setTimeout(() => {
       const secs = Math.round(ms / 1000);
       const hint = isWriteDanger(dangerLevel)
-        ? ` — إن تكرر، قسّم الدفعة لأجزاء أصغر أو أعد المحاولة لاحقاً`
+        ? ` — إن تكرر، أعد المحاولة لاحقاً (الدفعة نفسها تُستأنف ولا تُقسَّم أبداً)`
         : ` — جرّب طلباً أصغر أو أعِد المحاولة`;
       try { controller?.abort(); } catch { /* abort is best-effort */ }
       reject(new Error(`انتهت مهلة تنفيذ الأداة "${labelAr}" (${secs} ثانية) — قد يكون الاتصال بقاعدة البيانات بطيئاً${hint}.`));

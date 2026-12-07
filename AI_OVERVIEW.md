@@ -788,6 +788,41 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `loopOrchestrationFlow` 11, `chatEngine` 33. Tool count
   unchanged: 286. JEV key still absent.
 
+## 5w. Phase-22 single-batch mandate — splitting abolished (2026-12-07)
+
+- **Product directive (user): every request executes as ONE batch —
+  batch splitting is abolished.** Three mechanisms enforced the old
+  split behavior, all removed:
+  - `BATCH_CREATE_CHUNK = 500` cap deleted with its enforcement in
+    BOTH transports (`api/batch.ts` enqueue rejection and
+    `browserBridge.ts` batchCreate rejection, each of which used to
+    instruct the model to enqueue in successive chunks). Oversized
+    lists now create exactly one batch under one approval.
+  - System-prompt rule 46 rewritten: order items by priority/
+    dependency INSIDE one batch and execute once via
+    `ai.enqueue_batch`; splitting a list into successive batches (or
+    issuing several batches for one request) is explicitly forbidden
+    regardless of list size; failures resume the SAME batch.
+  - Tool-executor timeout hint no longer suggests splitting into
+    smaller batches — it now points at resuming the same batch later.
+  - Schema descriptions for `ai.enqueue_batch` / `ai.preview_batch`
+    state "no maximum — never split" instead of the old cap.
+- **Deliberately unchanged:** worker execution still claims items
+  internally in rounds of `BATCH_CLAIM_LIMIT = 10` with wave-parallel
+  execution — scheduling INSIDE the single batch (the P1
+  cancel-responsiveness rationale), not multiple batches or
+  approvals. The approval card still previews 60 items and warns
+  above 20 (display only, no splitting).
+- **Tests:** `api/batch.test.ts` cap test inverted — 501 items now
+  enqueue as one batchCreate call carrying all 501. `batchTools.test`
+  shows 3 failures (two `{{ref}}` preflight + one top-level-param
+  hoisting case) — verified pre-existing by stash-and-rerun on clean
+  HEAD `675cf13` (identical names/count), not introduced here.
+  `goldenEval` + `chatEngine` (33) green; `tsc`/`eslint`/`vite build`
+  clean.
+- **Verification:** as above. Tool count unchanged: 286. Version
+  remains `0.40.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -56,9 +56,6 @@ export interface JobBatchDetail extends JobBatchSummary {
   items: JobBatchItem[];
 }
 
-/** Max items accepted per batch-create call — huge uploads enqueue in chunks. */
-export const BATCH_CREATE_CHUNK = 500;
-
 /**
  * Max items claimed per worker round-trip.
  *
@@ -67,8 +64,12 @@ export const BATCH_CREATE_CHUNK = 500;
  * noticed (the header is only re-checked at chunk boundaries), and a crash
  * mid-chunk left 100 items 'running' for recover to fail. At 10, cancel is
  * honored within ~9 items, recover windows stay small, and the extra claim
- * CTEs are cheap (one statement per 10 items). Batches of 500 still run —
- * just in 50 short rounds instead of 5 long ones.
+ * CTEs are cheap (one statement per 10 items). Large batches still run —
+ * just in short rounds instead of one long one. (There is NO per-batch
+ * size cap: every operation of a request goes into ONE batch — removing
+ * the old 500-item create cap + split guidance was a product decision,
+ * Phase-22; this claim limit is internal worker scheduling within that
+ * single batch, not a split.)
  */
 export const BATCH_CLAIM_LIMIT = 10;
 

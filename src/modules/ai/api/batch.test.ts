@@ -61,11 +61,17 @@ describe('enqueueBatch', () => {
     expect(mockedApi.batchCreate).not.toHaveBeenCalled();
   });
 
-  it('rejects batches over the 500-item chunk cap', async () => {
+  it('accepts oversized lists as ONE batch (no 500 cap, no splitting — Phase-22)', async () => {
+    mockedApi.batchCreate.mockResolvedValue({
+      success: true,
+      data: { batchId: 'b-big', total: 501, inserted: 501, deduped: 0 },
+    });
     const items = Array.from({ length: 501 }, (_, i) => ({ tool: 'sales.create_invoice', args: { i } }));
     const res = await enqueueBatch({ items });
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/500/);
+    expect(res.success).toBe(true);
+    expect(mockedApi.batchCreate).toHaveBeenCalledOnce();
+    const payload = mockedApi.batchCreate.mock.calls[0][0] as { items: unknown[] };
+    expect(payload.items).toHaveLength(501);
   });
 
   it('rejects unknown tools before writing anything', async () => {

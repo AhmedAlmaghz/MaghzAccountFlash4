@@ -6,7 +6,6 @@ import { resolveBatchItems, type BatchItemInput } from '../engine/batchQueue';
 import { getTool } from '../tools/registry';
 import { canExecute } from '../engine/toolExecutor';
 import type { JobBatchDetail, JobBatchItemInput, JobBatchSummary } from './batchTypes';
-import { BATCH_CREATE_CHUNK } from './batchTypes';
 
 /**
  * Renderer client for the AI job queue.
@@ -52,13 +51,6 @@ export async function enqueueBatch(
   const ctx = resolveContext(opts);
   if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
   if (opts.items.length === 0) return { success: false, error: 'الدفعة فارغة — لا توجد عناصر للتنفيذ' };
-  if (opts.items.length > BATCH_CREATE_CHUNK) {
-    return {
-      success: false,
-      error: `الدفعة تحوي ${opts.items.length} عنصراً — الحد ${BATCH_CREATE_CHUNK} لكل دفعة. قسّمها لدفعات متتالية`,
-    };
-  }
-
   // Every item must name a registered tool the user is allowed to run.
   // Fail fast here instead of discovering it 40 items into the run.
   for (let i = 0; i < opts.items.length; i++) {

@@ -33,7 +33,6 @@ import type {
 } from './batchTypes';
 import {
   BATCH_CLAIM_LIMIT,
-  BATCH_CREATE_CHUNK,
   BATCH_MAX_ATTEMPTS,
 } from './batchTypes';
 
@@ -1387,7 +1386,6 @@ export const browserAiBridge = {
       if (authErr) return { success: false, error: authErr };
       const { companyId, userId, items } = payload;
       if (!Array.isArray(items) || items.length === 0) return { success: false, error: 'items must be a non-empty array' };
-      if (items.length > BATCH_CREATE_CHUNK) return { success: false, error: 'items exceeds 500 per call — enqueue in chunks' };
       const adapter = await getDbAdapter();
       const header = await adapter.query<{ id: string }>(
         `INSERT INTO ai_job_batches (company_id, user_id, session_id, kind, title, total_count, status)
