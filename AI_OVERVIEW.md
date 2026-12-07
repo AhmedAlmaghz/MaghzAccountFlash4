@@ -653,6 +653,41 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `streamStageFlow` 7, `chatEngine` 33. Tool count unchanged:
   286. Version remains `0.39.0`; JEV key still absent.
 
+## 5s. Phase-18 turn-finalize extraction (2026-12-07)
+
+- **Turn recording + finalization extracted:**
+  `engine/turnFinalize.ts` — `recordAssistantTurn` (usage metering
+  with provider-omitted fallback estimates, durable usage row,
+  once-per-session 80% budget notice, sanitized assistant-turn append
+  preserving extra tool-call props without letting them override
+  name/arguments, text-less placeholder drop) plus `finalizeText`
+  (anti-fabrication guards before display, bounded correction retry
+  into the loop, best-effort JEV draft guard that sanitizes instead
+  of blocking, placeholder-reuse rendering). The
+  `correctFabricatedReply` flow moved in as a module-internal; its
+  engine-private twin is deleted (finalizeText was its only caller).
+  `chatEngine` keeps two thin delegates over one deps builder —
+  usage fields, ledger, retry counter, and loop stay engine-owned
+  behind callbacks (`meterReportedUsage` returns the folded session
+  usage; `shouldWarnBudget` latches engine-side). Reported usage is
+  typed `RawUsage` (the provider snake-case shape), matching
+  `addUsage`'s contract. Seven orphaned imports removed from
+  `chatEngine`; its claims/deadline re-exports are untouched.
+- **Tests:** `turnFinalizeFlow.test.ts` (12): reported vs estimated
+  metering, durable-row shape, tool-call extras preservation with
+  top-level name/arguments winning, placeholder drop rules, budget
+  latch bubble; empty-content placeholder cleanup, fabrication
+  correction (≤2 retries) and exhaustion (>2, explicit failure),
+  streamed placeholder reuse, fresh-bubble render, JEV draft block
+  sanitization, draft-guard-throws degradation.
+- **Remaining core:** `runLoop()` orchestration over `runToolCalls`
+  (~275 lines, the largest remaining stage), the stall watchdog
+  cluster (`requestStop`/`consumeAbort`/`touchProgress`/
+  `stallSignature`/`recoverStuck`), and `ensureCompanyScope`.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `turnFinalizeFlow` 12, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

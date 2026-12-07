@@ -5,7 +5,6 @@ import { useAiStore } from '../store';
 import { getVisibleTools } from '../tools/registry';
 import { ensureToolsRegistered } from '../tools/index';
 import { discoveredToolNamesFromResult } from '../tools/navigationTools';
-import { jevGuardCheck } from '../jev/jevGuard';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import type { LiveCompanyContext } from './systemPrompt';
@@ -19,6 +18,7 @@ import { runSendTurn } from './sendTurn';
 import { routeCycleTools } from './toolRouting';
 import { restoreSessionHistory } from './sessionRestore';
 import { drainStreamingStage } from './streamStage';
+import { recordAssistantTurn as recordAssistantTurnFlow, finalizeText as finalizeTextFlow, type TurnFinalizeDeps } from './turnFinalize';
 import { llmTextOf } from './llmParts';
 import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
@@ -29,11 +29,10 @@ import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { renderErrorGuidance } from './errorTaxonomy';
 import { resolveArgsForCard } from './cardResolvers';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, evaluateFinalTextGuards, buildFabricationCorrectionMessage } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite } from './claims';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { loadMemoryBlock } from '../tools/memoryTools';
-import { addUsage, checkBudget, emptyUsage, estimatedRawUsage, formatUsage, type TokenUsage } from './usageMeter';
-import { persistUsageLog } from './usageLog';
+import { addUsage, checkBudget, emptyUsage, formatUsage, type TokenUsage } from './usageMeter';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
@@ -67,8 +66,6 @@ export { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 const TRANSIENT_RETRY_DELAY_MS = 15_000;
 // deadlineOr lives in ./deadline, stripImitationToolBlocks in ./claims
 // (D-phase decomposition); re-exported so existing importers keep working.
-import { deadlineOr } from './deadline';
-import { stripImitationToolBlocks } from './claims';
 export { deadlineOr } from './deadline';
 export { stripImitationToolBlocks } from './claims';
 
@@ -558,46 +555,6 @@ class ChatEngine {
   }
 
   /**
-   * Called when the final reply claims business actions with zero executed
-   * writes behind them (or carries silently-stripped imitation blocks).
-   *
-   * Removes the fabricated bubble, injects a mandatory correction turn into
-   * the LLM history and resumes the loop so the model either calls the REAL
-   * tool or honestly admits nothing was done. Bounded to 2 retries — then
-   * an explicit failure is shown instead of a lie.
-   */
-  private async correctFabricatedReply(
-    streamingId: string | null,
-    streamedContent: boolean,
-    extraContext?: string,
-  ): Promise<void> {
-    this.fabricationRetries++;
-    this.touchProgress();
-
-    // Remove the fabricated bubble (streamed replies are already rendered).
-    if (streamedContent && streamingId) {
-      this.store().removeMessage(streamingId);
-    }
-
-    if (this.fabricationRetries > 2) {
-      this.store().addMessage({
-        role: 'assistant',
-        kind: 'error',
-        content:
-          'تعذّر تنفيذ العملية: أجاب المساعد دون استدعاء أدوات فعلية. لم يُسجَّل أي شيء. أعِد صياغة الطلب أو نفّذ العملية من الشاشات مباشرة.',
-      });
-      return;
-    }
-
-    this.history.push({
-      role: 'user',
-      content: buildFabricationCorrectionMessage(extraContext),
-    });
-
-    await this.runLoop();
-  }
-
-  /**
    * Rebuild internal LLM history from the persisted ChatMessage[] so the
    * model has full conversation context when a saved session is resumed.
    *
@@ -806,149 +763,58 @@ class ChatEngine {
     );
   }
 
-  /**
-   * Append the assistant turn to history (with tool_calls if present) and
-   * drop a text-less streaming placeholder — the text branch below reuses
-   * it for the final sanitized content, the toolCalls branch never renders
-   * text so the empty bubble must not linger.
-   */
-  private recordAssistantTurn(data: LlmCompletionData, streamingId: string | null, streamedContent: boolean): void {
-    // Token metering (B2): EVERY provider round-trip funnels through here.
-    // Phase-2: when the provider omits usage, fall back to a local estimate
-    // (windowed history serialized + reply text) so the session budget can
-    // actually fire instead of metering silent zeroes forever.
-    const reported = data.usage && ((data.usage.total_tokens ?? 0) > 0 || (data.usage.prompt_tokens ?? 0) > 0 || (data.usage.completion_tokens ?? 0) > 0)
-      ? data.usage
-      : estimatedRawUsage(
-          JSON.stringify(this.windowedHistory()),
-          JSON.stringify(data.content ?? '') + JSON.stringify(data.toolCalls ?? []),
-        );
-    this.sendUsage = addUsage(this.sendUsage, reported);
-    this.sessionUsage = addUsage(this.sessionUsage, reported);
-    // Phase-3 durable ledger: one row per round-trip, fire-and-forget.
-    // Host is the failover origin when the fallback served, else 'primary'
-    // (transports do not currently stamp the serving model — honest null).
-    void persistUsageLog({
+  private turnFinalizeDeps(): TurnFinalizeDeps {
+    // Deps for ./turnFinalize (Phase-18 extraction): usage fields,
+    // ledger, history, store, retry counter, and the loop are
+    // engine-owned; the recording/finalizing decisions live there.
+    return {
       companyId: this.ctx.companyId,
       userId: this.ctx.userId,
-      sessionId: this.store().sessionId ?? null,
-      providerHost: data.failoverFrom ?? 'primary',
-      promptTokens: reported.prompt_tokens ?? 0,
-      completionTokens: reported.completion_tokens ?? 0,
-      totalTokens: reported.total_tokens ?? 0,
-      failoverFrom: data.failoverFrom ?? null,
-    });
-    // 80% notice — once per session, as a visible assistant bubble (honest
-    // and testable; toasts are a UI-layer concern the engine must not own).
-    if (!this.budgetWarned && checkBudget(this.sessionUsage.totalTokens, this.sessionTokenBudget) === 'warn') {
-      this.budgetWarned = true;
-      this.store().addMessage({
-        role: 'assistant',
-        kind: 'text',
-        content: `⚠️ استهلكت هذه الجلسة ${formatUsage(this.sessionUsage)} (80% من الميزانية) — أكمل طلبك الحالي ثم ابدأ جلسة جديدة عند الحاجة.`,
-      });
-    }
-    // Append assistant message to history (with tool_calls if present).
-    // Content is sanitized so hallucinated [تم تنفيذ: ...] / [TOOL_RESULT: ...]
-    // imitation blocks never re-enter the LLM context as assistant text.
-    const assistantMsg: LlmMessage = {
-      role: 'assistant',
-      content: data.content ? stripImitationToolBlocks(data.content) : null,
+      windowedHistory: () => this.windowedHistory(),
+      meterReportedUsage: (reported) => {
+        this.sendUsage = addUsage(this.sendUsage, reported);
+        this.sessionUsage = addUsage(this.sessionUsage, reported);
+        return this.sessionUsage;
+      },
+      shouldWarnBudget: (sessionTotalTokens) => {
+        if (this.budgetWarned) return false;
+        if (checkBudget(sessionTotalTokens, this.sessionTokenBudget) !== 'warn') return false;
+        this.budgetWarned = true;
+        return true;
+      },
+      getSessionId: () => this.store().sessionId ?? null,
+      pushHistory: (msg) => { this.history.push(msg); },
+      addMessage: (msg) => this.store().addMessage(msg),
+      updateMessageContent: (id, content) => this.store().updateMessageContent(id, content),
+      removeMessage: (id) => this.store().removeMessage(id),
+      ledger: this.ledger,
+      successfulWritesCount: () => this.successfulWritesThisSend.size,
+      claimMatchesExecutedWrite: (content) => this.claimMatchesExecutedWrite(content),
+      bumpFabricationRetries: () => {
+        this.fabricationRetries++;
+        return this.fabricationRetries;
+      },
+      runLoop: () => this.runLoop(),
+      touchProgress: () => this.touchProgress(),
     };
-    if (data.toolCalls.length > 0) {
-      assistantMsg.tool_calls = data.toolCalls.map((tc) => {
-        // Only preserve EXTRA props from tc.function (e.g. Gemini's thought_signature).
-        // Do NOT spread name/arguments from tc.function because they would override
-        // the top-level values and could desync from parsed arguments.
-        const extras: Record<string, unknown> = {};
-        if ('function' in tc && tc.function && typeof tc.function === 'object') {
-          for (const key of Object.keys(tc.function as Record<string, unknown>)) {
-            if (key !== 'name' && key !== 'arguments') {
-              extras[key] = (tc.function as Record<string, unknown>)[key];
-            }
-          }
-        }
-        return {
-          id: tc.id,
-          type: 'function' as const,
-          function: { name: tc.name, arguments: JSON.stringify(tc.arguments), ...extras },
-        };
-      });
-    }
-    this.history.push(assistantMsg);
-
-    // A streaming placeholder with no text content would linger as an
-    // empty bubble whenever the reply carries only tool calls (the
-    // toolCalls branch below never renders text). Remove it here; the
-    // text branch reuses it for the final sanitized content.
-    if (streamingId && !streamedContent) {
-      this.store().removeMessage(streamingId);
-    }
   }
 
   /**
-   * Final-text branch: anti-fabrication guards, then render into the
-   * placeholder bubble (when streaming already displayed the content) or a
-   * new bubble. Caller returns after this — the loop never continues past
-   * a final answer.
+   * Append the assistant turn to history (with tool_calls if present)
+   * and drop a text-less streaming placeholder. Orchestration lives
+   * in ./turnFinalize (Phase-18 extraction).
+   */
+  private recordAssistantTurn(data: LlmCompletionData, streamingId: string | null, streamedContent: boolean): void {
+    recordAssistantTurnFlow(this.turnFinalizeDeps(), data, streamingId, streamedContent);
+  }
+
+  /**
+   * Final-text branch: anti-fabrication guards, then render. Caller
+   * returns after this — the loop never continues past a final answer
+   * (except via the correction resume in ./turnFinalize).
    */
   private async finalizeText(data: LlmCompletionData, streamingId: string | null, streamedContent: boolean): Promise<void> {
-    const raw = data.content ?? '';
-    if (!raw) {
-      // Empty streamed placeholder would linger otherwise
-      if (streamedContent && streamingId) this.store().removeMessage(streamingId);
-      return;
-    }
-
-    // ── Anti-fabrication guards (pure decision in ./claims) ─────────
-    // Business-action claims without executed writes, global-completion
-    // claims over failed ledger items, and imitation tool-blocks are
-    // corrected before display; evidence-backed honest summaries pass
-    // (see evaluateFinalTextGuards for the exact trip order).
-    const guardVerdict = evaluateFinalTextGuards({
-      raw,
-      successfulWritesThisSend: this.successfulWritesThisSend.size,
-      failedTaskNames: this.ledger.getFailedTaskNames(6),
-      claimMatchesExecutedWrite: this.claimMatchesExecutedWrite(raw),
-      hasImitationBlocks: stripImitationToolBlocks(raw) !== raw,
-    });
-    if (guardVerdict.action === 'correct') {
-      await this.correctFabricatedReply(streamingId, streamedContent, guardVerdict.extraContext);
-      return;
-    }
-
-    // ── JEV draft guard (J2) — check LLM reply for reflected injection ──
-    // Best-effort, never blocks — flags only. Runs in parallel with render.
-    try {
-      const draftGuard = await deadlineOr(
-        jevGuardCheck(this.ctx.companyId, raw.slice(0, 4000)),
-        1500, null, 'jev-guard-draft',
-      );
-      if (draftGuard?.jevUsed && draftGuard.verdict === 'block') {
-        console.warn('[ai][jev] draft guard block', draftGuard.scores);
-        // Don't display raw — show sanitized + warning
-        const sanitized = stripImitationToolBlocks(raw).slice(0, 6000);
-        const warn = '⚠️ تم تنقيح الرد تلقائياً: احتوى على محتوى غير آمن وتمت إزالته.';
-        const safe = `${sanitized}\n\n${warn}`;
-        if (streamedContent && streamingId) this.store().updateMessageContent(streamingId, safe);
-        else this.store().addMessage({ role: 'assistant', kind: 'text', content: safe });
-        return;
-      }
-    } catch { /* guard best-effort */ }
-
-    const cleaned = stripImitationToolBlocks(raw);
-    if (streamedContent && streamingId) {
-      // Streaming already displayed this content in the placeholder
-      // bubble — update it with the final sanitized text instead of
-      // adding a duplicate message (fixes duplicated assistant replies).
-      this.store().updateMessageContent(streamingId, cleaned);
-    } else {
-      this.store().addMessage({
-        role: 'assistant',
-        kind: 'text',
-        content: cleaned,
-      });
-    }
+    return finalizeTextFlow(this.turnFinalizeDeps(), data, streamingId, streamedContent);
   }
 
   /**
