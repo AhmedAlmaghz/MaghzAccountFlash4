@@ -688,6 +688,36 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `turnFinalizeFlow` 12, `chatEngine` 33. Tool count
   unchanged: 286. Version remains `0.39.0`; JEV key still absent.
 
+## 5t. Phase-19 session-guards extraction (2026-12-07)
+
+- **Tenant scope + stall watchdog extracted:**
+  `engine/sessionGuards.ts` — `ensureCompanyScopeGuard` (first-pin /
+  same-tenant no-op / switch branches; switch = pin + tenant-state
+  clear + live-context cache clear + epoch bump + store session-id
+  detach, in the original order) and the watchdog primitives
+  (`requestStopWatchdog`, `consumeAbortWatchdog`,
+  `touchProgressWatchdog`, `stallSignatureWatchdog`,
+  `recoverStuckWatchdog`). Recovery terminates pending confirmation
+  cards honestly (error card + matching wire tool-result per pending
+  call, so no tool_call dangles), clears failed-attempt bookkeeping,
+  bumps the epoch, posts the watchdog message, clears the busy flag,
+  and restamps the heartbeat. `chatEngine` keeps thin delegates over
+  two deps builders; the fields themselves (`abortRequested`,
+  `lastProgressAt`, `recoveryCount`, `scopedCompanyId`) stay put —
+  the module owns only the decisions and exact strings.
+- **Tests:** `sessionGuardsFlow.test.ts` (9): scope branches incl.
+  switch ordering; stop/consume semantics (flag always reset);
+  heartbeat stamp; signature snapshot under a frozen clock; full
+  recovery (card flip only where a UI message exists, wire result
+  for every pending call, epoch bump, busy clear, restamp) and the
+  no-pending-cards path.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) over
+  `runToolCalls` (~275 lines) — the largest stage and the last one;
+  then the engine is delegates + fields + builders only.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sessionGuardsFlow` 9, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

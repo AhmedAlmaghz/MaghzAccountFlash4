@@ -19,6 +19,7 @@ import { routeCycleTools } from './toolRouting';
 import { restoreSessionHistory } from './sessionRestore';
 import { drainStreamingStage } from './streamStage';
 import { recordAssistantTurn as recordAssistantTurnFlow, finalizeText as finalizeTextFlow, type TurnFinalizeDeps } from './turnFinalize';
+import { ensureCompanyScopeGuard, requestStopWatchdog, consumeAbortWatchdog, touchProgressWatchdog, stallSignatureWatchdog, recoverStuckWatchdog, type CompanyScopeDeps, type WatchdogDeps } from './sessionGuards';
 import { llmTextOf } from './llmParts';
 import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
@@ -517,41 +518,34 @@ class ChatEngine {
    * the new company's requests — a cross-tenant data-hygiene bug. UI mounts
    * call this on companyId change; it preserves the on-screen messages unless
    * asked to wipe them (the LLM history is always discarded).
+   * Guard logic lives in ./sessionGuards (Phase-19 extraction); the
+   * tenant-state clears below stay engine-side (the fields are ours).
    */
   ensureCompanyScope(companyId: string): void {
-    if (this.scopedCompanyId === null) {
-      this.scopedCompanyId = companyId;
-      return;
-    }
-    if (this.scopedCompanyId === companyId) return;
-    // Different tenant — drop LLM history + caches; keep the UI transcript
-    // (it is already persisted per-company) but the model starts clean.
-    this.scopedCompanyId = companyId;
-    this.history = [];
-    this.pendingWriteCalls = [];
-    this.iterationCount = 0;
-    this.successfulWritesThisSend.clear();
-    this.failedWriteAttempts.clear();
-    clearLiveContextCache();
-    this.extraAdvertisedTools.clear();
-    // سجل المهمة يخص مستأجراً واحداً — طلبه وكياناته لا يعبَران عبر الشركات.
-    this.ledger.clear();
-    // Token meter belongs to the session too — a new tenant starts at zero.
-    this.sendUsage = emptyUsage();
-    this.sessionUsage = emptyUsage();
-    this.sessionTokenBudget = null;
-    this.budgetWarned = false;
-    // P1 fix: bump the epoch so an in-flight runLoop from the OLD tenant dies
-    // at its next epoch check instead of writing old-tenant tool results into
-    // the NEW tenant's (emptied) history without a system prompt.
-    this.recoveryCount++;
-    // P1 fix (cross-tenant transcript leak): the store's sessionId still
-    // points at the OLD company's session row. The next save would UPDATE
-    // that row's company scope check to 0 rows and then INSERT a brand-new
-    // session under the NEW company containing the ENTIRE old-tenant
-    // transcript (customer names, balances, tool args). Detach first — the
-    // next save creates a fresh session under the current tenant.
-    this.store().setSessionId(null);
+    ensureCompanyScopeGuard(this.companyScopeDeps(), companyId);
+  }
+
+  private companyScopeDeps(): CompanyScopeDeps {
+    return {
+      scopedCompanyId: () => this.scopedCompanyId,
+      setScopedCompanyId: (id) => { this.scopedCompanyId = id; },
+      clearTenantState: () => {
+        this.history = [];
+        this.pendingWriteCalls = [];
+        this.iterationCount = 0;
+        this.successfulWritesThisSend.clear();
+        this.failedWriteAttempts.clear();
+        this.extraAdvertisedTools.clear();
+        this.ledger.clear();
+        // Token meter belongs to the session too — a new tenant starts at zero.
+        this.sendUsage = emptyUsage();
+        this.sessionUsage = emptyUsage();
+        this.sessionTokenBudget = null;
+        this.budgetWarned = false;
+      },
+      bumpEpoch: () => { this.recoveryCount++; },
+      setSessionIdNull: () => this.store().setSessionId(null),
+    };
   }
 
   /**
@@ -637,13 +631,11 @@ class ChatEngine {
 
   /** Request the current generation to stop at the next safe point. */
   requestStop(): void {
-    this.abortRequested = true;
+    requestStopWatchdog(this.watchdogDeps());
   }
 
   private consumeAbort(): boolean {
-    const was = this.abortRequested;
-    this.abortRequested = false;
-    return was;
+    return consumeAbortWatchdog(this.watchdogDeps());
   }
 
   /**
@@ -667,50 +659,44 @@ class ChatEngine {
   recoveryCount = 0;
 
   touchProgress(): void {
-    this.lastProgressAt = Date.now();
+    touchProgressWatchdog(this.watchdogDeps());
   }
 
   stallSignature(): Record<string, unknown> {
-    return {
-      iterationCount: this.iterationCount,
-      historyLength: this.history.length,
-      pendingWrites: this.pendingWriteCalls.length,
-      msSinceProgress: Date.now() - this.lastProgressAt,
-    };
+    return stallSignatureWatchdog(this.watchdogDeps());
   }
 
   /**
    * Force-recover a wedged cycle: stop any in-flight generation, clear the
    * busy flag (which re-enables the input), and leave an honest message.
    * Called ONLY by the UI stall watchdog — never by the engine itself.
+   * Logic lives in ./sessionGuards (Phase-19 extraction).
    */
   recoverStuck(message: string): void {
-    const sig = this.stallSignature();
-    console.warn('[ai] stall watchdog: no engine progress for', sig.msSinceProgress, 'ms — forcing recovery', sig);
-    this.abortRequested = true;
-    this.failedWriteAttempts.clear();
-    // Phase-2: terminate pending confirmation cards honestly instead of
-    // leaving them blocking every future send (the pending guard) while
-    // their loop is dead. Cards flip to error in the UI and the wire gets
-    // a matching tool result so no tool_call is left dangling.
-    for (const pending of this.pendingWriteCalls) {
-      const msgId = this.store().messages.find((m) => m.toolCall?.callId === pending.callId)?.id;
-      if (msgId) {
-        this.store().updateToolCall(msgId, {
-          status: 'error',
-          resultSummary: 'أُلغيت العملية باسترداد الجلسة (انتهت المهلة) — لم تُنفَّذ',
-        });
-      }
-      this.pushToolResultAfterPartner(
-        pending.callId,
-        'خطأ: أُلغيت العملية باسترداد الجلسة بعد انتهاء مهلة التنفيذ — لم تُنفَّذ. لا تعِد إنشاءها دون طلب جديد صريح من المستخدم.',
-      );
-    }
-    this.pendingWriteCalls = [];
-    this.recoveryCount++;
-    this.store().addMessage({ role: 'assistant', kind: 'error', content: message });
-    this.store().setProcessing(false);
-    this.touchProgress();
+    recoverStuckWatchdog(this.watchdogDeps(), message);
+  }
+
+  private watchdogDeps(): WatchdogDeps {
+    // Deps for ./sessionGuards (Phase-19 extraction): abort flag,
+    // heartbeat, epoch, pending cards, and store ops stay engine-side.
+    return {
+      getAbortRequested: () => this.abortRequested,
+      setAbortRequested: (v) => { this.abortRequested = v; },
+      setLastProgressAt: (t) => { this.lastProgressAt = t; },
+      lastProgressAt: () => this.lastProgressAt,
+      iterationCount: () => this.iterationCount,
+      historyLength: () => this.history.length,
+      pendingWritesCount: () => this.pendingWriteCalls.length,
+      pendingWriteCalls: () => this.pendingWriteCalls,
+      clearPendingWriteCalls: () => { this.pendingWriteCalls = []; },
+      clearFailedWriteAttempts: () => this.failedWriteAttempts.clear(),
+      bumpEpoch: () => { this.recoveryCount++; },
+      findMessageIdByCallId: (callId) => this.store().messages.find((m) => m.toolCall?.callId === callId)?.id,
+      updateToolCall: (id, patch) => this.store().updateToolCall(id, patch),
+      pushToolResultAfterPartner: (callId, content) => this.pushToolResultAfterPartner(callId, content),
+      addMessage: (msg) => this.store().addMessage(msg),
+      setProcessing: (v) => this.store().setProcessing(v),
+    };
   }
 
   /**
