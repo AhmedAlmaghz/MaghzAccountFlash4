@@ -782,10 +782,11 @@ typed-RPC) — both fail identically on clean HEAD.
   transient retry-then-success (iteration refunded), transient×2
   surfacing, non-transient fast-fail, mid-flight epoch abort, and
   the iteration-cap notice.
+- **Release:** `v0.40.0` cut at the end of Phase 21 — first tag to
+  include Phases 14–21 (`v0.39.0` covered Phases 9–13).
 - **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
   tests: `loopOrchestrationFlow` 11, `chatEngine` 33. Tool count
-  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
-  Next release cut would be `0.40.0` (includes Phases 14–21).
+  unchanged: 286. JEV key still absent.
 
 ## 6. Verification ladder (this machine)
 
