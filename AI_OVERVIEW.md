@@ -820,8 +820,10 @@ typed-RPC) — both fail identically on clean HEAD.
   HEAD `675cf13` (identical names/count), not introduced here.
   `goldenEval` + `chatEngine` (33) green; `tsc`/`eslint`/`vite build`
   clean.
-- **Verification:** as above. Tool count unchanged: 286. Version
-  remains `0.40.0`; JEV key still absent.
+- **Release:** `v0.41.0` cut at the end of Phase 22 — first tag to
+  include the single-batch mandate (`v0.40.0` covered Phases 9–21).
+- **Verification:** as above. Tool count unchanged: 286. JEV key
+  still absent.
 
 ## 6. Verification ladder (this machine)
 
