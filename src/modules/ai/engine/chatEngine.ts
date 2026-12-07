@@ -6,7 +6,6 @@ import { getVisibleTools } from '../tools/registry';
 import { ensureToolsRegistered } from '../tools/index';
 import { ensureSkillsRegistered, selectSkillsForStickyTurns } from '../skills';
 import type { LiveCompanyContext } from './systemPrompt';
-import { isAnyBatchActive } from './batchRunner';
 import { runBatchToCompletion } from './batchAwait';
 import { resumeBatch } from './batchResume';
 import { resolveConfirmationFlow } from './confirmationResolve';
@@ -18,6 +17,7 @@ import { drainStreamingStage } from './streamStage';
 import { recordAssistantTurn as recordAssistantTurnFlow, finalizeText as finalizeTextFlow, type TurnFinalizeDeps } from './turnFinalize';
 import { ensureCompanyScopeGuard, requestStopWatchdog, consumeAbortWatchdog, touchProgressWatchdog, stallSignatureWatchdog, recoverStuckWatchdog, type CompanyScopeDeps, type WatchdogDeps } from './sessionGuards';
 import { runToolCallsStage, type ToolCallsDeps } from './runToolCalls';
+import { runLoopStage, type LoopOrchestrationDeps } from './loopOrchestration';
 import { llmTextOf } from './llmParts';
 import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
@@ -27,7 +27,7 @@ import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite } from './claims';
 import { loadMemoryBlock } from '../tools/memoryTools';
-import { addUsage, checkBudget, emptyUsage, formatUsage, type TokenUsage } from './usageMeter';
+import { addUsage, checkBudget, emptyUsage, type TokenUsage } from './usageMeter';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
@@ -41,7 +41,6 @@ export {
   type ProviderResponse,
   type StreamOutcome,
 } from './streaming';
-import { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 export { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 
 // Room for: searches → write confirmation → resume → up to 2 anti-fabrication
@@ -53,12 +52,8 @@ export { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
 // ROUTER_DEADLINE_MS (the JEV-router outer bound) lives in ./toolRouting
 // with the routing unit since the Phase-15 extraction.
 
-/**
- * Backoff before the single transient-provider retry (429/503/529/lost
- * stream). Long enough for quota windows to ease and overload to drain,
- * short enough that the user does not stare at a frozen chat.
- */
-const TRANSIENT_RETRY_DELAY_MS = 15_000;
+// TRANSIENT_RETRY_DELAY_MS lives in ./loopOrchestration with the
+// retry unit since the Phase-21 extraction.
 // deadlineOr lives in ./deadline, stripImitationToolBlocks in ./claims
 // (D-phase decomposition); re-exported so existing importers keep working.
 export { deadlineOr } from './deadline';
@@ -80,7 +75,7 @@ export function getChatEngine(): ChatEngine {
 
 // Send-phase trace lives in ./sendTrace (D-phase decomposition, second
 // block); re-exported so existing importers keep working untouched.
-import { getSendTrace, traceSend } from './sendTrace';
+import { getSendTrace } from './sendTrace';
 
 // Re-exported so existing importers (tests, debug tooling) keep working.
 export { getSendTrace, traceSend } from './sendTrace';
@@ -835,125 +830,31 @@ class ChatEngine {
   }
 
   async runLoop(): Promise<void> {
-    // Orphaned work from before a watchdog recovery must die quietly —
-    // its results belong to a session the UI already moved past.
-    const myEpoch = this.recoveryCount;
-    // One transient-failure retry per stretch (reset on success): 429/503/529
-    // or a lost stream get a single backoff retry, not an error dead-end.
-    let retriedOnce = false;
-    while (this.iterationCount < MAX_ITERATIONS) {
-      if (myEpoch !== this.recoveryCount) return;
-      // User pressed stop between turns — end the loop gracefully.
-      if (this.consumeAbort()) {
-        this.emitStoppedNotice();
-        return;
-      }
-      // Token budget (B2): stop BEFORE the next provider call — never cut a
-      // turn mid-flight, and never fail silently. The cap counts settled
-      // round-trips only (recordAssistantTurn), so this check is exact.
-      if (checkBudget(this.sessionUsage.totalTokens, this.sessionTokenBudget) === 'exceeded') {
-        this.store().addMessage({
-          role: 'assistant',
-          kind: 'error',
-          content: `⏹️ تجاوزت هذه الجلسة ميزانية الـ tokens (${formatUsage(this.sessionUsage)}) — توقفت قبل طلب جديد. ما نُفِّذ فعلاً محفوظ في البطاقات أعلاه؛ ابدأ جلسة جديدة للمتابعة.`,
-        });
-        return;
-      }
-
-      this.iterationCount++;
-      this.touchProgress();
-
-      const llmTools = await this.routeCycleToolsAsync();
-      this.touchProgress();
-      const stream = await this.drainStreaming(llmTools);
-      this.touchProgress();
-      if (stream.outcome === 'stopped') return;
-      const { response: firstResponse, streamingId, streamedContent } = stream;
-
-      // A watchdog recovery happened while the provider call was in flight —
-      // drop its results instead of writing them over the recovered state.
-      if (myEpoch !== this.recoveryCount) return;
-
-      // ── Transient-provider retry (once) ─────────────────────────────
-      // 429 (quota) / 503 / 529 (provider overload) / a lost stream are
-      // TEMPORARY: one backoff retry recovers most of them instead of
-      // dumping a dead-end error on the user. Anything else (auth, model,
-      // validation) fails fast — retrying it would only burn quota.
-      const response = firstResponse;
-      if (!response.success || !response.data) {
-        const errText = String(response.error ?? '');
-        const transient = isTransientProviderError(errText);
-        if (transient && !retriedOnce) {
-          retriedOnce = true;
-          traceSend('transient-retry');
-          this.store().addMessage({
-            role: 'assistant',
-            kind: 'text',
-            content: '⏳ ازدحام مؤقت لدى المزوّد — إعادة محاولة واحدة بعد 15 ثانية… (حالة الدفعة إن وُجدت محفوظة)',
-          });
-          await new Promise((r) => setTimeout(r, TRANSIENT_RETRY_DELAY_MS));
-          if (myEpoch !== this.recoveryCount) return;
-          this.iterationCount--; // this turn did not consume an iteration
-          continue;
-        }
-        this.store().addMessage({
-          role: 'assistant',
-          kind: 'error',
-          content: response.error ?? 'فشل الاتصال بمزود الذكاء الاصطناعي',
-        });
-        return;
-      }
-      // A successful response resets the one-shot retry budget for the NEXT
-      // transient failure later in the same conversation.
-      retriedOnce = false;
-
-      const data = response.data;
-      this.recordAssistantTurn(data, streamingId, streamedContent);
-
-      // If no tool calls → final text response
-      if (data.toolCalls.length === 0) {
-        await this.finalizeText(data, streamingId, streamedContent);
-        return;
-      }
-
-      // Tool calls → execute reads, card writes. False = stop the loop
-      // (epoch aborted, all writes exhausted, or confirmation pending).
-      if (!(await this.runToolCalls(data.toolCalls, myEpoch))) return;
-
-      // If only read tools ran, loop continues (LLM may respond with more text).
-      // When the provider did not emit a thought_signature, buildMessages()
-      // flattens the tool_call/tool-result pairs into assistant text turns so
-      // providers that require thought_signature on every tool_call (Gemini)
-      // don't reject the follow-up request. MAX_ITERATIONS guards against
-      // infinite tool-call loops.
-
-    }
-
-    // Safety: max iterations reached — batch-aware honest notice.
-    this.emitMaxIterationsNotice();
+    // Orchestration lives in ./loopOrchestration (Phase-21 extraction);
+    // this wires engine state (epoch/counter/usage/stages) into deps.
+    return runLoopStage(this.loopDeps());
   }
 
-  /** Honest partial-output notice when the user stops between iterations. */
-  private emitStoppedNotice(): void {
-    this.store().addMessage({
-      role: 'assistant',
-      kind: 'text',
-      content: '⏹️ أوقفت التنفيذ بطلبك. ما نُفِّذ فعلاً يظهر في بطاقات الأدوات أعلاه فقط.',
-    });
-  }
-
-  /**
-   * Honest max-iterations notice — batch-aware. Session 2026-09-14 showed
-   * the scary generic message ("جرّب تقسيم الطلب") while a batch was STILL
-   * running in the background and would complete: the user was misled into
-   * thinking data was lost. When a batch is active the notice says so;
-   * otherwise it points at what landed and the resume path.
-   */
-  private emitMaxIterationsNotice(): void {
-    const content = isAnyBatchActive()
-      ? '⏳ توقفت خطوات الرد بعد الحد الأقصى، لكن الدفعة ما زالت تعمل خلفياً وستكتمل تلقائياً — تقدمها يظهر على بطاقة الدفعة، ولا شيء مفقود.'
-      : '⏳ توقفت خطوات الرد بعد الحد الأقصى لخطوات التنفيذ. ما نُفِّذ فعلاً يظهر في بطاقات الأدوات أعلاه — قل "تابع" لإكمال بقية الطلب (السجل يحفظ ما تم وما تبقى).';
-    this.store().addMessage({ role: 'assistant', kind: 'text', content });
+  private loopDeps(): LoopOrchestrationDeps {
+    return {
+      epoch: () => this.recoveryCount,
+      consumeAbort: () => this.consumeAbort(),
+      iterationCount: () => this.iterationCount,
+      incrementIteration: () => { this.iterationCount++; },
+      decrementIteration: () => { this.iterationCount--; },
+      sessionUsage: () => this.sessionUsage,
+      sessionTokenBudget: () => this.sessionTokenBudget,
+      touchProgress: () => this.touchProgress(),
+      routeCycleTools: () => this.routeCycleToolsAsync(),
+      drainStreaming: (llmTools) => this.drainStreaming(llmTools),
+      recordAssistantTurn: (data, streamingId, streamedContent) =>
+        this.recordAssistantTurn(data, streamingId, streamedContent),
+      finalizeText: (data, streamingId, streamedContent) =>
+        this.finalizeText(data, streamingId, streamedContent),
+      runToolCalls: (toolCalls, myEpoch) => this.runToolCalls(toolCalls, myEpoch),
+      addMessage: (msg) => this.store().addMessage(msg),
+      sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    };
   }
 }
 

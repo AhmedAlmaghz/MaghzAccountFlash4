@@ -752,6 +752,41 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `runToolCallsFlow` 11, `chatEngine` 33. Tool count
   unchanged: 286. Version remains `0.39.0`; JEV key still absent.
 
+## 5v. Phase-21 loop-orchestration extraction (2026-12-07)
+
+- **Loop body extracted:** `engine/loopOrchestration.ts` —
+  `runLoopStage(deps)` owns cycle orchestration: epoch orphan-guard,
+  stop check, pre-call budget gate (exact — counts settled
+  round-trips only), routing/streaming hand-off, the one-shot
+  transient retry (single 15s backoff refunding the iteration;
+  non-transient fails fast), terminal dispatch
+  (record → finalize / runToolCalls), and the stopped +
+  batch-aware max-iterations notices (now module-internal; their
+  engine-private twins are deleted). `TRANSIENT_RETRY_DELAY_MS`
+  moved with the unit; the backoff sleep is a deps callback so the
+  retry path is testable without real 15s waits. Transient
+  classification and `MAX_ITERATIONS` are imported from the existing
+  `./runLoop` surface (single source: `../api/providerPolicy.js`).
+  `chatEngine.runLoop` is a one-line delegate over `loopDeps()`.
+- **Engine shape, end of decomposition:** `chatEngine.ts` is now
+  fields + thin delegates + deps builders only — every stage
+  (send, routing, streaming, recording/finalizing, tool calls,
+  confirmation resolution, batch await/resume, restore, guards,
+  loop) lives in its own unit with flow tests. The file shrank
+  from ~90 KB (Phase 11) to ~40 KB. Re-exports
+  (`MAX_ITERATIONS`, `deadlineOr`, claims helpers, streaming
+  contracts) are untouched public surface.
+- **Tests:** `loopOrchestrationFlow.test.ts` (11): final-text path,
+  tools-continue cycle, runToolCalls-stop, stop-between-iterations,
+  stream-stopped outcome, budget gate before the provider call,
+  transient retry-then-success (iteration refunded), transient×2
+  surfacing, non-transient fast-fail, mid-flight epoch abort, and
+  the iteration-cap notice.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `loopOrchestrationFlow` 11, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+  Next release cut would be `0.40.0` (includes Phases 14–21).
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
