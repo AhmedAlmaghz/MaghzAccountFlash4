@@ -1,0 +1,325 @@
+/**
+ * runToolCalls — the tool-calls branch of the agent loop (Phase-20
+ * extraction from chatEngine.runToolCalls).
+ *
+ * Classifies calls fail-closed (registered + explicitly 'read' takes
+ * the silent path; everything else — including hallucinated names —
+ * is a WRITE that always requires user confirmation), executes reads
+ * in parallel behind the identical-read loop guard (same tool+args
+ * with no successful write in between is nudged, not re-executed),
+ * synthesizes the zero-result stop-searching nudge from the third
+ * empty search on, surfaces structured guidance with failed reads,
+ * expands adaptive tool discovery, then cards writes and STOPS:
+ * identical-retry exhaustion and the session-executed duplicate guard
+ * refuse BEFORE any confirmation card, the JEV posting check runs
+ * before cards are minted, and card label enrichment resolves
+ * best-effort under the epoch guard.
+ *
+ * Returns true when the loop should CONTINUE (only reads ran), false
+ * when it must stop (epoch aborted, writes exhausted/pending).
+ * Engine coupling arrives via deps (history/store/ledger/caches);
+ * tool execution, routing registry reads, posting checks, and card
+ * resolvers are imported directly (mockable).
+ */
+import { executeToolCall, resolveTool } from './toolExecutor';
+import { readAttemptKey, writeAttemptKey, WRITE_RETRY_LIMIT, withBadge } from './confirmations';
+import { compactToolResultForLlm, summarizeResult } from './resultCards';
+import { renderErrorGuidance } from './errorTaxonomy';
+import { discoveredToolNamesFromResult } from '../tools/navigationTools';
+import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
+import { resolveArgsForCard } from './cardResolvers';
+import { buildIdempotencyKey } from './batchQueue';
+import type { TaskLedger } from './taskLedger';
+import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
+
+export interface ToolCallsDeps {
+  companyId: string;
+  ctx: ToolContext;
+  /** Current recovery generation (fresh read at every check). */
+  currentEpoch: () => number;
+  touchProgress: () => void;
+  /** Adaptive expansion: remember a called tool for the next cycle. */
+  advertiseToolName: (name: string) => void;
+  getReadCacheEntry: (key: string) => { sinceWrite: number } | undefined;
+  setReadCacheEntry: (key: string, sinceWrite: number) => void;
+  writeCounter: () => number;
+  /** Fold a zero-result batch into the streak counter; returns the new total. */
+  addZeroResultSearches: (n: number) => number;
+  pushHistory: (msg: LlmMessage) => void;
+  pushToolResultAfterPartner: (callId: string, content: string) => void;
+  addMessage: (msg: Omit<ChatMessage, 'id' | 'createdAt'>) => string;
+  updateToolCall: (messageId: string, patch: Partial<PendingToolCall>) => void;
+  failedWriteAttemptCount: (key: string) => number;
+  registerFailedWriteAttempt: (key: string) => void;
+  clearPendingWriteCalls: () => void;
+  pushPendingWriteCall: (pending: PendingToolCall) => void;
+  ledger: TaskLedger;
+}
+
+export async function runToolCallsStage(
+  deps: ToolCallsDeps,
+  toolCalls: LlmCompletionData['toolCalls'],
+  myEpoch: number,
+): Promise<boolean> {
+  // Separate read vs write tool calls.
+  // FAIL-CLOSED: only tools that are registered AND explicitly 'read'
+  // take the silent path. Unknown names (model hallucination) default
+  // to WRITE so they always require user confirmation instead of
+  // executing unattended.
+  const readCalls: typeof toolCalls = [];
+  const writeCalls: typeof toolCalls = [];
+
+  for (const tc of toolCalls) {
+    // Adaptive expansion: a registered tool the model called but the
+    // router didn't advertise joins the next iteration's set — routing
+    // mistakes cost one turn, not a failure.
+    if (resolveTool(tc.name)) deps.advertiseToolName(tc.name);
+    const tool = resolveTool(tc.name);
+    if (tool && tool.dangerLevel === 'read') {
+      readCalls.push(tc);
+    } else {
+      writeCalls.push(tc);
+    }
+  }
+
+  // Execute read tools in parallel (they're independent — no shared state).
+  // READ-LOOP GUARD: the same read/search tool with the SAME args executed
+  // twice in one stretch with NO successful write in between is a loop.
+  // The write counter resets the guard after any successful write, so a
+  // legitimate re-read after changed data still executes.
+  const dedupedReads: Array<{ tc: LlmCompletionData['toolCalls'][number]; cached?: string }> = [];
+  for (const tc of readCalls) {
+    // Normalized dedup key — a spelling-variant re-search hits the
+    // guard instead of a fresh fetch.
+    const key = readAttemptKey(tc.name, tc.arguments);
+    const entry = deps.getReadCacheEntry(key);
+    if (entry && entry.sinceWrite === deps.writeCounter()) {
+      dedupedReads.push({
+        tc,
+        cached:
+          '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.',
+      });
+      continue;
+    }
+    deps.setReadCacheEntry(key, deps.writeCounter());
+    dedupedReads.push({ tc });
+  }
+
+  // The cached identical call is NOT re-executed — the previous result
+  // stands and the model receives the nudge as its tool result.
+  const executed = await Promise.all(
+    dedupedReads
+      .filter((r) => !r.cached)
+      .map(async ({ tc }) => ({ tc, outcome: await executeToolCall(tc.name, tc.arguments, deps.ctx) })),
+  );
+  const readOutcomes = dedupedReads.map(({ tc, cached }) =>
+    cached
+      ? { tc, outcome: { ok: false as const, error: cached, errorClass: undefined } }
+      : (executed.find((e) => e.tc === tc) as { tc: typeof tc; outcome: Awaited<ReturnType<typeof executeToolCall>> }),
+  );
+  if (myEpoch !== deps.currentEpoch()) return false;
+  deps.touchProgress();
+
+  // Zero-result synthesis: several searches with NO results in one
+  // stretch means the model is hunting an entity that does not exist.
+  // From the third empty search on, every read result carries a
+  // FORCED nudge to stop searching, tell the user what is missing,
+  // and ask whether to create it.
+  let zeroResultCount = 0;
+  for (const { outcome } of readOutcomes) {
+    const text = outcome.ok ? compactToolResultForLlm(outcome.result) : '';
+    if (/❌ لا توجد نتائج|لا توجد نتائج|empty|0 نتيج/.test(text)) zeroResultCount++;
+  }
+  const zeroResultSearches = deps.addZeroResultSearches(zeroResultCount);
+
+  for (const { tc, outcome } of readOutcomes) {
+    const summary = outcome.ok ? summarizeResult(outcome.result) : (outcome.error ?? 'خطأ');
+    const forced =
+      zeroResultSearches >= 3 && outcome.ok
+        ? '\n\n⚠️ توقفت عدة عمليات بحث بلا نتائج في هذا الطلب — توقف عن البحث الآن: أخبر المستخدم بالأسماء غير الموجودة واسأله "أتريد إنشاءها؟" ثم نفّذ الإنشاء عند موافقته، أو أكمل الجزء الممكن من الطلب. تكرار البحث لن يغير النتيجة.'
+        : '';
+
+    deps.addMessage({
+      role: 'assistant',
+      kind: 'tool',
+      content: '',
+      toolCall: {
+        callId: tc.id,
+        toolName: tc.name,
+        label: resolveTool(tc.name)?.labelAr ?? tc.name,
+        args: tc.arguments,
+        status: outcome.ok ? 'success' : 'error',
+        dangerLevel: 'read',
+        resultSummary: summary,
+      },
+    });
+
+    // Failed reads reach the model WITH structured guidance (code +
+    // reason + fixHint) so it explains the failure and proposes the
+    // next step instead of parroting the raw error string.
+    deps.pushHistory({
+      role: 'tool',
+      content: outcome.ok
+        ? compactToolResultForLlm(outcome.result) + forced
+        : `خطأ: ${outcome.error}${outcome.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : ''}`,
+      tool_call_id: tc.id,
+    });
+
+    // Tool discovery (app.find_tools): the model explicitly asked for
+    // these tools — their names ride adaptive expansion into the NEXT
+    // cycle.
+    if (outcome.ok && tc.name === 'app.find_tools') {
+      for (const name of discoveredToolNamesFromResult(outcome.result)) {
+        if (resolveTool(name)) deps.advertiseToolName(name);
+      }
+    }
+  }
+
+  // Every finished tool call is forward progress (matters to the stall
+  // watchdog: a long chain of slow-but-completing tools must not look
+  // wedged).
+  deps.touchProgress();
+
+  // Handle write tools → emit confirmation cards and STOP loop.
+  // IDENTICAL-RETRY GUARD: a write that already failed this send with
+  // the SAME arguments gets no more confirmation cards — surface
+  // honest errors and stop instead of asking again.
+  if (writeCalls.length > 0) {
+    deps.clearPendingWriteCalls();
+    const exhausted: Array<{ callId: string; name: string; error: string }> = [];
+    const confirmable: typeof writeCalls = [];
+
+    for (const tc of writeCalls) {
+      const key = writeAttemptKey(tc.name, tc.arguments);
+      const failures = deps.failedWriteAttemptCount(key);
+      if (failures >= WRITE_RETRY_LIMIT) {
+        exhausted.push({
+          callId: tc.id,
+          name: tc.name,
+          error: `توقف تلقائي: استدعاء ${tc.name} بنفس المعطيات فشل ${failures} مرات — لن يُطلب موافقتك مجدداً على نفس العملية. عدّل المعطيات أو نفّذها من الشاشة مباشرة.`,
+        });
+      } else {
+        confirmable.push(tc);
+      }
+    }
+
+    for (const ex of exhausted) {
+      // Push the error with the REAL tool_call_id, inserted right
+      // after the partner like every other tool result (a synthetic
+      // id would orphan the pair and providers reject it forever).
+      deps.pushToolResultAfterPartner(ex.callId, `خطأ: ${ex.error}`);
+      deps.addMessage({
+        role: 'assistant',
+        kind: 'error',
+        content: ex.error,
+      });
+    }
+
+    if (confirmable.length === 0) {
+      // Every write is a verbatim retry of a failed call — stop here
+      // with an honest summary instead of looping back into the LLM.
+      return false;
+    }
+
+    // Session-executed guard: a singleton write identical (tool +
+    // stable args) to an already-executed batch item is a DUPLICATE
+    // document, not a new operation. Refuse BEFORE any confirmation
+    // card — approving it would mint the duplicate.
+    const fresh: typeof confirmable = [];
+    for (const tc of confirmable) {
+      let alreadyDone = false;
+      try {
+        alreadyDone = deps.ledger.hasCompletedKey(buildIdempotencyKey(tc.name, tc.arguments));
+      } catch {
+        alreadyDone = false;
+      }
+      if (alreadyDone) {
+        const msg = `نُفذت هذه العملية فعلاً في هذه الجلسة بنفس المعطيات (${tc.name}) — إنشاؤها مجدداً سيكرر المستند. إن أردت تكراراً مقصوداً غيّر بياناً مميزاً (التاريخ/المرجع) ثم أعد.`;
+        deps.pushToolResultAfterPartner(tc.id, `خطأ: ${msg}`);
+        deps.addMessage({ role: 'assistant', kind: 'error', content: msg });
+      } else {
+        fresh.push(tc);
+      }
+    }
+    if (fresh.length === 0) return false;
+    confirmable.length = 0;
+    confirmable.push(...fresh);
+
+    const postingChecks = new Map<string, Awaited<ReturnType<typeof checkJevPostingTool>>>();
+    await Promise.all(confirmable.map(async (tc) => {
+      const tool = resolveTool(tc.name);
+      postingChecks.set(
+        tc.id,
+        await checkJevPostingTool(deps.companyId, tc.name, tool, tc.arguments),
+      );
+    }));
+    // Epoch guard: a watchdog recovery during the posting checks must
+    // not resurrect stale confirmation cards into the new session.
+    if (myEpoch !== deps.currentEpoch()) return false;
+
+    for (const tc of confirmable) {
+      if (myEpoch !== deps.currentEpoch()) return false;
+      const tool = resolveTool(tc.name);
+      const postingCheck = postingChecks.get(tc.id);
+      const baseSummary = await Promise.resolve(tool?.summarizeArgs?.(tc.arguments, deps.ctx)).catch(() => undefined);
+      if (postingCheck && isPostingGuardBlocked(postingCheck.result)) {
+        const reason = `تم منع التنفيذ بواسطة JEV: ${postingCheck.result.reason}`;
+        const badge = postingBadge(postingCheck.result);
+        deps.pushToolResultAfterPartner(tc.id, `خطأ: ${reason}`);
+        deps.addMessage({
+          role: 'assistant',
+          kind: 'tool',
+          content: '',
+          toolCall: {
+            callId: tc.id,
+            toolName: tc.name,
+            label: tool?.labelAr ?? tc.name,
+            args: tc.arguments,
+            argsSummary: withBadge(baseSummary, badge || reason),
+            status: 'error',
+            dangerLevel: tool?.dangerLevel ?? 'write',
+            resultSummary: reason,
+          },
+        });
+        deps.registerFailedWriteAttempt(writeAttemptKey(tc.name, tc.arguments));
+        continue;
+      }
+
+      const badge = postingCheck ? postingBadge(postingCheck.result) : '';
+      const pending: PendingToolCall = {
+        callId: tc.id,
+        toolName: tc.name,
+        label: tool?.labelAr ?? tc.name,
+        args: tc.arguments,
+        argsSummary: [baseSummary, badge].filter(Boolean).join(' — '),
+        status: 'pending-confirmation',
+        dangerLevel: tool?.dangerLevel ?? 'write',
+        ...(tc.function?.thought_signature ? { thoughtSignature: String(tc.function.thought_signature) } : {}),
+      };
+      deps.pushPendingWriteCall(pending);
+
+      const messageId = deps.addMessage({
+        role: 'assistant',
+        kind: 'tool',
+        content: '',
+        toolCall: pending,
+      });
+
+      void resolveArgsForCard(tc.arguments, deps.ctx).then((labels) => {
+        // Epoch guard: labels resolving after a recovery belong to a
+        // dead session — never mutate its cards.
+        if (myEpoch !== deps.currentEpoch()) return;
+        if (labels.length === 0) return;
+        deps.updateToolCall(messageId, {
+          argsSummary: [pending.argsSummary, ...labels].filter(Boolean).join(' — '),
+        });
+      }).catch(() => { /* best-effort enrichment */ });
+    }
+
+    // Stop loop — waiting for user confirmation
+    return false;
+  }
+
+  // Reads only — the loop continues.
+  return true;
+}

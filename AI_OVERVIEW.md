@@ -718,6 +718,40 @@ typed-RPC) — both fail identically on clean HEAD.
   tests: `sessionGuardsFlow` 9, `chatEngine` 33. Tool count
   unchanged: 286. Version remains `0.39.0`; JEV key still absent.
 
+## 5u. Phase-20 runToolCalls extraction (2026-12-07)
+
+- **Tool-calls branch extracted:** `engine/runToolCalls.ts` —
+  `runToolCallsStage(deps, toolCalls, myEpoch)` owns the largest
+  remaining stage (~275 lines verbatim): fail-closed read/write
+  classification (unknown names always card for confirmation),
+  adaptive tool expansion, parallel read execution behind the
+  identical-read loop guard (normalized keys; write-counter reset),
+  zero-result stop-searching synthesis from the third empty search,
+  structured-guidance failures, `app.find_tools` discovery expansion,
+  identical-retry exhaustion and the session-executed duplicate guard
+  (both refusing BEFORE any card), JEV posting checks, pending-card
+  minting with thought-signature preservation, and best-effort card
+  label enrichment under the epoch guard. `chatEngine.runToolCalls`
+  is a thin delegate over `toolCallsDeps()`; caches/counters/ledger
+  stay engine-owned behind callbacks. Eight orphaned imports removed
+  from `chatEngine` (its confirmations re-exports untouched).
+- **Tests:** `runToolCallsFlow.test.ts` (11): read success,
+  fail-closed unknown tool, dedupe hit/miss across a write, forced
+  zero-result nudge, confirmable write + enrichment landing,
+  retry exhaustion, session duplicate, posting-guard block at card
+  time, epoch abort after reads, discovery expansion filtering.
+- **Server-restart note:** a restart interrupted this phase's first
+  verification run. Post-restart integrity verified clean (git diff
+  -281 lines as expected; NUL + UTF-8 scan clean) before resuming —
+  no rework needed, verification simply re-ran.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) plus
+  `emitStoppedNotice`/`emitMaxIterationsNotice`. With this phase the
+  engine class is delegates + fields + deps builders only — every
+  stage lives in its own tested unit.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `runToolCallsFlow` 11, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
