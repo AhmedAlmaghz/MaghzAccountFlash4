@@ -186,6 +186,8 @@ const HR_POLICY_SETTINGS = [
   { key: 'hr.lateGraceMinutes', value: '15' },
   { key: 'hr.eos.firstYearsMultiplier', value: '0.5' },
   { key: 'hr.eos.beyondYearsMultiplier', value: '1' },
+  { key: 'hr.workStartTime', value: '08:00' },
+  { key: 'hr.payroll.deductUnpaidAbsences', value: 'true' },
   { key: 'hr.payroll.grossUpPosting', value: 'true' },
 ];
 

@@ -96,6 +96,10 @@ export const hrTools: ToolDefinition[] = [
             deductions: l.deductions,
             overtime: l.overtime,
             netSalary: l.netSalary,
+            // Proration + absence context (0 = full month, no deductions)
+            payableDays: l.payableDays,
+            unpaidDays: l.unpaidDays,
+            excessDeductions: l.excessDeductions,
           })),
         },
       };

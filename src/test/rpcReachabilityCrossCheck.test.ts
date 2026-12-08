@@ -233,8 +233,13 @@ describe('the static gate cannot under-report what the runtime observes', () => 
         'completeStockTransfer',
         'postStockAdjustment', 'getInventoryKpis',
       ],
+      // 'saveAttendance' removed 2026-12-07 (HR hardening): batch validation
+      // (employee/date shape + dedupe) now runs BEFORE the policy loader, so
+      // the probe's malformed arg sets fail fast without touching the
+      // adapter. Valid calls still reach raw SQL via loadHrPolicy — counted
+      // in desktopRawSqlGate's per-file baseline for hr/api.ts.
       hr: [
-        'deleteEmployee', 'saveAttendance', 'previewPayrollRun', 'deletePayrollRun',
+        'deleteEmployee', 'previewPayrollRun', 'deletePayrollRun',
         'postPayrollRun', 'getLeaveBalances', 'deleteLeave', 'previewEndOfService',
         'payEndOfService', 'deleteEndOfService',
       ],

@@ -1,12 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { Plus, CheckCircle, XCircle, CalendarDays, Download, Printer, Clock3 } from 'lucide-react';
+import { Plus, CheckCircle, XCircle, CalendarDays, Download, Printer, Clock3, Ban } from 'lucide-react';
 import { Card, Button, Input, Modal, Table, Pagination, Can, PageHeader, StatsGrid } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useAppStore } from '@/core/store';
-import { useLeavesPaginated, useEmployees, useLeaveBalances } from '../hooks/useHr';
+import { useLeavesPaginated, useEmployees, useLeaveBalances, useHrKpis } from '../hooks/useHr';
+import { computeLeaveDays } from '../payrollEngine';
 import { useAuthStore } from '@/modules/auth/store';
 import { hrApi } from '../api';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -27,12 +28,22 @@ export const LeavesPage: React.FC = () => {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState<string | null>(null);
+  const { kpis } = useHrKpis(companyId);
   const [formData, setFormData] = useState({
     employeeId: '', leaveType: 'annual' as Leave['leaveType'], startDate: '', endDate: '', reason: '',
   });
 
-  /** Live leave balances for the employee selected in the create form. */
-  const { balances, isLoading: balancesLoading } = useLeaveBalances(companyId, formData.employeeId);
+  /** Live leave balances for the employee selected in the create form —
+   *  for the START year of the requested leave, not always the current one. */
+  const balanceYear = formData.startDate ? Number(formData.startDate.slice(0, 4)) : undefined;
+  const { balances, isLoading: balancesLoading } = useLeaveBalances(companyId, formData.employeeId, balanceYear);
+
+  /** Live day count + balance warning for the form (display only — the
+   *  server recomputes days and enforces the balance on approval). */
+  const requestedDays = formData.startDate && formData.endDate ? computeLeaveDays(formData.startDate, formData.endDate) : 0;
+  const selectedBalance = balances.find((b) => b.leaveType === formData.leaveType);
+  const exceedsBalance = requestedDays > 0 && !!selectedBalance && !selectedBalance.uncapped && requestedDays > selectedBalance.remaining;
 
   const resetForm = () => {
     setFormData({ employeeId: '', leaveType: 'annual', startDate: '', endDate: '', reason: '' });
@@ -93,10 +104,27 @@ export const LeavesPage: React.FC = () => {
     else addToast('error', res.error || t('common.error'));
   };
 
-  const handleExportExcel = () => {
+  const handleCancel = async () => {
+    if (!confirmCancel) return;
+    const res = await updateStatus(confirmCancel, 'cancelled');
+    if (res.success) addToast('success', t('hr.leaves.cancelled'));
+    else addToast('error', res.error || t('common.error'));
+    setConfirmCancel(null);
+  };
+
+  /** All leaves (respecting the status filter) — exports must not silently
+   *  contain only the current 25-row page. */
+  const fetchAllLeaves = async (): Promise<Leave[]> => {
+    const res = await hrApi.getLeaves(companyId);
+    const all = res.success && res.data ? res.data : leaves;
+    return statusFilter ? all.filter((l) => l.status === statusFilter) : all;
+  };
+
+  const handleExportExcel = async () => {
     try {
+      const rows = await fetchAllLeaves();
       exportToExcel(
-        leaves.map((l) => ({ ...l, leaveType: leaveTypeLabel(l.leaveType, t) })),
+        rows.map((l) => ({ ...l, leaveType: leaveTypeLabel(l.leaveType, t) })),
         [
           { key: 'employeeName', header: t('hr.leaves.employee') },
           { key: 'leaveType', header: t('hr.leaves.leaveType') },
@@ -112,10 +140,11 @@ export const LeavesPage: React.FC = () => {
     }
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     try {
+      const rows = await fetchAllLeaves();
       exportToPDF(
-        leaves.map((l) => ({ ...l, leaveType: leaveTypeLabel(l.leaveType, t) })),
+        rows.map((l) => ({ ...l, leaveType: leaveTypeLabel(l.leaveType, t) })),
         [
           { key: 'employeeName', header: t('hr.leaves.employee') },
           { key: 'leaveType', header: t('hr.leaves.leaveType') },
@@ -132,10 +161,11 @@ export const LeavesPage: React.FC = () => {
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) return;
-    const rows = leaves.map((l, i) => `
+    const allRows = await fetchAllLeaves();
+    const rows = allRows.map((l, i) => `
       <tr>
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:center">${i + 1}</td>
         <td style="padding:8px;border:1px solid #e2e8f0">${l.employeeName || l.employeeId}</td>
@@ -151,7 +181,7 @@ export const LeavesPage: React.FC = () => {
     <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}td{border:1px solid #e2e8f0}</style></head><body>
     <div class="page"><h2>${t('hr.leaves.reportTitle')}</h2>
     <p><strong>${t('hr.leaves.reportDate')}:</strong> ${new Date().toLocaleDateString(DEFAULT_LOCALE)}</p>
-    <p><strong>${t('hr.leaves.totalCount')}</strong> ${leaves.length}</p>
+    <p><strong>${t('hr.leaves.totalCount')}</strong> ${allRows.length}</p>
     <table><thead><tr><th>#</th><th>${t('hr.leaves.employee')}</th><th>${t('hr.leaves.leaveType')}</th><th>${t('hr.leaves.from')}</th><th>${t('hr.leaves.to')}</th><th>${t('hr.leaves.days')}</th><th>${t('hr.leaves.status')}</th></tr></thead><tbody>${rows}</tbody></table>
     <div style="margin-top:32px;text-align:center;font-size:12px;color:#94a3b8">${t('common.printReportFooter')}</div>
     </div></body></html>`;
@@ -167,7 +197,7 @@ export const LeavesPage: React.FC = () => {
     { key: 'endDate', header: t('hr.leaves.to'), width: '120px', mobile: 'hidden' as const },
     { key: 'days', header: t('hr.leaves.days'), width: '80px' },
     { key: 'status', header: t('hr.leaves.status'), width: '110px', mobile: 'status' as const, render: (row: Leave) => <StatusBadge status={row.status} /> },
-    { key: 'actions', header: '', width: '160px', mobile: 'actions' as const, render: (row: Leave) => (
+    { key: 'actions', header: '', width: '190px', mobile: 'actions' as const, render: (row: Leave) => (
       <div className="flex items-center gap-1">
         {row.status === 'pending' && (
           <>
@@ -179,9 +209,18 @@ export const LeavesPage: React.FC = () => {
             </Button>
           </>
         )}
-        <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => setConfirmDelete(row.id)} title={t('settings.common.delete')}>
-          <XCircle size={16} />
-        </Button>
+        {/* Approved leaves are cancelled, never deleted (the API refuses
+            the delete) — this was previously a dead end with no UI path. */}
+        {(row.status === 'pending' || row.status === 'approved') && (
+          <Button variant="ghost" size="sm" className="text-amber-600" onClick={() => setConfirmCancel(row.id)} title={t('hr.leaves.cancel')}>
+            <Ban size={16} />
+          </Button>
+        )}
+        {row.status !== 'approved' && (
+          <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => setConfirmDelete(row.id)} title={t('settings.common.delete')}>
+            <XCircle size={16} />
+          </Button>
+        )}
       </div>
     )},
   ];
@@ -223,9 +262,9 @@ export const LeavesPage: React.FC = () => {
       <StatsGrid
         items={[
           { label: t('hr.leaves.totalCount'), value: String(total), icon: <CalendarDays size={18} />, tone: 'primary' },
-          { label: t('hr.leaves.pending'), value: String(leaves.filter((l) => l.status === 'pending').length), icon: <Clock3 size={18} />, tone: 'warning' },
-          { label: t('hr.leaves.approved'), value: String(leaves.filter((l) => l.status === 'approved').length), icon: <CheckCircle size={18} />, tone: 'success' },
-          { label: t('hr.leaves.rejected'), value: String(leaves.filter((l) => l.status === 'rejected').length), icon: <XCircle size={18} />, tone: 'danger' },
+          { label: t('hr.leaves.pending'), value: String(kpis?.pendingLeaves ?? leaves.filter((l) => l.status === 'pending').length), icon: <Clock3 size={18} />, tone: 'warning' },
+          { label: t('hr.leaves.approved'), value: String(kpis?.approvedLeaves ?? leaves.filter((l) => l.status === 'approved').length), icon: <CheckCircle size={18} />, tone: 'success' },
+          { label: t('hr.leaves.rejected'), value: String(kpis?.rejectedLeaves ?? leaves.filter((l) => l.status === 'rejected').length), icon: <XCircle size={18} />, tone: 'danger' },
         ]}
       />
 
@@ -238,6 +277,7 @@ export const LeavesPage: React.FC = () => {
             { v: 'pending', l: t('hr.leaves.pending') },
             { v: 'approved', l: t('hr.leaves.approved') },
             { v: 'rejected', l: t('hr.leaves.rejected') },
+            { v: 'cancelled', l: t('hr.leaves.statusCancelled') },
           ].map((o) => (
             <button
               key={o.v || 'all'}
@@ -247,9 +287,9 @@ export const LeavesPage: React.FC = () => {
           ))}
         </div>
         <div className="mt-3 flex items-center gap-2">
-<Button variant="ghost" onClick={handleExportExcel} title={t('common.excel')}><Download size={16} className="text-emerald-600" /></Button>
-            <Button variant="ghost" onClick={handleExportPDF} title={t('common.pdf')}><Download size={16} className="text-rose-600" /></Button>
-          <Button variant="ghost" onClick={handlePrint} title={t('settings.common.print')}><Printer size={16} className="text-slate-600" /></Button>
+<Button variant="ghost" onClick={() => void handleExportExcel()} title={t('common.excel')}><Download size={16} className="text-emerald-600" /></Button>
+            <Button variant="ghost" onClick={() => void handleExportPDF()} title={t('common.pdf')}><Download size={16} className="text-rose-600" /></Button>
+          <Button variant="ghost" onClick={() => void handlePrint()} title={t('settings.common.print')}><Printer size={16} className="text-slate-600" /></Button>
         </div>
       </Card>
 
@@ -339,6 +379,12 @@ export const LeavesPage: React.FC = () => {
             <Input label={t('hr.leaves.fromDate')} type="date" value={formData.startDate} onChange={(e) => setFormData((prev) => ({ ...prev, startDate: e.target.value }))} />
             <Input label={t('hr.leaves.toDate')} type="date" value={formData.endDate} onChange={(e) => setFormData((prev) => ({ ...prev, endDate: e.target.value }))} />
           </div>
+          {requestedDays > 0 && (
+            <div className={`rounded-lg border p-3 text-xs leading-relaxed ${exceedsBalance ? 'bg-amber-50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200' : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+              <span className="font-bold">{t('hr.leaves.requestedDays')}: {requestedDays} {t('hr.leaves.days')}</span>
+              {exceedsBalance && <span className="block mt-1 font-medium">{t('hr.leaves.exceedsBalance')}</span>}
+            </div>
+          )}
           <Input label={t('hr.leaves.reason')} value={formData.reason} onChange={(e) => setFormData((prev) => ({ ...prev, reason: e.target.value }))} />
         </div>
       </Modal>
@@ -350,6 +396,16 @@ export const LeavesPage: React.FC = () => {
         title={t('hr.leaves.deleteTitle')}
         message={t('hr.leaves.deleteMessage')}
         variant="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={!!confirmCancel}
+        onClose={() => setConfirmCancel(null)}
+        onConfirm={() => void handleCancel()}
+        title={t('hr.leaves.cancel')}
+        message={t('hr.leaves.cancelConfirm')}
+        confirmText={t('hr.leaves.cancel')}
+        variant="warning"
       />
     </div>
   );

@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { LogOut, Plus, Printer, Calculator, Download, CheckCircle2, Wallet, Banknote } from 'lucide-react';
+import { LogOut, Plus, Printer, Calculator, Download, CheckCircle2, Wallet, Banknote, Trash2 } from 'lucide-react';
 import { Card, Button, Input, Modal, Table, Pagination, Can, PageHeader, StatsGrid } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
@@ -8,7 +8,7 @@ import { CashBoxSelect } from '@/core/ui/components/smart/fields/CashBoxSelect';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useAppStore } from '@/core/store';
 import { hrApi } from '../api';
-import { useEndOfServicesPaginated, useEmployees } from '../hooks/useHr';
+import { useEndOfServicesPaginated, useEmployees, useHrKpis } from '../hooks/useHr';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
@@ -32,10 +32,12 @@ export const EndOfServicePage: React.FC = () => {
   const eosFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
   const { items, total, page, pageSize, isLoading, goToPage, changePageSize, create, updateStatus, pay, remove } = useEndOfServicesPaginated(companyId, eosFilters);
   const { employees } = useEmployees(companyId);
+  const { kpis } = useHrKpis(companyId);
   const { formatCurrency } = useFormatters(companyId);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [approveTarget, setApproveTarget] = useState<EndOfService | null>(null);
   const [selectedItem, setSelectedItem] = useState<EndOfService | null>(null);
   const [payTarget, setPayTarget] = useState<EndOfService | null>(null);
   const [payCashBoxId, setPayCashBoxId] = useState('');
@@ -108,6 +110,21 @@ export const EndOfServicePage: React.FC = () => {
     setConfirmDelete(null);
   };
 
+  const handleApproveConfirm = async () => {
+    if (!approveTarget) return;
+    const res = await updateStatus(approveTarget.id, 'approved');
+    if (res.success) addToast('success', t('hr.eos.updated'));
+    else addToast('error', res.error || t('common.error'));
+    setApproveTarget(null);
+  };
+
+  /** All EOS records (status-filtered) — exports must not contain only the current page. */
+  const fetchAllEos = async (): Promise<EndOfService[]> => {
+    const res = await hrApi.getEndOfServices(companyId);
+    const all = res.success && res.data ? res.data : items;
+    return statusFilter ? all.filter((i) => i.status === statusFilter) : all;
+  };
+
   const handlePay = async () => {
     if (!payTarget || !payCashBoxId) return;
     const res = await pay(payTarget.id, payCashBoxId);
@@ -129,10 +146,11 @@ export const EndOfServicePage: React.FC = () => {
     printWindow.document.close();
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     try {
+      const rows = await fetchAllEos();
       exportToExcel(
-        items.map((i) => ({ ...i, employeeName: i.employeeName || i.employeeId })),
+        rows.map((i) => ({ ...i, employeeName: i.employeeName || i.employeeId })),
         [
           { key: 'employeeName', header: t('hr.eos.employee') },
           { key: 'terminationDate', header: t('hr.eos.terminationDate') },
@@ -148,10 +166,11 @@ export const EndOfServicePage: React.FC = () => {
     }
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     try {
+      const rows = await fetchAllEos();
       exportToPDF(
-        items.map((i) => ({ ...i, employeeName: i.employeeName || i.employeeId })),
+        rows.map((i) => ({ ...i, employeeName: i.employeeName || i.employeeId })),
         [
           { key: 'employeeName', header: t('hr.eos.employee') },
           { key: 'terminationDate', header: t('hr.eos.terminationDate') },
@@ -184,11 +203,7 @@ export const EndOfServicePage: React.FC = () => {
           <Printer size={16} />
         </Button>
           {row.status === 'draft' && (
-          <Button variant="ghost" size="sm" className="text-emerald-600" onClick={async () => {
-            const res = await updateStatus(row.id, 'approved');
-            if (res.success) addToast('success', t('hr.eos.updated'));
-            else addToast('error', res.error || t('common.error'));
-          }} title={t('hr.eos.approveHint')}>
+          <Button variant="ghost" size="sm" className="text-emerald-600" onClick={() => setApproveTarget(row)} title={t('hr.eos.approveHint')}>
             <span className="text-xs">{t('hr.eos.approve')}</span>
           </Button>
         )}
@@ -198,7 +213,7 @@ export const EndOfServicePage: React.FC = () => {
           </Button>
         )}
         <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => setConfirmDelete(row.id)} title={t('settings.common.delete')}>
-          <LogOut size={16} />
+          <Trash2 size={16} />
         </Button>
       </div>
     )},
@@ -222,9 +237,9 @@ export const EndOfServicePage: React.FC = () => {
       <StatsGrid
         items={[
           { label: t('settings.common.all'), value: String(total), icon: <LogOut size={18} />, tone: 'primary' },
-          { label: t('hr.eos.draft'), value: String(items.filter((i) => i.status === 'draft').length), icon: <Calculator size={18} />, tone: 'warning' },
-          { label: t('hr.eos.approved'), value: String(items.filter((i) => i.status === 'approved').length), icon: <CheckCircle2 size={18} />, tone: 'success' },
-          { label: t('hr.eos.totalAmount'), value: formatCurrency(items.reduce((s, i) => s + Number(i.eosAmount || 0), 0)), icon: <Wallet size={18} />, tone: 'info' },
+          { label: t('hr.eos.draft'), value: String(kpis?.eosDrafts ?? items.filter((i) => i.status === 'draft').length), icon: <Calculator size={18} />, tone: 'warning' },
+          { label: t('hr.eos.approved'), value: String(kpis?.eosApproved ?? items.filter((i) => i.status === 'approved').length), icon: <CheckCircle2 size={18} />, tone: 'success' },
+          { label: t('hr.eos.totalAmount'), value: formatCurrency(kpis?.eosLiabilityTotal ?? items.filter((i) => i.status !== 'cancelled').reduce((s, i) => s + Number(i.eosAmount || 0), 0)), icon: <Wallet size={18} />, tone: 'info' },
         ]}
       />
 
@@ -238,6 +253,8 @@ export const EndOfServicePage: React.FC = () => {
                 { v: '', l: t('settings.common.all') },
                 { v: 'draft', l: t('hr.eos.draft') },
                 { v: 'approved', l: t('hr.eos.approved') },
+                { v: 'paid', l: t('hr.eos.status.paid') },
+                { v: 'cancelled', l: t('hr.eos.status.cancelled') },
               ].map((o) => (
                 <button
                   key={o.v || 'all'}
@@ -248,8 +265,8 @@ export const EndOfServicePage: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 mr-auto">
-            <Button variant="ghost" onClick={handleExportExcel} title={t('common.excel')}><Download size={16} className="text-emerald-600" /></Button>
-            <Button variant="ghost" onClick={handleExportPDF} title={t('common.pdf')}><Download size={16} className="text-rose-600" /></Button>
+            <Button variant="ghost" onClick={() => void handleExportExcel()} title={t('common.excel')}><Download size={16} className="text-emerald-600" /></Button>
+            <Button variant="ghost" onClick={() => void handleExportPDF()} title={t('common.pdf')}><Download size={16} className="text-rose-600" /></Button>
           </div>
         </div>
       </Card>
@@ -324,7 +341,7 @@ export const EndOfServicePage: React.FC = () => {
                   <div className="flex justify-between"><span className="text-slate-500">{t('hr.eos.beyondYearsPart')}</span><span className="font-medium tabular-nums">{formatCurrency(eosPreview.beyondYearsAmount)}</span></div>
                   <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2">
                     <span className="text-slate-500 font-bold">{t('hr.eos.eosAmountLabel')}</span>
-                    <span className="font-bold text-primary-600 text-lg">{formatCurrency(eosPreview.eosAmount)} YER</span>
+                    <span className="font-bold text-primary-600 text-lg">{formatCurrency(eosPreview.eosAmount)}</span>
                   </div>
                   <p className="text-[11px] text-slate-400 dark:text-slate-500">{t('hr.eos.computedBySystem')}</p>
                 </>
@@ -354,7 +371,7 @@ export const EndOfServicePage: React.FC = () => {
             <div className="flex justify-between"><span className="text-slate-500">{t('hr.eos.lastSalaryDetailLabel')}</span><span className="font-medium">{formatCurrency(selectedItem.lastSalary)}</span></div>
             <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2">
               <span className="text-slate-500 font-bold">{t('hr.eos.amountLabel')}</span>
-              <span className="font-bold text-primary-600 text-lg">{formatCurrency(selectedItem.eosAmount)} YER</span>
+              <span className="font-bold text-primary-600 text-lg">{formatCurrency(selectedItem.eosAmount)}</span>
             </div>
           </div>
         </Modal>
@@ -381,7 +398,7 @@ export const EndOfServicePage: React.FC = () => {
             </div>
             <div className="flex justify-between text-sm border-b border-slate-200 dark:border-slate-700 pb-2">
               <span className="text-slate-500">{t('hr.eos.amountLabel')}</span>
-              <span className="font-bold text-primary-600">{formatCurrency(payTarget.eosAmount)} YER</span>
+              <span className="font-bold text-primary-600">{formatCurrency(payTarget.eosAmount)}</span>
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{t('hr.eos.cashBox')}</label>
@@ -399,6 +416,20 @@ export const EndOfServicePage: React.FC = () => {
         title={t('hr.eos.deleteTitle')}
         message={t('hr.eos.deleteMessage')}
         variant="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={!!approveTarget}
+        onClose={() => setApproveTarget(null)}
+        onConfirm={() => void handleApproveConfirm()}
+        title={t('hr.eos.approve')}
+        message={
+          approveTarget
+            ? `${t('hr.eos.approveConfirm')} ${formatCurrency(approveTarget.eosAmount)}`
+            : ''
+        }
+        confirmText={t('hr.eos.approve')}
+        variant="warning"
       />
     </div>
   );

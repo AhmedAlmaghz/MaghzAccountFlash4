@@ -5051,7 +5051,6 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   const LEAVE_STATUSES = new Set(['pending', 'approved', 'rejected', 'cancelled']);
   const EOS_STATUSES = new Set(['draft', 'approved', 'paid']);
-  const RUN_STATUSES = new Set(['draft', 'posted', 'cancelled']);
 
   // hr.getEmployees — 1 param (session companyId)
   registerRpc('hr.getEmployees', {
@@ -5351,7 +5350,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
     compose: (p, session) => {
       const lines = Array.isArray(p.lines) ? p.lines : [];
-      const status = RUN_STATUSES.has(p.status) ? p.status : 'draft';
+      // Always born a draft — 'posted' exists only after the gross-up JE is
+      // booked by postPayrollRun. A payload asking for 'posted' here would
+      // create a paid-looking run with no journal entry behind it.
+      const status = 'draft';
       const params = [
         session.user.companyId,
         Number(p.month),
@@ -5388,7 +5390,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // hr.postPayrollRun — `payroll_runs` has no updated_at column; omitted.
+  // hr.postPayrollRun — RETIRED as a posting path. This channel used to flip
+  // status to 'posted' with NO journal entry; the renderer posting service
+  // (hrApi.postPayrollRun) books the gross-up JE atomically and deliberately
+  // does not use this channel. Flipping here would create a posted run with
+  // no GL behind it, so the channel now refuses every call. It stays
+  // registered (preload surface + wiring-gate documentation) but can never
+  // mutate. `payroll_runs` has no updated_at column; omitted in compose.
   registerRpc('hr.postPayrollRun', {
     permission: 'hr.edit',
     paramCount: 3,
@@ -5401,6 +5409,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const month = Number(run.rows[0].month);
       const lastDay = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
       await assertPostingPeriodsOpen(session, lastDay);
+      throw new Error('Payroll posting must go through the posting service (hrApi.postPayrollRun) which books the gross-up journal entry atomically — this channel cannot post without a journal');
     },
     compose: (p, session) => ({
       sql: `UPDATE payroll_runs SET status = 'posted', updated_by = $1::uuid
@@ -5479,7 +5488,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         String(p.startDate),
         String(p.endDate),
         Number(p.days || 0),
-        LEAVE_STATUSES.has(p.status) ? p.status : 'pending',
+        // Always born pending — approval (with its balance enforcement) is a
+        // separate audited transition, never a creation-time status.
+        'pending',
         p.reason || null,
         session.user.id,
       ],
@@ -5497,11 +5508,76 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     // 6 = the composed params (paramCount counts what compose() produces, not
     // the caller slots). The caller supplies only id + status.
     paramCount: 6,
-    validate: (p) => {
+    // The renderer enforces the state machine + leave balance BEFORE calling
+    // this channel, but the renderer is the untrusted side of the boundary —
+    // a direct IPC caller could otherwise approve a leave with no balance
+    // check (or resurrect a rejected one). Both rules are re-enforced here
+    // against the session company, mirroring hrApi.updateLeaveStatus
+    // (per-calendar-year portions, pending+approved usage).
+    validate: async (p, session) => {
       if (!p.id || !LEAVE_STATUSES.has(p.status)) throw new Error('id and valid status required');
+      const leaveRes = await pool.query(
+        'SELECT employee_id, type, start_date, end_date, status FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1',
+        [String(p.id), session.user.companyId],
+      );
+      const leave = leaveRes.rows?.[0];
+      if (!leave) throw new Error('Leave not found in company');
+      const from = String(leave.status);
+      if (from === p.status) return;
+      const allowed = { pending: ['approved', 'rejected', 'cancelled'], approved: ['cancelled'], rejected: [], cancelled: [] };
+      if (!(allowed[from] || []).includes(p.status)) {
+        throw new Error(`Cannot move leave from "${from}" to "${p.status}"`);
+      }
+      if (p.status !== 'approved') return;
+      const fmtDate = (v) => {
+        const d = v instanceof Date ? v : new Date(v);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      const start = fmtDate(leave.start_date);
+      const end = fmtDate(leave.end_date);
+      const settingsRes = await pool.query(
+        "SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'",
+        [session.user.companyId],
+      );
+      const setting = new Map((settingsRes.rows || []).map((r) => [r.key, r.value]));
+      const numSetting = (key, fallback) => {
+        const n = Number(setting.get(key));
+        return Number.isFinite(n) && setting.get(key) !== undefined ? n : fallback;
+      };
+      const entitledByType = {
+        annual: numSetting('hr.leave.annualDays', 21),
+        sick: numSetting('hr.leave.sickDays', 30),
+        emergency: numSetting('hr.leave.emergencyDays', 30),
+      };
+      const entitled = entitledByType[String(leave.type)];
+      if (entitled === undefined) return; // unpaid (uncapped) or legacy type
+      for (let y = Number(start.slice(0, 4)); y <= Number(end.slice(0, 4)); y++) {
+        const yearStart = `${y}-01-01`;
+        const yearEnd = `${y}-12-31`;
+        const s = start > yearStart ? start : yearStart;
+        const e = end < yearEnd ? end : yearEnd;
+        const daysInYear = Math.round((new Date(`${e}T00:00:00`) - new Date(`${s}T00:00:00`)) / 86400000) + 1;
+        if (daysInYear <= 0) continue;
+        const usedRes = await pool.query(
+          `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
+            WHERE company_id = $1::uuid AND employee_id = $2::uuid AND type = $3
+              AND status IN ('pending', 'approved')
+              AND start_date <= $5::date AND end_date >= $4::date`,
+          [session.user.companyId, String(leave.employee_id), String(leave.type), yearStart, yearEnd],
+        );
+        const usedOther = Math.max(0, Number(usedRes.rows?.[0]?.total || 0) - daysInYear);
+        const remaining = Math.max(0, entitled - usedOther);
+        if (daysInYear > remaining) {
+          throw new Error(`Insufficient leave balance for ${y}: requested ${daysInYear} day(s), remaining ${remaining} of ${entitled}`);
+        }
+      }
     },
     compose: (p, session) => ({
-      sql: `UPDATE leaves SET status = $1, approved_by = $2::uuid, approved_at = $3, updated_by = $4::uuid
+      // approved_at is stamped on approval and PRESERVED afterwards
+      // (COALESCE keeps the existing value when $3 is null on
+      // reject/cancel) — cancelling must not erase who approved, or when.
+      sql: `UPDATE leaves SET status = $1, approved_by = $2::uuid, approved_at = COALESCE($3::timestamptz, approved_at), updated_by = $4::uuid
             WHERE id = $5::uuid AND company_id = $6::uuid RETURNING id`,
       params: [
         p.status,
@@ -5582,7 +5658,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         Number(p.lastSalary || 0),
         Number(p.eosAmount || 0),
         String(p.reason),
-        EOS_STATUSES.has(p.status) ? p.status : 'draft',
+        // Always born a draft — approval books the accrual JE (renderer
+        // path) and must go through that transition, never creation.
+        'draft',
         p.notes || null,
         session.user.id,
       ],
@@ -5590,10 +5668,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   // hr.updateEndOfServiceStatus — end_of_service HAS updated_at; kept.
+  // 'approved' is REFUSED here: approval books the accrual JE (and closes
+  // the employee card) in hrApi.updateEndOfServiceStatus's atomic
+  // transaction. A bare status flip through this channel would approve
+  // with no journal. Cancellation remains available.
   registerRpc('hr.updateEndOfServiceStatus', {
     paramCount: 4,
     validate: async (p, session) => {
       if (!p.id || !EOS_STATUSES.has(p.status)) throw new Error('id and valid status required');
+      if (p.status === 'approved') throw new Error('EOS approval must go through the posting service (hrApi.updateEndOfServiceStatus) which books the accrual journal atomically — this channel cannot approve without a journal');
       const row = await pool.query('SELECT status, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), session.user.companyId]);
       if (!row.rows?.[0]) throw new Error('End-of-service record not found in company');
       const current = String(row.rows[0].status);
@@ -5618,13 +5701,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
-  // hr.getHrKpis — four aggregates in one statement
+  // hr.getHrKpis — company-wide aggregates in one statement. Every figure is
+  // over the FULL tables (pages must not derive KPIs from their current
+  // 25-row page). Aliases mirror the renderer mapping in hr/api.ts.
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid)::int AS total_employees,
                    (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid AND is_active = true)::int AS active_employees,
+                   (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid AND is_active = false)::int AS inactive_employees,
+                   (SELECT COALESCE(SUM(base_salary), 0) FROM employees WHERE company_id = $1::uuid AND is_active = true) AS active_payroll_mass,
                    (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'pending')::int AS pending_leaves,
+                   (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'approved')::int AS approved_leaves,
+                   (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'rejected')::int AS rejected_leaves,
+                   (SELECT COUNT(*) FROM payroll_runs WHERE company_id = $1::uuid AND status = 'draft')::int AS payroll_drafts,
+                   (SELECT COUNT(*) FROM payroll_runs WHERE company_id = $1::uuid AND status = 'posted')::int AS payroll_posted,
+                   (SELECT COUNT(*) FROM end_of_service WHERE company_id = $1::uuid AND status = 'draft')::int AS eos_drafts,
+                   (SELECT COUNT(*) FROM end_of_service WHERE company_id = $1::uuid AND status = 'approved')::int AS eos_approved,
+                   (SELECT COALESCE(SUM(eos_amount), 0) FROM end_of_service WHERE company_id = $1::uuid AND status IN ('draft', 'approved', 'paid')) AS eos_liability,
                    (SELECT COALESCE(SUM(pl.net_salary), 0)
                       FROM payroll_lines pl
                       JOIN payroll_runs pr ON pl.payroll_run_id = pr.id

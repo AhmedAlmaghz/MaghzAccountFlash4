@@ -9,9 +9,10 @@ import { getDefaultAccountId } from '@/core/utils/journalEntryGenerator';
 import { logAudit } from '@/core/utils/auditLogger';
 import { toDateString } from '@/core/utils/mapPgRow';
 import {
-  buildPolicy, computeLeaveDays, leavesOverlap, computeLeaveBalance, computePayroll,
+  buildPolicy, computeLeaveDays, computeLeaveDaysInYear, computePayableDaysInPeriod, daysInMonth,
+  leavesOverlap, computeLeaveBalance, computePayroll,
   computeEos, deriveAttendance,
-  type HrPolicy, type PayrollComponentRule, type ComputedPayroll, type LeaveBalance,
+  type HrPolicy, type PayrollComponentRule, type ComputedPayroll, type LeaveBalance, type PayrollLineInput,
 } from './payrollEngine';
 import type { Employee, AttendanceRecord, PayrollRun, PayrollLine, Leave, EndOfService, Department, PayrollComponent } from './types';
 
@@ -119,17 +120,130 @@ async function loadPayrollComponents(companyId: string): Promise<PayrollComponen
   }));
 }
 
-/** Approved + pending days of a leave type for an employee within a calendar year. */
+/**
+ * YYYY-MM-DD for any date-like DB value. pg returns `date` columns as Date
+ * objects in some paths — String(date) is locale text ("Mon Aug 31 2026…")
+ * which silently breaks every slice(0,10) consumer downstream (leave-day
+ * math, EOS service years, employee hire dates). ALWAYS route date columns
+ * through here instead of String(...).slice(0,10).
+ */
+function dateOnly(v: unknown): string {
+  return toDateString(v) ?? '';
+}
+
+function periodRange(year: number, month: number): { start: string; end: string; days: number } {
+  const days = daysInMonth(year, month);
+  const mm = String(month).padStart(2, '0');
+  return { start: `${year}-${mm}-01`, end: `${year}-${mm}-${String(days).padStart(2, '0')}`, days };
+}
+
+/**
+ * Approved + pending days of a leave type for an employee within a calendar
+ * year. A leave spanning New Year contributes only its in-year portion —
+ * SUM(days) grouped by start year charged the whole leave to year one.
+ */
 async function getUsedLeaveDays(companyId: string, employeeId: string, leaveType: string, year: number): Promise<number> {
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ total: string | number }>(
-    `SELECT COALESCE(SUM(days), 0) AS total FROM leaves
+    `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
       WHERE company_id = $1::uuid AND employee_id = $2::uuid AND type = $3
         AND status IN ('pending', 'approved')
-        AND EXTRACT(YEAR FROM start_date) = $4`,
-    [companyId, employeeId, leaveType, year],
+        AND start_date <= $5::date AND end_date >= $4::date`,
+    [companyId, employeeId, leaveType, `${year}-01-01`, `${year}-12-31`],
   );
   return Number(res.rows?.[0]?.total || 0);
+}
+
+interface PayrollEmployeeSourceRow {
+  id: string;
+  full_name?: string;
+  base_salary?: string | number;
+  hire_date?: unknown;
+  termination_date?: unknown;
+}
+
+/**
+ * Approved unpaid-leave days + absent days per employee inside the period —
+ * the input to the engine's absence deduction. Both queries use GROUP BY 1
+ * (employee_id is the first select column) so the figures stay unambiguous.
+ */
+async function loadPeriodUnpaidDays(
+  companyId: string,
+  empIds: string[],
+  month: number,
+  year: number,
+  policy: HrPolicy,
+): Promise<Map<string, number>> {
+  const result = new Map<string, number>();
+  if (!policy.deductUnpaidAndAbsent || empIds.length === 0) return result;
+  const adapter = await getDbAdapter();
+  const { start, end } = periodRange(year, month);
+  const add = (rows: Array<Record<string, unknown>> | undefined) => {
+    for (const r of rows || []) {
+      const id = String(r.employee_id);
+      result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+    }
+  };
+  const unpaid = await adapter.query<Record<string, unknown>>(
+    `SELECT employee_id, COALESCE(SUM(LEAST(end_date, $4::date) - GREATEST(start_date, $3::date) + 1), 0) AS total
+       FROM leaves
+      WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND type = 'unpaid' AND status = 'approved'
+        AND start_date <= $4::date AND end_date >= $3::date
+      GROUP BY 1`,
+    [companyId, empIds, start, end],
+  );
+  add(unpaid.rows as Array<Record<string, unknown>> | undefined);
+  const absent = await adapter.query<Record<string, unknown>>(
+    `SELECT employee_id, COUNT(*)::int AS total FROM attendance
+      WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND status = 'absent'
+        AND date >= $3::date AND date <= $4::date
+      GROUP BY 1`,
+    [companyId, empIds, start, end],
+  );
+  add(absent.rows as Array<Record<string, unknown>> | undefined);
+  return result;
+}
+
+/**
+ * The ONE payroll-input builder shared by preview and create: employee
+ * cards + period overtime (attendance) + proration window + unpaid/absent
+ * days. Preview and creation can never diverge again.
+ */
+async function buildPayrollInputs(
+  companyId: string,
+  employees: PayrollEmployeeSourceRow[],
+  month: number,
+  year: number,
+  policy: HrPolicy,
+): Promise<PayrollLineInput[]> {
+  const adapter = await getDbAdapter();
+  const empIds = employees.map((e) => String(e.id));
+  const { days: periodDays } = periodRange(year, month);
+  const otRes = empIds.length > 0
+    ? await adapter.query<{ employee_id: string; total: string | number }>(
+        `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
+          WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[])
+            AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4
+          GROUP BY employee_id`,
+        [companyId, empIds, month, year],
+      )
+    : { rows: [] as Array<{ employee_id: string; total: string | number }> };
+  const otByEmp = new Map((otRes.rows || []).map((r) => [String(r.employee_id), Number(r.total) || 0]));
+  const unpaidByEmp = await loadPeriodUnpaidDays(companyId, empIds, month, year, policy);
+  return employees.map((e) => {
+    const hireDate = e.hire_date !== undefined && e.hire_date !== null ? dateOnly(e.hire_date) : undefined;
+    const terminationDate = e.termination_date ? dateOnly(e.termination_date) : undefined;
+    const payableDays = computePayableDaysInPeriod(hireDate || null, terminationDate || null, year, month);
+    return {
+      employeeId: String(e.id),
+      employeeName: e.full_name ? String(e.full_name) : undefined,
+      baseSalary: Number(e.base_salary) || 0,
+      overtimeHours: otByEmp.get(String(e.id)) ?? 0,
+      payableDays,
+      periodDays,
+      unpaidDays: Math.min(payableDays, unpaidByEmp.get(String(e.id)) || 0),
+    };
+  });
 }
 
 /** Resolve a default-account id by function key (default_accounts → code fallback). */
@@ -210,7 +324,9 @@ export const hrApi = {
         conditions.push(`e.department_id = $${params.length}`);
       }
       if (filters?.search) {
-        params.push(`%${filters.search}%`);
+        // Escape LIKE wildcards so "100%" searches literally, not as a pattern.
+        const term = filters.search.replace(/[%_\\]/g, '\\$&');
+        params.push(`%${term}%`);
         conditions.push(`(e.full_name ILIKE $${params.length} OR e.employee_number ILIKE $${params.length} OR e.email ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
@@ -265,6 +381,21 @@ export const hrApi = {
     try {
       const validation = validateInput(createEmployeeSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Explicit guards (the schema is the first line, these hold even when a
+      // caller reaches the API through a path that skips schema validation).
+      if (!data.hireDate) return { success: false, error: 'تاريخ التعيين مطلوب.' };
+      if (data.baseSalary !== undefined && data.baseSalary !== null && (!Number.isFinite(Number(data.baseSalary)) || Number(data.baseSalary) < 0)) {
+        return { success: false, error: 'الراتب الأساسي لا يمكن أن يكون سالباً.' };
+      }
+      if (data.openingBalance !== undefined && data.openingBalance !== null && (!Number.isFinite(Number(data.openingBalance)) || Number(data.openingBalance) < 0)) {
+        return { success: false, error: 'السلفة الافتتاحية لا يمكن أن تكون سالبة.' };
+      }
+      if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
+        return { success: false, error: 'بريد إلكتروني غير صحيح.' };
+      }
+      if (data.terminationDate && dateOnly(data.terminationDate) < dateOnly(data.hireDate)) {
+        return { success: false, error: 'تاريخ نهاية الخدمة قبل تاريخ التعيين.' };
+      }
 
       // توليد رقم موظف تلقائي إذا لم يتم تمريره
       let employeeData = data;
@@ -340,6 +471,15 @@ export const hrApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      if (data.baseSalary !== undefined && (!Number.isFinite(Number(data.baseSalary)) || Number(data.baseSalary) < 0)) {
+        return { success: false, error: 'الراتب الأساسي لا يمكن أن يكون سالباً.' };
+      }
+      if (data.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email)) {
+        return { success: false, error: 'بريد إلكتروني غير صحيح.' };
+      }
+      if (data.hireDate && data.terminationDate && dateOnly(data.terminationDate) < dateOnly(data.hireDate)) {
+        return { success: false, error: 'تاريخ نهاية الخدمة قبل تاريخ التعيين.' };
+      }
       if (isElectronPg()) {
         const result = await invokeHrRpc('updateEmployee', {
           id,
@@ -466,23 +606,43 @@ export const hrApi = {
         return null; // unparseable → NULL (never send a bare time to a timestamp column)
       };
 
+      // Batch hygiene: valid dates only, and one record per employee/day
+      // (last wins) — a duplicated pair would blow the upsert transaction.
+      const deduped = new Map<string, Omit<AttendanceRecord, 'id'>>();
+      for (const r of records) {
+        if (!r.employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(dateOnly(r.date))) {
+          return { success: false, error: 'سجل حضور بتاريخ أو موظف غير صالح.' };
+        }
+        deduped.set(`${r.employeeId}:${dateOnly(r.date)}`, r);
+      }
       const policy = await loadHrPolicy(records[0].companyId);
-      const prepared = records.map((r) => {
+      const prepared = [...deduped.values()].map((r) => {
         const status = (['present', 'absent', 'late', 'on_leave'] as const).includes(r.status) ? r.status : 'present';
         const normIn = normalizePunch(r.checkIn, r.date);
         const normOut = normalizePunch(r.checkOut, r.date);
-        let derivedOvertime: number | undefined;
-        if (normIn && normOut && status === 'present') {
-          derivedOvertime = deriveAttendance(normIn, normOut, policy, '08:00:00').overtimeHours;
-        }
+        // Punches only make sense for worked days. BOTH late derivation and
+        // overtime derivation run for present AND late records — deriving
+        // overtime only for 'present' silently zeroed the overtime of every
+        // employee the user had marked late by hand.
+        const derived = normIn && normOut && (status === 'present' || status === 'late')
+          ? deriveAttendance(normIn, normOut, policy, policy.workStartTime)
+          : null;
+        // Server-derived late: a 'present' punch after start+grace IS late,
+        // whatever the caller claimed. Absent/on_leave are never relabeled.
+        const finalStatus = status === 'present' && derived?.isLate ? 'late' : status;
         const manualOvertime = Number(r.overtimeHours) || 0;
+        // Manual overtime wins when provided, capped at the worked hours
+        // when punches exist (overtime cannot exceed time actually worked).
+        const overtimeHours = manualOvertime > 0
+          ? (derived && derived.workedHours > 0 ? Math.min(manualOvertime, derived.workedHours) : manualOvertime)
+          : (derived?.overtimeHours ?? 0);
         return {
           ...r,
+          date: dateOnly(r.date),
           checkIn: normIn ?? undefined,
           checkOut: normOut ?? undefined,
-          status,
-          // Manual overtime wins when provided; otherwise server-derived.
-          overtimeHours: manualOvertime > 0 ? manualOvertime : (derivedOvertime ?? 0),
+          status: finalStatus,
+          overtimeHours,
         };
       });
 
@@ -678,48 +838,51 @@ export const hrApi = {
         runNumber = seq.number;
       }
 
-      // SERVER-SIDE recomputation (single source of truth): fetch employee
-      // base salaries + overtime hours from attendance, recompute every line
-      // through the payroll engine. Client-supplied derived values are
-      // merged only as overrides the engine re-validates.
+      // Duplicate employee lines would pay the same person twice — refuse.
       const empIds = data.lines.map((l) => l.employeeId);
+      if (empIds.some((id) => !id) || new Set(empIds).size !== empIds.length) {
+        return { success: false, error: 'يوجد موظف مكرر أو سطر بدون موظف في المسير.' };
+      }
+
+      // SERVER-SIDE recomputation (single source of truth): fetch employee
+      // cards, recompute every line through the payroll engine (proration +
+      // unpaid/absent days included). Client-supplied derived values are
+      // merged only as signed adjustments the engine re-validates.
       const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid)`,
+        `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
         [data.companyId, empIds],
       );
-      const emps = new Map((empsRes.rows || []).map((r: Record<string, unknown>) => [String(r.id), r]));
-
-      const otRes = await adapter.query<{ employee_id: string; total: string | number }>(
-        `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
-          WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid)
-            AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4
-          GROUP BY employee_id`,
-        [data.companyId, empIds, data.month, data.year],
-      );
-      const otByEmp = new Map((otRes.rows || []).map((r) => [String(r.employee_id), Number(r.total) || 0]));
+      const empRows = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      const emps = new Map(empRows.map((r) => [String(r.id), r]));
+      if (empIds.some((id) => !emps.has(id))) {
+        return { success: false, error: 'بعض الموظفين في المسير غير موجودين في الشركة — راجع قائمة الموظفين.' };
+      }
 
       const policy = await loadHrPolicy(data.companyId);
       const components = await loadPayrollComponents(data.companyId);
+      const inputs = await buildPayrollInputs(data.companyId, data.lines.map((l) => emps.get(l.employeeId)!), data.month, data.year, policy);
+      // Nobody is paid for a period outside their service window.
+      const outside = inputs.filter((i) => (i.payableDays ?? 0) <= 0);
+      if (outside.length > 0) {
+        const names = outside.map((i) => i.employeeName || i.employeeId).join('، ');
+        return { success: false, error: `خارج فترة الخدمة لهذا المسير (${data.month}/${data.year}): ${names}. أزلهم من المسير.` };
+      }
       const computed = computePayroll(
-        data.lines.map((l) => {
-          const emp = emps.get(l.employeeId) as { full_name?: string; base_salary?: string | number } | undefined;
-          return {
-            employeeId: l.employeeId,
-            employeeName: emp ? String(emp.full_name) : undefined,
-            baseSalary: Number(emp?.base_salary ?? 0),
-            overtimeHours: otByEmp.get(l.employeeId) ?? 0,
-          };
-        }),
+        inputs,
         components,
         policy,
         data.lines.map((l) => ({
           employeeId: l.employeeId,
-          // Client overrides ONLY re-shape allowances/deductions adjustments;
-          // the engine recomputes net from them.
-          extraAllowances: Math.max(0, Number(l.allowances) || 0),
-          extraDeductions: Math.max(0, Number(l.deductions) || 0),
+          // Signed adjustments on top of components (negative lowers the
+          // total); the engine clamps totals ≥ 0 and caps deductions ≤ gross.
+          extraAllowances: Number(l.allowances) || 0,
+          extraDeductions: Number(l.deductions) || 0,
         })),
       );
+      // A run is ALWAYS born a draft: 'posted' exists only after
+      // postPayrollRun books the GL entry. Accepting a client-supplied
+      // 'posted' here would create a paid-looking run with no journal.
+      const runStatus = 'draft' as const;
 
       const totalAmount = computed.totalNet;
       const lines = computed.lines.map((c) => ({
@@ -737,7 +900,7 @@ export const hrApi = {
           month: data.month,
           year: data.year,
           totalAmount,
-          status: data.status,
+          status: runStatus,
           runNumber: runNumber ?? null,
           notes: data.notes ?? null,
           lines: lines.map((line) => ({
@@ -768,7 +931,7 @@ export const hrApi = {
       }).join(', ');
       const lineParams = lines.flatMap((line) => [runId, line.employeeId, line.baseSalary, line.allowances, line.deductions, line.overtime, line.overtimeHours, line.netSalary]);
       const stmts: Array<{ sql: string; params?: unknown[] }> = [
-        { sql: `INSERT INTO payroll_runs (id, company_id, month, year, total_amount, status, run_number, notes, created_by, updated_by) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, params: [runId, data.companyId, data.month, data.year, totalAmount, data.status, runNumber || null, data.notes ?? null, safeUserId(_userId), safeUserId(_userId)] },
+        { sql: `INSERT INTO payroll_runs (id, company_id, month, year, total_amount, status, run_number, notes, created_by, updated_by) VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, params: [runId, data.companyId, data.month, data.year, totalAmount, runStatus, runNumber || null, data.notes ?? null, safeUserId(_userId), safeUserId(_userId)] },
       ];
       if (lines.length > 0) {
         stmts.push({
@@ -802,35 +965,19 @@ export const hrApi = {
       const adapter = await getDbAdapter();
 
       const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
+        `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
         [companyId],
       );
-      const employees = (empsRes.rows || []) as Array<Record<string, unknown>>;
+      const employees = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
       if (employees.length === 0) return { success: true, data: { lines: [], totalGross: 0, totalDeductions: 0, totalNet: 0, totalOvertimeHours: 0 } };
-
-      const empIds = employees.map((e) => String(e.id));
-      const otRes = await adapter.query<{ employee_id: string; total: string | number }>(
-        `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
-          WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid)
-            AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4
-          GROUP BY employee_id`,
-        [companyId, empIds, month, year],
-      );
-      const otByEmp = new Map((otRes.rows || []).map((r) => [String(r.employee_id), Number(r.total) || 0]));
 
       const policy = await loadHrPolicy(companyId);
       const components = await loadPayrollComponents(companyId);
-      const computed = computePayroll(
-        employees.map((e) => ({
-          employeeId: String(e.id),
-          employeeName: String(e.full_name),
-          baseSalary: Number(e.base_salary) || 0,
-          overtimeHours: otByEmp.get(String(e.id)) ?? 0,
-        })),
-        components,
-        policy,
-        overrides,
-      );
+      // Same builder as creation (proration + absence days), minus employees
+      // whose service window does not intersect this period at all.
+      const inputs = (await buildPayrollInputs(companyId, employees, month, year, policy))
+        .filter((i) => (i.payableDays ?? 0) > 0);
+      const computed = computePayroll(inputs, components, policy, overrides);
       return { success: true, data: computed };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -896,17 +1043,17 @@ export const hrApi = {
 
       // 1) Locked read of run + lines totals (single CTE for validation done below via adapter)
       const runRes = await adapter.query(
-        `SELECT pr.run_number, pr.status,
+        `SELECT pr.run_number, pr.status, pr.month, pr.year,
                 COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
                 COALESCE(SUM(pl.deductions), 0) AS deductions,
                 COALESCE(SUM(pl.net_salary), 0) AS net
            FROM payroll_runs pr
            JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
           WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
-          GROUP BY pr.run_number, pr.status`,
+          GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
         [id, companyId],
       );
-      const run = runRes.rows?.[0] as { run_number?: string; status: string; gross: string | number; deductions: string | number; net: string | number } | undefined;
+      const run = runRes.rows?.[0] as { run_number?: string; status: string; month?: string | number; year?: string | number; gross: string | number; deductions: string | number; net: string | number } | undefined;
       if (!run) return { success: false, error: 'المسير غير موجود أو لا يحتوي سطوراً.' };
       if (run.status !== 'draft') return { success: false, error: 'لا يمكن ترحيل مسير غير مسودة (أو مرحَّل مسبقاً).' };
 
@@ -916,8 +1063,18 @@ export const hrApi = {
       if (gross <= 0 || net <= 0) return { success: false, error: 'المسير يحتوي أصفاراً مالية — لا يمكن ترحيله.' };
 
       const runNumber = String(run.run_number || '');
-      const monthLabel = new Date().toISOString().slice(0, 10);
-      // Phase 3: the payroll JE is dated today — closed periods reject it.
+      // The JE is dated at the END of the payroll period (accrual): an
+      // August payroll belongs to August's P&L even when posted in
+      // September. Dating it today shifted a whole month of salary expense
+      // into the posting month. (The hr.postPayrollRun RPC validator in
+      // the main process already asserts the period-end date.)
+      const todayLabel = new Date().toISOString().slice(0, 10);
+      const runMonth = Number(run.month);
+      const runYear = Number(run.year);
+      const monthLabel = runMonth >= 1 && runMonth <= 12 && runYear > 0
+        ? periodRange(runYear, runMonth).end
+        : todayLabel;
+      // Phase 3: closed periods reject the JE at its (accrual) date.
       const { assertPeriodOpen } = await import('@/modules/tax/engine');
       const payGate = await assertPeriodOpen(companyId, monthLabel, adapter);
       if (!payGate.open) {
@@ -1044,33 +1201,53 @@ export const hrApi = {
       const cidValidation = validateInput(companyIdSchema, data.companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (!data.employeeId) return { success: false, error: 'الموظف مطلوب.' };
+      // Whitelist the type: an unknown type silently becomes "uncapped" in
+      // the balance engine (no entitlement key) — that must never be
+      // reachable from a caller.
+      const leaveType = (['annual', 'sick', 'emergency', 'unpaid'] as const).includes(data.leaveType)
+        ? data.leaveType
+        : null;
+      if (!leaveType) return { success: false, error: 'نوع الإجازة غير صالح (annual/sick/emergency/unpaid).' };
 
+      const startDate = dateOnly(data.startDate);
+      const endDate = dateOnly(data.endDate);
       // SERVER-side day computation (client values ignored)
-      const days = computeLeaveDays(data.startDate, data.endDate);
+      const days = computeLeaveDays(startDate, endDate);
       if (days <= 0) return { success: false, error: 'نطاق التواريخ غير صالح: تاريخ النهاية يجب أن يكون بعد البداية.' };
 
-      // Overlap guard: reject a new request intersecting a pending/approved leave
       const adapter = await getDbAdapter();
+      // The employee must exist in THIS company (friendly error instead of
+      // a raw FK failure deep inside the INSERT).
+      const empRes = await adapter.query<{ id: string }>(
+        `SELECT id FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+        [data.employeeId, data.companyId],
+      );
+      if (!empRes.rows?.[0]) return { success: false, error: 'الموظف غير موجود في الشركة.' };
+
+      // Overlap guard: reject a new request intersecting a pending/approved
+      // leave. Bounds are INCLUSIVE ('[]'): the default '[)' range excludes
+      // the end date, which made single-day leaves (empty ranges) invisible
+      // to this check entirely — duplicate same-day leaves slipped through.
       const overlap = await adapter.query<{ id: string; start_date: string; end_date: string }>(
         `SELECT id, start_date, end_date FROM leaves
           WHERE company_id = $1::uuid AND employee_id = $2::uuid
             AND status IN ('pending', 'approved')
-            AND daterange(start_date, end_date) && daterange($3::date, $4::date)
+            AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
           LIMIT 1`,
-        [data.companyId, data.employeeId, data.startDate, data.endDate],
+        [data.companyId, data.employeeId, startDate, endDate],
       );
       const ov = overlap.rows?.[0];
-      if (ov && leavesOverlap(data.startDate, data.endDate, String(ov.start_date).slice(0, 10), String(ov.end_date).slice(0, 10))) {
-        return { success: false, error: `يوجد طلب إجازة متداخل للفترة ${String(ov.start_date).slice(0, 10)} إلى ${String(ov.end_date).slice(0, 10)}.` };
+      if (ov && leavesOverlap(startDate, endDate, dateOnly(ov.start_date), dateOnly(ov.end_date))) {
+        return { success: false, error: `يوجد طلب إجازة متداخل للفترة ${dateOnly(ov.start_date)} إلى ${dateOnly(ov.end_date)}.` };
       }
 
-      const status = data.status === 'pending' ? 'pending' : 'pending';
+      const status = 'pending' as const; // always born pending; approval is a separate audited step
       if (isElectronPg()) {
         const result = await invokeHrRpc('createLeave', {
           employeeId: data.employeeId,
-          leaveType: data.leaveType,
-          startDate: data.startDate,
-          endDate: data.endDate,
+          leaveType,
+          startDate,
+          endDate,
           days,
           status,
           reason: data.reason ?? null,
@@ -1080,7 +1257,7 @@ export const hrApi = {
       }
       const result = await adapter.query(
         `INSERT INTO leaves (company_id, employee_id, type, start_date, end_date, days, status, reason, created_by, updated_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
-        [data.companyId, data.employeeId, data.leaveType, data.startDate, data.endDate, days, status, data.reason, safeUserId(_userId), safeUserId(_userId)]
+        [data.companyId, data.employeeId, leaveType, startDate, endDate, days, status, data.reason, safeUserId(_userId), safeUserId(_userId)]
       );
       if (result.success && result.rows?.[0]) return { success: true, id: result.rows[0].id, days };
       return { success: false, error: result.error };
@@ -1089,17 +1266,22 @@ export const hrApi = {
     }
   },
 
-  /** Leave balances per type for one employee (entitlement − used this year). */
-  async getLeaveBalances(companyId: string, employeeId: string): Promise<{ success: boolean; data?: LeaveBalance[]; error?: string }> {
+  /**
+   * Leave balances per type for one employee (entitlement − used in `year`).
+   * The year defaults to the current one; the leave form passes the
+   * requested leave's start year so next-year requests show next year's
+   * balance instead of this year's.
+   */
+  async getLeaveBalances(companyId: string, employeeId: string, year?: number): Promise<{ success: boolean; data?: LeaveBalance[]; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id: employeeId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const policy = await loadHrPolicy(companyId);
-      const year = new Date().getFullYear();
+      const y = year !== undefined && Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : new Date().getFullYear();
       const types: Leave['leaveType'][] = ['annual', 'sick', 'emergency', 'unpaid'];
       const balances = await Promise.all(types.map(async (t) => computeLeaveBalance({
         leaveType: t,
-        usedDays: await getUsedLeaveDays(companyId, employeeId, t, year),
+        usedDays: await getUsedLeaveDays(companyId, employeeId, t, y),
         policy,
       })));
       return { success: true, data: balances };
@@ -1122,10 +1304,10 @@ export const hrApi = {
       }
       const adapter = await getDbAdapter();
       const leaveRes = await adapter.query(
-        `SELECT employee_id, type, start_date, end_date, status FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+        `SELECT employee_id, type, start_date, end_date, status, approved_at FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
         [id, companyId],
       );
-      const leave = leaveRes.rows?.[0] as { employee_id: string; type: string; start_date: string; end_date: string; status: string } | undefined;
+      const leave = leaveRes.rows?.[0] as { employee_id: string; type: string; start_date: unknown; end_date: unknown; status: string; approved_at?: unknown } | undefined;
       if (!leave) return { success: false, error: 'الإجازة غير موجودة.' };
 
       // State machine guards
@@ -1141,22 +1323,28 @@ export const hrApi = {
         return { success: false, error: `لا يمكن الانتقال من حالة "${from}" إلى "${status}".` };
       }
 
-      // Strict balance enforcement on approval
+      // Strict balance enforcement on approval — checked PER CALENDAR YEAR
+      // the leave touches: a Dec 30–Jan 5 leave draws 2 days from this
+      // year's entitlement and 5 from next year's, and each side must fit.
       if (status === 'approved') {
-        const start = String(leave.start_date).slice(0, 10);
-        const end = String(leave.end_date).slice(0, 10);
-        const days = computeLeaveDays(start, end);
-        const year = Number(start.slice(0, 4));
-        const usedExcludingThis = await getUsedLeaveDays(companyId, String(leave.employee_id), String(leave.type), year);
-        // The pending leave itself is already counted in `used` — exclude it
-        const usedOther = Math.max(0, usedExcludingThis - days);
+        const start = dateOnly(leave.start_date);
+        const end = dateOnly(leave.end_date);
         const policy = await loadHrPolicy(companyId);
-        const balance = computeLeaveBalance({ leaveType: String(leave.type), usedDays: usedOther, policy });
-        if (!balance.uncapped && days > balance.remaining) {
-          return {
-            success: false,
-            error: `رصيد الإجازة غير كافٍ: المطلوب ${days} يوماً والمتبقي ${balance.remaining} يوماً من أصل ${balance.entitled} (رصيد ${String(leave.type) === 'annual' ? 'سنوية' : String(leave.type) === 'sick' ? 'مرضية' : 'طارئة'}).`,
-          };
+        const typeLabel = String(leave.type) === 'annual' ? 'سنوية' : String(leave.type) === 'sick' ? 'مرضية' : 'طارئة';
+        for (let y = Number(start.slice(0, 4)); y <= Number(end.slice(0, 4)); y++) {
+          const daysInYear = computeLeaveDaysInYear(start, end, y);
+          if (daysInYear <= 0) continue;
+          const usedInYear = await getUsedLeaveDays(companyId, String(leave.employee_id), String(leave.type), y);
+          // The pending leave itself is already counted in `used` — exclude
+          // this leave's in-year portion.
+          const usedOther = Math.max(0, usedInYear - daysInYear);
+          const balance = computeLeaveBalance({ leaveType: String(leave.type), usedDays: usedOther, policy });
+          if (!balance.uncapped && daysInYear > balance.remaining) {
+            return {
+              success: false,
+              error: `رصيد الإجازة غير كافٍ: المطلوب ${daysInYear} يوماً والمتبقي ${balance.remaining} يوماً من أصل ${balance.entitled} (رصيد ${typeLabel}، سنة ${y}).`,
+            };
+          }
         }
       }
 
@@ -1167,10 +1355,12 @@ export const hrApi = {
         const result = await invokeHrRpc('updateLeaveStatus', { id, status });
         return { success: result.success, error: result.error };
       }
-      // leaves has no updated_at column
+      // leaves has no updated_at column. approved_at is stamped on approval
+      // and PRESERVED on reject/cancel (the audit trail of who approved,
+      // and when, must survive a later cancellation).
       const result = await adapter.query(
         'UPDATE leaves SET status = $1, approved_by = $2, approved_at = $3, updated_by = $4 WHERE id = $5 AND company_id = $6',
-        [status, safeUserId(_userId), status === 'approved' ? new Date().toISOString() : null, safeUserId(_userId), id, companyId]
+        [status, safeUserId(_userId), status === 'approved' ? new Date().toISOString() : (leave.approved_at ?? null), safeUserId(_userId), id, companyId]
       );
       return { success: result.success, error: result.error };
     } catch (e) {
@@ -1301,11 +1491,25 @@ export const hrApi = {
         `SELECT hire_date, base_salary, full_name FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
         [data.employeeId, data.companyId],
       );
-      const emp = empRes.rows?.[0] as { hire_date: string; base_salary: string | number; full_name: string } | undefined;
+      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number; full_name: string } | undefined;
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
 
-      const hireDate = String(emp.hire_date).slice(0, 10);
-      const terminationDate = String(data.terminationDate).slice(0, 10);
+      // One live EOS per employee: a second draft/approved/paid record would
+      // book a second accrual and pay the same gratuity twice.
+      const dupRes = await adapter.query<{ status: string }>(
+        `SELECT status FROM end_of_service
+          WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
+          LIMIT 1`,
+        [data.companyId, data.employeeId],
+      );
+      if (dupRes.rows?.[0]) {
+        const st = String(dupRes.rows[0].status);
+        const stLabel = st === 'draft' ? 'مسودة' : st === 'approved' ? 'معتمد (قيد الاستحقاق محجوز)' : 'مدفوع';
+        return { success: false, error: `يوجد سجل نهاية خدمة قائم لهذا الموظف (${stLabel}). لا يمكن إنشاء أكثر من سجل نشط واحد لكل موظف.` };
+      }
+
+      const hireDate = dateOnly(emp.hire_date);
+      const terminationDate = dateOnly(data.terminationDate);
       const policy = await loadHrPolicy(data.companyId);
       const computed = computeEos(hireDate, terminationDate, Number(emp.base_salary) || 0, data.reason, policy);
       if (computed.serviceYears <= 0) return { success: false, error: 'سنوات الخدمة صفر — تاريخ نهاية الخدمة قبل التعيين.' };
@@ -1354,10 +1558,10 @@ export const hrApi = {
         `SELECT hire_date, base_salary FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
         [employeeId, companyId],
       );
-      const emp = empRes.rows?.[0] as { hire_date: string; base_salary: string | number } | undefined;
+      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
       const policy = await loadHrPolicy(companyId);
-      const computed = computeEos(String(emp.hire_date).slice(0, 10), terminationDate, Number(emp.base_salary) || 0, reason, policy);
+      const computed = computeEos(dateOnly(emp.hire_date), dateOnly(terminationDate), Number(emp.base_salary) || 0, reason, policy);
       return { success: true, data: computed };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -1380,10 +1584,10 @@ export const hrApi = {
       }
       const adapter = await getDbAdapter();
       const eosRes = await adapter.query(
-        `SELECT status, eos_amount, employee_id FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+        `SELECT status, eos_amount, employee_id, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
         [id, companyId],
       );
-      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string } | undefined;
+      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       const from = String(eos.status);
       if (from === status) return { success: true };
@@ -1404,7 +1608,20 @@ export const hrApi = {
       }
 
       if (status === 'approved') {
-        // Atomic: accrual JE + status flip
+        // The accrual JE is dated today — a closed fiscal year / tax period
+        // must refuse it, exactly like the payroll posting path.
+        const approvalDate = new Date().toISOString().slice(0, 10);
+        const { assertAccountingPeriodOpen: assertFiscalEosApprove } = await import('@/modules/accounting/yearEnd');
+        const fiscalGate = await assertFiscalEosApprove(companyId, approvalDate, adapter);
+        if (!fiscalGate.open) {
+          return { success: false, error: `السنة المالية ${fiscalGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
+        }
+        const { assertPeriodOpen: assertTaxEosApprove } = await import('@/modules/tax/engine');
+        const taxGate = await assertTaxEosApprove(companyId, approvalDate, adapter);
+        if (!taxGate.open) {
+          return { success: false, error: `الفترة الضريبية مغلقة (${taxGate.period.startDate} – ${taxGate.period.endDate}) — لا يمكن الترحيل بتاريخ داخلها` };
+        }
+        // Atomic: accrual JE + status flip + employee lifecycle stamp
         const [eosExpenseAcc, eosPayableAcc] = await Promise.all([
           resolveHrAccountId(companyId, 'default_eos_expense', '52501'),
           resolveHrAccountId(companyId, 'default_eos_payable', '21503'),
@@ -1428,6 +1645,16 @@ export const hrApi = {
           {
             sql: `UPDATE end_of_service SET status = 'approved', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
             params: [id, companyId, safeUserId(_userId)],
+          },
+          // Lifecycle: approval means employment has ended — stamp the
+          // termination date and deactivate the card in the SAME atomic
+          // batch, so the employee drops out of future payroll previews
+          // and any later period is prorated to the termination date.
+          // (Cancelling an approved EOS afterwards does not auto-reactivate;
+          // HR reopens the card from the employee form.)
+          {
+            sql: `UPDATE employees SET termination_date = $3::date, is_active = false, updated_by = $4::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
+            params: [eos.employee_id, companyId, dateOnly(eos.termination_date) || null, safeUserId(_userId)],
           },
         ];
         const tx = await runTransaction(statements);
@@ -1479,11 +1706,19 @@ export const hrApi = {
       if (!eosPayableAcc) return { success: false, error: 'حساب مستحقات نهاية الخدمة غير مهيأ (21503).' };
       if (!cashAcc) return { success: false, error: 'الخزنة المختارة غير مرتبطة بحساب محاسبي — راجع شاشة النقدية والخزائن.' };
       // Phase 5: the settlement JE is dated today — a closed fiscal year
-      // locks it like every other posting path.
+      // locks it like every other posting path. The tax-period gate is
+      // checked too (payroll posting checks both; EOS used to check only
+      // the fiscal year).
+      const settlementDate = new Date().toISOString().slice(0, 10);
       const { assertAccountingPeriodOpen: assertFiscalEos } = await import('@/modules/accounting/yearEnd');
-      const fiscalEosGate = await assertFiscalEos(companyId, new Date().toISOString().slice(0, 10), adapter);
+      const fiscalEosGate = await assertFiscalEos(companyId, settlementDate, adapter);
       if (!fiscalEosGate.open) {
         return { success: false, error: `السنة المالية ${fiscalEosGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
+      }
+      const { assertPeriodOpen: assertTaxEos } = await import('@/modules/tax/engine');
+      const taxEosGate = await assertTaxEos(companyId, settlementDate, adapter);
+      if (!taxEosGate.open) {
+        return { success: false, error: `الفترة الضريبية مغلقة (${taxEosGate.period.startDate} – ${taxEosGate.period.endDate}) — لا يمكن الترحيل بتاريخ داخلها` };
       }
 
       const statements: TxStatement[] = [
@@ -1802,6 +2037,9 @@ export const hrApi = {
       const cidValidation = validateInput(companyIdSchema, data.companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (!data.nameAr || !data.nameAr.trim()) return { success: false, error: 'اسم المكوّن بالعربية مطلوب.' };
+      if (data.defaultAmount !== undefined && (!Number.isFinite(Number(data.defaultAmount)) || Number(data.defaultAmount) < 0)) {
+        return { success: false, error: 'قيمة المكوّن لا يمكن أن تكون سالبة.' };
+      }
       const validTypes = ['earning', 'deduction', 'tax', 'insurance', 'net'] as const;
       const validMethods = ['fixed', 'percentage', 'formula'] as const;
       const type = validTypes.includes(data.type) ? data.type : null;
@@ -1849,6 +2087,9 @@ export const hrApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       if (data.nameAr !== undefined && !data.nameAr.trim()) return { success: false, error: 'اسم المكوّن بالعربية مطلوب.' };
+      if (data.defaultAmount !== undefined && (!Number.isFinite(Number(data.defaultAmount)) || Number(data.defaultAmount) < 0)) {
+        return { success: false, error: 'قيمة المكوّن لا يمكن أن تكون سالبة.' };
+      }
       const validTypes = ['earning', 'deduction', 'tax', 'insurance', 'net'] as const;
       const validMethods = ['fixed', 'percentage', 'formula'] as const;
       if (data.type !== undefined && !validTypes.includes(data.type)) return { success: false, error: 'نوع المكوّن غير صالح.' };
@@ -1918,12 +2159,29 @@ export const hrApi = {
   },
 
   // ─── Dashboard KPIs ────────────────────────────────────────────────────────────
+  /**
+   * Company-wide HR aggregates for the hub + page KPI cards. Every count is
+   * computed over the FULL tables — pages used to derive KPIs from the
+   * current paginated page (25 rows), which silently under-reported as soon
+   * as a company grew past one page.
+   */
   async getHrKpis(companyId: string): Promise<{
     success: boolean;
     data?: {
       totalEmployees: number;
       activeEmployees: number;
+      inactiveEmployees: number;
+      /** Sum of base salaries of ACTIVE employees (monthly payroll mass). */
+      activePayrollMass: number;
       pendingLeaves: number;
+      approvedLeaves: number;
+      rejectedLeaves: number;
+      payrollDrafts: number;
+      payrollPosted: number;
+      eosDrafts: number;
+      eosApproved: number;
+      /** Live EOS liability: Σ amounts of draft/approved/paid records. */
+      eosLiabilityTotal: number;
       totalPayrollAmount: number;
     };
     error?: string;
@@ -1940,13 +2198,22 @@ export const hrApi = {
           data: {
             totalEmployees: Number(row.total_employees || 0),
             activeEmployees: Number(row.active_employees || 0),
+            inactiveEmployees: Number(row.inactive_employees || 0),
+            activePayrollMass: Number(row.active_payroll_mass || 0),
             pendingLeaves: Number(row.pending_leaves || 0),
+            approvedLeaves: Number(row.approved_leaves || 0),
+            rejectedLeaves: Number(row.rejected_leaves || 0),
+            payrollDrafts: Number(row.payroll_drafts || 0),
+            payrollPosted: Number(row.payroll_posted || 0),
+            eosDrafts: Number(row.eos_drafts || 0),
+            eosApproved: Number(row.eos_approved || 0),
+            eosLiabilityTotal: Number(row.eos_liability || 0),
             totalPayrollAmount: Number(row.total_payroll || 0),
           },
         };
       }
       const adapter = await getDbAdapter();
-      const [empResult, activeResult, leavesResult, payrollResult] = await Promise.all([
+      const [empResult, activeResult, leavesResult, payrollResult, massResult, leaveStatusResult, runStatusResult, eosResult] = await Promise.all([
         adapter.query<{ cnt: string | number }>(
           `SELECT COUNT(*)::int AS cnt FROM employees WHERE company_id = $1`,
           [companyId],
@@ -1969,13 +2236,43 @@ export const hrApi = {
               AND pr.status = 'posted'`,
           [companyId],
         ),
+        adapter.query<{ total: string | number }>(
+          `SELECT COALESCE(SUM(base_salary), 0) AS total FROM employees WHERE company_id = $1 AND is_active = true`,
+          [companyId],
+        ),
+        adapter.query<{ status: string; cnt: string | number }>(
+          `SELECT status, COUNT(*)::int AS cnt FROM leaves WHERE company_id = $1 AND status IN ('approved', 'rejected') GROUP BY status`,
+          [companyId],
+        ),
+        adapter.query<{ status: string; cnt: string | number }>(
+          `SELECT status, COUNT(*)::int AS cnt FROM payroll_runs WHERE company_id = $1 AND status IN ('draft', 'posted') GROUP BY status`,
+          [companyId],
+        ),
+        adapter.query<{ status: string; cnt: string | number; total: string | number }>(
+          `SELECT status, COUNT(*)::int AS cnt, COALESCE(SUM(eos_amount), 0) AS total FROM end_of_service WHERE company_id = $1 AND status IN ('draft', 'approved', 'paid') GROUP BY status`,
+          [companyId],
+        ),
       ]);
+      const byStatus = (rows: Array<{ status: string; cnt: string | number }> | undefined, key: string) =>
+        Number((rows || []).find((r) => r.status === key)?.cnt || 0);
+      const eosRows = (eosResult.rows || []) as Array<{ status: string; cnt: string | number; total: string | number }>;
+      const activeEmployees = Number(activeResult.rows?.[0]?.cnt || 0);
+      const totalEmployees = Number(empResult.rows?.[0]?.cnt || 0);
       return {
         success: true,
         data: {
-          totalEmployees: Number(empResult.rows?.[0]?.cnt || 0),
-          activeEmployees: Number(activeResult.rows?.[0]?.cnt || 0),
+          totalEmployees,
+          activeEmployees,
+          inactiveEmployees: Math.max(0, totalEmployees - activeEmployees),
+          activePayrollMass: Number(massResult.rows?.[0]?.total || 0),
           pendingLeaves: Number(leavesResult.rows?.[0]?.cnt || 0),
+          approvedLeaves: byStatus(leaveStatusResult.rows, 'approved'),
+          rejectedLeaves: byStatus(leaveStatusResult.rows, 'rejected'),
+          payrollDrafts: byStatus(runStatusResult.rows, 'draft'),
+          payrollPosted: byStatus(runStatusResult.rows, 'posted'),
+          eosDrafts: byStatus(eosRows, 'draft'),
+          eosApproved: byStatus(eosRows, 'approved'),
+          eosLiabilityTotal: Number(eosRows.reduce((s, r) => s + (Number(r.total) || 0), 0)),
           totalPayrollAmount: Number(payrollResult.rows?.[0]?.total || 0),
         },
       };
@@ -1999,9 +2296,13 @@ function mapEmployeeRow(r: Record<string, unknown>): Employee {
     departmentName: r.department_name ? String(r.department_name) : undefined,
     position: r.position ? String(r.position) : undefined,
     grade: r.grade ? String(r.grade) : undefined,
-    hireDate: r.hire_date ? String(r.hire_date) : undefined,
-    terminationDate: r.termination_date ? String(r.termination_date) : undefined,
+    hireDate: r.hire_date ? dateOnly(r.hire_date) : undefined,
+    terminationDate: r.termination_date ? dateOnly(r.termination_date) : undefined,
     baseSalary: r.base_salary !== undefined && r.base_salary !== null ? Number(r.base_salary) : undefined,
+    openingBalance: r.opening_balance !== undefined && r.opening_balance !== null ? Number(r.opening_balance) : undefined,
+    openingBalancePosted: r.opening_balance_posted === undefined || r.opening_balance_posted === null
+      ? undefined
+      : (r.opening_balance_posted === true || r.opening_balance_posted === 'true'),
     isActive: r.is_active === true || r.is_active === 'true',
     photoUrl: r.photo_url ? String(r.photo_url) : undefined,
     attachments: r.attachments ? (typeof r.attachments === 'string' ? JSON.parse(r.attachments) : r.attachments) : undefined,
@@ -2068,8 +2369,8 @@ function mapPayrollLineRow(r: Record<string, unknown>): PayrollLine {
     employeeId: String(r.employee_id),
     employeeName: r.employee_name ? String(r.employee_name) : undefined,
     leaveType: String(r.type) as Leave['leaveType'],
-    startDate: String(r.start_date),
-    endDate: String(r.end_date),
+    startDate: dateOnly(r.start_date),
+    endDate: dateOnly(r.end_date),
     days: Number(r.days) || 0,
     status: String(r.status) as Leave['status'],
     approvedBy: r.approved_by ? String(r.approved_by) : undefined,
@@ -2084,7 +2385,7 @@ function mapEosRow(r: Record<string, unknown>): EndOfService {
     companyId: String(r.company_id),
     employeeId: String(r.employee_id),
     employeeName: r.employee_name ? String(r.employee_name) : undefined,
-    terminationDate: String(r.termination_date),
+    terminationDate: dateOnly(r.termination_date),
     serviceYears: Number(r.service_years) || 0,
     lastSalary: Number(r.last_salary) || 0,
     eosAmount: Number(r.eos_amount) || 0,

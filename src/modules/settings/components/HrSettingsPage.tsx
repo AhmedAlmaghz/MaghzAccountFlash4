@@ -18,7 +18,22 @@ interface PolicyFields {
   overtimeRate: string;
   eosFirstYearsMultiplier: string;
   eosBeyondYearsMultiplier: string;
+  workStartTime: string;
+  deductUnpaid: string; // 'true' | 'false'
 }
+
+/** Sanity bounds per numeric field — a typo like overtimeRate=100 must be
+ *  refused in the form, not silently fed to every payroll run. */
+const NUMERIC_BOUNDS: Partial<Record<keyof PolicyFields, [number, number]>> = {
+  annualDays: [0, 366],
+  sickDays: [0, 366],
+  emergencyDays: [0, 366],
+  standardWorkHours: [0.01, 24],
+  lateGraceMinutes: [0, 480],
+  overtimeRate: [0, 10],
+  eosFirstYearsMultiplier: [0, 5],
+  eosBeyondYearsMultiplier: [0, 5],
+};
 
 const POLICY_KEYS: Array<{ field: keyof PolicyFields; key: string; fallback: string }> = [
   { field: 'annualDays', key: 'hr.leave.annualDays', fallback: String(DEFAULT_HR_POLICY.annualLeaveDays) },
@@ -47,6 +62,8 @@ export const HrSettingsPage: React.FC = () => {
     overtimeRate: '1.5',
     eosFirstYearsMultiplier: '0.5',
     eosBeyondYearsMultiplier: '1',
+    workStartTime: '08:00',
+    deductUnpaid: 'true',
   });
 
   const load = useCallback(async () => {
@@ -66,6 +83,10 @@ export const HrSettingsPage: React.FC = () => {
             const v = byKey.get(def.key);
             if (v !== undefined && v !== '' && !Number.isNaN(Number(v))) next[def.field] = v;
           }
+          const start = byKey.get('hr.workStartTime');
+          if (start && /^([01]\d|2[0-3]):[0-5]\d$/.test(start)) next.workStartTime = start;
+          const deduct = byKey.get('hr.payroll.deductUnpaidAbsences');
+          if (deduct === 'true' || deduct === 'false') next.deductUnpaid = deduct;
           return next;
         });
       }
@@ -80,28 +101,36 @@ export const HrSettingsPage: React.FC = () => {
 
   const handleSave = async () => {
     if (!activeCompany?.id) return;
-    // Validate: all numeric, positive where required
+    // Validate: numeric AND inside sane bounds (work hours > 0 included).
     for (const def of POLICY_KEYS) {
       const v = Number(form[def.field]);
-      if (Number.isNaN(v) || v < 0) {
+      const [min, max] = NUMERIC_BOUNDS[def.field] ?? [0, Number.POSITIVE_INFINITY];
+      if (Number.isNaN(v) || v < min || v > max) {
         addToast('error', t('hr.policy.invalidNumber'));
         return;
       }
     }
-    if (Number(form.standardWorkHours) <= 0) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(form.workStartTime)) {
       addToast('error', t('hr.policy.invalidNumber'));
       return;
     }
     setIsSaving(true);
     try {
       const adapter = await getDbAdapter();
-      for (const def of POLICY_KEYS) {
-        await adapter.query(
-          `INSERT INTO settings (id, company_id, key, value, category) VALUES ($1, $2, $3, $4, 'hr')
-           ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-          [crypto.randomUUID(), activeCompany.id, def.key, form[def.field]]
-        );
-      }
+      // ONE transaction for all keys — the old sequential loop could leave
+      // half the policies saved when a later upsert failed.
+      const allKeys: Array<{ key: string; value: string }> = [
+        ...POLICY_KEYS.map((def) => ({ key: def.key, value: form[def.field] })),
+        { key: 'hr.workStartTime', value: form.workStartTime },
+        { key: 'hr.payroll.deductUnpaidAbsences', value: form.deductUnpaid },
+      ];
+      const statements = allKeys.map((k) => ({
+        sql: `INSERT INTO settings (id, company_id, key, value, category) VALUES ($1, $2, $3, $4, 'hr')
+              ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        params: [crypto.randomUUID(), activeCompany.id, k.key, k.value],
+      }));
+      const txResult = await adapter.transaction(statements);
+      if (!txResult.success) throw new Error(txResult.error || 'save failed');
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,
@@ -122,7 +151,7 @@ export const HrSettingsPage: React.FC = () => {
   const num = (v: string) => (Number.isNaN(Number(v)) || Number(v) <= 0 ? undefined : Number(v));
 
   return (
-    <div className="p-6 space-y-6" dir="rtl">
+    <div className="p-6 space-y-6">
       <SettingsHeader
         icon={Sliders}
         title={t('hr.policy.title')}
@@ -144,6 +173,8 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.annualDays')}
               type="number"
+              min={0}
+              max={366}
               value={form.annualDays}
               onChange={(e) => setForm((p) => ({ ...p, annualDays: e.target.value }))}
               disabled={isLoading}
@@ -151,6 +182,8 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.sickDays')}
               type="number"
+              min={0}
+              max={366}
               value={form.sickDays}
               onChange={(e) => setForm((p) => ({ ...p, sickDays: e.target.value }))}
               disabled={isLoading}
@@ -158,6 +191,8 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.emergencyDays')}
               type="number"
+              min={0}
+              max={366}
               value={form.emergencyDays}
               onChange={(e) => setForm((p) => ({ ...p, emergencyDays: e.target.value }))}
               disabled={isLoading}
@@ -177,13 +212,25 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.standardWorkHours')}
               type="number"
+              min={0.01}
+              max={24}
+              step="0.01"
               value={form.standardWorkHours}
               onChange={(e) => setForm((p) => ({ ...p, standardWorkHours: e.target.value }))}
               disabled={isLoading}
             />
             <Input
+              label={t('hr.policy.workStartTime')}
+              type="time"
+              value={form.workStartTime}
+              onChange={(e) => setForm((p) => ({ ...p, workStartTime: e.target.value }))}
+              disabled={isLoading}
+            />
+            <Input
               label={t('hr.policy.lateGraceMinutes')}
               type="number"
+              min={0}
+              max={480}
               value={form.lateGraceMinutes}
               onChange={(e) => setForm((p) => ({ ...p, lateGraceMinutes: e.target.value }))}
               disabled={isLoading}
@@ -191,10 +238,27 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.overtimeRate')}
               type="number"
+              min={0}
+              max={10}
+              step="0.01"
               value={form.overtimeRate}
               onChange={(e) => setForm((p) => ({ ...p, overtimeRate: e.target.value }))}
               disabled={isLoading}
             />
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{t('hr.policy.deductUnpaid')}</label>
+              <select
+                value={form.deductUnpaid}
+                onChange={(e) => setForm((p) => ({ ...p, deductUnpaid: e.target.value }))}
+                className="form-control"
+                disabled={isLoading}
+                aria-label={t('hr.policy.deductUnpaid')}
+              >
+                <option value="true">{t('common.yes')}</option>
+                <option value="false">{t('common.no')}</option>
+              </select>
+              <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">{t('hr.policy.deductUnpaidHint')}</p>
+            </div>
           </div>
         </Card>
 
@@ -207,6 +271,9 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.eosFirstYearsMultiplier')}
               type="number"
+              min={0}
+              max={5}
+              step="0.01"
               value={form.eosFirstYearsMultiplier}
               onChange={(e) => setForm((p) => ({ ...p, eosFirstYearsMultiplier: e.target.value }))}
               disabled={isLoading}
@@ -214,6 +281,9 @@ export const HrSettingsPage: React.FC = () => {
             <Input
               label={t('hr.policy.eosBeyondYearsMultiplier')}
               type="number"
+              min={0}
+              max={5}
+              step="0.01"
               value={form.eosBeyondYearsMultiplier}
               onChange={(e) => setForm((p) => ({ ...p, eosBeyondYearsMultiplier: e.target.value }))}
               disabled={isLoading}

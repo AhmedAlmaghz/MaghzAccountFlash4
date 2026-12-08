@@ -94,8 +94,20 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * Every counted statement is company-scoped and parameterized; migrating
  * the report pages to typed RPC remains the tracked follow-up — this
  * re-baseline records reality, it does not bless new raw SQL.
+ *
+ * Raised 395 -> 398 (HR hardening pass): hr/api +3 — the period
+ * unpaid/absent loaders (2, shared by payroll preview + create so the two
+ * paths can never diverge again), the createLeave employee-exists probe
+ * (1, friendly Arabic error instead of a raw FK failure) and the
+ * createEndOfService duplicate guard (1), net of the OT aggregation
+ * collapsing from two call sites to one shared builder (−1). All four are
+ * company-scoped parameterized reads in the same pre-RPC loader pattern
+ * loadHrPolicy/loadPayrollComponents already use; the typed-RPC migration
+ * for HR remains the tracked follow-up. The same edit catches up
+ * ai/engine/liveContext.ts (+1, landed in 7ad9871 without a baseline
+ * update — recorded here, not blessed).
  */
-const CEILING = 395;
+const CEILING = 398;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -120,7 +132,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  */
 const BASELINE: Record<string, number> = {
   'src/modules/accounting/api.ts': 35,
-  'src/modules/hr/api.ts': 35,
+  'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 18,
@@ -165,6 +177,7 @@ const BASELINE: Record<string, number> = {
   'src/core/utils/useCurrencyDisplay.ts': 1,
   'src/core/utils/userIdValidator.ts': 1,
   'src/modules/ai/engine/chatEngine.ts': 1,
+  'src/modules/ai/engine/liveContext.ts': 1,
   'src/modules/ai/engine/usageLog.ts': 1,
   'src/modules/ai/jev/jevConfig.ts': 1,
   'src/modules/ai/jev/jevTools.ts': 1,

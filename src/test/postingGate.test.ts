@@ -135,7 +135,9 @@ const NO_TAX_GATE = new Map<string, string>([
   ['src/modules/accounting/reversal.ts#reverseVoucher', 'same: a mirrored reversal carries no new tax movement'],
   ['src/modules/accounting/reversal.ts#reverseSalesInvoice', 'the reversal is a real purchase return whose OWN posting is tax-gated'],
   ['src/modules/accounting/reversal.ts#reversePurchaseInvoice', 'the reversal is a real sales return whose OWN posting is tax-gated'],
-  ['src/modules/hr/api.ts#payEndOfService', 'EOS settlement is a payable-vs-cash move; the accrual leg was gated when approved'],
+  // payEndOfService removed 2026-12-07 (HR hardening): the settlement now
+  // checks BOTH the fiscal-year and the tax-period gate like payroll
+  // posting, so the exception is gone rather than stale.
   ['src/modules/manufacturing/api.ts#startWorkOrder', 'issuing raw materials is an internal transfer (Dr WIP / Cr inventory) — no VAT movement'],
   ['src/modules/manufacturing/api.ts#completeWorkOrder', 'FG receipt + consumption deltas are internal cost movements — no VAT movement'],
   ['src/modules/pos/api.ts#closeShift', 'the cash-difference leg (Dr shortage / Cr surplus) has no VAT movement'],

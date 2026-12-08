@@ -2495,7 +2495,10 @@
       "noEmployees": "No employees to create payroll",
       "postedShort": "Posted",
       "employeeName": "Employee",
-      "overtimeHours": "Overtime hours"
+      "overtimeHours": "Overtime hours",
+      "postConfirm": "This run will be posted and its journal entry booked (Dr Salaries Expense / Cr Salaries Payable + Deductions) dated at the payroll period end. Posting cannot be undone.",
+      "unpaidDaysLabel": "Unpaid/absent days",
+      "excessDeductionsLabel": "Deferred deductions (exceeded gross)"
     },
     "leaves": {
       "balanceTitle": "Leave Balances",
@@ -2550,7 +2553,11 @@
       "requiredFields": "Please fill in required fields",
       "invalidDates": "End date must be after start date",
       "provision": "Provide last year leaves",
-      "provisionPosted": "Leave provision posted"
+      "provisionPosted": "Leave provision posted",
+      "exceedsBalance": "Requested days exceed the remaining balance for this type — approval will be refused unless the leave is shortened or retyped",
+      "cancelConfirm": "Cancel this leave? Its balance is released and it can be re-requested later.",
+      "statusCancelled": "Cancelled",
+      "requestedDays": "Requested days"
     },
     "endOfService": "End of Service",
     "departments": {
@@ -2629,7 +2636,21 @@
       "requiredFields": "Please fill in required fields",
       "photoTooLarge": "Image too large (max 2MB)",
       "uploadPhoto": "Upload Photo",
-      "payrollMass": "Payroll Mass"
+      "payrollMass": "Payroll Mass",
+      "terminationDate": "Termination Date",
+      "terminationDateLabel": "Termination Date:",
+      "statusLabel": "Status:",
+      "openingBalanceLabel": "Opening Advance:",
+      "noDepartment": "No department",
+      "hireDateRequired": "Hire date is required",
+      "invalidEmail": "Invalid email address",
+      "invalidSalary": "Base salary cannot be negative",
+      "invalidOpeningBalance": "Opening advance cannot be negative",
+      "invalidDates": "Termination date is before hire date",
+      "attachments": "Attachments",
+      "attachmentPlaceholder": "Document name or link (e.g. contract.pdf)",
+      "addAttachment": "Add",
+      "removePhoto": "Remove photo"
     },
     "attendancePage": {
       "title": "Attendance",
@@ -2663,7 +2684,10 @@
       "created": "Attendance created successfully",
       "updated": "Attendance updated successfully",
       "exportError": "Failed to export attendance",
-      "autoDeriveHint": "Late & overtime are derived automatically from company policy"
+      "autoDeriveHint": "Late & overtime are derived automatically from company policy",
+      "monthlySummary": "Monthly summary per employee",
+      "workedHours": "Worked Hours",
+      "recordedDays": "Recorded Days"
     },
     "eos": {
       "payAction": "Settle Payment",
@@ -2689,6 +2713,7 @@
         "draft": "Draft",
         "approved": "Approved",
         "paid": "Paid",
+        "cancelled": "Cancelled",
         "title": "Status"
       },
       "reportTitle": "End of Service Report",
@@ -2728,7 +2753,8 @@
       "requiredFields": "Please select employee and termination date",
       "invalidDates": "Termination date must be after hire date",
       "invalidServiceYears": "Cannot calculate service years (hire date not set)",
-      "totalAmount": "Total Entitlements"
+      "totalAmount": "Total Entitlements",
+      "approveConfirm": "Approval books the accrual entry (Dr EOS Expense / Cr EOS Payable) and closes the employee card at the termination date. Amount:"
     },
     "policy": {
       "title": "HR Policies",
@@ -2739,8 +2765,11 @@
       "emergencyDays": "Emergency Leave",
       "workTitle": "Work & Overtime",
       "standardWorkHours": "Standard Work Hours",
+      "workStartTime": "Official Work Start",
       "lateGraceMinutes": "Late Grace (minutes)",
       "overtimeRate": "Overtime Multiplier",
+      "deductUnpaid": "Deduct unpaid leave & absences from salary",
+      "deductUnpaidHint": "When on, approved unpaid-leave days and absent days are deducted in payroll (daily rate = base ÷ 30), and salary is prorated for mid-month hires/leavers.",
       "eosTitle": "End of Service",
       "eosFirstYearsMultiplier": "First-5-Years Multiplier (of salary)",
       "eosBeyondYearsMultiplier": "Beyond-5-Years Multiplier",
@@ -2758,7 +2787,7 @@
       "endOfServiceDesc": "End-of-service and rewards calculation",
       "policiesDesc": "Leave balances, work hours and end-of-service factors",
       "employeesTotal": "Total employees",
-      "activeSub": "On duty (current page)",
+      "activeSub": "Currently on duty",
       "pendingSub": "Pending approval",
       "payrollSub": "Recorded payrolls",
       "open": "Open",

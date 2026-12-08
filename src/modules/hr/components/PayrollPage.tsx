@@ -6,22 +6,32 @@ import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useAppStore } from '@/core/store';
 import { hrApi } from '../api';
-import { usePayrollRunsPaginated } from '../hooks/useHr';
+import { usePayrollRunsPaginated, useHrKpis } from '../hooks/useHr';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
-import type { ComputedPayroll } from '../payrollEngine';
-import type { PayrollLine } from '../types';
+import type { PayrollLine, PayrollRun } from '../types';
 
-/** Editable preview line — user only tweaks allowances/deductions overrides. */
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Editable preview line. `allowances`/`deductions` are the TOTAL the user
+ * sees and edits; `baseline*` keeps the server-computed component totals.
+ * On save ONLY the delta (total − baseline) is sent back as the server
+ * adjustment — sending the totals themselves used to double-count the
+ * components on top of the totals (base + components + previewTotal).
+ */
 interface PreviewLine {
   employeeId: string;
   employeeName: string;
   baseSalary: number;
   allowances: number;
   deductions: number;
+  baselineAllowances: number;
+  baselineDeductions: number;
   overtime: number;
   netSalary: number;
+  unpaidDays: number;
 }
 
 export const PayrollPage: React.FC = () => {
@@ -32,14 +42,15 @@ export const PayrollPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const payrollFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
   const { payrolls, total, page, pageSize, isLoading, goToPage, changePageSize, create, post, removeDraft } = usePayrollRunsPaginated(companyId, payrollFilters);
+  const { kpis } = useHrKpis(companyId);
   const { formatCurrency } = useFormatters(companyId);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedPayroll, setSelectedPayroll] = useState<string | null>(null);
+  const [postTarget, setPostTarget] = useState<PayrollRun | null>(null);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<string | null>(null);
   const [formData, setFormData] = useState({ month: new Date().getMonth() + 1, year: new Date().getFullYear() });
   const [lines, setLines] = useState<PreviewLine[]>([]);
-  const [preview, setPreview] = useState<ComputedPayroll | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
 
   /** Auto preview: the server computes every line from employee cards + components + attendance overtime. */
@@ -49,15 +60,17 @@ export const PayrollPage: React.FC = () => {
     try {
       const res = await hrApi.previewPayrollRun(companyId, formData.month, formData.year, overrides);
       if (res.success && res.data) {
-        setPreview(res.data);
         setLines(res.data.lines.map((l) => ({
           employeeId: l.employeeId,
           employeeName: l.employeeName || '',
           baseSalary: l.baseSalary,
           allowances: l.allowances,
           deductions: l.deductions,
+          baselineAllowances: l.allowances,
+          baselineDeductions: l.deductions,
           overtime: l.overtime,
           netSalary: l.netSalary,
+          unpaidDays: l.unpaidDays || 0,
         })));
       } else {
         addToast('error', res.error || t('common.error'));
@@ -69,22 +82,43 @@ export const PayrollPage: React.FC = () => {
 
   const openModal = () => {
     setLines([]);
-    setPreview(null);
     setIsModalOpen(true);
+    // Compute immediately on open — the user should review numbers, not
+    // hunt for the preview button first.
+    void runPreview();
   };
 
-  /** Recalculate: re-run the preview with overrides built from the current editable table. */
-  const handleRecalculate = () => {
-    void runPreview(lines.map((l) => ({
-      employeeId: l.employeeId,
-      extraAllowances: Number(l.allowances) || 0,
-      extraDeductions: Number(l.deductions) || 0,
-    })));
-  };
-
+  /**
+   * Local instant recalc while editing (no server round-trip per blur —
+   * the old onBlur preview RESET the editable totals with server
+   * components+extras, i.e. double-counted on every edit). The server
+   * remains authoritative at save; deductions are capped at gross here
+   * for display exactly as the engine caps them.
+   */
   const updateLine = (index: number, field: 'allowances' | 'deductions', value: number) => {
-    setLines((prev) => prev.map((l, i) => (i === index ? { ...l, [field]: value } : l)));
+    const clean = Math.max(0, Number.isFinite(value) ? value : 0);
+    setLines((prev) => prev.map((l, i) => {
+      if (i !== index) return l;
+      const next = { ...l, [field]: clean };
+      const grossLocal = next.baseSalary + next.allowances + next.overtime;
+      const effDeductions = Math.min(next.deductions, grossLocal);
+      return { ...next, netSalary: round2(Math.max(0, grossLocal - effDeductions)) };
+    }));
   };
+
+  /** Live totals from the edited lines (mirrors the engine caps). */
+  const localTotals = useMemo(() => {
+    let gross = 0;
+    let deductions = 0;
+    let net = 0;
+    for (const l of lines) {
+      const g = l.baseSalary + l.allowances + l.overtime;
+      gross += g;
+      deductions += Math.min(l.deductions, g);
+      net += l.netSalary;
+    }
+    return { gross: round2(gross), deductions: round2(deductions), net: round2(net) };
+  }, [lines]);
 
   const handleSave = async () => {
     if (!formData.month || formData.month < 1 || formData.month > 12) {
@@ -99,7 +133,9 @@ export const PayrollPage: React.FC = () => {
       addToast('error', t('hr.payroll.noEmployees') || t('common.error'));
       return;
     }
-    // Lines carry ONLY the per-employee overrides — the server recomputes net from them.
+    // Lines carry ONLY the signed delta vs the server preview totals —
+    // the server adds components itself, so sending the edited TOTALS
+    // would double-count them (the old flow paid allowances twice).
     const res = await create({
       companyId,
       month: formData.month,
@@ -107,27 +143,28 @@ export const PayrollPage: React.FC = () => {
       status: 'draft',
       lines: lines.map((l) => ({
         employeeId: l.employeeId,
-        allowances: Number(l.allowances) || 0,
-        deductions: Number(l.deductions) || 0,
+        allowances: round2((Number(l.allowances) || 0) - l.baselineAllowances),
+        deductions: round2((Number(l.deductions) || 0) - l.baselineDeductions),
       })),
     });
     if (res.success) {
       addToast('success', t('hr.payroll.created'));
       setIsModalOpen(false);
       setLines([]);
-      setPreview(null);
     } else {
       addToast('error', res.error || t('common.error'));
     }
   };
 
-  const handlePost = async (id: string) => {
-    const res = await post(id);
+  const handlePost = async () => {
+    if (!postTarget) return;
+    const res = await post(postTarget.id);
     if (res.success) {
       addToast('success', t('hr.payroll.postedWithEntry'));
     } else {
       addToast('error', res.error || t('common.error'));
     }
+    setPostTarget(null);
   };
 
   const handleDeleteDraft = async () => {
@@ -143,11 +180,12 @@ export const PayrollPage: React.FC = () => {
 
   const selectedPayrollData = selectedPayroll ? payrolls.find((p) => p.id === selectedPayroll) || null : null;
 
-  const kpis = useMemo(() => ({
-    drafts: payrolls.filter((p) => p.status === 'draft').length,
-    posted: payrolls.filter((p) => p.status === 'posted').length,
-    postedTotal: payrolls.filter((p) => p.status === 'posted').reduce((s, p) => s + Number(p.totalAmount || 0), 0),
-  }), [payrolls]);
+  // Full-table aggregates (falls back to page-local while KPIs load).
+  const payrollKpis = useMemo(() => ({
+    drafts: kpis?.payrollDrafts ?? payrolls.filter((p) => p.status === 'draft').length,
+    posted: kpis?.payrollPosted ?? payrolls.filter((p) => p.status === 'posted').length,
+    postedTotal: kpis?.totalPayrollAmount ?? payrolls.filter((p) => p.status === 'posted').reduce((s, p) => s + Number(p.totalAmount || 0), 0),
+  }), [payrolls, kpis]);
 
   const columns = [
     { key: 'runNumber', header: t('hr.payroll.runNumberLabel'), render: (row: { runNumber?: string }) => row.runNumber || '—' },
@@ -158,7 +196,7 @@ export const PayrollPage: React.FC = () => {
       <div className="flex items-center gap-1">
         <button onClick={() => setSelectedPayroll(row.id)} className="text-sm text-primary-600 hover:underline">{t('hr.payroll.viewDetails')}</button>
         {row.status === 'draft' && (
-          <button onClick={() => handlePost(row.id)} className="text-sm text-emerald-600 hover:underline mr-2">{t('hr.payroll.post')}</button>
+          <button onClick={() => setPostTarget(row as PayrollRun)} className="text-sm text-emerald-600 hover:underline mr-2">{t('hr.payroll.post')}</button>
         )}
         {row.status === 'draft' && (
           <Button variant="ghost" size="sm" className="text-rose-600" onClick={() => setConfirmDeleteDraft(row.id)} title={t('hr.payroll.deleteDraft')}>
@@ -187,9 +225,9 @@ export const PayrollPage: React.FC = () => {
       <StatsGrid
         items={[
           { label: t('settings.common.all'), value: String(total), icon: <FileText size={18} />, tone: 'primary' },
-          { label: t('hr.payroll.draft'), value: String(kpis.drafts), icon: <Calculator size={18} />, tone: 'warning' },
-          { label: t('hr.payroll.postedShort'), value: String(kpis.posted), icon: <CheckCircle2 size={18} />, tone: 'success' },
-          { label: t('purchases.return.postedTotal'), value: formatCurrency(kpis.postedTotal), icon: <Banknote size={18} />, tone: 'info' },
+          { label: t('hr.payroll.draft'), value: String(payrollKpis.drafts), icon: <Calculator size={18} />, tone: 'warning' },
+          { label: t('hr.payroll.postedShort'), value: String(payrollKpis.posted), icon: <CheckCircle2 size={18} />, tone: 'success' },
+          { label: t('purchases.return.postedTotal'), value: formatCurrency(payrollKpis.postedTotal), icon: <Banknote size={18} />, tone: 'info' },
         ]}
       />
 
@@ -265,7 +303,7 @@ export const PayrollPage: React.FC = () => {
           />
           <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700 flex justify-between">
             <span className="font-bold text-slate-700 dark:text-slate-200">{t('hr.payroll.grandTotal')}</span>
-            <span className="font-bold text-primary-600 text-xl">{formatCurrency(selectedPayrollData.totalAmount)} YER</span>
+            <span className="font-bold text-primary-600 text-xl">{formatCurrency(selectedPayrollData.totalAmount)}</span>
           </div>
         </Modal>
       )}
@@ -285,8 +323,15 @@ export const PayrollPage: React.FC = () => {
       >
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-4 items-end">
-            <Input label={t('hr.payroll.month')} type="number" value={String(formData.month)} onChange={(e) => setFormData((prev) => ({ ...prev, month: Number(e.target.value) }))} />
-            <Input label={t('hr.payroll.year')} type="number" value={String(formData.year)} onChange={(e) => setFormData((prev) => ({ ...prev, year: Number(e.target.value) }))} />
+            <div>
+              <label className="block text-sm font-medium text-slate-700 dark:text-slate-200 mb-1">{t('hr.payroll.month')}</label>
+              <select value={formData.month} onChange={(e) => setFormData((prev) => ({ ...prev, month: Number(e.target.value) }))} className="form-control" aria-label={t('hr.payroll.month')}>
+                {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+            </div>
+            <Input label={t('hr.payroll.year')} type="number" min={2000} max={2100} value={String(formData.year)} onChange={(e) => setFormData((prev) => ({ ...prev, year: Number(e.target.value) }))} />
             <Button variant="primary" leftIcon={<RefreshCw size={16} />} onClick={() => void runPreview()} isLoading={isPreviewLoading} disabled={!formData.month || !formData.year}>
               {t('hr.payroll.autoPreview')}
             </Button>
@@ -309,10 +354,15 @@ export const PayrollPage: React.FC = () => {
                 <tbody>
                   {lines.map((line, idx) => (
                     <tr key={line.employeeId} className="border-t border-slate-200 dark:border-slate-700">
-                      <td className="p-2 text-sm">{line.employeeName}</td>
+                      <td className="p-2 text-sm">
+                        {line.employeeName}
+                        {line.unpaidDays > 0 && (
+                          <span className="block text-[11px] text-amber-600 dark:text-amber-400 font-medium">{t('hr.payroll.unpaidDaysLabel')}: {line.unpaidDays}</span>
+                        )}
+                      </td>
                       <td className="p-2 text-sm tabular-nums text-right">{formatCurrency(line.baseSalary)}</td>
-                      <td className="p-2"><Input type="number" value={String(line.allowances)} onBlur={handleRecalculate} onChange={(e) => updateLine(idx, 'allowances', Number(e.target.value))} /></td>
-                      <td className="p-2"><Input type="number" value={String(line.deductions)} onBlur={handleRecalculate} onChange={(e) => updateLine(idx, 'deductions', Number(e.target.value))} /></td>
+                      <td className="p-2"><Input type="number" min={0} step="0.01" value={String(line.allowances)} onChange={(e) => updateLine(idx, 'allowances', Number(e.target.value))} /></td>
+                      <td className="p-2"><Input type="number" min={0} step="0.01" value={String(line.deductions)} onChange={(e) => updateLine(idx, 'deductions', Number(e.target.value))} /></td>
                       <td className="p-2 text-sm tabular-nums text-right">{formatCurrency(line.overtime)}</td>
                       <td className="p-2 text-sm font-bold text-primary-600 text-right">{formatCurrency(line.netSalary)}</td>
                     </tr>
@@ -322,19 +372,19 @@ export const PayrollPage: React.FC = () => {
             </div>
           )}
 
-          {preview && lines.length > 0 && (
+          {lines.length > 0 && (
             <div className="grid grid-cols-3 gap-3">
               <div className="bg-primary-50 dark:bg-primary-900/20 rounded-lg border border-primary-200 dark:border-primary-800 p-3 text-center">
                 <p className="text-[11px] font-semibold text-primary-700 dark:text-primary-300">{t('hr.payroll.grossTotal')}</p>
-                <p className="font-bold text-primary-700 dark:text-primary-300 tabular-nums">{formatCurrency(preview.totalGross)}</p>
+                <p className="font-bold text-primary-700 dark:text-primary-300 tabular-nums">{formatCurrency(localTotals.gross)}</p>
               </div>
               <div className="bg-rose-50 dark:bg-rose-900/20 rounded-lg border border-rose-200 dark:border-rose-800 p-3 text-center">
                 <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">{t('hr.payroll.deductionsTotal')}</p>
-                <p className="font-bold text-rose-700 dark:text-rose-300 tabular-nums">{formatCurrency(preview.totalDeductions)}</p>
+                <p className="font-bold text-rose-700 dark:text-rose-300 tabular-nums">{formatCurrency(localTotals.deductions)}</p>
               </div>
               <div className="bg-emerald-50 dark:bg-emerald-900/20 rounded-lg border border-emerald-200 dark:border-emerald-800 p-3 text-center">
                 <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{t('hr.payroll.netTotal')}</p>
-                <p className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">{formatCurrency(preview.totalNet)}</p>
+                <p className="font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">{formatCurrency(localTotals.net)}</p>
               </div>
             </div>
           )}
@@ -348,6 +398,20 @@ export const PayrollPage: React.FC = () => {
         title={t('hr.payroll.deleteDraft')}
         message={t('hr.payroll.deleteDraftConfirm')}
         variant="danger"
+      />
+
+      <ConfirmDialog
+        isOpen={!!postTarget}
+        onClose={() => setPostTarget(null)}
+        onConfirm={() => void handlePost()}
+        title={t('hr.payroll.post')}
+        message={
+          postTarget
+            ? `${t('hr.payroll.postConfirm')} ${postTarget.month}/${postTarget.year} — ${formatCurrency(postTarget.totalAmount)}`
+            : ''
+        }
+        confirmText={t('hr.payroll.post')}
+        variant="warning"
       />
     </div>
   );
