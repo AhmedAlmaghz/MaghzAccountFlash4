@@ -313,6 +313,32 @@ describe('fixedAssetsApi CRUD guards', () => {
     }
   });
 
+  it('getFixedAssetsPaginated uses typed RPC count+rows on desktop', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const assetRow = {
+      id: ASSET_ID, company_id: COMPANY_ID, code: 'FA-1', name_ar: 'أ', purchase_date: '2026-01-01',
+      cost: 100, salvage_value: 0, useful_life_months: 12, method: 'straight_line',
+      accumulated_depreciation: 0, status: 'active',
+    };
+    const paginatedCount = vi.fn(async () => ({ success: true, rows: [{ total: 2 }] }));
+    const paginatedRows = vi.fn(async () => ({ success: true, rows: [assetRow] }));
+    (window as unknown as Record<string, unknown>).electronDB = {
+      assets: { paginatedCount, paginatedRows },
+    };
+    try {
+      const res = await fixedAssetsApi.getFixedAssetsPaginated(COMPANY_ID, 1, 25, { search: 'SN', status: 'active' });
+      expect(res.success).toBe(true);
+      if (!res.success) return;
+      expect(res.data?.total).toBe(2);
+      expect(res.data?.items[0]?.code).toBe('FA-1');
+      expect(paginatedCount).toHaveBeenCalledWith({ status: 'active', search: 'SN' });
+      expect(paginatedRows).toHaveBeenCalledWith({ status: 'active', search: 'SN', page: 1, pageSize: 25 });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
   it('updateFixedAsset locks the purchase date once depreciation posted', async () => {
     const { adapter } = mockDb(async () => ({
       success: true, rows: [{ status: 'active', accumulated_depreciation: 100 }],

@@ -3767,6 +3767,158 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // assets.listRows — full register list ordered by code.
+  registerRpc('assets.listRows', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE company_id = $1::uuid ORDER BY code`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // assets.byId — one asset by id, company from the session.
+  registerRpc('assets.byId', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id || '')],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  // assets.previewRows — active assets purchased on/before the run date.
+  registerRpc('assets.previewRows', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
+      params: [session.user.companyId, String(p.asOf || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.asOf || ''))) throw new Error('asOf must be YYYY-MM-DD');
+    },
+  });
+
+  // assets.previewRefs — which of this month's DEP- references already posted.
+  registerRpc('assets.previewRefs', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
+      params: [session.user.companyId, Array.isArray(p.references) ? p.references.map(String) : []],
+    }),
+    validate: (p) => {
+      if (!Array.isArray(p.references) || p.references.length > 5000 || p.references.some((r) => typeof r !== 'string' || r.length > 200)) {
+        throw new Error('references must be an array of short strings');
+      }
+    },
+  });
+
+  // Shared WHERE builder for the paginated register (count + rows channels
+  // must filter identically or the pager lies about the total).
+  const assetsPageWhere = (p, session) => {
+    const params = [session.user.companyId];
+    const conditions = ['company_id = $1::uuid'];
+    if (p.status) {
+      params.push(String(p.status));
+      conditions.push(`status = $${params.length}`);
+    }
+    const search = String(p.search || '').trim();
+    if (search) {
+      params.push(`%${search}%`);
+      const s = `$${params.length}`;
+      conditions.push(`(code ILIKE ${s} OR name_ar ILIKE ${s} OR name_en ILIKE ${s} OR custodian ILIKE ${s} OR serial_number ILIKE ${s} OR location ILIKE ${s})`);
+    }
+    return { where: conditions.join(' AND '), params };
+  };
+  const validateAssetsPage = (p) => {
+    if (p.status !== undefined && p.status !== null && !['active', 'disposed'].includes(String(p.status))) {
+      throw new Error('status must be active or disposed');
+    }
+    if (p.search !== undefined && p.search !== null && (typeof p.search !== 'string' || p.search.length > 100)) {
+      throw new Error('search must be a short string');
+    }
+  };
+
+  registerRpc('assets.paginatedCount', {
+    paramCount: null,
+    compose: (p, session) => {
+      const { where, params } = assetsPageWhere(p, session);
+      return {
+        sql: `SELECT COUNT(*)::int AS total FROM fixed_assets WHERE ${where}`,
+        params,
+      };
+    },
+    validate: validateAssetsPage,
+  });
+
+  registerRpc('assets.paginatedRows', {
+    paramCount: null,
+    compose: (p, session) => {
+      const { where, params } = assetsPageWhere(p, session);
+      const pageSize = Math.max(1, Math.min(500, Math.floor(Number(p.pageSize) || 25)));
+      const page = Math.max(1, Math.floor(Number(p.page) || 1));
+      const offset = (page - 1) * pageSize;
+      params.push(pageSize, offset);
+      return {
+        sql: `SELECT *, (COUNT(*) OVER())::int AS total_count FROM fixed_assets WHERE ${where} ORDER BY code LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params,
+      };
+    },
+    validate: validateAssetsPage,
+  });
+
+  // accounting.closeChecklistCore — one aggregate row behind the fiscal-close
+  // checklist: trial-balance diff, draft count, open sub-period count and
+  // overlapping open tax periods. Company/year/dates are session-validated
+  // scalars; the $1..$4 slots are fixed.
+  registerRpc('accounting.closeChecklistCore', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `SELECT
+              COALESCE((SELECT SUM(je.debit - je.credit)
+                          FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+                         WHERE je.company_id = $1::uuid AND t.status = 'posted'
+                           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')), 0) AS diff,
+              (SELECT COUNT(*)::int FROM transactions
+                WHERE company_id = $1::uuid AND status = 'draft'
+                  AND date >= $2::date AND date < ($3::date + INTERVAL '1 day')) AS draft_count,
+              (SELECT COUNT(*)::int FROM accounting_periods
+                WHERE company_id = $1::uuid AND year = $4 AND period_type <> 'annual' AND status <> 'closed') AS sub_count,
+              (SELECT COUNT(*)::int FROM tax_periods
+                WHERE company_id = $1::uuid AND start_date <= $3::date AND end_date >= $2::date AND status = 'open') AS tax_count`,
+      params: [
+        session.user.companyId,
+        String(p.startDate || ''),
+        String(p.endDate || ''),
+        Number(p.year) || 0,
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  // accounting.closeChecklistAssets — active basis rows; the pending-charge
+  // math (straight-line + declining switch) stays in the renderer, shared
+  // with the PGlite fallback through countPendingDepreciation.
+  registerRpc('accounting.closeChecklistAssets', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date`,
+      params: [session.user.companyId, String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.endDate || ''))) throw new Error('endDate must be YYYY-MM-DD');
+    },
+  });
+
   // core.getDefaultAccountId — resolve a posting account for the session company.
   // 36 call sites across ten files funnel through this one function, so the
   // single raw SELECT here was the whole dependency for every posting path.

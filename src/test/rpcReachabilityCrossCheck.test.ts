@@ -138,11 +138,14 @@ const ARG_SETS: unknown[][] = [
   [],
 ];
 
-async function probe(fn: (...a: unknown[]) => unknown): Promise<'clean' | 'raw' | 'inconclusive'> {
+async function probe(fn: (...a: unknown[]) => unknown, receiver?: Record<string, unknown>): Promise<'clean' | 'raw' | 'inconclusive'> {
   for (const args of ARG_SETS) {
     const before = touched;
     try {
-      await fn(...args);
+      // Call THROUGH the owning api object: detached calls lose `this`, and
+      // delegating methods (getReceiptVoucherById → this.getReceiptVouchers)
+      // then throw on every probe set and read as inconclusive forever.
+      await fn.apply(receiver, args);
     } catch {
       continue;
     }
@@ -158,7 +161,7 @@ async function measure(api: Record<string, unknown>) {
   const methods = Object.entries(api).filter(([, v]) => typeof v === 'function') as Array<[string, (...a: unknown[]) => unknown]>;
   for (const [name, fn] of methods) {
     total++;
-    const v = await probe(fn);
+    const v = await probe(fn, api);
     if (v === 'raw') raw.push(name);
     if (v === 'inconclusive') inconclusive.push(name);
   }

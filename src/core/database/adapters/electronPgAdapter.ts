@@ -49,6 +49,9 @@ export interface ElectronDB extends PreloadDB {
     getPurchaseInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchaseReturnForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createTransaction(payload: { data: { companyId: string; date: string; reference?: string; description?: string; totalAmount: number; status?: string; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Fiscal-close checklist reads (session company in the main process).
+    closeChecklistCore(payload: { startDate: string; endDate: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closeChecklistAssets(payload: { endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   inventory?: {
     getWarehouses(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -281,6 +284,12 @@ export interface ElectronDB extends PreloadDB {
     registerTotals(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     controlLegs(payload: { fixedAssetsAccountId: string; accumulatedAccountId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     forecastRows(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    listRows(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    byId(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    previewRows(payload: { asOf: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    previewRefs(payload: { references: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    paginatedCount(payload: { status?: 'active' | 'disposed' | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    paginatedRows(payload: { status?: 'active' | 'disposed' | null; search?: string | null; page: number; pageSize: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

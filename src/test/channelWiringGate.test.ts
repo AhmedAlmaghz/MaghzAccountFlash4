@@ -142,10 +142,12 @@ const ARG_SETS: unknown[][] = [
   [COMPANY, UUID], [COMPANY], [DATA, COMPANY], [],
 ];
 
-async function probe(fn: (...a: unknown[]) => unknown): Promise<'clean' | 'raw' | 'inconclusive'> {
+async function probe(fn: (...a: unknown[]) => unknown, receiver?: Record<string, unknown>): Promise<'clean' | 'raw' | 'inconclusive'> {
   for (const args of ARG_SETS) {
     const before = touched;
-    try { await fn(...args); } catch { continue; }
+    // Through the owning api object — detached calls lose `this` and
+    // delegating methods read inconclusive on every probe set.
+    try { await fn.apply(receiver, args); } catch { continue; }
     return touched > before ? 'raw' : 'clean';
   }
   return 'inconclusive';
@@ -210,7 +212,7 @@ describe('a channel that exists is not a method that was migrated', () => {
     let rawCount = 0;
     for (const [, api] of SURFACES) {
       for (const [, fn] of Object.entries(api).filter(([, v]) => typeof v === 'function') as Array<[string, (...a: unknown[]) => unknown]>) {
-        if ((await probe(fn)) === 'raw') rawCount++;
+        if ((await probe(fn, api)) === 'raw') rawCount++;
       }
     }
     expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(30);
@@ -221,7 +223,7 @@ describe('a channel that exists is not a method that was migrated', () => {
     const traps: string[] = [];
     for (const [domain, api] of SURFACES) {
       for (const [name, fn] of Object.entries(api).filter(([, v]) => typeof v === 'function') as Array<[string, (...a: unknown[]) => unknown]>) {
-        if ((await probe(fn)) !== 'raw') continue;
+        if ((await probe(fn, api)) !== 'raw') continue;
         const full = domain + '.' + name;
         if (channels.has(full)) traps.push(full);
       }

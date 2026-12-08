@@ -128,6 +128,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     getSalesReturnForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getSalesReturnForPosting', { ...payload, sessionToken }),
     getPurchaseInvoiceForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getPurchaseInvoiceForPosting', { ...payload, sessionToken }),
     getPurchaseReturnForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getPurchaseReturnForPosting', { ...payload, sessionToken }),
+    closeChecklistCore: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistCore', { ...payload, sessionToken }),
+    closeChecklistAssets: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistAssets', { ...payload, sessionToken }),
   },
   inventory: {
     getProducts: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProducts', { ...payload, sessionToken }),
@@ -333,6 +335,12 @@ contextBridge.exposeInMainWorld('electronDB', {
     registerTotals: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.registerTotals', { ...payload, sessionToken }),
     controlLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.controlLegs', { ...payload, sessionToken }),
     forecastRows: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.forecastRows', { ...payload, sessionToken }),
+    listRows: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.listRows', { ...payload, sessionToken }),
+    byId: (payload) => ipcRenderer.invoke('db:rpc:assets.byId', { ...payload, sessionToken }),
+    previewRows: (payload) => ipcRenderer.invoke('db:rpc:assets.previewRows', { ...payload, sessionToken }),
+    previewRefs: (payload) => ipcRenderer.invoke('db:rpc:assets.previewRefs', { ...payload, sessionToken }),
+    paginatedCount: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedCount', { ...payload, sessionToken }),
+    paginatedRows: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedRows', { ...payload, sessionToken }),
   },
   pos: {
     getProducts: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getProducts', { ...payload, sessionToken }),

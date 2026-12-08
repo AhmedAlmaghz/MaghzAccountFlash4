@@ -1,4 +1,4 @@
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { validateInput, companyIdSchema, idCompanySchema } from '@/core/utils/validation';
 
@@ -381,6 +381,44 @@ export interface FiscalCloseChecklist {
 }
 
 /**
+ * Typed-RPC surface for the close-checklist reads. On desktop the SQL
+ * lives in the main process (company from the session); the adapter
+ * fallback below serves PGlite/e2e with identical statements.
+ */
+type ChecklistRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+
+function accountingRpc(): NonNullable<NonNullable<Window['electronDB']>['accounting']> | null {
+  return (typeof window !== 'undefined' && window.electronDB?.accounting) || null;
+}
+
+function checklistTargetAsOf(endDate: string): string {
+  const d = new Date(`${endDate}T00:00:00`);
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Count assets whose depreciation target at targetAsOf exceeds what is posted. */
+function countPendingDepreciation(rows: Record<string, unknown>[], targetAsOf: string): { count: number; amount: number } {
+  let count = 0;
+  let amount = 0;
+  for (const r of rows) {
+    const charge = periodDepreciation({
+      cost: Number(r.cost) || 0,
+      salvageValue: Number(r.salvage_value) || 0,
+      usefulLifeMonths: Number(r.useful_life_months) || 0,
+      method: String(r.method) === 'declining_balance' ? 'declining_balance' : 'straight_line',
+      accumulatedDepreciation: Number(r.accumulated_depreciation) || 0,
+      purchaseDate: toDateString(r.purchase_date) || '',
+    }, targetAsOf);
+    if (charge >= 0.005) {
+      count++;
+      amount = Math.round((amount + charge) * 100) / 100;
+    }
+  }
+  return { count, amount };
+}
+
+/**
  * Pre-close readiness checklist (smart gate for the UI): trial-balance
  * equilibrium, unposted drafts, open sub-periods, unposted depreciation
  * (which could never post into the year once closed), open tax periods
@@ -399,6 +437,37 @@ export async function getFiscalCloseChecklist(
     }
     const adapter = await getDbAdapter();
     const { startDate, endDate } = await getFiscalYearBounds(companyId, year, adapter);
+    const targetAsOf = checklistTargetAsOf(endDate);
+    if (isElectronPg() && accountingRpc()?.closeChecklistCore && accountingRpc()?.closeChecklistAssets) {
+      const rpc = accountingRpc()!;
+      const [coreRes, assetsRes] = await Promise.all([
+        rpc.closeChecklistCore({ startDate, endDate, year }) as Promise<ChecklistRpcEnvelope>,
+        rpc.closeChecklistAssets({ endDate }) as Promise<ChecklistRpcEnvelope>,
+      ]);
+      if (!coreRes.success) return { success: false, error: coreRes.error };
+      if (!assetsRes.success) return { success: false, error: assetsRes.error };
+      const core = (coreRes.rows?.[0] || {}) as Record<string, unknown>;
+      const diff = Math.abs(Number(core.diff) || 0);
+      const draftCount = Number(core.draft_count) || 0;
+      const subCount = Number(core.sub_count) || 0;
+      const taxCount = Number(core.tax_count) || 0;
+      const pending = countPendingDepreciation(
+        (assetsRes.rows || []) as Record<string, unknown>[], targetAsOf
+      );
+      const retainedAccountId = await getDefaultAccountId(companyId, 'default_retained_earnings');
+      const items: FiscalCloseChecklistItem[] = [
+        { key: 'trialBalance', ok: diff < 0.01, critical: true, amount: Math.round(diff * 100) / 100 },
+        { key: 'drafts', ok: draftCount === 0, critical: false, count: draftCount },
+        { key: 'subPeriods', ok: subCount === 0, critical: true, count: subCount },
+        { key: 'depreciation', ok: pending.count === 0, critical: true, count: pending.count, amount: pending.amount },
+        { key: 'taxPeriods', ok: taxCount === 0, critical: false, count: taxCount },
+        { key: 'retainedEarnings', ok: !!retainedAccountId, critical: true },
+      ];
+      return {
+        success: true,
+        data: { year, startDate, endDate, ready: items.filter((i) => i.critical).every((i) => i.ok), items },
+      };
+    }
     const items: FiscalCloseChecklistItem[] = [];
 
     const trial = await adapter.query(
@@ -428,32 +497,16 @@ export async function getFiscalCloseChecklist(
     const subCount = subs.success ? Number((subs.rows?.[0] as Record<string, unknown> | undefined)?.cnt) || 0 : 0;
     items.push({ key: 'subPeriods', ok: subs.success && subCount === 0, critical: true, count: subCount });
 
-    const endPlus = new Date(`${endDate}T00:00:00`);
-    endPlus.setDate(endPlus.getDate() + 1);
-    const targetAsOf = `${endPlus.getFullYear()}-${String(endPlus.getMonth() + 1).padStart(2, '0')}-${String(endPlus.getDate()).padStart(2, '0')}`;
     const assets = await adapter.query(
       `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
          FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date`,
       [companyId, endDate]
     );
-    let pendingDepreciation = 0;
-    let pendingAmount = 0;
-    if (assets.success) {
-      for (const r of (assets.rows || []) as Record<string, unknown>[]) {
-        const charge = periodDepreciation({
-          cost: Number(r.cost) || 0,
-          salvageValue: Number(r.salvage_value) || 0,
-          usefulLifeMonths: Number(r.useful_life_months) || 0,
-          method: String(r.method) === 'declining_balance' ? 'declining_balance' : 'straight_line',
-          accumulatedDepreciation: Number(r.accumulated_depreciation) || 0,
-          purchaseDate: toDateString(r.purchase_date) || '',
-        }, targetAsOf);
-        if (charge >= 0.005) {
-          pendingDepreciation++;
-          pendingAmount = Math.round((pendingAmount + charge) * 100) / 100;
-        }
-      }
-    }
+    const pending = assets.success
+      ? countPendingDepreciation((assets.rows || []) as Record<string, unknown>[], targetAsOf)
+      : { count: 0, amount: 0 };
+    const pendingDepreciation = pending.count;
+    const pendingAmount = pending.amount;
     items.push({ key: 'depreciation', ok: assets.success && pendingDepreciation === 0, critical: true, count: pendingDepreciation, amount: pendingAmount });
 
     const tax = await adapter.query(

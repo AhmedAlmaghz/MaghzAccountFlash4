@@ -337,37 +337,19 @@ function depreciationPeriodParts(year: number, month: number): { asOf: string; t
   return { asOf, targetAsOf };
 }
 
-/** Shared loader for the depreciation preview and the posting run. */
-async function loadDepreciationPreview(
-  companyId: string,
+function buildDepreciationPreview(
+  rows: Record<string, unknown>[],
+  existing: Set<string>,
   year: number,
   month: number,
-  adapter: Db
-): Promise<{ success: boolean; data?: DepreciationPreview; error?: string }> {
-  const v = validateInput(depreciationRunSchema, { companyId, year, month });
-  if (!v.success) return { success: false, error: v.error };
-  const { asOf, targetAsOf } = depreciationPeriodParts(year, month);
-  if (asOf > todayStr()) return { success: false, error: 'Cannot depreciate a future month' };
-  const list = await adapter.query(
-    `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
-    [companyId, asOf]
-  );
-  if (!list.success) return { success: false, error: list.error };
+  asOf: string,
+  targetAsOf: string
+): DepreciationPreview {
   const refOf = (code: string) => `DEP-${year}-${String(month).padStart(2, '0')}-${code}`;
-  // One query for all existing refs of this month (N+1 per asset would
-  // issue a round-trip per row — 500 assets = 500 queries pre-transaction).
-  const codes = ((list.rows || []) as Record<string, unknown>[]).map((r) => String(r.code || ''));
-  const refs = codes.map(refOf);
-  const existRes = await adapter.query(
-    `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
-    [companyId, refs]
-  );
-  if (!existRes.success) return { success: false, error: existRes.error };
-  const existing = new Set(((existRes.rows || []) as Record<string, unknown>[]).map((r) => String(r.reference)));
   const lines: DepreciationPreviewLine[] = [];
   let skipped = 0;
   let total = 0;
-  for (const r of (list.rows || []) as Record<string, unknown>[]) {
+  for (const r of rows) {
     const asset = mapAssetRow(r);
     const amount = periodDepreciation(asset, targetAsOf);
     if (amount < 0.005 || existing.has(refOf(asset.code))) {
@@ -386,15 +368,63 @@ async function loadDepreciationPreview(
     });
     total = round2(total + amount);
   }
-  return { success: true, data: { year, month, asOf, targetAsOf, lines, total, skipped } };
+  return { year, month, asOf, targetAsOf, lines, total, skipped };
+}
+
+/** Shared loader for the depreciation preview and the posting run. */
+async function loadDepreciationPreview(
+  companyId: string,
+  year: number,
+  month: number,
+  adapter: Db
+): Promise<{ success: boolean; data?: DepreciationPreview; error?: string }> {
+  const v = validateInput(depreciationRunSchema, { companyId, year, month });
+  if (!v.success) return { success: false, error: v.error };
+  const { asOf, targetAsOf } = depreciationPeriodParts(year, month);
+  if (asOf > todayStr()) return { success: false, error: 'Cannot depreciate a future month' };
+  const refOf = (code: string) => `DEP-${year}-${String(month).padStart(2, '0')}-${code}`;
+  if (isElectronPg() && assetsRpc()?.previewRows && assetsRpc()?.previewRefs) {
+    const rpc = assetsRpc()!;
+    const listRes = (await rpc.previewRows({ asOf })) as RpcEnvelope;
+    if (!listRes.success) return { success: false, error: listRes.error };
+    const rows = (listRes.rows || []) as Record<string, unknown>[];
+    const refs = rows.map((r) => refOf(String(r.code || '')));
+    const refsRes = (await rpc.previewRefs({ references: refs })) as RpcEnvelope;
+    if (!refsRes.success) return { success: false, error: refsRes.error };
+    const existing = new Set(((refsRes.rows || []) as Record<string, unknown>[]).map((r) => String(r.reference)));
+    return { success: true, data: buildDepreciationPreview(rows, existing, year, month, asOf, targetAsOf) };
+  } else {
+    const list = await adapter.query(
+      `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
+      [companyId, asOf]
+    );
+    if (!list.success) return { success: false, error: list.error };
+    // One query for all existing refs of this month (N+1 per asset would
+    // issue a round-trip per row — 500 assets = 500 queries pre-transaction).
+    const codes = ((list.rows || []) as Record<string, unknown>[]).map((r) => String(r.code || ''));
+    const refs = codes.map(refOf);
+    const existRes = await adapter.query(
+      `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
+      [companyId, refs]
+    );
+    if (!existRes.success) return { success: false, error: existRes.error };
+    const existing = new Set(((existRes.rows || []) as Record<string, unknown>[]).map((r) => String(r.reference)));
+    return {
+      success: true,
+      data: buildDepreciationPreview(
+        (list.rows || []) as Record<string, unknown>[], existing, year, month, asOf, targetAsOf
+      ),
+    };
+  }
 }
 
 /**
- * Typed-RPC surface for the register READ paths (summary, reconciliation,
- * forecast rows). On desktop the SQL lives in the main process and the
- * company id comes from the session; the adapter fallback below serves
- * PGlite/e2e. Posting paths (capitalize/depreciate/dispose) stay on the
- * guarded transaction channel by design.
+ * Typed-RPC surface for the register READ paths (list, by-id, paginated,
+ * summary, reconciliation, forecast rows, depreciation-preview rows/refs).
+ * On desktop the SQL lives in the main process and the company id comes
+ * from the session; the adapter fallback below serves PGlite/e2e. Posting
+ * paths (capitalize/depreciate/dispose) stay on the guarded transaction
+ * channel by design.
  */
 type RpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
 
@@ -420,6 +450,11 @@ export const fixedAssetsApi = {
     try {
       const v = validateInput(companyIdSchema, companyId);
       if (!v.success) return { success: false, error: v.error };
+      if (isElectronPg() && assetsRpc()?.listRows) {
+        const res = (await assetsRpc()!.listRows({})) as RpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: (res.rows || []).map((r) => mapAssetRow(r)) };
+      }
       const adapter = await getDbAdapter();
       const res = await adapter.query(
         `SELECT * FROM fixed_assets WHERE company_id = $1::uuid ORDER BY code`,
@@ -436,6 +471,12 @@ export const fixedAssetsApi = {
     try {
       const v = validateInput(idCompanySchema, { id, companyId });
       if (!v.success) return { success: false, error: v.error };
+      if (isElectronPg() && assetsRpc()?.byId) {
+        const res = (await assetsRpc()!.byId({ id })) as RpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        if (!res.rows?.[0]) return { success: false, error: 'Fixed asset not found' };
+        return { success: true, data: mapAssetRow(res.rows[0]) };
+      }
       const adapter = await getDbAdapter();
       const res = await adapter.query(
         `SELECT * FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
@@ -466,6 +507,22 @@ export const fixedAssetsApi = {
       const p = Math.max(1, Math.floor(Number(page) || 1));
       const ps = Math.max(1, Math.min(500, Math.floor(Number(pageSize) || 25)));
       const offset = (p - 1) * ps;
+      if (isElectronPg() && assetsRpc()?.paginatedCount && assetsRpc()?.paginatedRows) {
+        const rpc = assetsRpc()!;
+        const filterPayload = {
+          status: filters?.status || null,
+          search: filters?.search?.trim() || null,
+        };
+        const [countRes, rowsRes] = await Promise.all([
+          rpc.paginatedCount(filterPayload) as Promise<RpcEnvelope>,
+          rpc.paginatedRows({ ...filterPayload, page: p, pageSize: ps }) as Promise<RpcEnvelope>,
+        ]);
+        if (!countRes.success) return { success: false, error: countRes.error };
+        if (!rowsRes.success) return { success: false, error: rowsRes.error };
+        const total = Number((countRes.rows?.[0] as Record<string, unknown> | undefined)?.total || 0);
+        const items = (rowsRes.rows || []).map((r) => mapAssetRow(r));
+        return { success: true, data: { items, total, page: p, pageSize: ps, totalPages: Math.max(1, Math.ceil(total / ps)) } };
+      }
       const conditions = [`company_id = $1::uuid`];
       const params: unknown[] = [companyId];
       if (filters?.status) {

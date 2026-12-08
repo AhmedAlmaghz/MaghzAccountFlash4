@@ -128,8 +128,19 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * adapter surface, e2e shim) — four statements leave the desktop-reachable
  * set while their PGlite fallbacks stay for the in-browser DB, so
  * `rawSqlRatchetGate` correctly does not move.
+ *
+ * Lowered 411 -> 405 (assets RPC tranche 2): list, by-id, paginated
+ * count+rows and the depreciation-preview rows/refs moved behind the same
+ * surface — six more statements leave the reachable set (assets 15 -> 9).
+ *
+ * Lowered 405 -> 400 (close-checklist RPC): the five fiscal-close
+ * checklist aggregates (trial diff, drafts, sub-periods, active asset
+ * basis rows, overlapping tax periods) moved behind
+ * accounting.closeChecklistCore/Assets (yearEnd 23 -> 18). The pending-
+ * depreciation math stays renderer-side (shared helper), exactly like the
+ * forecast rows.
  */
-const CEILING = 411;
+const CEILING = 400;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -159,9 +170,9 @@ const BASELINE: Record<string, number> = {
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 18,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 23,
+  'src/modules/accounting/yearEnd.ts': 18,
   'src/modules/sales/api.ts': 13,
-  'src/modules/accounting/assets.ts': 15,
+  'src/modules/accounting/assets.ts': 9,
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,

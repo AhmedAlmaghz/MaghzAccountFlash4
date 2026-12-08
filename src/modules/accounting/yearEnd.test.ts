@@ -7,7 +7,7 @@ vi.mock('@/core/database/adapters', () => ({
   isElectronPg: vi.fn(() => false),
 }));
 
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import {
   getFiscalYearBounds,
   assertAccountingPeriodOpen,
@@ -211,6 +211,49 @@ describe('getFiscalCloseChecklist', () => {
     expect(byKey.retainedEarnings).toMatchObject({ ok: true, critical: true });
     expect(byKey.drafts).toMatchObject({ ok: false, critical: false, count: 2 });
     expect(byKey.taxPeriods).toMatchObject({ ok: false, critical: false, count: 1 });
+  });
+
+  it('uses typed RPC on desktop (core + assets channels, no raw checklist queries)', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const closeChecklistCore = vi.fn(async () => ({
+      success: true,
+      rows: [{ diff: 0, draft_count: 0, sub_count: 1, tax_count: 0 }],
+    }));
+    const closeChecklistAssets = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        cost: 12000, salvage_value: 0, useful_life_months: 12, method: 'straight_line',
+        purchase_date: '2023-01-01', accumulated_depreciation: 0,
+      }],
+    }));
+    (window as unknown as Record<string, unknown>).electronDB = {
+      accounting: { closeChecklistCore, closeChecklistAssets },
+    };
+    const { adapter } = mockDb(async (sql) => {
+      if (sql.includes('FROM companies')) return { success: true, rows: [] };
+      if (sql.includes('FROM default_accounts')) return { success: true, rows: [{ account_id: 'a-retained' }] };
+      return { success: true, rows: [] };
+    });
+    try {
+      const res = await getFiscalCloseChecklist(COMPANY_ID, 2024);
+      expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+      if (!res.success) return;
+      expect(closeChecklistCore).toHaveBeenCalledWith({ startDate: '2024-01-01', endDate: '2024-12-31', year: 2024 });
+      expect(closeChecklistAssets).toHaveBeenCalledWith({ endDate: '2024-12-31' });
+      const byKey = Object.fromEntries(res.data!.items.map((i) => [i.key, i]));
+      expect(byKey.trialBalance).toMatchObject({ ok: true, critical: true });
+      expect(byKey.subPeriods).toMatchObject({ ok: false, critical: true, count: 1 });
+      // Asset bought 2023-01-01 with 12-month life: fully pending (12000).
+      expect(byKey.depreciation).toMatchObject({ ok: false, critical: true, count: 1, amount: 12000 });
+      expect(res.data?.ready).toBe(false);
+      // The only adapter traffic is the fiscal-bounds company read.
+      const sqls = adapter.query.mock.calls.map(([sql]) => String(sql));
+      expect(sqls.some((s) => s.includes('FROM journal_entries'))).toBe(false);
+      expect(sqls.some((s) => s.includes('FROM fixed_assets'))).toBe(false);
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
   });
 });
 
