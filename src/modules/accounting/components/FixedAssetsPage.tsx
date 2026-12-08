@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Building2, Plus, Play, Trash2, X, Download, Printer, Search, CalendarClock } from 'lucide-react';
+import { Building2, Plus, Play, Trash2, X, Download, Printer, Search, CalendarClock, AlertTriangle } from 'lucide-react';
 import { Card, Button, Input, Modal, Table, PageHeader, StatusBadge } from '@/core/ui/components';
 import { Pagination } from '@/core/ui/components/Pagination';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
@@ -12,7 +12,10 @@ import { useToastStore } from '@/core/store/toastStore';
 import { Can } from '@/core/ui/components/PermissionGate';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { DEFAULT_LOCALE } from '@/core/utils/locale';
-import { fixedAssetsApi, computeTargetAccumulated, type FixedAsset, type DepreciationMethod } from '../assets';
+import {
+  fixedAssetsApi, computeTargetAccumulated, previewDisposal, estimateCatchUpOnReestimate, isFullyDepreciated,
+  type FixedAsset, type DepreciationMethod, type FixedAssetSummary, type DepreciationPreview,
+} from '../assets';
 
 function todayStr(): string {
   const d = new Date();
@@ -58,11 +61,16 @@ export const FixedAssetsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<FixedAsset | null>(null);
   const [scheduleFor, setScheduleFor] = useState<FixedAsset | null>(null);
+  const [summary, setSummary] = useState<FixedAssetSummary | null>(null);
+  const [nextDepCharge, setNextDepCharge] = useState<number | null>(null);
+  const [recon, setRecon] = useState<{ costVariance: number; accumulatedVariance: number; balanced: boolean } | null>(null);
   // Depreciation run
   const [runOpen, setRunOpen] = useState(false);
   const [runYear, setRunYear] = useState(new Date().getFullYear());
   const [runMonth, setRunMonth] = useState(new Date().getMonth() + 1);
   const [running, setRunning] = useState(false);
+  const [runPreview, setRunPreview] = useState<DepreciationPreview | null>(null);
+  const [runPreviewLoading, setRunPreviewLoading] = useState(false);
   // Disposal
   const [disposing, setDisposing] = useState<FixedAsset | null>(null);
   const [dispDate, setDispDate] = useState(todayStr());
@@ -80,31 +88,95 @@ export const FixedAssetsPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setLoading(true);
     try {
-      const res = await fixedAssetsApi.getFixedAssetsPaginated(activeCompany.id, page, PAGE_SIZE, filters);
+      const [res, sumRes] = await Promise.all([
+        fixedAssetsApi.getFixedAssetsPaginated(activeCompany.id, page, PAGE_SIZE, filters),
+        fixedAssetsApi.getFixedAssetsSummary(activeCompany.id, statusFilter || undefined),
+      ]);
       if (res.success && res.data) {
         setAssets(res.data.items);
         setTotal(res.data.total);
       } else {
         addToast('error', res.error || t('common.error'));
       }
+      // KPI totals come from the whole register — summing the visible page
+      // understated cost/NBV whenever there were more than PAGE_SIZE assets.
+      if (sumRes.success && sumRes.data) setSummary(sumRes.data);
     } finally {
       setLoading(false);
     }
-  }, [activeCompany?.id, page, filters, addToast, t]);
+  }, [activeCompany?.id, page, filters, statusFilter, addToast, t]);
+
+  // Company-wide reads (reconciliation + next-month forecast) depend only on
+  // the company — refetching them on every page/search keystroke was waste.
+  const loadCompanyWide = useCallback(async () => {
+    if (!activeCompany?.id) return;
+    const [recRes, fcRes] = await Promise.all([
+      fixedAssetsApi.reconcileFixedAssets(activeCompany.id),
+      fixedAssetsApi.getDepreciationForecast(activeCompany.id, 1),
+    ]);
+    if (recRes.success && recRes.data) setRecon(recRes.data);
+    if (fcRes.success && fcRes.data) setNextDepCharge(fcRes.data.lines[0]?.charge ?? 0);
+  }, [activeCompany?.id]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   useEffect(() => {
+    void loadCompanyWide();
+  }, [loadCompanyWide]);
+
+  useEffect(() => {
     setPage(1);
   }, [search, statusFilter]);
 
+  // Live preview of what a depreciation run WOULD post (read-only).
+  useEffect(() => {
+    if (!runOpen || !activeCompany?.id) return;
+    let cancelled = false;
+    setRunPreviewLoading(true);
+    void fixedAssetsApi.previewDepreciationRun(activeCompany.id, runYear, runMonth)
+      .then((res) => {
+        if (cancelled) return;
+        setRunPreview(res.success && res.data ? res.data : null);
+        if (!res.success && res.error) addToast('error', res.error);
+      })
+      .finally(() => { if (!cancelled) setRunPreviewLoading(false); });
+    return () => { cancelled = true; };
+  }, [runOpen, runYear, runMonth, activeCompany?.id, addToast]);
+
   const kpis = useMemo(() => {
+    if (summary) {
+      return {
+        count: total,
+        cost: summary.costTotal,
+        acc: summary.accumulatedTotal,
+        nbv: summary.nbvTotal,
+      };
+    }
     const cost = assets.reduce((s, a) => s + (Number(a.cost) || 0), 0);
     const acc = assets.reduce((s, a) => s + (Number(a.accumulatedDepreciation) || 0), 0);
     return { count: total, cost, acc, nbv: cost - acc };
-  }, [assets, total]);
+  }, [assets, total, summary]);
+
+  const dispPreview = useMemo(
+    () => (disposing ? previewDisposal(disposing, dispDate, proceeds) : null),
+    [disposing, dispDate, proceeds]
+  );
+
+  const reestimateCatchUp = useMemo(() => {
+    if (!editing || editing.accumulatedDepreciation <= 0) return 0;
+    const changed =
+      form.salvageValue !== editing.salvageValue ||
+      form.usefulLifeMonths !== editing.usefulLifeMonths ||
+      form.method !== editing.method;
+    if (!changed) return 0;
+    return estimateCatchUpOnReestimate(editing, {
+      salvageValue: form.salvageValue,
+      usefulLifeMonths: form.usefulLifeMonths,
+      method: form.method,
+    }, todayStr());
+  }, [editing, form.salvageValue, form.usefulLifeMonths, form.method]);
 
   const schedule = useMemo(() => {
     if (!scheduleFor) return [];
@@ -206,8 +278,11 @@ export const FixedAssetsPage: React.FC = () => {
           }, currentUser?.id || '');
       if (res.success) {
         addToast('success', t('common.saved'));
+        if ('catchUpEstimate' in res && res.catchUpEstimate) {
+          addToast('warning', t('accounting.fixedAssets.reestimateWarning', { amount: formatCurrency(res.catchUpEstimate) }));
+        }
         setFormOpen(false);
-        await load();
+        await load(); await loadCompanyWide();
       } else {
         addToast('error', res.error || t('common.error'));
       }
@@ -224,7 +299,7 @@ export const FixedAssetsPage: React.FC = () => {
       if (res.success) {
         addToast('success', t('accounting.fixedAssets.runResult', { posted: res.data?.posted || 0, total: formatCurrency(res.data?.total || 0) }));
         setRunOpen(false);
-        await load();
+        await load(); await loadCompanyWide();
       } else {
         addToast('error', res.error || t('common.error'));
       }
@@ -251,7 +326,7 @@ export const FixedAssetsPage: React.FC = () => {
             : '';
         addToast('success', `${t('accounting.reverse.success')} (${res.data?.reference})${extra}`);
         setDisposing(null);
-        await load();
+        await load(); await loadCompanyWide();
       } else {
         addToast('error', res.error || t('common.error'));
       }
@@ -260,7 +335,7 @@ export const FixedAssetsPage: React.FC = () => {
     }
   };
 
-  const registerRows = assets.map((a) => ({
+  const toRegisterRow = (a: FixedAsset) => ({
     code: a.code,
     nameAr: a.nameAr,
     category: a.category || '',
@@ -271,7 +346,23 @@ export const FixedAssetsPage: React.FC = () => {
     location: a.location || '',
     custodian: a.custodian || '',
     status: a.status === 'disposed' ? t('accounting.fixedAssets.disposed') : t('accounting.fixedAssets.active'),
-  }));
+  });
+
+  const registerRows = assets.map(toRegisterRow);
+
+  // Export/print cover EVERY row matching the active filter (not just the
+  // visible page) — fetched fresh so pagination never truncates a report.
+  const loadAllFilteredRows = async () => {
+    if (!activeCompany?.id) return registerRows;
+    const all = await fixedAssetsApi.getFixedAssets(activeCompany.id);
+    if (!all.success || !all.data) return registerRows;
+    const q = search.trim().toLowerCase();
+    return all.data
+      .filter((a) => (!statusFilter || a.status === statusFilter))
+      .filter((a) => !q || [a.code, a.nameAr, a.nameEn, a.custodian, a.serialNumber, a.location]
+        .some((f) => String(f || '').toLowerCase().includes(q)))
+      .map(toRegisterRow);
+  };
 
   const registerCols = [
     { key: 'code', header: t('accounting.fixedAssets.code') },
@@ -286,26 +377,27 @@ export const FixedAssetsPage: React.FC = () => {
     { key: 'status', header: t('accounting.fixedAssets.status') },
   ];
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     try {
-      exportToExcel(registerRows, registerCols, `fixed-assets-${todayStr()}`);
+      exportToExcel(await loadAllFilteredRows(), registerCols, `fixed-assets-${todayStr()}`);
     } catch {
       addToast('error', t('accounting.fixedAssets.exportError'));
     }
   };
 
-  const handleExportPDF = () => {
+  const handleExportPDF = async () => {
     try {
-      exportToPDF(registerRows, registerCols, `fixed-assets-${todayStr()}`, { title: t('accounting.fixedAssets.registerTitle'), rtl: true });
+      exportToPDF(await loadAllFilteredRows(), registerCols, `fixed-assets-${todayStr()}`, { title: t('accounting.fixedAssets.registerTitle'), rtl: true });
     } catch {
       addToast('error', t('accounting.fixedAssets.exportError'));
     }
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     const w = window.open('', '_blank');
     if (!w) return;
-    const rows = registerRows.map((a, i) => `
+    const allRows = await loadAllFilteredRows();
+    const rows = allRows.map((a, i) => `
       <tr>
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:center">${i + 1}</td>
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:center">${a.code}</td>
@@ -378,6 +470,39 @@ export const FixedAssetsPage: React.FC = () => {
         </Card>
       </div>
 
+      {((summary && (summary.fullyDepreciatedCount > 0 || summary.warrantiesExpiringSoon > 0)) || (recon && !recon.balanced)) && (
+        <div className="space-y-2">
+          {recon && !recon.balanced && (
+            <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 dark:bg-rose-900/20 px-3 py-2 text-sm text-rose-700 dark:text-rose-300">
+              <AlertTriangle size={16} className="shrink-0" />
+              <span>{t('accounting.fixedAssets.reconWarning', { costVar: formatCurrency(recon.costVariance), accVar: formatCurrency(recon.accumulatedVariance) })}</span>
+            </div>
+          )}
+          {summary && summary.fullyDepreciatedCount > 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+              <AlertTriangle size={16} className="shrink-0" />
+              <span>{summary.fullyDepreciatedCount} — {t('accounting.fixedAssets.fullyDepreciated')}</span>
+            </div>
+          )}
+          {summary && summary.warrantiesExpiringSoon > 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 dark:bg-sky-900/20 px-3 py-2 text-sm text-sky-700 dark:text-sky-300">
+              <CalendarClock size={16} className="shrink-0" />
+              <span>{summary.warrantiesExpiringSoon} — {t('accounting.fixedAssets.warrantySoon')}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {nextDepCharge !== null && nextDepCharge > 0.005 && (
+        <div className="flex items-center gap-2 rounded-lg border border-sky-200 bg-sky-50 dark:bg-sky-900/20 px-3 py-2 text-sm text-sky-700 dark:text-sky-300">
+          <CalendarClock size={16} className="shrink-0" />
+          <span>
+            {t('accounting.fixedAssets.nextDepreciation')}:{' '}
+            <span className="font-bold tabular-nums">{formatCurrency(nextDepCharge)}</span>
+          </span>
+        </div>
+      )}
+
       <Card>
         <div className="flex flex-wrap items-center gap-2 mb-3">
           <div className="relative flex-1 min-w-52">
@@ -416,7 +541,14 @@ export const FixedAssetsPage: React.FC = () => {
             { key: 'nbv', header: t('accounting.fixedAssets.nbv'), align: 'right' as const, render: (r) => <span className="tabular-nums font-semibold">{formatCurrency(r.netBookValue)}</span> },
             {
               key: 'status', header: t('accounting.fixedAssets.status'), mobile: 'status' as const,
-              render: (r) => <StatusBadge status={r.status === 'disposed' ? 'cancelled' : 'posted'} size="sm" />,
+              render: (r) => (
+                <span className="inline-flex flex-col items-start gap-0.5">
+                  <StatusBadge status={r.status === 'disposed' ? 'cancelled' : 'posted'} size="sm" />
+                  {r.status === 'active' && isFullyDepreciated(r) && (
+                    <span className="text-[10px] text-amber-600">{t('accounting.fixedAssets.fullyDepreciated')}</span>
+                  )}
+                </span>
+              ),
             },
             {
               key: 'actions', header: t('edit'), mobile: 'actions' as const, render: (row: FixedAsset) => (
@@ -478,6 +610,12 @@ export const FixedAssetsPage: React.FC = () => {
           </div>
         }
       >
+        {reestimateCatchUp >= 0.005 && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-900/20 px-3 py-2 text-sm text-amber-700 dark:text-amber-300">
+            <AlertTriangle size={16} className="shrink-0" />
+            <span>{t('accounting.fixedAssets.reestimateWarning', { amount: formatCurrency(reestimateCatchUp) })}</span>
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-4">
           <Input label={t('accounting.fixedAssets.name')} value={form.nameAr} onChange={(e) => setForm({ ...form, nameAr: e.target.value })} />
           <Input label={t('accounting.fixedAssets.nameEn')} value={form.nameEn} onChange={(e) => setForm({ ...form, nameEn: e.target.value })} />
@@ -549,15 +687,42 @@ export const FixedAssetsPage: React.FC = () => {
         footer={
           <div className="flex items-center gap-2 justify-end w-full">
             <Button variant="secondary" onClick={() => setRunOpen(false)} disabled={running}>{t('cancel')}</Button>
-            <Button variant="primary" leftIcon={<Play size={16} />} onClick={handleRun} isLoading={running}>
+            <Button variant="primary" leftIcon={<Play size={16} />} onClick={handleRun} isLoading={running} disabled={runPreviewLoading || !runPreview?.lines.length}>
               {t('accounting.fixedAssets.run')}
             </Button>
           </div>
         }
       >
-        <div className="grid grid-cols-2 gap-4">
-          <Input label={t('accounting.yearEnd.year')} type="number" value={String(runYear)} onChange={(e) => setRunYear(Number(e.target.value))} />
-          <Input label={t('accounting.month')} type="number" value={String(runMonth)} onChange={(e) => setRunMonth(Math.min(12, Math.max(1, Number(e.target.value))))} />
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-4">
+            <Input label={t('accounting.yearEnd.year')} type="number" value={String(runYear)} onChange={(e) => setRunYear(Number(e.target.value))} />
+            <Input label={t('accounting.month')} type="number" value={String(runMonth)} onChange={(e) => setRunMonth(Math.min(12, Math.max(1, Number(e.target.value))))} />
+          </div>
+          <p className="text-xs text-slate-500">{t('accounting.fixedAssets.runPreviewHint')}</p>
+          {runPreviewLoading ? (
+            <div className="py-3 text-sm text-slate-500">…</div>
+          ) : runPreview ? (
+            <div>
+              <Table
+                data={runPreview.lines}
+                columns={[
+                  { key: 'code', header: t('accounting.fixedAssets.code') },
+                  { key: 'nameAr', header: t('accounting.fixedAssets.name') },
+                  { key: 'charge', header: t('accounting.fixedAssets.schedCharge'), align: 'right' as const, render: (r) => <span className="tabular-nums">{formatCurrency(r.charge)}</span> },
+                  { key: 'nbvAfter', header: t('accounting.fixedAssets.nbv'), align: 'right' as const, render: (r) => <span className="tabular-nums">{formatCurrency(r.nbvAfter)}</span> },
+                ]}
+                keyExtractor={(r) => r.assetId}
+                emptyMessage={t('accounting.fixedAssets.empty')}
+              />
+              <div className="mt-2 flex items-center justify-between text-sm">
+                <span className="text-slate-500">
+                  {t('accounting.fixedAssets.runPreview')} — {runPreview.lines.length}
+                  {runPreview.skipped > 0 ? ` (${runPreview.skipped})` : ''}
+                </span>
+                <span className="font-bold tabular-nums">{formatCurrency(runPreview.total)}</span>
+              </div>
+            </div>
+          ) : null}
         </div>
       </Modal>
 
@@ -576,8 +741,31 @@ export const FixedAssetsPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
-          <div className="text-sm text-slate-600 dark:text-slate-400">
-            {t('accounting.fixedAssets.nbv')}: <span className="font-bold tabular-nums">{formatCurrency(disposing?.netBookValue || 0)}</span>
+          <div className="space-y-1 rounded-lg bg-slate-50 dark:bg-slate-800/50 p-3 text-sm">
+            <div className="flex justify-between">
+              <span className="text-slate-500">{t('accounting.fixedAssets.nbv')}</span>
+              <span className="font-bold tabular-nums">{formatCurrency(disposing?.netBookValue || 0)}</span>
+            </div>
+            {dispPreview && dispPreview.catchUpDepreciation > 0.005 && (
+              <div className="flex justify-between text-amber-600">
+                <span>{t('accounting.fixedAssets.disposeCatchUp')}</span>
+                <span className="tabular-nums">−{formatCurrency(dispPreview.catchUpDepreciation)}</span>
+              </div>
+            )}
+            {dispPreview && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{t('accounting.fixedAssets.disposeNbv')}</span>
+                  <span className="font-bold tabular-nums">{formatCurrency(dispPreview.netBookValueAtDisposal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">{dispPreview.gain > 0 ? t('accounting.fixedAssets.gain') : t('accounting.fixedAssets.loss')}</span>
+                  <span className={`font-bold tabular-nums ${dispPreview.gain > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
+                    {formatCurrency(Math.max(dispPreview.gain, dispPreview.loss))}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
           <Input label={t('accounting.reverse.date')} type="date" value={dispDate} onChange={(e) => setDispDate(e.target.value)} />
           <Input label={t('accounting.fixedAssets.proceeds')} type="number" value={String(proceeds || '')} onChange={(e) => setProceeds(Number(e.target.value))} />
@@ -600,7 +788,7 @@ export const FixedAssetsPage: React.FC = () => {
           if (res.success) {
             addToast('success', t('common.deleted'));
             setConfirmDelete(null);
-            await load();
+            await load(); await loadCompanyWide();
           } else {
             addToast('error', res.error || t('common.error'));
           }

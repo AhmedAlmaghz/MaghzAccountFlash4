@@ -5,6 +5,9 @@ vi.mock('@/modules/accounting/assets', () => ({
     getFixedAssets: vi.fn(),
     createFixedAsset: vi.fn(),
     disposeFixedAsset: vi.fn(),
+    getFixedAssetsSummary: vi.fn(),
+    reconcileFixedAssets: vi.fn(),
+    previewDepreciationRun: vi.fn(),
   },
 }));
 
@@ -44,6 +47,42 @@ describe('accounting.list_fixed_assets', () => {
     const res = (await findTool('accounting.list_fixed_assets').execute({}, ctx)) as Record<string, unknown>;
     expect(vi.mocked(fixedAssetsApi.getFixedAssets)).toHaveBeenCalledWith(ctx.companyId);
     expect(res.total).toBe(0);
+  });
+});
+
+describe('accounting.fixed_assets_summary / accounting.preview_depreciation', () => {
+  it('returns register summary with the GL reconciliation', async () => {
+    vi.mocked(fixedAssetsApi.getFixedAssetsSummary).mockResolvedValue({
+      success: true,
+      data: {
+        totalCount: 40, activeCount: 37, disposedCount: 3, fullyDepreciatedCount: 5,
+        warrantiesExpiringSoon: 2, costTotal: 900000, accumulatedTotal: 300000, nbvTotal: 550000,
+      },
+    });
+    vi.mocked(fixedAssetsApi.reconcileFixedAssets).mockResolvedValue({
+      success: true,
+      data: { registerCost: 800000, registerAccumulated: 250000, glCost: 800000, glAccumulated: 250000, costVariance: 0, accumulatedVariance: 0, balanced: true },
+    });
+    const res = (await findTool('accounting.fixed_assets_summary').execute({}, ctx)) as Record<string, unknown>;
+    expect((res.summary as Record<string, unknown>).totalCount).toBe(40);
+    expect((res.reconciliation as Record<string, unknown>).balanced).toBe(true);
+    expect(findTool('accounting.fixed_assets_summary').permission).toBe('accounting.view');
+  });
+
+  it('previews a depreciation month and rejects bad months', async () => {
+    vi.mocked(fixedAssetsApi.previewDepreciationRun).mockResolvedValue({
+      success: true,
+      data: {
+        year: 2026, month: 4, asOf: '2026-04-30', targetAsOf: '2026-05-01',
+        lines: [{ assetId: ASSET_ID, code: 'FA-1', nameAr: 'شاحنة', charge: 1000, targetAccumulated: 3000, accumulated: 2000, nbvAfter: 9000 }],
+        total: 1000, skipped: 2,
+      },
+    });
+    const res = (await findTool('accounting.preview_depreciation').execute({ year: 2026, month: 4 }, ctx)) as Record<string, unknown>;
+    expect(res.total).toBe(1000);
+    expect((res.lines as Record<string, unknown>[])[0].code).toBe('FA-1');
+    const bad = (await findTool('accounting.preview_depreciation').execute({ year: 2026, month: 13 }, ctx)) as Record<string, unknown>;
+    expect(bad.error).toBeDefined();
   });
 });
 

@@ -14,6 +14,7 @@ export const aeProfile: CountryTaxProfile = {
   timezone: 'Asia/Dubai',
   vat: {
     standard: 0.05,
+    rateHistory: [{ from: '2018-01-01', rate: 0.05 }],
     reduced: [],
     zeroRated: ['الصادرات', 'النقل الدولي', 'الذهب الاستثماري', 'العقارات السكنية الجديدة (3 سنوات)', 'التعليم والرعاية الصحية المؤهلة'],
     exempt: ['الخدمات المالية', 'العقارات السكنية (إعادة البيع/التأجير)', 'النقل المحلي للركاب'],
@@ -26,6 +27,7 @@ export const aeProfile: CountryTaxProfile = {
   filing: {
     frequencies: ['quarterly', 'monthly'],
     defaultFrequencyNote: 'ربع سنوية افتراضياً — شهرية بقرار من الهيئة للمنشآت الكبيرة',
+    dueDayOfNextMonth: 28,
   },
   eInvoicing: {
     required: false,

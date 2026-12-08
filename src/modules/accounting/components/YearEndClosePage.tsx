@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { CalendarClock, Lock, LockOpen, Download, Printer } from 'lucide-react';
-import { Card, Button, Input, Table, PageHeader, StatusBadge } from '@/core/ui/components';
+import { CalendarClock, Lock, LockOpen, Download, Printer, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Card, Button, Input, Table, PageHeader, StatusBadge, Modal } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
@@ -18,8 +18,10 @@ import {
   generateSubPeriods,
   closeAccountingPeriod,
   reopenAccountingPeriodById,
+  getFiscalCloseChecklist,
   type AccountingPeriod,
   type ClosePreview,
+  type FiscalCloseChecklist,
   type SubPeriodGranularity,
 } from '../yearEnd';
 
@@ -42,18 +44,23 @@ export const YearEndClosePage: React.FC = () => {
   const [granularity, setGranularity] = useState<SubPeriodGranularity>('monthly');
   const [generating, setGenerating] = useState(false);
   const [periodBusy, setPeriodBusy] = useState<string | null>(null);
+  const [checklist, setChecklist] = useState<FiscalCloseChecklist | null>(null);
+  const [reopenReason, setReopenReason] = useState('');
 
   const load = useCallback(async () => {
     if (!activeCompany?.id) return;
     setLoading(true);
     try {
-      const [pRes, vRes] = await Promise.all([
+      const [pRes, vRes, cRes] = await Promise.all([
         getAccountingPeriods(activeCompany.id),
         previewFiscalClose(activeCompany.id, year),
+        getFiscalCloseChecklist(activeCompany.id, year),
       ]);
       if (pRes.success && pRes.data) setPeriods(pRes.data);
       if (vRes.success && vRes.data) setPreview(vRes.data);
       else if (!vRes.success) addToast('error', vRes.error || t('common.error'));
+      if (cRes.success && cRes.data) setChecklist(cRes.data);
+      else setChecklist(null);
     } finally {
       setLoading(false);
     }
@@ -148,9 +155,10 @@ export const YearEndClosePage: React.FC = () => {
     setConfirmReopen(false);
     setReopening(true);
     try {
-      const res = await reopenAccountingPeriod(activeCompany.id, year, currentUser?.id || '');
+      const res = await reopenAccountingPeriod(activeCompany.id, year, currentUser?.id || '', reopenReason.trim());
       if (res.success) {
         addToast('success', t('accounting.yearEnd.reopened'));
+        setReopenReason('');
         await load();
       } else {
         addToast('error', res.error || t('common.error'));
@@ -254,8 +262,9 @@ export const YearEndClosePage: React.FC = () => {
                   variant="primary"
                   leftIcon={<Lock size={16} />}
                   onClick={() => setConfirmClose(true)}
-                  disabled={closing || loading}
+                  disabled={closing || loading || (!!checklist && !checklist.ready)}
                   isLoading={closing}
+                  title={checklist && !checklist.ready ? t('accounting.yearEnd.checkBlocked') : undefined}
                 >
                   {t('accounting.yearEnd.close')}
                 </Button>
@@ -283,6 +292,41 @@ export const YearEndClosePage: React.FC = () => {
           </div>
         </Card>
       </div>
+
+      {checklist && (
+        <Card>
+          <div className="font-semibold mb-3">{t('accounting.yearEnd.checklist')}</div>
+          <ul className="space-y-1.5">
+            {checklist.items.map((item) => {
+              const labelKey = {
+                trialBalance: 'accounting.yearEnd.checkTrial',
+                drafts: 'accounting.yearEnd.checkDrafts',
+                subPeriods: 'accounting.yearEnd.checkSubs',
+                depreciation: 'accounting.yearEnd.checkDepreciation',
+                taxPeriods: 'accounting.yearEnd.checkTax',
+                retainedEarnings: 'accounting.yearEnd.checkRetained',
+              }[item.key];
+              return (
+                <li key={item.key} className="flex items-center gap-2 text-sm">
+                  {item.ok ? (
+                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle size={16} className={`shrink-0 ${item.critical ? 'text-rose-600' : 'text-amber-600'}`} />
+                  )}
+                  <span className={item.ok ? '' : item.critical ? 'text-rose-700 dark:text-rose-300 font-medium' : 'text-amber-700 dark:text-amber-300'}>
+                    {t(labelKey)}
+                    {typeof item.count === 'number' && item.count > 0 ? ` (${item.count})` : ''}
+                    {typeof item.amount === 'number' && item.amount > 0 ? ` — ${formatCurrency(item.amount)}` : ''}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          {!checklist.ready && (
+            <p className="mt-2 text-xs text-rose-600">{t('accounting.yearEnd.checkBlocked')}</p>
+          )}
+        </Card>
+      )}
 
       <Card>
         <div className="flex items-center justify-between mb-2">
@@ -340,7 +384,7 @@ export const YearEndClosePage: React.FC = () => {
           </Can>
         </div>
         <Table
-          data={periods}
+          data={periods.filter((p) => p.year === year)}
           columns={[
             { key: 'year', header: t('accounting.yearEnd.year') },
             { key: 'type', header: t('accounting.yearEnd.periodKind'), render: (r) => periodTypeLabel(r.periodType) },
@@ -385,17 +429,36 @@ export const YearEndClosePage: React.FC = () => {
         onClose={() => setConfirmClose(false)}
         onConfirm={handleClose}
         title={t('accounting.yearEnd.close')}
-        message={t('accounting.yearEnd.closeConfirm')}
+        message={t('accounting.yearEnd.closeConfirmWithNet', { net: formatCurrency(net) })}
         variant="warning"
       />
-      <ConfirmDialog
+      <Modal
         isOpen={confirmReopen}
         onClose={() => setConfirmReopen(false)}
-        onConfirm={handleReopen}
         title={t('accounting.yearEnd.reopen')}
-        message={t('accounting.yearEnd.reopenConfirm')}
-        variant="warning"
-      />
+        size="md"
+        footer={
+          <div className="flex items-center gap-2 justify-end w-full">
+            <Button variant="secondary" onClick={() => setConfirmReopen(false)} disabled={reopening}>{t('cancel')}</Button>
+            <Button variant="primary" leftIcon={<LockOpen size={16} />} onClick={handleReopen} isLoading={reopening}>
+              {t('accounting.yearEnd.reopen')}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-sm text-slate-600 dark:text-slate-400">{t('accounting.yearEnd.reopenConfirm')}</p>
+          <label className="block">
+            <span className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1">{t('accounting.yearEnd.reopenReason')}</span>
+            <textarea
+              className="input w-full min-h-20"
+              value={reopenReason}
+              onChange={(e) => setReopenReason(e.target.value)}
+              placeholder={t('accounting.reverse.reasonPlaceholder')}
+            />
+          </label>
+        </div>
+      </Modal>
     </div>
   );
 };

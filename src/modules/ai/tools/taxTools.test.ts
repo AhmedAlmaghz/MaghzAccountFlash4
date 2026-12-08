@@ -7,6 +7,9 @@ vi.mock('@/modules/tax/engine', () => ({
   setTaxPeriodStatus: vi.fn(),
   listTaxPeriods: vi.fn(),
   computeVatReturn: vi.fn(),
+  fileTaxPeriodWithSettlement: vi.fn(),
+  getFilingDueDate: vi.fn(() => '2026-02-28'),
+  isTaxFilingOverdue: vi.fn(() => false),
 }));
 
 vi.mock('@/modules/accounting/api', () => ({
@@ -24,6 +27,7 @@ import {
   setTaxPeriodStatus,
   listTaxPeriods,
   computeVatReturn,
+  fileTaxPeriodWithSettlement,
 } from '@/modules/tax/engine';
 import { accountingApi } from '@/modules/accounting/api';
 import { hrApi } from '@/modules/hr/api';
@@ -113,9 +117,21 @@ describe('tax period lifecycle', () => {
     const closed = (await findTool('tax.close_period').execute({ periodId: PERIOD_ID }, ctx)) as Record<string, unknown>;
     expect(closed.closed).toBe(true);
     expect(vi.mocked(setTaxPeriodStatus)).toHaveBeenCalledWith(ctx.companyId, PERIOD_ID, 'closed');
+    // Filing goes through the settlement path (netting JE + filed flip in
+    // the engine), never the bare status flip.
+    vi.mocked(fileTaxPeriodWithSettlement).mockResolvedValue({
+      success: true,
+      data: {
+        reference: 'VATSET-2026-01-01-2026-01-31', posted: true, alreadyPosted: false,
+        direction: 'payable', amount: 1100, outputVat: 1500, inputVat: 400, filed: true,
+      },
+    });
     const filed = (await findTool('tax.file_period').execute({ periodId: PERIOD_ID }, ctx)) as Record<string, unknown>;
     expect(filed.filed).toBe(true);
-    expect(vi.mocked(setTaxPeriodStatus)).toHaveBeenCalledWith(ctx.companyId, PERIOD_ID, 'filed');
+    expect(filed.settlementReference).toBe('VATSET-2026-01-01-2026-01-31');
+    expect(filed.direction).toBe('payable');
+    expect(vi.mocked(fileTaxPeriodWithSettlement)).toHaveBeenCalledWith(ctx.companyId, PERIOD_ID);
+    expect(vi.mocked(setTaxPeriodStatus)).not.toHaveBeenCalledWith(ctx.companyId, PERIOD_ID, 'filed');
   });
 });
 

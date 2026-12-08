@@ -15,6 +15,10 @@ export const saProfile: CountryTaxProfile = {
   timezone: 'Asia/Riyadh',
   vat: {
     standard: 0.15,
+    rateHistory: [
+      { from: '2018-01-01', rate: 0.05 },
+      { from: '2020-07-01', rate: 0.15 },
+    ],
     reduced: [],
     zeroRated: ['الصادرات خارج الخليج', 'النقل الدولي', 'الأدوية والمعدات الطبية المؤهلة', 'الذهب والفضة والبلاتين الاستثماري'],
     exempt: ['الخدمات المالية', 'التأجير السكني', 'الرعاية الصحية المؤهلة', 'التعليم الأهلي المؤهل'],
@@ -27,6 +31,7 @@ export const saProfile: CountryTaxProfile = {
   filing: {
     frequencies: ['monthly', 'quarterly'],
     defaultFrequencyNote: 'شهرية لمن تجاوزت توريداته السنوية 40 مليون ريال، وربع سنوية لغيرهم',
+    dueDayOfNextMonth: 31,
   },
   eInvoicing: {
     required: true,

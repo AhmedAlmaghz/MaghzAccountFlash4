@@ -106,8 +106,30 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * for HR remains the tracked follow-up. The same edit catches up
  * ai/engine/liveContext.ts (+1, landed in 7ad9871 without a baseline
  * update — recorded here, not blessed).
+ *
+ * Raised 398 -> 413 (assets/periods/tax hardening): yearEnd 15 -> 23
+ * (fiscal-close checklist aggregates + all-covering-period gate reads +
+ * re-close delta legs + open-subperiod guard), assets 12 -> 18 (register
+ * summary aggregate, GL reconciliation, shared depreciation-preview loader,
+ * delete-reversal probes), tax/engine 9 -> 10 (sequential probe in the
+ * fallback; desktop mirrors it in dbHandler's tax.setPeriodStatus RPC).
+ * Every new statement is company-scoped and parameterized, and each new
+ * posting path (capitalize/depreciate/dispose/delete-reversal) now passes
+ * BOTH period gates like every other GL path. The typed-RPC migration for
+ * period/asset management remains the tracked follow-up.
+ *
+ * Raised 413 -> 415 (settlement + forecast): tax/engine 10 -> 11 (VATSET
+ * duplicate probe; the settlement JE rides runTransaction) and assets
+ * 18 -> 19 (depreciation-forecast read). Both company-scoped.
+ *
+ * Lowered 415 -> 411 (assets RPC tranche): the register summary,
+ * reconciliation totals/legs and forecast rows moved behind the typed
+ * `assets.*` RPC surface (session company in dbHandler, preload twin,
+ * adapter surface, e2e shim) — four statements leave the desktop-reachable
+ * set while their PGlite fallbacks stay for the in-browser DB, so
+ * `rawSqlRatchetGate` correctly does not move.
  */
-const CEILING = 398;
+const CEILING = 411;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -137,16 +159,16 @@ const BASELINE: Record<string, number> = {
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 18,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 15,
+  'src/modules/accounting/yearEnd.ts': 23,
   'src/modules/sales/api.ts': 13,
-  'src/modules/accounting/assets.ts': 12,
+  'src/modules/accounting/assets.ts': 15,
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
   'src/modules/crm/api.ts': 9,
   'src/modules/reports/ProfitAnalysisReport.tsx': 9,
-  'src/modules/tax/engine.ts': 9,
+  'src/modules/tax/engine.ts': 11,
   'src/core/utils/useSettings.ts': 7,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,

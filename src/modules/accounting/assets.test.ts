@@ -11,12 +11,15 @@ vi.mock('@/core/api', () => ({
   getNextDocumentNumber: vi.fn(),
 }));
 
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { getNextDocumentNumber } from '@/core/api';
 import {
   monthsElapsed,
   computeTargetAccumulated,
   periodDepreciation,
+  previewDisposal,
+  isFullyDepreciated,
+  forecastDepreciation,
   fixedAssetsApi,
 } from './assets';
 
@@ -58,6 +61,10 @@ describe('monthsElapsed', () => {
     // run targets the 1st of the next month instead — see runDepreciation).
     expect(monthsElapsed('2026-01-01', '2026-12-31')).toBe(11);
     expect(monthsElapsed('2026-01-05', '2026-05-01')).toBe(3);
+    // Month-end anchor: bought Jan 31, Feb 28 IS the 1-month anniversary.
+    expect(monthsElapsed('2026-01-31', '2026-02-28')).toBe(1);
+    expect(monthsElapsed('2026-01-31', '2026-02-27')).toBe(0);
+    expect(monthsElapsed('2026-01-31', '2026-03-31')).toBe(2);
   });
 });
 
@@ -81,6 +88,15 @@ describe('computeTargetAccumulated', () => {
     expect(late).toBe(11000);
   });
 
+  it('declining-balance switch to straight-line finishes exactly at end of life', () => {
+    const db = { cost: 12000, salvageValue: 1000, usefulLifeMonths: 12, method: 'declining_balance' as const };
+    // Pure DDB would strand ~1,285 undepreciated at month 12; the switch
+    // (max of DDB vs SL-on-remaining) lands exactly on cost − salvage.
+    expect(computeTargetAccumulated(db, '2026-01-01', '2027-01-01')).toBe(11000);
+    // …and stays there however late the run.
+    expect(computeTargetAccumulated(db, '2026-01-01', '2029-06-01')).toBe(11000);
+  });
+
   it('returns zero before purchase or when cost <= salvage', () => {
     expect(computeTargetAccumulated(sl, '2026-06-01', '2026-03-31')).toBe(0);
     expect(computeTargetAccumulated({ ...sl, salvageValue: 12000 }, '2026-01-01', '2026-12-31')).toBe(0);
@@ -96,6 +112,51 @@ describe('periodDepreciation', () => {
     expect(periodDepreciation({ ...base, accumulatedDepreciation: 2000 }, '2026-04-30')).toBe(1000);
     // Over-posted (re-estimate lowered the target) never goes negative.
     expect(periodDepreciation({ ...base, accumulatedDepreciation: 99999 }, '2026-04-30')).toBe(0);
+  });
+});
+
+describe('previewDisposal (pure)', () => {
+  const base = {
+    cost: 12000, salvageValue: 0, usefulLifeMonths: 12, method: 'straight_line' as const,
+    purchaseDate: '2026-01-05', accumulatedDepreciation: 3000,
+  };
+  it('catches up depreciation to the disposal date before measuring gain/loss', () => {
+    // 7 full months by 2026-09-01 → target 7000, catch-up 4000, NBV 5000.
+    expect(previewDisposal(base, '2026-09-01', 4000)).toMatchObject({
+      catchUpDepreciation: 4000,
+      accumulatedAtDisposal: 7000,
+      netBookValueAtDisposal: 5000,
+      loss: 1000,
+      gain: 0,
+    });
+    expect(previewDisposal(base, '2026-09-01', 8000).gain).toBe(3000);
+  });
+
+  it('isFullyDepreciated at the depreciable base', () => {
+    expect(isFullyDepreciated({ cost: 12000, salvageValue: 2000, accumulatedDepreciation: 10000 })).toBe(true);
+    expect(isFullyDepreciated({ cost: 12000, salvageValue: 2000, accumulatedDepreciation: 9999 })).toBe(false);
+  });
+});
+
+describe('forecastDepreciation (pure)', () => {
+  it('advances simulated accumulated exactly like successive runs', () => {
+    const asset = {
+      cost: 12000, salvageValue: 0, usefulLifeMonths: 12, method: 'straight_line' as const,
+      purchaseDate: '2026-01-01', accumulatedDepreciation: 11000,
+    };
+    // Dec 2026 run (target 2027-01-01): last 1000. Jan 2027: fully depreciated → 0.
+    expect(forecastDepreciation([asset], '2026-12-08', 2)).toEqual([
+      { month: '2026-12', charge: 1000 },
+      { month: '2027-01', charge: 0 },
+    ]);
+  });
+
+  it('sums multiple assets per month', () => {
+    const a = { cost: 12000, salvageValue: 0, usefulLifeMonths: 12, method: 'straight_line' as const, purchaseDate: '2026-01-01', accumulatedDepreciation: 0 };
+    const b = { cost: 6000, salvageValue: 0, usefulLifeMonths: 12, method: 'straight_line' as const, purchaseDate: '2026-06-01', accumulatedDepreciation: 3000 };
+    // From 2026-09: targetAsOf Oct 1 → a: 9×1000 = 9000 charge; b: elapsed
+    // Jun→Oct = 4 months, target 2000 < posted 3000 → 0 charge. Total 9000.
+    expect(forecastDepreciation([a, b], '2026-09-15', 1)).toEqual([{ month: '2026-09', charge: 9000 }]);
   });
 });
 
@@ -167,6 +228,89 @@ describe('fixedAssetsApi CRUD guards', () => {
     }));
     const dis = await fixedAssetsApi.deleteFixedAsset(ASSET_ID, COMPANY_ID);
     expect(dis.success).toBe(false);
+  });
+
+  it('deleteFixedAsset reverses the capitalization JE atomically (no orphan GL cost)', async () => {
+    const { tx } = mockDb(async (sql, params) => {
+      if (sql.includes('FROM fixed_assets')) {
+        return { success: true, rows: [{ status: 'active', accumulated_depreciation: 0, code: 'FA-0001' }] };
+      }
+      if (sql.includes('FROM journal_entries')) {
+        return {
+          success: true,
+          rows: [
+            { account_id: 'acc-fixed', debit: 60000, credit: 0, memo: 'تكلفة FA-0001' },
+            { account_id: 'acc-box', debit: 0, credit: 60000, memo: 'تمويل FA-0001' },
+          ],
+        };
+      }
+      if (sql.includes('FROM transactions')) {
+        return String(params[1] || '').startsWith('REV-')
+          ? { success: true, rows: [] }
+          : { success: true, rows: [{ id: 't-cap' }] };
+      }
+      return { success: true, rows: [] };
+    });
+    const res = await fixedAssetsApi.deleteFixedAsset(ASSET_ID, COMPANY_ID, USER_ID);
+    expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+    const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
+    expect(je).toBeDefined();
+    expect(je.params?.[2]).toBe('REV-FA-0001');
+    const flat = je.params || [];
+    const legs = [0, 1].map((i) => ({
+      acc: String(flat[6 + i * 4]),
+      debit: Number(flat[6 + i * 4 + 1]),
+      credit: Number(flat[6 + i * 4 + 2]),
+    }));
+    // Mirror of capitalization: Cr fixed assets 60000 / Dr funding 60000.
+    expect(legs.find((l) => l.acc === 'acc-fixed')).toMatchObject({ debit: 0, credit: 60000 });
+    expect(legs.find((l) => l.acc === 'acc-box')).toMatchObject({ debit: 60000, credit: 0 });
+    expect(tx.some((q) => q.sql.includes('DELETE FROM fixed_assets'))).toBe(true);
+  });
+
+  it('getFixedAssetsSummary aggregates the whole register server-side', async () => {
+    mockDb(async (sql) => {
+      void sql;
+      return {
+        success: true,
+        rows: [{
+          total_count: 40, active_count: 37, disposed_count: 3, fully_count: 5,
+          warranty_soon: 2, cost_total: 900000, acc_total: 300000, nbv_total: 550000,
+        }],
+      };
+    });
+    const res = await fixedAssetsApi.getFixedAssetsSummary(COMPANY_ID);
+    expect(res.success).toBe(true);
+    expect(res.data).toMatchObject({
+      totalCount: 40, activeCount: 37, disposedCount: 3,
+      fullyDepreciatedCount: 5, warrantiesExpiringSoon: 2,
+      costTotal: 900000, accumulatedTotal: 300000, nbvTotal: 550000,
+    });
+  });
+
+  it('getFixedAssetsSummary uses the typed RPC surface on desktop (session company, no raw query)', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const summaryRpc = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        total_count: 3, active_count: 2, disposed_count: 1, fully_count: 0,
+        warranty_soon: 0, cost_total: 300, acc_total: 60, nbv_total: 240,
+      }],
+    }));
+    (window as unknown as Record<string, unknown>).electronDB = { assets: { summary: summaryRpc } };
+    try {
+      const res = await fixedAssetsApi.getFixedAssetsSummary(COMPANY_ID);
+      expect(res.success).toBe(true);
+      expect(res.data).toMatchObject({ totalCount: 3, costTotal: 300, nbvTotal: 240 });
+      expect(summaryRpc).toHaveBeenCalledWith({
+        today: expect.any(String),
+        in30Days: expect.any(String),
+        status: null,
+      });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
   });
 
   it('updateFixedAsset locks the purchase date once depreciation posted', async () => {
@@ -298,6 +442,17 @@ describe('fixedAssetsApi.runDepreciation', () => {
     expect(Number(bump.params?.[0])).toBe(1000);
   });
 
+  it('previewDepreciationRun reports lines without posting anything', async () => {
+    const { tx } = runDb();
+    const res = await fixedAssetsApi.previewDepreciationRun(COMPANY_ID, 2026, 4);
+    expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+    if (!res.success) return;
+    expect(res.data?.total).toBe(1000);
+    expect(res.data?.lines).toHaveLength(1);
+    expect(res.data?.lines[0]).toMatchObject({ code: 'FA-0001', charge: 1000, targetAccumulated: 3000, nbvAfter: 9000 });
+    expect(tx).toHaveLength(0);
+  });
+
   it('skips idempotently when the period reference already exists', async () => {
     const { tx } = mockDb(async (sql) => {
       if (sql.includes('FROM fixed_assets')) return { success: true, rows: [ASSET_ROW] };
@@ -347,18 +502,20 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     });
   }
 
-  it('books a balanced disposal JE (loss) + terminal flip', async () => {
+  it('books catch-up depreciation to disposal date + balanced JE + terminal flip', async () => {
     const { tx } = disposeDb();
-    // NBV 9000, proceeds 7000 → loss 2000.
+    // Stale register acc 3000, but by 2026-09-01 seven months have elapsed
+    // → target 7000 (catch-up 4000), disposal NBV 5000, proceeds 7000 → gain 2000.
     const res = await fixedAssetsApi.disposeFixedAsset(
       COMPANY_ID, ASSET_ID,
-      { date: '2026-09-01', proceeds: 7000, cashBoxId: BOX_ID, reason: 'sold below book value' },
+      { date: '2026-09-01', proceeds: 7000, cashBoxId: BOX_ID, reason: 'sold below stale book value' },
       USER_ID
     );
     expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
     if (!res.success) return;
-    expect(res.data?.loss).toBe(2000);
-    expect(res.data?.gain).toBe(0);
+    expect(res.data?.catchUpDepreciation).toBe(4000);
+    expect(res.data?.gain).toBe(2000);
+    expect(res.data?.loss).toBe(0);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
     const n = (flat.length - 6) / 4;
@@ -367,17 +524,34 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
       debit: Number(flat[6 + i * 4 + 1]),
       credit: Number(flat[6 + i * 4 + 2]),
     }));
-    // Dr accumulated 3000 + Dr cash 7000 + Dr loss 2000 = Cr cost 12000.
+    // Dr catch-up expense 4000 + Dr accumulated cleared 7000 + Dr cash 7000
+    // = Cr accumulated catch-up 4000 + Cr cost 12000 + Cr gain 2000.
     const dr = legs.reduce((s, l) => s + l.debit, 0);
-    expect(dr).toBe(12000);
+    expect(dr).toBe(18000);
     expect(dr).toBe(legs.reduce((s, l) => s + l.credit, 0));
-    expect(legs.find((l) => l.acc === 'acc-default_misc_expense')).toMatchObject({ debit: 2000 });
+    expect(legs.find((l) => l.acc === 'acc-default_depreciation_expense')).toMatchObject({ debit: 4000 });
+    expect(legs.find((l) => l.acc === 'acc-default_asset_disposal_gain')).toMatchObject({ credit: 2000 });
     const flip = tx.find((q) => q.sql.includes("status = 'disposed'"))!;
     expect(flip).toBeDefined();
   });
 
+  it('books a loss when proceeds fall below the disposal-date NBV', async () => {
+    disposeDb();
+    // Disposal NBV 5000 (after catch-up), proceeds 3000 → loss 2000.
+    const res = await fixedAssetsApi.disposeFixedAsset(
+      COMPANY_ID, ASSET_ID,
+      { date: '2026-09-01', proceeds: 3000, cashBoxId: BOX_ID, reason: 'sold below book value' },
+      USER_ID
+    );
+    expect(res.success).toBe(true);
+    if (!res.success) return;
+    expect(res.data?.loss).toBe(2000);
+    expect(res.data?.gain).toBe(0);
+  });
+
   it('books a gain when proceeds exceed NBV', async () => {
     const { tx } = disposeDb();
+    // Disposal NBV 5000, proceeds 10000 → gain 5000.
     const res = await fixedAssetsApi.disposeFixedAsset(
       COMPANY_ID, ASSET_ID,
       { date: '2026-09-01', proceeds: 10000, cashBoxId: BOX_ID, reason: 'sold above book value' },
@@ -385,7 +559,7 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     );
     expect(res.success).toBe(true);
     if (!res.success) return;
-    expect(res.data?.gain).toBe(1000);
+    expect(res.data?.gain).toBe(5000);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
     const n = (flat.length - 6) / 4;
@@ -394,7 +568,7 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
       debit: Number(flat[6 + i * 4 + 1]),
       credit: Number(flat[6 + i * 4 + 2]),
     }));
-    expect(legs.find((l) => l.acc === 'acc-default_asset_disposal_gain')).toMatchObject({ credit: 1000 });
+    expect(legs.find((l) => l.acc === 'acc-default_asset_disposal_gain')).toMatchObject({ credit: 5000 });
   });
 
   it('falls back to inventory-surplus gains when the disposal key is unmapped', async () => {
@@ -425,7 +599,7 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
       debit: Number(flat[6 + i * 4 + 1]),
       credit: Number(flat[6 + i * 4 + 2]),
     }));
-    expect(legs.find((l) => l.acc === 'acc-default_inventory_surplus')).toMatchObject({ credit: 1000 });
+    expect(legs.find((l) => l.acc === 'acc-default_inventory_surplus')).toMatchObject({ credit: 5000 });
   });
 
   it('requires a cash box when proceeds exist, and refuses disposed assets', async () => {

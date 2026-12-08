@@ -3569,7 +3569,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
                FROM tax_periods
               WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
-              ORDER BY end_date DESC LIMIT 1`,
+              ORDER BY CASE WHEN status IN ('closed', 'filed') THEN 0 WHEN status = 'open' THEN 2 ELSE 1 END,
+                       end_date DESC LIMIT 1`,
       params: [session.user.companyId, String(p.date || '').slice(0, 10)],
     }),
     validate: (p) => {
@@ -3629,6 +3630,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                AND ((status = 'open' AND $1::varchar = 'closed')
                  OR (status = 'closed' AND $1::varchar IN ('open', 'filed'))
                  OR (status = $1::varchar))
+               AND ($1::varchar NOT IN ('closed', 'filed') OR status = $1::varchar OR NOT EXISTS (
+                 SELECT 1 FROM tax_periods prev
+                  WHERE prev.company_id = $3::uuid AND prev.id <> $2::uuid
+                    AND prev.status = 'open'
+                    AND prev.end_date < (SELECT end_date FROM tax_periods cur WHERE cur.id = $2::uuid AND cur.company_id = $3::uuid)
+               ))
              RETURNING id`,
       params: [String(p.status || ''), String(p.periodId || ''), session.user.companyId],
     }),
@@ -3654,12 +3661,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   registerRpc('tax.vatLegs', {
     paramCount: 5,
     compose: (p, session) => ({
-      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr,
+                   COUNT(*)::int AS cnt
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
               WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
                 AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
-              GROUP BY je.account_id`,
+              AND t.reference NOT LIKE 'VATSET-%'
+               GROUP BY je.account_id`,
       params: [
         session.user.companyId,
         String(p.outputAccountId || ''),
@@ -3676,6 +3685,86 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || '').slice(0, 10))) throw new Error(`${f} must be YYYY-MM-DD`);
       }
     },
+  });
+
+  // ── Fixed-asset register reads (Phase 6 RPC tranche) ─────────────────────
+  // Session-derived company; the renderer fallback (adapter) serves
+  // PGlite/e2e with the identical SQL. Posting paths stay renderer-composed
+  // through the guarded transaction channel, like POS checkout.
+
+  // assets.summary — whole-register aggregates for the KPI cards.
+  registerRpc('assets.summary', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `SELECT
+              COUNT(*)::int AS total_count,
+              COUNT(*) FILTER (WHERE status = 'active')::int AS active_count,
+              COUNT(*) FILTER (WHERE status = 'disposed')::int AS disposed_count,
+              COUNT(*) FILTER (WHERE status = 'active' AND cost - salvage_value > 0.005
+                                 AND accumulated_depreciation >= cost - salvage_value - 0.005)::int AS fully_count,
+              COUNT(*) FILTER (WHERE status = 'active' AND warranty_expiry IS NOT NULL
+                                 AND warranty_expiry >= $2::date AND warranty_expiry <= $3::date)::int AS warranty_soon,
+              COALESCE(SUM(cost), 0) AS cost_total,
+              COALESCE(SUM(accumulated_depreciation), 0) AS acc_total,
+              COALESCE(SUM(CASE WHEN status = 'disposed' THEN 0 ELSE cost - accumulated_depreciation END), 0) AS nbv_total
+            FROM fixed_assets
+           WHERE company_id = $1::uuid AND ($4::varchar IS NULL OR status = $4::varchar)`,
+      params: [
+        session.user.companyId,
+        String(p.today || ''),
+        String(p.in30Days || ''),
+        p.status ? String(p.status) : null,
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['today', 'in30Days']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      if (p.status !== undefined && p.status !== null && !['active', 'disposed'].includes(String(p.status))) {
+        throw new Error('status must be active or disposed');
+      }
+    },
+  });
+
+  // assets.registerTotals — active-register cost/accumulated sums (reconciliation leg 1).
+  registerRpc('assets.registerTotals', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE(SUM(cost), 0) AS cost_total, COALESCE(SUM(accumulated_depreciation), 0) AS acc_total
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // assets.controlLegs — posted GL movement on the two control accounts (leg 2).
+  registerRpc('assets.controlLegs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
+             GROUP BY je.account_id`,
+      params: [
+        session.user.companyId,
+        String(p.fixedAssetsAccountId || ''),
+        String(p.accumulatedAccountId || ''),
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['fixedAssetsAccountId', 'accumulatedAccountId']) {
+        if (!UUID_RE.test(String(p[f] || ''))) throw new Error(`${f} must be a uuid`);
+      }
+    },
+  });
+
+  // assets.forecastRows — active basis rows; the forecast math stays in the renderer.
+  registerRpc('assets.forecastRows', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+      params: [session.user.companyId],
+    }),
   });
 
   // core.getDefaultAccountId — resolve a posting account for the session company.

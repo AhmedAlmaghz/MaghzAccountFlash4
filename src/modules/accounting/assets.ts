@@ -1,4 +1,4 @@
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import {
   validateInput,
   companyIdSchema,
@@ -70,7 +70,16 @@ export function monthsElapsed(purchaseDate: string, asOfDate: string): number {
   const [py, pm, pd] = purchaseDate.split('-').map(Number);
   const [ay, am, ad] = asOfDate.split('-').map(Number);
   if ([py, pm, pd, ay, am, ad].some((n) => !Number.isFinite(n))) return 0;
-  const months = (ay - py) * 12 + (am - pm) + (ad >= pd ? 0 : -1);
+  let months = (ay - py) * 12 + (am - pm);
+  if (ad < pd) {
+    // Month-end anchor: bought on the last day of a month (e.g. Jan 31), the
+    // last day of a shorter month (Feb 28) IS the monthly anniversary —
+    // without this a Jan-31 asset loses its February charge forever.
+    const asOfMonthEnd = new Date(ay, am, 0).getDate();
+    const purchaseMonthEnd = new Date(py, pm, 0).getDate();
+    const isMonthEndAnniversary = ad === asOfMonthEnd && pd === purchaseMonthEnd;
+    if (!isMonthEndAnniversary) months -= 1;
+  }
   return Math.max(0, months);
 }
 
@@ -85,8 +94,11 @@ export interface DepreciationBasis {
  * Target accumulated depreciation as of a date (pure — the single source
  * of truth for both the monthly run and NBV displays).
  * - straight_line: (cost − salvage) / life per month, capped at cost − salvage.
- * - declining_balance: double-declining on NBV per month, never below
- *   salvage (monthly iteration, full precision, rounded once at the end).
+ * - declining_balance: double-declining on NBV per month with the standard
+ *   switch to straight-line on the remaining NBV over the remaining life
+ *   (whichever charge is larger) — pure DDB asymptotes to salvage and never
+ *   finishes inside the useful life, so the switch guarantees the asset
+ *   reaches salvage exactly at the end of its life. Never below salvage.
  */
 export function computeTargetAccumulated(basis: DepreciationBasis, purchaseDate: string, asOfDate: string): number {
   const cost = Math.max(0, Number(basis.cost) || 0);
@@ -97,11 +109,14 @@ export function computeTargetAccumulated(basis: DepreciationBasis, purchaseDate:
   if (basis.method === 'straight_line') {
     return round2(Math.min((elapsed * (cost - salvage)) / life, cost - salvage));
   }
-  const years = life / 12;
-  const annualRate = 2 / years;
+  const annualRate = 2 / (life / 12);
   let nbv = cost;
-  for (let m = 0; m < elapsed && nbv > salvage; m++) {
-    nbv -= Math.min((nbv * annualRate) / 12, nbv - salvage);
+  const months = Math.min(elapsed, life);
+  for (let m = 0; m < months && nbv > salvage; m++) {
+    const remaining = Math.max(1, life - m);
+    const decliningCharge = (nbv * annualRate) / 12;
+    const straightCharge = (nbv - salvage) / remaining;
+    nbv -= Math.min(Math.max(decliningCharge, straightCharge), nbv - salvage);
   }
   return round2(Math.min(cost - nbv, cost - salvage));
 }
@@ -115,9 +130,122 @@ export function periodDepreciation(
   return Math.max(0, round2(target - (Number(asset.accumulatedDepreciation) || 0)));
 }
 
+/** True once accumulated depreciation has consumed the depreciable base. */
+export function isFullyDepreciated(
+  asset: Pick<FixedAsset, 'cost' | 'salvageValue' | 'accumulatedDepreciation'>
+): boolean {
+  const base = (Number(asset.cost) || 0) - (Number(asset.salvageValue) || 0);
+  return base > 0.005 && (Number(asset.accumulatedDepreciation) || 0) >= base - 0.005;
+}
+
+/** Months of useful life left at a date (0 once the life is exhausted). */
+export function remainingLifeMonths(
+  asset: Pick<FixedAsset, 'usefulLifeMonths' | 'purchaseDate'>,
+  asOfDate: string
+): number {
+  const life = Math.max(1, Math.floor(Number(asset.usefulLifeMonths) || 0));
+  return Math.max(0, life - monthsElapsed(asset.purchaseDate, asOfDate));
+}
+
+export interface DisposalPreview {
+  /** Depreciation that must be posted up to the disposal date first. */
+  catchUpDepreciation: number;
+  accumulatedAtDisposal: number;
+  /** NBV after the catch-up — the figure gain/loss is measured against. */
+  netBookValueAtDisposal: number;
+  gain: number;
+  loss: number;
+}
+
+/**
+ * What disposal MUST book on its date (pure): depreciation is charged up to
+ * derecognition (IAS 16), so NBV at disposal includes every month since the
+ * last run — disposing against the stale register accumulated overstates
+ * NBV and misstates the gain/loss by exactly the unposted months.
+ */
+export function previewDisposal(
+  asset: Pick<FixedAsset, 'cost' | 'salvageValue' | 'usefulLifeMonths' | 'method' | 'accumulatedDepreciation' | 'purchaseDate'>,
+  disposalDate: string,
+  proceeds: number
+): DisposalPreview {
+  const catchUpDepreciation = periodDepreciation(asset, disposalDate);
+  const accumulatedAtDisposal = round2((Number(asset.accumulatedDepreciation) || 0) + catchUpDepreciation);
+  const netBookValueAtDisposal = Math.max(0, round2((Number(asset.cost) || 0) - accumulatedAtDisposal));
+  const diff = round2((Number(proceeds) || 0) - netBookValueAtDisposal);
+  return {
+    catchUpDepreciation,
+    accumulatedAtDisposal,
+    netBookValueAtDisposal,
+    gain: diff > 0 ? diff : 0,
+    loss: diff < 0 ? Math.abs(diff) : 0,
+  };
+}
+
+/**
+ * Catch-up the NEXT depreciation run will post if life/method/salvage are
+ * re-estimated today (pure). The stored basis has no prospective-only
+ * anchor, so a re-estimate recomputes the target from purchase — the UI
+ * surfaces this number BEFORE saving so the lump is never a surprise.
+ */
+export function estimateCatchUpOnReestimate(
+  asset: Pick<FixedAsset, 'cost' | 'salvageValue' | 'usefulLifeMonths' | 'method' | 'accumulatedDepreciation' | 'purchaseDate'>,
+  changes: Partial<Pick<FixedAsset, 'salvageValue' | 'usefulLifeMonths' | 'method'>>,
+  asOfDate: string
+): number {
+  const basis: DepreciationBasis = {
+    cost: Number(asset.cost) || 0,
+    salvageValue: changes.salvageValue !== undefined ? Number(changes.salvageValue) || 0 : Number(asset.salvageValue) || 0,
+    usefulLifeMonths: changes.usefulLifeMonths !== undefined ? Number(changes.usefulLifeMonths) || 0 : Number(asset.usefulLifeMonths) || 0,
+    method: changes.method !== undefined ? changes.method : asset.method,
+  };
+  const target = computeTargetAccumulated(basis, asset.purchaseDate, asOfDate);
+  return round2(Math.max(0, target - (Number(asset.accumulatedDepreciation) || 0)));
+}
+
+export interface DepreciationForecastLine {
+  /** Run month being forecast (YYYY-MM). */
+  month: string;
+  charge: number;
+}
+
+/**
+ * Forward depreciation charges for the next N monthly runs (pure): each
+ * asset's simulated accumulated advances month by month exactly as the
+ * real run would compute it (target at the 1st of the following month),
+ * so the forecast total per month equals what runDepreciation will post
+ * if nothing changes. Feeds cash-flow/profit planning (IAS 16 estimates).
+ */
+export function forecastDepreciation(
+  assets: Array<Pick<FixedAsset, 'cost' | 'salvageValue' | 'usefulLifeMonths' | 'method' | 'accumulatedDepreciation' | 'purchaseDate'>>,
+  fromDate: string,
+  months = 12
+): DepreciationForecastLine[] {
+  const n = Math.max(1, Math.min(36, Math.floor(Number(months) || 12)));
+  const [fy, fm] = String(fromDate || '').split('-').map(Number);
+  const base = new Date(Number.isFinite(fy) ? fy : 2026, (Number.isFinite(fm) ? fm : 1) - 1, 1);
+  const simulated = assets.map((a) => ({ asset: a, acc: Number(a.accumulatedDepreciation) || 0 }));
+  const lines: DepreciationForecastLine[] = [];
+  const pad = (x: number) => String(x).padStart(2, '0');
+  for (let step = 0; step < n; step++) {
+    const runMonth = new Date(base.getFullYear(), base.getMonth() + step, 1);
+    const targetAsOf = new Date(runMonth.getFullYear(), runMonth.getMonth() + 1, 1);
+    const targetStr = `${targetAsOf.getFullYear()}-${pad(targetAsOf.getMonth() + 1)}-01`;
+    let charge = 0;
+    for (const s of simulated) {
+      const target = computeTargetAccumulated(s.asset, s.asset.purchaseDate, targetStr);
+      const c = Math.max(0, round2(target - s.acc));
+      s.acc = round2(s.acc + c);
+      charge = round2(charge + c);
+    }
+    lines.push({ month: `${runMonth.getFullYear()}-${pad(runMonth.getMonth() + 1)}`, charge });
+  }
+  return lines;
+}
+
 function mapAssetRow(r: Record<string, unknown>): FixedAsset {
   const cost = Number(r.cost) || 0;
   const acc = Number(r.accumulated_depreciation) || 0;
+  const disposed = String(r.status) === 'disposed';
   return {
     id: String(r.id),
     companyId: String(r.company_id),
@@ -131,14 +259,159 @@ function mapAssetRow(r: Record<string, unknown>): FixedAsset {
     usefulLifeMonths: Number(r.useful_life_months) || 0,
     method: String(r.method) === 'declining_balance' ? 'declining_balance' : 'straight_line',
     accumulatedDepreciation: acc,
-    netBookValue: round2(cost - acc),
-    status: String(r.status) === 'disposed' ? 'disposed' : 'active',
+    // A disposed asset is derecognized: its GL cost/accumulated were cleared
+    // by the disposal JE, so showing cost − acc would double-count a ghost.
+    netBookValue: disposed ? 0 : Math.max(0, round2(cost - acc)),
+    status: disposed ? 'disposed' : 'active',
     disposedAt: r.disposed_at ? toDateString(r.disposed_at) || undefined : undefined,
     location: r.location ? String(r.location) : undefined,
     custodian: r.custodian ? String(r.custodian) : undefined,
     serialNumber: r.serial_number ? String(r.serial_number) : undefined,
     warrantyExpiry: r.warranty_expiry ? toDateString(r.warranty_expiry) || undefined : undefined,
     notes: r.notes ? String(r.notes) : undefined,
+  };
+}
+
+type Db = Awaited<ReturnType<typeof getDbAdapter>>;
+
+/**
+ * Tax-period lock for asset postings (capitalization, depreciation,
+ * disposal): the fiscal gate alone let a cash-funded purchase post into a
+ * filed VAT period — every GL posting path must pass BOTH gates.
+ */
+async function assertTaxPeriodOpenForAsset(
+  companyId: string,
+  date: string,
+  adapter: Db
+): Promise<{ open: true } | { open: false; error: string }> {
+  const { assertPeriodOpen } = await import('@/modules/tax/engine');
+  const gate = await assertPeriodOpen(companyId, date, adapter);
+  if (gate.open) return { open: true };
+  const p = gate.period;
+  return {
+    open: false,
+    error: `الفترة الضريبية ${p.startDate} — ${p.endDate} مقفلة/مقدَّمة — لا يمكن الترحيل بتاريخ داخلها`,
+  };
+}
+
+export interface FixedAssetSummary {
+  totalCount: number;
+  activeCount: number;
+  disposedCount: number;
+  fullyDepreciatedCount: number;
+  warrantiesExpiringSoon: number;
+  costTotal: number;
+  accumulatedTotal: number;
+  nbvTotal: number;
+}
+
+export interface DepreciationPreviewLine {
+  assetId: string;
+  code: string;
+  nameAr: string;
+  charge: number;
+  targetAccumulated: number;
+  accumulated: number;
+  nbvAfter: number;
+}
+
+export interface DepreciationPreview {
+  year: number;
+  month: number;
+  asOf: string;
+  targetAsOf: string;
+  lines: DepreciationPreviewLine[];
+  total: number;
+  skipped: number;
+}
+
+function depreciationPeriodParts(year: number, month: number): { asOf: string; targetAsOf: string } {
+  const lastDay = new Date(year, month, 0);
+  const asOf = `${lastDay.getFullYear()}-${String(lastDay.getMonth() + 1).padStart(2, '0')}-${String(lastDay.getDate()).padStart(2, '0')}`;
+  // Target as of the 1st of NEXT month: with floor month-counting this
+  // credits the run month itself exactly once (Jan purchase + Jan run = 1
+  // month when bought on/before the 1st), while a mid-month purchase never
+  // over-accrues. The JE is still dated the month-end above.
+  const nextMonth = new Date(year, month, 1);
+  const targetAsOf = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-01`;
+  return { asOf, targetAsOf };
+}
+
+/** Shared loader for the depreciation preview and the posting run. */
+async function loadDepreciationPreview(
+  companyId: string,
+  year: number,
+  month: number,
+  adapter: Db
+): Promise<{ success: boolean; data?: DepreciationPreview; error?: string }> {
+  const v = validateInput(depreciationRunSchema, { companyId, year, month });
+  if (!v.success) return { success: false, error: v.error };
+  const { asOf, targetAsOf } = depreciationPeriodParts(year, month);
+  if (asOf > todayStr()) return { success: false, error: 'Cannot depreciate a future month' };
+  const list = await adapter.query(
+    `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
+    [companyId, asOf]
+  );
+  if (!list.success) return { success: false, error: list.error };
+  const refOf = (code: string) => `DEP-${year}-${String(month).padStart(2, '0')}-${code}`;
+  // One query for all existing refs of this month (N+1 per asset would
+  // issue a round-trip per row — 500 assets = 500 queries pre-transaction).
+  const codes = ((list.rows || []) as Record<string, unknown>[]).map((r) => String(r.code || ''));
+  const refs = codes.map(refOf);
+  const existRes = await adapter.query(
+    `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
+    [companyId, refs]
+  );
+  if (!existRes.success) return { success: false, error: existRes.error };
+  const existing = new Set(((existRes.rows || []) as Record<string, unknown>[]).map((r) => String(r.reference)));
+  const lines: DepreciationPreviewLine[] = [];
+  let skipped = 0;
+  let total = 0;
+  for (const r of (list.rows || []) as Record<string, unknown>[]) {
+    const asset = mapAssetRow(r);
+    const amount = periodDepreciation(asset, targetAsOf);
+    if (amount < 0.005 || existing.has(refOf(asset.code))) {
+      skipped++;
+      continue;
+    }
+    const targetAccumulated = computeTargetAccumulated(asset, asset.purchaseDate, targetAsOf);
+    lines.push({
+      assetId: asset.id,
+      code: asset.code,
+      nameAr: asset.nameAr,
+      charge: amount,
+      targetAccumulated,
+      accumulated: asset.accumulatedDepreciation,
+      nbvAfter: Math.max(0, round2(asset.cost - targetAccumulated)),
+    });
+    total = round2(total + amount);
+  }
+  return { success: true, data: { year, month, asOf, targetAsOf, lines, total, skipped } };
+}
+
+/**
+ * Typed-RPC surface for the register READ paths (summary, reconciliation,
+ * forecast rows). On desktop the SQL lives in the main process and the
+ * company id comes from the session; the adapter fallback below serves
+ * PGlite/e2e. Posting paths (capitalize/depreciate/dispose) stay on the
+ * guarded transaction channel by design.
+ */
+type RpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+
+function assetsRpc(): NonNullable<NonNullable<Window['electronDB']>['assets']> | null {
+  return (typeof window !== 'undefined' && window.electronDB?.assets) || null;
+}
+
+function mapSummaryRow(r: Record<string, unknown>): FixedAssetSummary {
+  return {
+    totalCount: Number(r.total_count) || 0,
+    activeCount: Number(r.active_count) || 0,
+    disposedCount: Number(r.disposed_count) || 0,
+    fullyDepreciatedCount: Number(r.fully_count) || 0,
+    warrantiesExpiringSoon: Number(r.warranty_soon) || 0,
+    costTotal: round2(Number(r.cost_total) || 0),
+    accumulatedTotal: round2(Number(r.acc_total) || 0),
+    nbvTotal: round2(Number(r.nbv_total) || 0),
   };
 }
 
@@ -222,6 +495,188 @@ export const fixedAssetsApi = {
   },
 
   /**
+   * Whole-register aggregates (the page KPI cards must NOT sum the visible
+   * 25-row page — with >25 assets that understates cost/NBV silently).
+   * Optional status narrows the set the same way the register filter does.
+   */
+  async getFixedAssetsSummary(
+    companyId: string,
+    status?: 'active' | 'disposed'
+  ): Promise<{ success: boolean; data?: FixedAssetSummary; error?: string }> {
+    try {
+      const v = validateInput(companyIdSchema, companyId);
+      if (!v.success) return { success: false, error: v.error };
+      const in30Days = (() => {
+        const d = new Date();
+        d.setDate(d.getDate() + 30);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      })();
+      const today = todayStr();
+      if (isElectronPg() && assetsRpc()?.summary) {
+        const res = (await assetsRpc()!.summary({
+          today,
+          in30Days,
+          status: status || null,
+        })) as RpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: mapSummaryRow((res.rows?.[0] || {}) as Record<string, unknown>) };
+      }
+      const adapter = await getDbAdapter();
+      const params: unknown[] = [companyId, today, in30Days];
+      let statusClause = '';
+      if (status) {
+        params.push(status);
+        statusClause = ` AND status = $${params.length}`;
+      }
+      const res = await adapter.query(
+        `SELECT
+           COUNT(*)::int AS total_count,
+           COUNT(*) FILTER (WHERE status = 'active')::int AS active_count,
+           COUNT(*) FILTER (WHERE status = 'disposed')::int AS disposed_count,
+           COUNT(*) FILTER (WHERE status = 'active' AND cost - salvage_value > 0.005
+                              AND accumulated_depreciation >= cost - salvage_value - 0.005)::int AS fully_count,
+           COUNT(*) FILTER (WHERE status = 'active' AND warranty_expiry IS NOT NULL
+                              AND warranty_expiry >= $2::date AND warranty_expiry <= $3::date)::int AS warranty_soon,
+           COALESCE(SUM(cost), 0) AS cost_total,
+           COALESCE(SUM(accumulated_depreciation), 0) AS acc_total,
+           COALESCE(SUM(CASE WHEN status = 'disposed' THEN 0 ELSE cost - accumulated_depreciation END), 0) AS nbv_total
+         FROM fixed_assets WHERE company_id = $1::uuid${statusClause}`,
+        params
+      );
+      if (!res.success) return { success: false, error: res.error };
+      const r = (res.rows?.[0] || {}) as Record<string, unknown>;
+      return { success: true, data: mapSummaryRow(r) };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  /**
+   * Register ↔ GL control reconciliation: the active register's cost and
+   * accumulated must equal the 12101 / 12102 control balances. Drift means
+   * a JE was posted (or deleted) outside this register — surfaced loudly
+   * instead of letting the balance sheet disagree with the register.
+   */
+  async reconcileFixedAssets(
+    companyId: string
+  ): Promise<{
+    success: boolean;
+    data?: { registerCost: number; registerAccumulated: number; glCost: number; glAccumulated: number; costVariance: number; accumulatedVariance: number; balanced: boolean };
+    error?: string;
+  }> {
+    try {
+      const v = validateInput(companyIdSchema, companyId);
+      if (!v.success) return { success: false, error: v.error };
+      const accs = await resolveDepreciationAccounts(companyId);
+      if (!accs.success || !accs.ids) return { success: false, error: accs.error };
+      let regRow: Record<string, unknown>;
+      let legRows: Record<string, unknown>[];
+      if (isElectronPg() && assetsRpc()?.registerTotals && assetsRpc()?.controlLegs) {
+        const rpc = assetsRpc()!;
+        const [regRes, legsRes] = await Promise.all([
+          rpc.registerTotals({}) as Promise<RpcEnvelope>,
+          rpc.controlLegs({
+            fixedAssetsAccountId: accs.ids.fixedAssets,
+            accumulatedAccountId: accs.ids.accumulated,
+          }) as Promise<RpcEnvelope>,
+        ]);
+        if (!regRes.success) return { success: false, error: regRes.error };
+        if (!legsRes.success) return { success: false, error: legsRes.error };
+        regRow = (regRes.rows?.[0] || {}) as Record<string, unknown>;
+        legRows = (legsRes.rows || []) as Record<string, unknown>[];
+      } else {
+        const adapter = await getDbAdapter();
+        const reg = await adapter.query(
+          `SELECT COALESCE(SUM(cost), 0) AS cost_total, COALESCE(SUM(accumulated_depreciation), 0) AS acc_total
+             FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+          [companyId]
+        );
+        if (!reg.success) return { success: false, error: reg.error };
+        const legs = await adapter.query(
+          `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+             FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+            WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
+            GROUP BY je.account_id`,
+          [companyId, accs.ids.fixedAssets, accs.ids.accumulated]
+        );
+        if (!legs.success) return { success: false, error: legs.error };
+        regRow = (reg.rows?.[0] || {}) as Record<string, unknown>;
+        legRows = (legs.rows || []) as Record<string, unknown>[];
+      }
+      const legOf = (accountId: string) =>
+        legRows.find((r) => String(r.account_id) === String(accountId)) || {};
+      const costLeg = legOf(accs.ids.fixedAssets);
+      const accLeg = legOf(accs.ids.accumulated);
+      const glCost = round2((Number(costLeg.dr) || 0) - (Number(costLeg.cr) || 0));
+      const glAccumulated = round2((Number(accLeg.cr) || 0) - (Number(accLeg.dr) || 0));
+      const registerCost = round2(Number(regRow.cost_total) || 0);
+      const registerAccumulated = round2(Number(regRow.acc_total) || 0);
+      const costVariance = round2(registerCost - glCost);
+      const accumulatedVariance = round2(registerAccumulated - glAccumulated);
+      return {
+        success: true,
+        data: {
+          registerCost,
+          registerAccumulated,
+          glCost,
+          glAccumulated,
+          costVariance,
+          accumulatedVariance,
+          balanced: Math.abs(costVariance) < 0.01 && Math.abs(accumulatedVariance) < 0.01,
+        },
+      };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  /** Read-only depreciation preview (what a run WOULD post) for the confirm UI. */
+  async previewDepreciationRun(
+    companyId: string,
+    year: number,
+    month: number
+  ): Promise<{ success: boolean; data?: DepreciationPreview; error?: string }> {
+    try {
+      const v = validateInput(depreciationRunSchema, { companyId, year, month });
+      if (!v.success) return { success: false, error: v.error };
+      const adapter = await getDbAdapter();
+      return loadDepreciationPreview(companyId, year, month, adapter);
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  /** Forward depreciation forecast (next N monthly runs) for planning. */
+  async getDepreciationForecast(
+    companyId: string,
+    months = 12
+  ): Promise<{ success: boolean; data?: { lines: DepreciationForecastLine[]; total: number }; error?: string }> {
+    try {
+      const v = validateInput(companyIdSchema, companyId);
+      if (!v.success) return { success: false, error: v.error };
+      let assets: FixedAsset[];
+      if (isElectronPg() && assetsRpc()?.forecastRows) {
+        const res = (await assetsRpc()!.forecastRows({})) as RpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        assets = ((res.rows || []) as Record<string, unknown>[]).map((r) => mapAssetRow(r));
+      } else {
+        const adapter = await getDbAdapter();
+        const list = await adapter.query(
+          `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+             FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+          [companyId]
+        );
+        if (!list.success) return { success: false, error: list.error };
+        assets = ((list.rows || []) as Record<string, unknown>[]).map((r) => mapAssetRow(r));
+      }
+      const lines = forecastDepreciation(assets, todayStr(), months);
+      return { success: true, data: { lines, total: round2(lines.reduce((s, l) => s + l.charge, 0)) } };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  /**
    * Register an asset AND capitalize it (Dr 12101 / Cr treasury|payables|
    * opening-equity) — ONE atomic batch. The GL cost leg is what depreciation
    * and the balance sheet read; a register without its JE would understate
@@ -258,6 +713,9 @@ export const fixedAssetsApi = {
       if (v.data.funding.kind === 'cash' && !v.data.funding.cashBoxId) {
         return { success: false, error: 'Cash box is required for cash-funded acquisition' };
       }
+      if (v.data.purchaseDate > todayStr()) {
+        return { success: false, error: 'Purchase date cannot be in the future' };
+      }
       let code = (v.data.code || '').trim();
       if (!code) {
         const seq = await getNextDocumentNumber(v.data.companyId, 'fixed_asset', userId);
@@ -269,6 +727,8 @@ export const fixedAssetsApi = {
       if (!gate.open) {
         return { success: false, error: `السنة المالية ${gate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
+      const taxGate = await assertTaxPeriodOpenForAsset(v.data.companyId, v.data.purchaseDate, adapter);
+      if (!taxGate.open) return { success: false, error: taxGate.error };
       const cost = round2(v.data.cost);
       const accs = await resolveDepreciationAccounts(v.data.companyId);
       if (!accs.success || !accs.ids) return { success: false, error: accs.error };
@@ -333,23 +793,28 @@ export const fixedAssetsApi = {
     companyId: string,
     data: { nameAr?: string; nameEn?: string; category?: string; purchaseDate?: string; salvageValue?: number; usefulLifeMonths?: number; method?: DepreciationMethod; location?: string; custodian?: string; serialNumber?: string; warrantyExpiry?: string | null; notes?: string },
     userId?: string
-  ): Promise<{ success: boolean; error?: string }> {
+  ): Promise<{ success: boolean; error?: string; catchUpEstimate?: number }> {
     try {
       const idv = validateInput(idCompanySchema, { id, companyId });
       if (!idv.success) return { success: false, error: idv.error };
       const v = validateInput(updateFixedAssetSchema, data);
       if (!v.success) return { success: false, error: v.error };
+      if (v.data.purchaseDate !== undefined && v.data.purchaseDate > todayStr()) {
+        return { success: false, error: 'Purchase date cannot be in the future' };
+      }
       const adapter = await getDbAdapter();
       const cur = await adapter.query(
-        `SELECT status, cost, accumulated_depreciation FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+        `SELECT status, cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
         [id, companyId]
       );
       if (!cur.success) return { success: false, error: cur.error };
       const row = cur.rows?.[0] as Record<string, unknown> | undefined;
       if (!row) return { success: false, error: 'Fixed asset not found' };
       if (String(row.status) !== 'active') return { success: false, error: 'Disposed assets are terminal' };
-      // Anchors (cost, purchase date) are immutable once depreciation posted;
-      // life/method/salvage are prospective re-estimates by design.
+      // Anchors (cost, purchase date) are immutable once depreciation posted.
+      // Life/method/salvage are re-estimates: the next run recomputes the
+      // target from purchase, so surface that catch-up explicitly instead
+      // of letting it land as a silent lump (see estimateCatchUpOnReestimate).
       if ((Number(row.accumulated_depreciation) || 0) > 0 && v.data.purchaseDate !== undefined) {
         return { success: false, error: 'Purchase date is locked once depreciation is posted' };
       }
@@ -382,19 +847,36 @@ export const fixedAssetsApi = {
         values
       );
       if (!res.success) return { success: false, error: res.error };
+      const reestimated =
+        v.data.salvageValue !== undefined || v.data.usefulLifeMonths !== undefined || v.data.method !== undefined;
+      if (reestimated && (Number(row.accumulated_depreciation) || 0) > 0) {
+        const current = mapAssetRow(row);
+        const catchUpEstimate = estimateCatchUpOnReestimate(current, {
+          salvageValue: v.data.salvageValue,
+          usefulLifeMonths: v.data.usefulLifeMonths,
+          method: v.data.method,
+        }, todayStr());
+        if (catchUpEstimate >= 0.005) return { success: true, catchUpEstimate };
+      }
       return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
   },
 
-  async deleteFixedAsset(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  /**
+   * Delete a never-depreciated active asset AND reverse its capitalization
+   * JE in the same transaction. Deleting the register row alone (the old
+   * behavior) orphaned the Dr 12101 cost in the GL forever with no asset
+   * behind it. The reversal keeps the full audit trail (original JE stays).
+   */
+  async deleteFixedAsset(id: string, companyId: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idv = validateInput(idCompanySchema, { id, companyId });
       if (!idv.success) return { success: false, error: idv.error };
       const adapter = await getDbAdapter();
       const cur = await adapter.query(
-        `SELECT status, accumulated_depreciation FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+        `SELECT status, accumulated_depreciation, code FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
         [id, companyId]
       );
       if (!cur.success) return { success: false, error: cur.error };
@@ -403,11 +885,73 @@ export const fixedAssetsApi = {
       if (String(row.status) !== 'active' || (Number(row.accumulated_depreciation) || 0) > 0) {
         return { success: false, error: 'Only never-depreciated active assets can be deleted — dispose the rest' };
       }
-      const res = await adapter.query(
-        `DELETE FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
-      if (!res.success) return { success: false, error: res.error };
+      const code = String(row.code || '');
+      const statements: TxStatement[] = [];
+      if (code) {
+        const capTx = await adapter.query(
+          `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+          [companyId, code]
+        );
+        if (!capTx.success) return { success: false, error: capTx.error };
+        const capId = (capTx.rows?.[0] as Record<string, unknown> | undefined)?.id;
+        if (capId) {
+          const legsRes = await adapter.query(
+            `SELECT account_id, debit, credit, memo FROM journal_entries WHERE transaction_id = $1::uuid AND company_id = $2::uuid ORDER BY debit DESC`,
+            [capId, companyId]
+          );
+          if (!legsRes.success) return { success: false, error: legsRes.error };
+          const legs = ((legsRes.rows || []) as Record<string, unknown>[]);
+          if (legs.length) {
+            const reversalDate = todayStr();
+            const { assertAccountingPeriodOpen } = await import('@/modules/accounting/yearEnd');
+            const fiscalGate = await assertAccountingPeriodOpen(companyId, reversalDate, adapter);
+            if (!fiscalGate.open) {
+              return { success: false, error: `السنة المالية ${fiscalGate.period.year} مقفلة — لا يمكن عكس الرسملة بتاريخ اليوم` };
+            }
+            const taxGate = await assertTaxPeriodOpenForAsset(companyId, reversalDate, adapter);
+            if (!taxGate.open) return { success: false, error: taxGate.error };
+            const reversalRef = `REV-${code}`;
+            const dup = await adapter.query(
+              `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+              [companyId, reversalRef]
+            );
+            if (!dup.success) return { success: false, error: dup.error };
+            if (dup.rows?.length) return { success: false, error: 'Capitalization already reversed — refresh and retry' };
+            const entries = legs.map((l) => ({
+              accountId: String(l.account_id),
+              debit: Number(l.credit) || 0,
+              credit: Number(l.debit) || 0,
+              memo: `عكس رسملة ${code}`,
+            }));
+            statements.push(buildJournalEntryStatement(companyId, {
+              reference: reversalRef,
+              description: `عكس قيد رسملة أصل محذوف ${code}`,
+              date: reversalDate,
+              totalAmount: round2(entries.reduce((s, e) => s + e.debit, 0)),
+              entries,
+            }));
+          }
+        }
+      }
+      statements.push({
+        sql: `DELETE FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+        params: [id, companyId],
+      });
+      if (statements.length === 1) {
+        const res = await adapter.query(statements[0].sql, statements[0].params);
+        if (!res.success) return { success: false, error: res.error };
+      } else {
+        const result = await runTransaction(statements);
+        if (!result.success) return { success: false, error: result.error };
+        await logAudit({
+          companyId,
+          userId: safeUserId(userId) || 'system',
+          action: 'delete',
+          tableName: 'fixed_assets',
+          recordId: id,
+          newValues: { code, reversedCapitalization: true },
+        }).catch(() => undefined);
+      }
       return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
@@ -429,68 +973,42 @@ export const fixedAssetsApi = {
     try {
       const v = validateInput(depreciationRunSchema, { companyId, year, month });
       if (!v.success) return { success: false, error: v.error };
-      const lastDay = new Date(year, month, 0);
-      const asOf = `${lastDay.getFullYear()}-${String(lastDay.getMonth() + 1).padStart(2, '0')}-${String(lastDay.getDate()).padStart(2, '0')}`;
-      if (asOf > todayStr()) return { success: false, error: 'Cannot depreciate a future month' };
-      // Target as of the 1st of NEXT month: with floor month-counting this
-      // credits the run month itself exactly once (Jan purchase + Jan run =
-      // 1 month), while a mid-month purchase never over-accrues. The JE is
-      // still dated the month-end above.
-      const nextMonth = new Date(year, month, 1);
-      const targetAsOf = `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}-01`;
       const adapter = await getDbAdapter();
+      const preview = await loadDepreciationPreview(companyId, year, month, adapter);
+      if (!preview.success || !preview.data) return { success: false, error: preview.error };
+      const { asOf, lines, skipped, total } = preview.data;
       const { assertAccountingPeriodOpen } = await import('@/modules/accounting/yearEnd');
       const gate = await assertAccountingPeriodOpen(companyId, asOf, adapter);
       if (!gate.open) {
         return { success: false, error: `السنة المالية ${gate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
+      const taxGate = await assertTaxPeriodOpenForAsset(companyId, asOf, adapter);
+      if (!taxGate.open) return { success: false, error: taxGate.error };
       const accs = await resolveDepreciationAccounts(companyId);
       if (!accs.success || !accs.ids) return { success: false, error: accs.error };
-      const list = await adapter.query(
-        `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
-        [companyId, asOf]
-      );
-      if (!list.success) return { success: false, error: list.error };
       const statements: TxStatement[] = [];
       let posted = 0;
-      let skipped = 0;
-      let total = 0;
-      const refOf = (code: string) => `DEP-${year}-${String(month).padStart(2, '0')}-${code}`;
-      // One query for all existing refs of this month (N+1 per asset would
-      // issue a round-trip per row — 500 assets = 500 queries pre-transaction).
-      const codes = ((list.rows || []) as Record<string, unknown>[]).map((r) => String(r.code || ''));
-      const refs = codes.map(refOf);
-      const existRes = await adapter.query(
-        `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
-        [companyId, refs]
-      );
-      if (!existRes.success) return { success: false, error: existRes.error };
-      const existing = new Set(((existRes.rows || []) as Record<string, unknown>[]).map((r) => String(r.reference)));
-      for (const r of (list.rows || []) as Record<string, unknown>[]) {
-        const asset = mapAssetRow(r);
-        const amount = periodDepreciation(asset, targetAsOf);
-        if (amount < 0.005) { skipped++; continue; }
-        const ref = refOf(asset.code);
-        if (existing.has(ref)) { skipped++; continue; }
+      for (const line of lines) {
+        const amount = line.charge;
+        const ref = `DEP-${year}-${String(month).padStart(2, '0')}-${line.code}`;
         statements.push(
           buildJournalEntryStatement(companyId, {
             reference: ref,
-            description: `إهلاك ${asset.nameAr} — ${year}/${String(month).padStart(2, '0')}`,
+            description: `إهلاك ${line.nameAr} — ${year}/${String(month).padStart(2, '0')}`,
             date: asOf,
             totalAmount: amount,
             entries: [
-              { accountId: accs.ids.expense, debit: amount, credit: 0, memo: `إهلاك ${asset.code}` },
-              { accountId: accs.ids.accumulated, debit: 0, credit: amount, memo: `مجمع إهلاك ${asset.code}` },
+              { accountId: accs.ids.expense, debit: amount, credit: 0, memo: `إهلاك ${line.code}` },
+              { accountId: accs.ids.accumulated, debit: 0, credit: amount, memo: `مجمع إهلاك ${line.code}` },
             ],
           })
         );
         statements.push({
           sql: `UPDATE fixed_assets SET accumulated_depreciation = COALESCE(accumulated_depreciation, 0) + $1::numeric, updated_by = $4::uuid, updated_at = NOW()
                 WHERE id = $2::uuid AND company_id = $3::uuid AND status = 'active'`,
-          params: [amount, asset.id, companyId, safeUserId(userId)],
+          params: [amount, line.assetId, companyId, safeUserId(userId)],
         });
         posted++;
-        total = round2(total + amount);
       }
       if (!statements.length) return { success: true, data: { posted: 0, skipped, total: 0 } };
       const result = await runTransaction(statements);
@@ -519,12 +1037,15 @@ export const fixedAssetsApi = {
     id: string,
     input: { date?: string; proceeds?: number; cashBoxId?: string; reason: string },
     userId?: string
-  ): Promise<{ success: boolean; data?: { reference: string; gain: number; loss: number }; error?: string }> {
+  ): Promise<{ success: boolean; data?: { reference: string; gain: number; loss: number; catchUpDepreciation: number }; error?: string }> {
     try {
       const v = validateInput(disposeFixedAssetSchema, { companyId, id, ...input });
       if (!v.success) return { success: false, error: v.error };
       const date = v.data.date || todayStr();
       const proceeds = round2(Number(v.data.proceeds) || 0);
+      if (date > todayStr()) {
+        return { success: false, error: 'Disposal date cannot be in the future' };
+      }
       if (proceeds > 0 && !v.data.cashBoxId) {
         return { success: false, error: 'Cash box is required when disposal has proceeds' };
       }
@@ -538,15 +1059,21 @@ export const fixedAssetsApi = {
       if (!row) return { success: false, error: 'Fixed asset not found' };
       const asset = mapAssetRow(row);
       if (asset.status !== 'active') return { success: false, error: 'Asset already disposed' };
+      if (date < asset.purchaseDate) {
+        return { success: false, error: 'Disposal date cannot be before the purchase date' };
+      }
       const { assertAccountingPeriodOpen } = await import('@/modules/accounting/yearEnd');
       const gate = await assertAccountingPeriodOpen(companyId, date, adapter);
       if (!gate.open) {
         return { success: false, error: `السنة المالية ${gate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
-      const nbv = round2(asset.cost - asset.accumulatedDepreciation);
-      const diff = round2(proceeds - nbv);
-      const gain = diff > 0 ? diff : 0;
-      const loss = diff < 0 ? Math.abs(diff) : 0;
+      const taxGate = await assertTaxPeriodOpenForAsset(companyId, date, adapter);
+      if (!taxGate.open) return { success: false, error: taxGate.error };
+      // Depreciation is charged up to derecognition: catch up every month
+      // since the last run inside this same JE, then measure gain/loss
+      // against the disposal-date NBV (not the stale register figure).
+      const preview = previewDisposal(asset, date, proceeds);
+      const { gain, loss } = preview;
       const accs = await resolveDepreciationAccounts(companyId);
       if (!accs.success || !accs.ids) return { success: false, error: accs.error };
       let cashAcc: string | null = null;
@@ -566,9 +1093,16 @@ export const fixedAssetsApi = {
       );
       if (!dup.success) return { success: false, error: dup.error };
       if (dup.rows?.length) return { success: false, error: `Disposal journal ${reference} already exists — the asset may need a page refresh` };
-      const entries: Array<{ accountId: string; debit: number; credit: number; memo: string }> = [
-        { accountId: accs.ids.accumulated, debit: asset.accumulatedDepreciation, credit: 0, memo: `تصفية مجمع إهلاك ${asset.code}` },
-      ];
+      const entries: Array<{ accountId: string; debit: number; credit: number; memo: string }> = [];
+      if (preview.catchUpDepreciation > 0.005) {
+        entries.push(
+          { accountId: accs.ids.expense, debit: preview.catchUpDepreciation, credit: 0, memo: `إهلاك حتى الاستبعاد ${asset.code}` },
+          { accountId: accs.ids.accumulated, debit: 0, credit: preview.catchUpDepreciation, memo: `مجمع إهلاك حتى الاستبعاد ${asset.code}` },
+        );
+      }
+      entries.push(
+        { accountId: accs.ids.accumulated, debit: preview.accumulatedAtDisposal, credit: 0, memo: `تصفية مجمع إهلاك ${asset.code}` },
+      );
       if (proceeds > 0 && cashAcc) {
         entries.push({ accountId: cashAcc, debit: proceeds, credit: 0, memo: `متحصلات استبعاد ${asset.code}` });
       }
@@ -591,9 +1125,9 @@ export const fixedAssetsApi = {
           entries: entries.map((e) => ({ ...e, memo: e.memo })),
         }),
         {
-          sql: `UPDATE fixed_assets SET status = 'disposed', disposed_at = $3::date, updated_by = $4::uuid, updated_at = NOW()
+          sql: `UPDATE fixed_assets SET status = 'disposed', disposed_at = $3::date, accumulated_depreciation = $5::numeric, updated_by = $4::uuid, updated_at = NOW()
                 WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'active' RETURNING id`,
-          params: [id, companyId, date, safeUserId(userId)],
+          params: [id, companyId, date, safeUserId(userId), preview.accumulatedAtDisposal],
         },
       ];
       const result = await runTransaction(statements);
@@ -604,9 +1138,9 @@ export const fixedAssetsApi = {
         action: 'post',
         tableName: 'fixed_assets',
         recordId: id,
-        newValues: { reference, gain, loss },
+        newValues: { reference, gain, loss, catchUpDepreciation: preview.catchUpDepreciation },
       }).catch(() => undefined);
-      return { success: true, data: { reference, gain, loss } };
+      return { success: true, data: { reference, gain, loss, catchUpDepreciation: preview.catchUpDepreciation } };
     } catch (e) {
       return { success: false, error: String(e) };
     }

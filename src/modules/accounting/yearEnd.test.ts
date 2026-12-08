@@ -18,6 +18,7 @@ import {
   closeAccountingPeriod,
   reopenAccountingPeriod,
   reopenAccountingPeriodById,
+  getFiscalCloseChecklist,
 } from './yearEnd';
 
 // Real zod validation runs here (not mocked) — Zod 4 strict UUIDs need a
@@ -156,6 +157,61 @@ describe('previewFiscalClose', () => {
     expect(res.data?.lines.find((l) => l.code === '41101')).toMatchObject({ debit: 1000, credit: 0 });
     expect(res.data?.lines.find((l) => l.code === '52101')).toMatchObject({ debit: 0, credit: 400 });
   });
+
+  it('flips contra balances instead of emitting negative legs', async () => {
+    mockDb(async (sql) => {
+      if (sql.includes('FROM companies')) return { success: true, rows: [] };
+      if (sql.includes('FROM accounts')) {
+        return {
+          success: true,
+          rows: [
+            // Returns exceeded sales: revenue account carries a DEBIT balance.
+            { account_id: 'a-rev', code: '41101', name: 'مبيعات', type: 'revenue', rev_net: -250, exp_net: 0 },
+            { account_id: 'a-exp', code: '52101', name: 'رواتب', type: 'expense', rev_net: 0, exp_net: 400 },
+          ],
+        };
+      }
+      return { success: true, rows: [] };
+    });
+    const res = await previewFiscalClose(COMPANY_ID, 2024);
+    expect(res.success).toBe(true);
+    expect(res.data?.revenue).toBe(-250);
+    expect(res.data?.expense).toBe(400);
+    expect(res.data?.net).toBe(-650);
+    // Revenue contra closes Cr 250 (never Dr −250); every leg stays ≥ 0.
+    expect(res.data?.lines.find((l) => l.code === '41101')).toMatchObject({ debit: 0, credit: 250 });
+    expect(res.data?.lines.every((l) => l.debit >= 0 && l.credit >= 0)).toBe(true);
+  });
+});
+
+describe('getFiscalCloseChecklist', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('reports critical readiness with advisory warnings', async () => {
+    mockDb(async (sql) => {
+      if (sql.includes('FROM companies')) return { success: true, rows: [] };
+      if (sql.includes('FROM journal_entries')) return { success: true, rows: [{ diff: 0 }] };
+      if (sql.includes("status = 'draft'")) return { success: true, rows: [{ cnt: 2 }] };
+      if (sql.includes("period_type <> 'annual'")) return { success: true, rows: [{ cnt: 0 }] };
+      if (sql.includes('FROM fixed_assets')) return { success: true, rows: [] };
+      if (sql.includes('FROM tax_periods')) return { success: true, rows: [{ cnt: 1 }] };
+      if (sql.includes('FROM default_accounts')) return { success: true, rows: [{ account_id: 'a-retained' }] };
+      return { success: true, rows: [] };
+    });
+    const res = await getFiscalCloseChecklist(COMPANY_ID, 2024);
+    expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+    if (!res.success) return;
+    expect(res.data?.ready).toBe(true);
+    const byKey = Object.fromEntries(res.data!.items.map((i) => [i.key, i]));
+    expect(byKey.trialBalance).toMatchObject({ ok: true, critical: true });
+    expect(byKey.subPeriods).toMatchObject({ ok: true, critical: true });
+    expect(byKey.depreciation).toMatchObject({ ok: true, critical: true, count: 0 });
+    expect(byKey.retainedEarnings).toMatchObject({ ok: true, critical: true });
+    expect(byKey.drafts).toMatchObject({ ok: false, critical: false, count: 2 });
+    expect(byKey.taxPeriods).toMatchObject({ ok: false, critical: false, count: 1 });
+  });
 });
 
 describe('closeFiscalYear', () => {
@@ -247,6 +303,62 @@ describe('closeFiscalYear', () => {
     expect(tx.some((q) => q.sql.includes('accounting_periods'))).toBe(true);
   });
 
+  it('re-close after reopen posts ONLY the delta since the first CLS (CLS-YYYY-2)', async () => {
+    const { tx } = mockDb(async (sql) => {
+      if (sql.includes('FROM companies')) return { success: true, rows: [] };
+      if (sql.includes('year >')) return { success: true, rows: [] };
+      if (sql.includes('year <')) return { success: true, rows: [] };
+      if (sql.includes("period_type <> 'annual'")) return { success: true, rows: [] };
+      if (sql.includes('FROM journal_entries')) {
+        // Prior CLS closed revenue 600 of 1000, expenses fully, retained 200.
+        return {
+          success: true,
+          rows: [
+            { account_id: 'a-rev', dr: 600, cr: 0 },
+            { account_id: 'a-exp', dr: 0, cr: 400 },
+            { account_id: 'a-retained', dr: 0, cr: 200 },
+          ],
+        };
+      }
+      if (sql.includes('SELECT reference FROM transactions')) {
+        return { success: true, rows: [{ reference: 'CLS-2024' }] };
+      }
+      if (sql.includes('FROM transactions')) return { success: true, rows: [{ id: 't-cls' }] };
+      if (sql.includes('FROM accounts')) {
+        return {
+          success: true,
+          rows: [
+            { account_id: 'a-rev', code: '41101', name: 'مبيعات', type: 'revenue', rev_net: 1000, exp_net: 0 },
+            { account_id: 'a-exp', code: '52101', name: 'رواتب', type: 'expense', rev_net: 0, exp_net: 400 },
+          ],
+        };
+      }
+      if (sql.includes('FROM default_accounts')) return { success: true, rows: [{ account_id: 'a-retained' }] };
+      if (sql.includes('FROM accounting_periods') && sql.includes('year =')) return { success: true, rows: [] };
+      return { success: true, rows: [] };
+    });
+    const res = await closeFiscalYear(COMPANY_ID, 2024, 'user-1');
+    expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+    if (!res.success) return;
+    expect(res.data?.reference).toBe('CLS-2024-2');
+    expect(res.data?.net).toBe(400);
+    const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
+    expect(je).toBeDefined();
+    const flat = je.params || [];
+    const n = (flat.length - 6) / 4;
+    const legs = Array.from({ length: n }, (_, i) => ({
+      acc: String(flat[6 + i * 4]),
+      debit: Number(flat[6 + i * 4 + 1]),
+      credit: Number(flat[6 + i * 4 + 2]),
+    }));
+    // Delta only: Dr revenue 400 (the reopened-year activity) / Cr retained 400.
+    expect(legs.find((l) => l.acc === 'a-rev')).toMatchObject({ debit: 400, credit: 0 });
+    expect(legs.find((l) => l.acc === 'a-retained')).toMatchObject({ debit: 0, credit: 400 });
+    expect(legs.find((l) => l.acc === 'a-exp')).toBeUndefined();
+    const dr = legs.reduce((s, l) => s + l.debit, 0);
+    expect(dr).toBe(legs.reduce((s, l) => s + l.credit, 0));
+  });
+
   it('closes a zero-activity year with a flip and no JE', async () => {
     const { tx } = mockDb(async (sql) => {
       if (sql.includes('FROM companies')) return { success: true, rows: [] };
@@ -292,6 +404,19 @@ describe('soft-close guard + range precedence', () => {
     expect(blocked.open).toBe(false);
     const allowed = await assertAccountingPeriodOpen(COMPANY_ID, '2025-01-15', undefined, { allowSoft: true });
     expect(allowed.open).toBe(true);
+  });
+
+  it('any closed covering period locks the date — open monthly cannot bypass closed annual', async () => {
+    mockDb(async () => ({
+      success: true,
+      rows: [
+        { id: 'pM', company_id: COMPANY_ID, year: 2025, period_type: 'monthly', start_date: '2025-01-01', end_date: '2025-01-31', status: 'open', closed_at: null },
+        { id: 'pY', company_id: COMPANY_ID, year: 2025, period_type: 'annual', start_date: '2025-01-01', end_date: '2025-12-31', status: 'closed', closed_at: null },
+      ],
+    }));
+    const res = await assertAccountingPeriodOpen(COMPANY_ID, '2025-01-15');
+    expect(res.open).toBe(false);
+    if (!res.open) expect(res.period.periodType).toBe('annual');
   });
 
   it('prefers the smallest covering range (month beats year)', async () => {

@@ -6,6 +6,9 @@ import {
   setTaxPeriodStatus,
   listTaxPeriods,
   computeVatReturn,
+  fileTaxPeriodWithSettlement,
+  getFilingDueDate,
+  isTaxFilingOverdue,
 } from '@/modules/tax/engine';
 import { accountingApi } from '@/modules/accounting/api';
 import { hrApi } from '@/modules/hr/api';
@@ -100,6 +103,8 @@ export const taxTools: ToolDefinition[] = [
           startDate: p.startDate,
           endDate: p.endDate,
           status: p.status,
+          dueDate: getFilingDueDate(p),
+          overdue: isTaxFilingOverdue(p),
         })),
         total: periods.length,
       };
@@ -170,8 +175,8 @@ export const taxTools: ToolDefinition[] = [
 
   {
     name: 'tax.file_period',
-    labelAr: 'تقديم فترة ضريبية',
-    descriptionAr: 'يعلّم فترة ضريبية مغلقة كمقدَّمة للهيئة (filed) — خطوة نهائية بعد التقديم الفعلي. اعرض الإقرار عبر tax.vat_return أولاً.',
+    labelAr: 'تقديم فترة ضريبية مع التسوية',
+    descriptionAr: 'يقدّم فترة ضريبية مغلقة للهيئة (filed) ويرحّل معها قيد التسوية (مقاصة ضريبة المخرجات والمدخلات VATSET) تاركاً الصافي مستحقاً أو مرحّلاً حسب الإقرار. خطوة نهائية — اعرض الإقرار عبر tax.vat_return أولاً.',
     permission: 'accounting.post',
     dangerLevel: 'write',
     parameters: {
@@ -185,9 +190,16 @@ export const taxTools: ToolDefinition[] = [
     execute: async (args, ctx) => {
       const periodId = str(args.periodId);
       if (!periodId) return { error: 'periodId مطلوب — استخدم tax.list_periods أولاً' };
-      const res = await setTaxPeriodStatus(ctx.companyId, periodId, 'filed');
+      const res = await fileTaxPeriodWithSettlement(ctx.companyId, periodId);
       if (!res.success) return { error: res.error || 'فشل تقديم الفترة' };
-      return { filed: true, periodId };
+      return {
+        filed: true,
+        periodId,
+        settlementReference: res.data?.reference,
+        settlementPosted: res.data?.posted,
+        direction: res.data?.direction,
+        amount: res.data?.amount,
+      };
     },
   },
 
@@ -220,6 +232,12 @@ export const taxTools: ToolDefinition[] = [
         inputVat: res.data?.inputVat,
         netPayable: res.data?.netPayable,
         payable: res.data?.payable,
+        payableAmount: res.data?.payableAmount,
+        carryForward: res.data?.carryForward,
+        outputLegs: res.data?.outputLegs,
+        inputLegs: res.data?.inputLegs,
+        dueDate: getFilingDueDate(period),
+        overdue: isTaxFilingOverdue(period),
         currencyCode: res.data?.currencyCode,
       };
     },

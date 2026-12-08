@@ -8,6 +8,7 @@ import { buildJournalEntryStatement, runTransaction } from '@/core/database/tx';
 import { toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { logAudit } from '@/core/utils/auditLogger';
+import { periodDepreciation } from './assets';
 
 export interface FiscalYearBounds {
   year: number;
@@ -118,20 +119,48 @@ export async function assertAccountingPeriodOpen(
       `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
          FROM accounting_periods
         WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
-        ORDER BY (end_date - start_date) ASC, end_date DESC LIMIT 1`,
+        ORDER BY (end_date - start_date) ASC, end_date DESC`,
       [companyId, day]
     );
     if (!res.success) return blockedPeriod(companyId, day, 'Accounting period lookup failed');
-    const row = (res.rows || [])[0] as Record<string, unknown> | undefined;
-    if (!row || String(row.status) === 'open') return { open: true };
-    if (String(row.status) === 'soft_closed' && opts?.allowSoft) return { open: true };
-    const p = mapPeriodRow(row);
-    const label = p.status === 'soft_closed' ? 'مغلقة مؤقتاً (مراجعة)' : 'مقفلة';
-    return {
-      open: false,
-      period: p,
-      error: `الفترة ${label} — لا يمكن الترحيل بتاريخ داخلها`,
-    };
+    const rows = (res.rows || []) as Record<string, unknown>[];
+    if (!rows.length) return { open: true };
+    // Hierarchy: ANY closed covering period locks the date — an open monthly
+    // sub-period must never override a closed annual period covering it
+    // (the old smallest-range-only check allowed exactly that bypass).
+    const closedRow = rows.find((r) => String(r.status) === 'closed');
+    if (closedRow) {
+      const p = mapPeriodRow(closedRow);
+      return {
+        open: false,
+        period: p,
+        error: `الفترة مقفلة — لا يمكن الترحيل بتاريخ داخلها`,
+      };
+    }
+    // No closed period covers the date. A soft-closed period at ANY level
+    // blocks operational postings (an open monthly row must not bypass a
+    // soft-closed annual one either); { allowSoft } opts into auditor
+    // adjustments. Unknown statuses always fail closed.
+    const unknown = rows.find((r) => {
+      const s = String(r.status);
+      return s !== 'open' && s !== 'soft_closed' && s !== 'closed';
+    });
+    if (unknown) {
+      const p = mapPeriodRow(unknown);
+      return { open: false, period: p, error: `حالة الفترة غير معروفة — لا يمكن الترحيل بتاريخ داخلها` };
+    }
+    if (!opts?.allowSoft) {
+      const soft = rows.find((r) => String(r.status) === 'soft_closed');
+      if (soft) {
+        const p = mapPeriodRow(soft);
+        return {
+          open: false,
+          period: p,
+          error: `الفترة مغلقة مؤقتاً (مراجعة) — لا يمكن الترحيل بتاريخ داخلها`,
+        };
+      }
+    }
+    return { open: true };
   } catch (error) {
     return blockedPeriod(companyId, String(date || '').slice(0, 10), error instanceof Error ? error.message : 'Accounting period lookup failed');
   }
@@ -177,7 +206,13 @@ export async function openAccountingPeriod(
       [companyId, year, startDate, endDate]
     );
     if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Could not open period' };
-    return { success: true, data: mapPeriodRow(res.rows[0] as Record<string, unknown>) };
+    const period = mapPeriodRow(res.rows[0] as Record<string, unknown>);
+    // ON CONFLICT DO UPDATE only bumps updated_at — a closed row stays
+    // closed. Reporting success there was a lie; reopen explicitly instead.
+    if (period.status === 'closed') {
+      return { success: false, error: `Fiscal year ${year} is closed — reopen it explicitly instead of opening` };
+    }
+    return { success: true, data: period };
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -245,6 +280,8 @@ export interface ClosePreviewLine {
   accountId: string;
   code: string;
   name: string;
+  /** Natural closing direction family — needed to re-close deltas after a reopen. */
+  type: 'revenue' | 'expense';
   debit: number;
   credit: number;
 }
@@ -297,16 +334,22 @@ export async function previewFiscalClose(
       const row = r as Record<string, unknown>;
       const isRevenue = String(row.type) === 'revenue';
       // Revenue closes Dr revenue / Cr retained; expense closes Dr retained / Cr expense.
+      // A contra balance (returns exceeding sales, refunds exceeding expense)
+      // is NEGATIVE in its natural direction — flip it to the opposite leg
+      // instead of emitting a negative debit/credit (which corrupts the JE).
       const amount = isRevenue ? Number(row.rev_net) || 0 : Number(row.exp_net) || 0;
       if (Math.abs(amount) < 0.005) continue;
       if (isRevenue) revenue += amount;
       else expense += amount;
+      const abs = Math.round(Math.abs(amount) * 100) / 100;
+      const debitNormal = isRevenue ? amount > 0 : amount < 0;
       lines.push({
         accountId: String(row.account_id),
         code: String(row.code),
         name: String(row.name || ''),
-        debit: isRevenue ? Math.round(amount * 100) / 100 : 0,
-        credit: isRevenue ? 0 : Math.round(amount * 100) / 100,
+        type: isRevenue ? 'revenue' : 'expense',
+        debit: debitNormal ? abs : 0,
+        credit: debitNormal ? 0 : abs,
       });
     }
     revenue = Math.round(revenue * 100) / 100;
@@ -318,6 +361,118 @@ export async function previewFiscalClose(
     };
   } catch (e) {
     return { success: false, error: String(e) };
+  }
+}
+
+export interface FiscalCloseChecklistItem {
+  key: 'trialBalance' | 'drafts' | 'subPeriods' | 'depreciation' | 'taxPeriods' | 'retainedEarnings';
+  ok: boolean;
+  critical: boolean;
+  count?: number;
+  amount?: number;
+}
+
+export interface FiscalCloseChecklist {
+  year: number;
+  startDate: string;
+  endDate: string;
+  ready: boolean;
+  items: FiscalCloseChecklistItem[];
+}
+
+/**
+ * Pre-close readiness checklist (smart gate for the UI): trial-balance
+ * equilibrium, unposted drafts, open sub-periods, unposted depreciation
+ * (which could never post into the year once closed), open tax periods
+ * overlapping the year, and the retained-earnings account mapping.
+ * Critical items block the close button; warnings are advisory.
+ */
+export async function getFiscalCloseChecklist(
+  companyId: string,
+  year: number
+): Promise<{ success: boolean; data?: FiscalCloseChecklist; error?: string }> {
+  try {
+    const v = validateInput(companyIdSchema, companyId);
+    if (!v.success) return { success: false, error: v.error };
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return { success: false, error: 'Invalid fiscal year' };
+    }
+    const adapter = await getDbAdapter();
+    const { startDate, endDate } = await getFiscalYearBounds(companyId, year, adapter);
+    const items: FiscalCloseChecklistItem[] = [];
+
+    const trial = await adapter.query(
+      `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS diff
+         FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+        WHERE je.company_id = $1::uuid AND t.status = 'posted'
+          AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')`,
+      [companyId, startDate, endDate]
+    );
+    const diff = trial.success ? Math.abs(Number((trial.rows?.[0] as Record<string, unknown> | undefined)?.diff) || 0) : Number.NaN;
+    items.push({ key: 'trialBalance', ok: trial.success && diff < 0.01, critical: true, amount: Number.isNaN(diff) ? 0 : Math.round(diff * 100) / 100 });
+
+    const drafts = await adapter.query(
+      `SELECT COUNT(*)::int AS cnt FROM transactions
+        WHERE company_id = $1::uuid AND status = 'draft'
+          AND date >= $2::date AND date < ($3::date + INTERVAL '1 day')`,
+      [companyId, startDate, endDate]
+    );
+    const draftCount = drafts.success ? Number((drafts.rows?.[0] as Record<string, unknown> | undefined)?.cnt) || 0 : 0;
+    items.push({ key: 'drafts', ok: drafts.success && draftCount === 0, critical: false, count: draftCount });
+
+    const subs = await adapter.query(
+      `SELECT COUNT(*)::int AS cnt FROM accounting_periods
+        WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status <> 'closed'`,
+      [companyId, year]
+    );
+    const subCount = subs.success ? Number((subs.rows?.[0] as Record<string, unknown> | undefined)?.cnt) || 0 : 0;
+    items.push({ key: 'subPeriods', ok: subs.success && subCount === 0, critical: true, count: subCount });
+
+    const endPlus = new Date(`${endDate}T00:00:00`);
+    endPlus.setDate(endPlus.getDate() + 1);
+    const targetAsOf = `${endPlus.getFullYear()}-${String(endPlus.getMonth() + 1).padStart(2, '0')}-${String(endPlus.getDate()).padStart(2, '0')}`;
+    const assets = await adapter.query(
+      `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+         FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date`,
+      [companyId, endDate]
+    );
+    let pendingDepreciation = 0;
+    let pendingAmount = 0;
+    if (assets.success) {
+      for (const r of (assets.rows || []) as Record<string, unknown>[]) {
+        const charge = periodDepreciation({
+          cost: Number(r.cost) || 0,
+          salvageValue: Number(r.salvage_value) || 0,
+          usefulLifeMonths: Number(r.useful_life_months) || 0,
+          method: String(r.method) === 'declining_balance' ? 'declining_balance' : 'straight_line',
+          accumulatedDepreciation: Number(r.accumulated_depreciation) || 0,
+          purchaseDate: toDateString(r.purchase_date) || '',
+        }, targetAsOf);
+        if (charge >= 0.005) {
+          pendingDepreciation++;
+          pendingAmount = Math.round((pendingAmount + charge) * 100) / 100;
+        }
+      }
+    }
+    items.push({ key: 'depreciation', ok: assets.success && pendingDepreciation === 0, critical: true, count: pendingDepreciation, amount: pendingAmount });
+
+    const tax = await adapter.query(
+      `SELECT COUNT(*)::int AS cnt FROM tax_periods
+        WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $3::date AND status = 'open'`,
+      [companyId, endDate, startDate]
+    );
+    const taxCount = tax.success ? Number((tax.rows?.[0] as Record<string, unknown> | undefined)?.cnt) || 0 : 0;
+    items.push({ key: 'taxPeriods', ok: tax.success && taxCount === 0, critical: false, count: taxCount });
+
+    const retainedAccountId = await getDefaultAccountId(companyId, 'default_retained_earnings');
+    items.push({ key: 'retainedEarnings', ok: !!retainedAccountId, critical: true });
+
+    return {
+      success: true,
+      data: { year, startDate, endDate, ready: items.filter((i) => i.critical).every((i) => i.ok), items },
+    };
+  } catch (e) {
+    return { success: false, error: e instanceof Error ? e.message : 'Checklist failed' };
   }
 }
 
@@ -364,6 +519,18 @@ export async function closeFiscalYear(
     if (earlier.rows?.length) {
       return { success: false, error: `Cannot close ${year} — fiscal year ${String((earlier.rows[0] as Record<string, unknown>).year)} is still open. Close years oldest-first` };
     }
+    // Sub-period discipline: if this year was broken into months/quarters,
+    // they must be finally closed first (oldest-first) — the annual flip
+    // alone would leave open sub-rows that look postable in the UI.
+    const openSubs = await adapter.query(
+      `SELECT id, status FROM accounting_periods
+        WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status = 'open' LIMIT 1`,
+      [companyId, year]
+    );
+    if (!openSubs.success) return { success: false, error: openSubs.error };
+    if (openSubs.rows?.length && String((openSubs.rows[0] as Record<string, unknown>).status) === 'open') {
+      return { success: false, error: `Cannot close ${year} — sub-periods of this year are still open. Close them oldest-first` };
+    }
     const reference = `CLS-${year}`;
     const existing = await adapter.query(
       `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
@@ -372,9 +539,67 @@ export async function closeFiscalYear(
     if (!existing.success) return { success: false, error: existing.error };
     const preview = await previewFiscalClose(companyId, year);
     if (!preview.success || !preview.data) return { success: false, error: preview.error };
-    const { revenue, expense, net, lines, retainedAccountId } = preview.data;
+    const { net, lines, retainedAccountId } = preview.data;
     if (!retainedAccountId) {
       return { success: false, error: 'Retained-earnings account is not configured (default_retained_earnings)' };
+    }
+    // Re-close after a reopen: a CLS JE already exists, but postings made
+    // while the year was reopened are NOT in it — healing that case with a
+    // bare flip would leave the new P&L activity unclosed forever. Compute
+    // the delta between the full preview and what prior CLS journals
+    // already closed, and post ONLY the delta (CLS-YYYY-2, …). Legacy data
+    // whose CLS legs cannot be read falls back to the heal-only flip.
+    let closingReference = reference;
+    let closingLines = lines;
+    let closingNet = net;
+    let healOnly = false;
+    if (existing.rows?.length) {
+      const legsRes = await adapter.query(
+        `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+           FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+          WHERE je.company_id = $1::uuid AND t.status = 'posted'
+            AND (t.reference = $2 OR t.reference LIKE $3)
+          GROUP BY je.account_id`,
+        [companyId, reference, `${reference}-%`]
+      );
+      if (!legsRes.success) return { success: false, error: legsRes.error };
+      const legs = new Map<string, { dr: number; cr: number }>();
+      for (const r of (legsRes.rows || []) as Record<string, unknown>[]) {
+        legs.set(String(r.account_id), { dr: Number(r.dr) || 0, cr: Number(r.cr) || 0 });
+      }
+      if (!legs.size) {
+        healOnly = true;
+      } else {
+        const deltaLines: ClosePreviewLine[] = [];
+        let deltaNet = 0;
+        for (const l of lines) {
+          const signed = l.type === 'revenue' ? l.debit - l.credit : l.credit - l.debit;
+          const leg = legs.get(l.accountId);
+          const closedSigned = leg ? (l.type === 'revenue' ? leg.dr - leg.cr : leg.cr - leg.dr) : 0;
+          const delta = Math.round((signed - closedSigned) * 100) / 100;
+          if (Math.abs(delta) < 0.005) continue;
+          if (l.type === 'revenue') deltaNet += delta;
+          else deltaNet -= delta;
+          const debitNormal = l.type === 'revenue' ? delta > 0 : delta < 0;
+          deltaLines.push({
+            ...l,
+            debit: debitNormal ? Math.abs(delta) : 0,
+            credit: debitNormal ? 0 : Math.abs(delta),
+          });
+        }
+        if (!deltaLines.length) {
+          healOnly = true;
+        } else {
+          const refsRes = await adapter.query(
+            `SELECT reference FROM transactions WHERE company_id = $1::uuid AND (reference = $2 OR reference LIKE $3)`,
+            [companyId, reference, `${reference}-%`]
+          );
+          const seq = refsRes.success ? ((refsRes.rows || []) as Record<string, unknown>[]).filter((r) => String(r.reference || '')).length + 1 : 2;
+          closingReference = `${reference}-${Math.max(2, seq)}`;
+          closingLines = deltaLines;
+          closingNet = Math.round(deltaNet * 100) / 100;
+        }
+      }
     }
     const statements: Array<{ sql: string; params?: unknown[] }> = [];
     // Serialize concurrent closers of the same year: ensure the row exists,
@@ -391,16 +616,17 @@ export async function closeFiscalYear(
       sql: `SELECT id FROM accounting_periods WHERE company_id = $1::uuid AND year = $2 FOR UPDATE`,
       params: [companyId, year],
     });
-    if (existing.rows?.length) {
-      // Heal: the closing JE exists but the period never flipped.
+    if (healOnly) {
+      // Heal: the closing JE fully covers the preview (or its legs are
+      // unreadable legacy data) but the period never flipped.
       statements.push({
         sql: `UPDATE accounting_periods SET status = 'closed', closed_at = NOW(), updated_at = NOW()
               WHERE company_id = $1::uuid AND year = $2 AND status = 'open'`,
         params: [companyId, year],
       });
-    } else if (lines.length > 0) {
+    } else if (closingLines.length > 0) {
       const entries = [
-        ...lines.map((l) => ({
+        ...closingLines.map((l) => ({
           accountId: l.accountId,
           debit: l.debit,
           credit: l.credit,
@@ -408,20 +634,19 @@ export async function closeFiscalYear(
         })),
         // Retained leg = the plug that balances the entry (Cr on profit).
         // Skipped when net is exactly zero (revenue == expense balances alone).
-        ...(net !== 0
+        ...(closingNet !== 0
           ? [{
               accountId: retainedAccountId,
-              debit: net < 0 ? Math.abs(net) : 0,
-              credit: net > 0 ? net : 0,
+              debit: closingNet < 0 ? Math.abs(closingNet) : 0,
+              credit: closingNet > 0 ? closingNet : 0,
               memo: `صافي نتيجة ${year}`,
             }]
           : []),
       ];
-      // Debits total == credits total == max(revenue, expense) by construction.
-      const total = Math.max(revenue, expense);
+      const total = Math.round(entries.reduce((s, e) => s + e.debit, 0) * 100) / 100;
       statements.push(
         buildJournalEntryStatement(companyId, {
-          reference,
+          reference: closingReference,
           description: `قيد إقفال السنة المالية ${year}`,
           date: endDate,
           totalAmount: total,
@@ -459,9 +684,9 @@ export async function closeFiscalYear(
       action: 'post',
       tableName: 'accounting_periods',
       recordId: `${year}`,
-      newValues: { year, reference, net },
+      newValues: { year, reference: closingReference, net: closingNet },
     });
-    return { success: true, data: { reference, net } };
+    return { success: true, data: { reference: closingReference, net: closingNet } };
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -477,7 +702,8 @@ export async function closeFiscalYear(
 export async function reopenAccountingPeriod(
   companyId: string,
   year: number,
-  userId: string
+  userId: string,
+  reason?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const v = validateInput(companyIdSchema, companyId);
@@ -495,7 +721,7 @@ export async function reopenAccountingPeriod(
     if (!row.success) return { success: false, error: row.error };
     const id = (row.rows?.[0] as Record<string, unknown> | undefined)?.id;
     if (!id) return { success: false, error: `Fiscal year ${year} is not closed` };
-    return reopenAccountingPeriodById(companyId, String(id), userId);
+    return reopenAccountingPeriodById(companyId, String(id), userId, reason);
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -541,9 +767,12 @@ export async function closeAccountingPeriod(
     if (earlier.rows?.length) {
       return { success: false, error: 'Cannot close — an earlier period is still open. Close oldest-first' };
     }
+    // soft_closed → closed (final) is a legal promotion: the old
+    // `status = 'open'` guard matched zero rows yet reported success.
     const res = await adapter.query(
       `UPDATE accounting_periods SET status = $1, closed_at = NOW(), updated_at = NOW()
-        WHERE id = $2::uuid AND company_id = $3::uuid AND status = 'open'`,
+        WHERE id = $2::uuid AND company_id = $3::uuid
+          AND (status = 'open' OR (status = 'soft_closed' AND $1 = 'closed'))`,
       [target, periodId, companyId]
     );
     if (!res.success) return { success: false, error: res.error };
@@ -568,7 +797,8 @@ export async function closeAccountingPeriod(
 export async function reopenAccountingPeriodById(
   companyId: string,
   periodId: string,
-  userId: string
+  userId: string,
+  reason?: string
 ): Promise<{ success: boolean; error?: string }> {
   try {
     const idv = validateInput(idCompanySchema, { id: periodId, companyId });
@@ -605,7 +835,7 @@ export async function reopenAccountingPeriodById(
       action: 'update',
       tableName: 'accounting_periods',
       recordId: periodId,
-      newValues: { periodId, status: 'open', reopened: true, wasFinal },
+      newValues: { periodId, status: 'open', reopened: true, wasFinal, reason: (reason || '').trim() || undefined },
     });
     return { success: true };
   } catch (e) {

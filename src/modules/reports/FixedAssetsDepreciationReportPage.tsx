@@ -22,7 +22,6 @@ interface AssetRow {
   useful_life_months: number;
   method: string;
   accumulated_depreciation: number;
-  current_depreciation: number;
   current_balance: number;
   status: string;
 }
@@ -31,6 +30,7 @@ export const FixedAssetsDepreciationReportPage: React.FC = () => {
   const { t } = useTranslation();
   const { formatCurrency } = useFormatters();
   const companyId = useAppStore((s) => s.activeCompany?.id || '');
+  const company = useAppStore((s) => s.activeCompany);
   const [statusFilter, setStatusFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
 
@@ -44,7 +44,7 @@ export const FixedAssetsDepreciationReportPage: React.FC = () => {
          FROM fixed_assets fa
         WHERE fa.company_id = $1
           AND ($2::varchar IS NULL OR fa.status = $2::varchar)
-          AND ($3::date IS NULL OR fa.purchase_date <= $3::date)
+          AND ($3::date IS NULL OR fa.purchase_date >= $3::date)
         ORDER BY fa.code`,
       [companyId, statusFilter || null, fromDate || null]
     );
@@ -58,7 +58,6 @@ export const FixedAssetsDepreciationReportPage: React.FC = () => {
       useful_life_months: Number(r.useful_life_months ?? 0),
       method: String(r.method ?? 'straight_line'),
       accumulated_depreciation: Number(r.accumulated_depreciation ?? 0),
-      current_depreciation: Number(r.current_balance ?? 0),
       current_balance: Number(r.current_balance ?? 0),
       status: String(r.status ?? 'active'),
     }));
@@ -142,7 +141,7 @@ export const FixedAssetsDepreciationReportPage: React.FC = () => {
       ],
       rows: data,
       meta: { title: t('reports.assetsDepr.title'), direction: 'rtl' },
-      branding: { companyName: companyId, currency: 'YER' },
+      branding: { companyName: company?.name || '', currency: company?.currency || 'YER' },
       filename: `FixedAssetsDepreciation`,
     };
   }

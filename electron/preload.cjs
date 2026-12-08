@@ -328,6 +328,12 @@ contextBridge.exposeInMainWorld('electronDB', {
     listPeriods: (payload = {}) => ipcRenderer.invoke('db:rpc:tax.listPeriods', { ...payload, sessionToken }),
     vatLegs: (payload) => ipcRenderer.invoke('db:rpc:tax.vatLegs', { ...payload, sessionToken }),
   },
+  assets: {
+    summary: (payload) => ipcRenderer.invoke('db:rpc:assets.summary', { ...payload, sessionToken }),
+    registerTotals: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.registerTotals', { ...payload, sessionToken }),
+    controlLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.controlLegs', { ...payload, sessionToken }),
+    forecastRows: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.forecastRows', { ...payload, sessionToken }),
+  },
   pos: {
     getProducts: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getProducts', { ...payload, sessionToken }),
     getActiveShift: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getActiveShift', { ...payload, sessionToken }),

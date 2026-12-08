@@ -124,6 +124,8 @@ const POSTING_PATHS: Array<{ file: string; method: string }> = [
   { file: 'src/modules/accounting/reversal.ts', method: 'reverseVoucher' },
   { file: 'src/modules/accounting/assets.ts', method: 'runDepreciation' },
   { file: 'src/modules/accounting/assets.ts', method: 'disposeFixedAsset' },
+  { file: 'src/modules/accounting/assets.ts', method: 'createFixedAsset' },
+  { file: 'src/modules/accounting/assets.ts', method: 'deleteFixedAsset' },
 ];
 
 /**
@@ -141,8 +143,9 @@ const NO_TAX_GATE = new Map<string, string>([
   ['src/modules/manufacturing/api.ts#startWorkOrder', 'issuing raw materials is an internal transfer (Dr WIP / Cr inventory) — no VAT movement'],
   ['src/modules/manufacturing/api.ts#completeWorkOrder', 'FG receipt + consumption deltas are internal cost movements — no VAT movement'],
   ['src/modules/pos/api.ts#closeShift', 'the cash-difference leg (Dr shortage / Cr surplus) has no VAT movement'],
-  ['src/modules/accounting/assets.ts#runDepreciation', 'depreciation carries no VAT movement by construction'],
-  ['src/modules/accounting/assets.ts#disposeFixedAsset', 'disposal is a capital move; the gain/loss leg has no VAT movement'],
+  // runDepreciation/disposeFixedAsset removed (assets hardening): both now
+  // pass BOTH gates via assertTaxPeriodOpenForAsset + the fiscal gate, like
+  // every other GL posting path — the exceptions are gone rather than stale.
 ]);
 
 /**

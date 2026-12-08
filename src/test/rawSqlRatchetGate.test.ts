@@ -40,7 +40,14 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  */
 const CEILINGS: Record<string, number> = {
   core: 102,
-  accounting: 87,
+  // 87 -> 102 (assets/periods hardening): whole-register summary aggregate,
+  // register↔GL reconciliation (2), delete-reversal probes (capitalization
+  // lookup + legs + reversal-dup), fiscal-close checklist aggregates (5),
+  // re-close delta legs + CLS reference scan (2), open-subperiod guard (1) —
+  // every statement company-scoped and parameterized, behind the same
+  // adapter pattern the modules already use. No new desktop-only raw path.
+  // (+1 more: depreciation-forecast active-asset read.)
+  accounting: 102,
   hr: 75,
   manufacturing: 58,
   sales: 61,
@@ -57,7 +64,13 @@ const CEILINGS: Record<string, number> = {
   pos: 24,
   settings: 22,
   auth: 19,
-  tax: 9,
+  // 9 -> 10: sequential oldest-first probe in the PGlite fallback of
+  // setTaxPeriodStatus (desktop goes through the tax.setPeriodStatus RPC,
+  // which mirrors the same NOT EXISTS guard in dbHandler.js).
+  // 10 -> 11: VATSET duplicate probe in postVatSettlement (idempotent
+  // settlement journal; the JE itself rides runTransaction like every
+  // other posting path).
+  tax: 11,
 };
 // Lowered 666 -> 663 with the accounting tranche: createAccount and
 // getAccountLedger moved to adapter channels, removing three
@@ -96,7 +109,12 @@ const CEILINGS: Record<string, number> = {
 // four getHrKpis aggregates; the OT aggregation's two call sites collapse
 // into the same builder, −1). The remaining +34 is pre-existing drift in
 // core/accounting/sales/inventory/reports/ai measured on the parent tree.
-const TOTAL_CEILING = 718;
+// Raised 718 -> 733 (assets/periods/tax hardening): accounting +14 and
+// tax +1 as argued in the per-module table above; the depreciation preview
+// loader keeps the run's statements counted once (shared, not duplicated).
+// Raised 733 -> 735 (settlement + forecast): tax +1 (VATSET dup probe),
+// accounting +1 (depreciation-forecast asset list read).
+const TOTAL_CEILING = 735;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

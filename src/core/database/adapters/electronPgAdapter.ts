@@ -273,6 +273,15 @@ export interface ElectronDB extends PreloadDB {
     listPeriods(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     vatLegs(payload: { outputAccountId: string; inputAccountId: string; startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
+  // Fixed-asset register reads (summary / reconciliation / forecast rows).
+  // Session-derived company in the main process; posting paths stay on the
+  // guarded transaction channel.
+  assets?: {
+    summary(payload: { today: string; in30Days: string; status?: 'active' | 'disposed' | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    registerTotals(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    controlLegs(payload: { fixedAssetsAccountId: string; accumulatedAccountId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    forecastRows(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+  };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getActiveShift(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -426,6 +435,7 @@ type ElectronRpcSurface = NonNullable<Required<ElectronDB>['accounting']>
   & NonNullable<Required<ElectronDB>['sales']>
   & NonNullable<Required<ElectronDB>['pos']>
   & NonNullable<Required<ElectronDB>['tax']>
+  & NonNullable<Required<ElectronDB>['assets']>
   & NonNullable<Required<ElectronDB>['audit']>
   & NonNullable<Required<ElectronDB>['purchases']>
   & NonNullable<Required<ElectronDB>['core']>;
@@ -471,11 +481,12 @@ function getRPC(): ElectronRpcSurface {
     const sales = db.sales;
     const pos = db.pos;
     const tax = db.tax;
+    const assets = db.assets;
     const audit = db.audit;
     const purchases = db.purchases;
     const core = db.core;
-    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !purchases || !audit || !core) {
-      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/purchases/audit/core)');
+    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core) {
+      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core)');
     }
     // Wrap each surface SEPARATELY and only then merge them.
     //
@@ -494,6 +505,7 @@ function getRPC(): ElectronRpcSurface {
       ...withFailureClassification(sales),
       ...withFailureClassification(pos),
       ...withFailureClassification(tax),
+      ...withFailureClassification(assets),
       ...withFailureClassification(purchases),
       ...withFailureClassification(audit),
       ...withFailureClassification(core),
