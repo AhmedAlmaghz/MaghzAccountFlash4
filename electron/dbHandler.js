@@ -3919,6 +3919,115 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // ── Fiscal-period reads (Phase 7 RPC tranche) ─────────────────────────────
+  // Session-derived company. coveringPeriods/list/preview rows are reads the
+  // checklist and posting gates share; the guard probes are scalar-keyed so
+  // the main process owns the sequencing predicates. MUTATIONS stay on the
+  // guarded transaction channel.
+
+  registerRpc('accounting.fiscalYearStart', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT fiscal_year_start FROM companies WHERE id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.coveringPeriods', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
+              FROM accounting_periods
+             WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
+             ORDER BY (end_date - start_date) ASC, end_date DESC`,
+      params: [session.user.companyId, String(p.date || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date || ''))) throw new Error('date must be YYYY-MM-DD');
+    },
+  });
+
+  registerRpc('accounting.periodList', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
+              FROM accounting_periods WHERE company_id = $1::uuid ORDER BY end_date DESC, year DESC`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.closePreviewRows', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT a.id AS account_id, a.code, a.name_ar AS name, a.type,
+              COALESCE(SUM(je.credit - je.debit), 0) AS rev_net,
+              COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
+         FROM accounts a
+         JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
+         JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
+                              AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+                              AND t.reference NOT LIKE 'CLS-%'
+        WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
+        GROUP BY a.id, a.code, a.name_ar, a.type
+       HAVING ABS(COALESCE(SUM(je.credit - je.debit), 0)) >= 0.005
+           OR ABS(COALESCE(SUM(je.debit - je.credit), 0)) >= 0.005
+        ORDER BY a.code`,
+      params: [session.user.companyId, String(p.startDate || ''), String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  // Sequencing guards, keyed by fiscal year (closeFiscalYear) — one channel,
+  // three fixed predicates selected by an allow-listed kind.
+  registerRpc('accounting.periodGuard', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const kind = String(p.kind || '');
+      const sql = kind === 'laterClosed'
+        ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year > $2 AND status = 'closed' LIMIT 1`
+        : kind === 'earlierOpen'
+          ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year < $2 AND status <> 'closed' ORDER BY year ASC LIMIT 1`
+          : `SELECT id, status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status = 'open' LIMIT 1`;
+      return {
+        sql,
+        params: [session.user.companyId, Number(p.year) || 0],
+      };
+    },
+    validate: (p) => {
+      if (!['laterClosed', 'earlierOpen', 'openSubperiod'].includes(String(p.kind || ''))) {
+        throw new Error('kind must be laterClosed, earlierOpen or openSubperiod');
+      }
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  // Sequencing guards keyed by end_date (sub-period close/reopen).
+  registerRpc('accounting.periodGuardByEnd', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const kind = String(p.kind || '');
+      const sql = kind === 'earlierOpenByEnd'
+        ? `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date < $2::date AND status = 'open' LIMIT 1`
+        : `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date > $2::date AND status = 'closed' LIMIT 1`;
+      return {
+        sql,
+        params: [session.user.companyId, String(p.endDate || '')],
+      };
+    },
+    validate: (p) => {
+      if (!['earlierOpenByEnd', 'laterClosedByEnd'].includes(String(p.kind || ''))) {
+        throw new Error('kind must be earlierOpenByEnd or laterClosedByEnd');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.endDate || ''))) throw new Error('endDate must be YYYY-MM-DD');
+    },
+  });
+
   // core.getDefaultAccountId — resolve a posting account for the session company.
   // 36 call sites across ten files funnel through this one function, so the
   // single raw SELECT here was the whole dependency for every posting path.

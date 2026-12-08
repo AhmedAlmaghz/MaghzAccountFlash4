@@ -139,8 +139,14 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * accounting.closeChecklistCore/Assets (yearEnd 23 -> 18). The pending-
  * depreciation math stays renderer-side (shared helper), exactly like the
  * forecast rows.
+ *
+ * Lowered 400 -> 393 (period-reads RPC): fiscalYearStart, coveringPeriods,
+ * periodList, closePreviewRows and the two sequencing-guard probes moved
+ * behind the accounting surface (yearEnd 18 -> 11). The remaining reachable
+ * statements are the guarded mutations (open/generate/close/reopen flips
+ * and the CLS transaction) which stay on the transaction channel by design.
  */
-const CEILING = 400;
+const CEILING = 393;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -170,7 +176,7 @@ const BASELINE: Record<string, number> = {
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 18,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 18,
+  'src/modules/accounting/yearEnd.ts': 11,
   'src/modules/sales/api.ts': 13,
   'src/modules/accounting/assets.ts': 9,
   'src/core/services/postingService.ts': 10,

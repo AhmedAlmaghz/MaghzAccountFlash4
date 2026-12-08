@@ -67,6 +67,82 @@ function mapPeriodRow(r: Record<string, unknown>): AccountingPeriod {
 }
 
 /**
+ * Typed-RPC reads for the fiscal-period layer (fiscal start, covering
+ * periods, period list, close preview, sequencing guards, CLS probes).
+ * On desktop the SQL lives in the main process (company from the session);
+ * the adapter fallback below serves PGlite/e2e with identical statements.
+ * MUTATIONS (open/generate/close/reopen flips and the CLS journal) stay on
+ * the guarded transaction channel by design.
+ */
+type PeriodRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+
+function accountingRpc(): NonNullable<NonNullable<Window['electronDB']>['accounting']> | null {
+  return (typeof window !== 'undefined' && window.electronDB?.accounting) || null;
+}
+
+function periodsRpcReady(...methods: Array<keyof NonNullable<NonNullable<Window['electronDB']>['accounting']>>): boolean {
+  if (!isElectronPg()) return false;
+  const rpc = accountingRpc();
+  return !!rpc && methods.every((m) => typeof rpc[m] === 'function');
+}
+
+/** Sub-period sequencing probes keyed by end_date (RPC or fallback). */
+async function probeSubperiodGuard(
+  kind: 'earlierOpenByEnd' | 'laterClosedByEnd',
+  companyId: string,
+  endDate: string,
+  adapter: Queryable
+): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+  if (isElectronPg() && periodsRpcReady('periodGuardByEnd')) {
+    const res = (await accountingRpc()!.periodGuardByEnd!({ kind, endDate })) as PeriodRpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const sql = kind === 'earlierOpenByEnd'
+      ? `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date < $2::date AND status = 'open' LIMIT 1`
+      : `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date > $2::date AND status = 'closed' LIMIT 1`;
+    const res = await adapter.query(sql, [companyId, endDate]);
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
+/** One later-closed / earlier-open / open-subperiod guard probe (RPC or fallback). */
+async function probePeriodGuard(
+  kind: 'laterClosed' | 'earlierOpen' | 'openSubperiod',
+  companyId: string,
+  year: number,
+  adapter: Queryable
+): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+  if (isElectronPg() && periodsRpcReady('periodGuard')) {
+    const res = (await accountingRpc()!.periodGuard!({ kind, year })) as PeriodRpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const sql = kind === 'laterClosed'
+      ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year > $2 AND status = 'closed' LIMIT 1`
+      : kind === 'earlierOpen'
+        ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year < $2 AND status <> 'closed' ORDER BY year ASC LIMIT 1`
+        : `SELECT id, status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status = 'open' LIMIT 1`;
+    const res = await adapter.query(sql, [companyId, year]);
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
+/** Fiscal-year start (MM-DD) from the company row (RPC or fallback). */
+async function loadFiscalYearStartMd(companyId: string, adapter?: Queryable): Promise<string> {
+  if (!adapter && isElectronPg() && periodsRpcReady('fiscalYearStart')) {
+    const res = (await accountingRpc()!.fiscalYearStart!({})) as PeriodRpcEnvelope;
+    const raw = res.success ? toDateString(res.rows?.[0]?.fiscal_year_start) : null;
+    return raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.slice(5) : '01-01';
+  }
+  const db = adapter || (await getDbAdapter());
+  const res = await db.query(
+    `SELECT fiscal_year_start FROM companies WHERE id = $1::uuid`,
+    [companyId]
+  );
+  const raw = res.success ? toDateString((res.rows?.[0] as Record<string, unknown> | undefined)?.fiscal_year_start) : null;
+  return raw && /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.slice(5) : '01-01';
+}
+
+/**
  * Fiscal-year bounds for a calendar year, honoring the company's
  * fiscal_year_start month/day (defaults to Jan 1 – Dec 31).
  */
@@ -75,15 +151,9 @@ export async function getFiscalYearBounds(
   year: number,
   adapter?: Queryable
 ): Promise<FiscalYearBounds> {
-  const db = adapter || (await getDbAdapter());
   let md = '01-01';
   try {
-    const res = await db.query(
-      `SELECT fiscal_year_start FROM companies WHERE id = $1::uuid`,
-      [companyId]
-    );
-    const raw = res.success ? toDateString((res.rows?.[0] as Record<string, unknown> | undefined)?.fiscal_year_start) : null;
-    if (raw && /^\d{4}-\d{2}-\d{2}$/.test(raw)) md = raw.slice(5);
+    md = await loadFiscalYearStartMd(companyId, adapter);
   } catch {
     // fall through to calendar year
   }
@@ -112,18 +182,25 @@ export async function assertAccountingPeriodOpen(
   opts?: { allowSoft?: boolean }
 ): Promise<GateResult> {
   try {
-    const db = adapter || (await getDbAdapter());
     const day = String(date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return blockedPeriod(companyId, day, 'Posting date is required');
-    const res = await db.query(
-      `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
-         FROM accounting_periods
-        WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
-        ORDER BY (end_date - start_date) ASC, end_date DESC`,
-      [companyId, day]
-    );
-    if (!res.success) return blockedPeriod(companyId, day, 'Accounting period lookup failed');
-    const rows = (res.rows || []) as Record<string, unknown>[];
+    let rows: Record<string, unknown>[];
+    if (!adapter && isElectronPg() && periodsRpcReady('coveringPeriods')) {
+      const res = (await accountingRpc()!.coveringPeriods!({ date: day })) as PeriodRpcEnvelope;
+      if (!res.success) return blockedPeriod(companyId, day, 'Accounting period lookup failed');
+      rows = (res.rows || []) as Record<string, unknown>[];
+    } else {
+      const db = adapter || (await getDbAdapter());
+      const res = await db.query(
+        `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
+           FROM accounting_periods
+          WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
+          ORDER BY (end_date - start_date) ASC, end_date DESC`,
+        [companyId, day]
+      );
+      if (!res.success) return blockedPeriod(companyId, day, 'Accounting period lookup failed');
+      rows = (res.rows || []) as Record<string, unknown>[];
+    }
     if (!rows.length) return { open: true };
     // Hierarchy: ANY closed covering period locks the date — an open monthly
     // sub-period must never override a closed annual period covering it
@@ -172,6 +249,11 @@ export async function getAccountingPeriods(
   try {
     const v = validateInput(companyIdSchema, companyId);
     if (!v.success) return { success: false, error: v.error };
+    if (isElectronPg() && periodsRpcReady('periodList')) {
+      const res = (await accountingRpc()!.periodList!({})) as PeriodRpcEnvelope;
+      if (!res.success) return { success: false, error: res.error };
+      return { success: true, data: (res.rows || []).map((r) => mapPeriodRow(r)) };
+    }
     const adapter = await getDbAdapter();
     const res = await adapter.query(
       `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
@@ -310,23 +392,32 @@ export async function previewFiscalClose(
     }
     const adapter = await getDbAdapter();
     const { startDate, endDate } = await getFiscalYearBounds(companyId, year, adapter);
-    const res = await adapter.query(
-      `SELECT a.id AS account_id, a.code, a.name_ar AS name, a.type,
-              COALESCE(SUM(je.credit - je.debit), 0) AS rev_net,
-              COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
-         FROM accounts a
-         JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
-         JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
-                              AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
-                              AND t.reference NOT LIKE 'CLS-%'
-        WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
-        GROUP BY a.id, a.code, a.name_ar, a.type
-       HAVING ABS(COALESCE(SUM(je.credit - je.debit), 0)) >= 0.005
-           OR ABS(COALESCE(SUM(je.debit - je.credit), 0)) >= 0.005
-        ORDER BY a.code`,
-      [companyId, startDate, endDate]
-    );
-    if (!res.success) return { success: false, error: res.error };
+    let pnlRows: Record<string, unknown>[];
+    if (isElectronPg() && periodsRpcReady('closePreviewRows')) {
+      const res = (await accountingRpc()!.closePreviewRows!({ startDate, endDate })) as PeriodRpcEnvelope;
+      if (!res.success) return { success: false, error: res.error };
+      pnlRows = (res.rows || []) as Record<string, unknown>[];
+    } else {
+      const res = await adapter.query(
+        `SELECT a.id AS account_id, a.code, a.name_ar AS name, a.type,
+                COALESCE(SUM(je.credit - je.debit), 0) AS rev_net,
+                COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
+           FROM accounts a
+           JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
+           JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
+                                AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+                                AND t.reference NOT LIKE 'CLS-%'
+          WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
+          GROUP BY a.id, a.code, a.name_ar, a.type
+         HAVING ABS(COALESCE(SUM(je.credit - je.debit), 0)) >= 0.005
+             OR ABS(COALESCE(SUM(je.debit - je.credit), 0)) >= 0.005
+          ORDER BY a.code`,
+        [companyId, startDate, endDate]
+      );
+      if (!res.success) return { success: false, error: res.error };
+      pnlRows = (res.rows || []) as Record<string, unknown>[];
+    }
+    const res = { rows: pnlRows };
     const lines: ClosePreviewLine[] = [];
     let revenue = 0;
     let expense = 0;
@@ -380,16 +471,7 @@ export interface FiscalCloseChecklist {
   items: FiscalCloseChecklistItem[];
 }
 
-/**
- * Typed-RPC surface for the close-checklist reads. On desktop the SQL
- * lives in the main process (company from the session); the adapter
- * fallback below serves PGlite/e2e with identical statements.
- */
-type ChecklistRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
-
-function accountingRpc(): NonNullable<NonNullable<Window['electronDB']>['accounting']> | null {
-  return (typeof window !== 'undefined' && window.electronDB?.accounting) || null;
-}
+type ChecklistRpcEnvelope = PeriodRpcEnvelope;
 
 function checklistTargetAsOf(endDate: string): string {
   const d = new Date(`${endDate}T00:00:00`);
@@ -553,35 +635,23 @@ export async function closeFiscalYear(
       return { success: false, error: 'Cannot close a fiscal year that has not ended yet' };
     }
     // Out-of-order guard: no later closed year may exist.
-    const later = await adapter.query(
-      `SELECT year FROM accounting_periods
-        WHERE company_id = $1::uuid AND year > $2 AND status = 'closed' LIMIT 1`,
-      [companyId, year]
-    );
+    const later = await probePeriodGuard('laterClosed', companyId, year, adapter);
     if (!later.success) return { success: false, error: later.error };
     if (later.rows?.length) {
-      return { success: false, error: `Cannot close ${year} — fiscal year ${String((later.rows[0] as Record<string, unknown>).year)} is already closed` };
+      return { success: false, error: `Cannot close ${year} — fiscal year ${String(later.rows[0].year)} is already closed` };
     }
     // Sequential guard: no earlier OPEN year may remain — closes run oldest-first.
-    const earlier = await adapter.query(
-      `SELECT year FROM accounting_periods
-        WHERE company_id = $1::uuid AND year < $2 AND status <> 'closed' ORDER BY year ASC LIMIT 1`,
-      [companyId, year]
-    );
+    const earlier = await probePeriodGuard('earlierOpen', companyId, year, adapter);
     if (!earlier.success) return { success: false, error: earlier.error };
     if (earlier.rows?.length) {
-      return { success: false, error: `Cannot close ${year} — fiscal year ${String((earlier.rows[0] as Record<string, unknown>).year)} is still open. Close years oldest-first` };
+      return { success: false, error: `Cannot close ${year} — fiscal year ${String(earlier.rows[0].year)} is still open. Close years oldest-first` };
     }
     // Sub-period discipline: if this year was broken into months/quarters,
     // they must be finally closed first (oldest-first) — the annual flip
     // alone would leave open sub-rows that look postable in the UI.
-    const openSubs = await adapter.query(
-      `SELECT id, status FROM accounting_periods
-        WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status = 'open' LIMIT 1`,
-      [companyId, year]
-    );
+    const openSubs = await probePeriodGuard('openSubperiod', companyId, year, adapter);
     if (!openSubs.success) return { success: false, error: openSubs.error };
-    if (openSubs.rows?.length && String((openSubs.rows[0] as Record<string, unknown>).status) === 'open') {
+    if (openSubs.rows?.length && String(openSubs.rows[0].status) === 'open') {
       return { success: false, error: `Cannot close ${year} — sub-periods of this year are still open. Close them oldest-first` };
     }
     const reference = `CLS-${year}`;
@@ -811,11 +881,7 @@ export async function closeAccountingPeriod(
       return closeFiscalYear(companyId, Number(row.year), userId);
     }
     const end = toDateString(row.end_date) || '';
-    const earlier = await adapter.query(
-      `SELECT end_date FROM accounting_periods
-        WHERE company_id = $1::uuid AND end_date < $2::date AND status = 'open' LIMIT 1`,
-      [companyId, end]
-    );
+    const earlier = await probeSubperiodGuard('earlierOpenByEnd', companyId, end, adapter);
     if (!earlier.success) return { success: false, error: earlier.error };
     if (earlier.rows?.length) {
       return { success: false, error: 'Cannot close — an earlier period is still open. Close oldest-first' };
@@ -867,11 +933,7 @@ export async function reopenAccountingPeriodById(
     if (String(row.status) === 'open') return { success: true };
     const end = toDateString(row.end_date) || '';
     const wasFinal = String(row.status) === 'closed';
-    const later = await adapter.query(
-      `SELECT end_date FROM accounting_periods
-        WHERE company_id = $1::uuid AND end_date > $2::date AND status = 'closed' LIMIT 1`,
-      [companyId, end]
-    );
+    const later = await probeSubperiodGuard('laterClosedByEnd', companyId, end, adapter);
     if (!later.success) return { success: false, error: later.error };
     if (later.rows?.length) {
       return { success: false, error: 'Cannot reopen — a later period is closed. Reopen newest-first' };

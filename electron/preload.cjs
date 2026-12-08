@@ -130,6 +130,12 @@ contextBridge.exposeInMainWorld('electronDB', {
     getPurchaseReturnForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getPurchaseReturnForPosting', { ...payload, sessionToken }),
     closeChecklistCore: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistCore', { ...payload, sessionToken }),
     closeChecklistAssets: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistAssets', { ...payload, sessionToken }),
+    fiscalYearStart: (payload = {}) => ipcRenderer.invoke('db:rpc:accounting.fiscalYearStart', { ...payload, sessionToken }),
+    coveringPeriods: (payload) => ipcRenderer.invoke('db:rpc:accounting.coveringPeriods', { ...payload, sessionToken }),
+    periodList: (payload = {}) => ipcRenderer.invoke('db:rpc:accounting.periodList', { ...payload, sessionToken }),
+    closePreviewRows: (payload) => ipcRenderer.invoke('db:rpc:accounting.closePreviewRows', { ...payload, sessionToken }),
+    periodGuard: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuard', { ...payload, sessionToken }),
+    periodGuardByEnd: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuardByEnd', { ...payload, sessionToken }),
   },
   inventory: {
     getProducts: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProducts', { ...payload, sessionToken }),

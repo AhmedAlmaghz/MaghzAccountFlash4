@@ -94,6 +94,24 @@ describe('assertAccountingPeriodOpen', () => {
     expect(await assertAccountingPeriodOpen(COMPANY_ID, '2025-06-01')).toEqual({ open: true });
   });
 
+  it('reads covering periods through typed RPC on desktop', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const coveringPeriods = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: 'pY', company_id: COMPANY_ID, year: 2025, period_type: 'annual', start_date: '2025-01-01', end_date: '2025-12-31', status: 'closed', closed_at: null }],
+    }));
+    (window as unknown as Record<string, unknown>).electronDB = { accounting: { coveringPeriods } };
+    try {
+      const res = await assertAccountingPeriodOpen(COMPANY_ID, '2025-01-15');
+      expect(res.open).toBe(false);
+      if (!res.open) expect(res.period.year).toBe(2025);
+      expect(coveringPeriods).toHaveBeenCalledWith({ date: '2025-01-15' });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
   it('fails closed for malformed dates', async () => {
     const { adapter } = mockDb(async () => ({ success: true, rows: [] }));
     const result = await assertAccountingPeriodOpen(COMPANY_ID, 'not-a-date');

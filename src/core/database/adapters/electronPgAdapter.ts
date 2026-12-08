@@ -52,6 +52,13 @@ export interface ElectronDB extends PreloadDB {
     // Fiscal-close checklist reads (session company in the main process).
     closeChecklistCore(payload: { startDate: string; endDate: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     closeChecklistAssets(payload: { endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Fiscal-period reads (session company in the main process).
+    fiscalYearStart(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    coveringPeriods(payload: { date: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodList(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closePreviewRows(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodGuard(payload: { kind: 'laterClosed' | 'earlierOpen' | 'openSubperiod'; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodGuardByEnd(payload: { kind: 'earlierOpenByEnd' | 'laterClosedByEnd'; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   inventory?: {
     getWarehouses(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

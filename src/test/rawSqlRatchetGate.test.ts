@@ -47,7 +47,12 @@ const CEILINGS: Record<string, number> = {
   // every statement company-scoped and parameterized, behind the same
   // adapter pattern the modules already use. No new desktop-only raw path.
   // (+1 more: depreciation-forecast active-asset read.)
-  accounting: 102,
+  // 102 -> 99 (period-reads RPC): the three closeFiscalYear sequencing
+  // probes collapsed into one shared probePeriodGuard helper (one fallback
+  // statement instead of three) — the desktop path runs the same predicates
+  // through accounting.periodGuard; the fallback text the renderer still
+  // owns SHRANK, which is the ratchet moving the right way.
+  accounting: 99,
   hr: 75,
   manufacturing: 58,
   sales: 61,
@@ -114,7 +119,8 @@ const CEILINGS: Record<string, number> = {
 // loader keeps the run's statements counted once (shared, not duplicated).
 // Raised 733 -> 735 (settlement + forecast): tax +1 (VATSET dup probe),
 // accounting +1 (depreciation-forecast asset list read).
-const TOTAL_CEILING = 735;
+// Lowered 735 -> 732 (period-reads RPC): accounting −3 as argued above.
+const TOTAL_CEILING = 732;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
