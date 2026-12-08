@@ -6,7 +6,7 @@ slug: "ar/Examples/04-manufacturing"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.44.0"
+version: "0.45.0"
 author: "Ahmed Almaghz"
 ---
 

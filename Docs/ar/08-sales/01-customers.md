@@ -6,7 +6,7 @@ slug: "ar/08-sales/01-customers"
 group: "المبيعات"
 language: "ar"
 created: 2026-09-12
-version: "0.44.0"
+version: "0.45.0"
 author: "Ahmed Almaghz"
 ---
 

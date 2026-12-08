@@ -6,7 +6,7 @@ slug: "en/CONVENTIONS"
 group: "Complete User Guide"
 language: "en"
 created: 2026-09-13
-version: "0.44.0"
+version: "0.45.0"
 author: "Ahmed Almaghz"
 ---
 
@@ -19,7 +19,7 @@ The file also carries the shared Arabic term for every English term, so the two 
 </Info>
 
 - **Scope:** every file inside `Docs/en/` and its Arabic counterpart in `Docs/ar/`
-- **Reference version:** `v0.44.0` (from `package.json`)
+- **Reference version:** `v0.45.0` (from `package.json`)
 - **Source of truth:** `src/modules/` — when a page and the code disagree, the code wins
 
 ---
@@ -130,7 +130,7 @@ These numbers are re-checked on every page you rewrite. If a page disagrees with
 
 | Item | Value | Source |
 |---|---|---|
-| Product version | `0.44.0` | `package.json` |
+| Product version | `0.45.0` | `package.json` |
 | Operational modules | 14 | `src/modules/` |
 | Navigation groups | 12 | `docs.json` |
 | Permissions | 56 in 12 groups | `ALL_PERMISSIONS` in `src/modules/auth/types.ts` |
@@ -266,7 +266,7 @@ Screenshots in this edition are captured from the English interface (LTR). Some 
 
 <Steps>
   <Step title="Frontmatter is complete">
-    `title`, `sidebarTitle`, `description`, and `version: "0.44.0"`.
+    `title`, `sidebarTitle`, `description`, and `version: "0.45.0"`.
   </Step>
   <Step title="The image actually exists">
     Check `Docs/en/assets/<section>/` — never write a path from memory.

@@ -6,7 +6,7 @@ slug: "ar/06-accounting/05-financial-controls"
 group: "المحاسبة"
 language: "ar"
 created: 2026-09-20
-version: "0.44.0"
+version: "0.45.0"
 author: "Ahmed Almaghz"
 ---
 
