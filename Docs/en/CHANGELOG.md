@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.37.2 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.43.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.37.2"
+version: "0.43.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,22 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.37.2`
+- **Current version:** `v0.43.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.43.0 — Fixed-asset, year-end and tax hardening
+
+<sub>2026-12-08</sub>
+
+A full accounting review of fixed assets, year-end close, accounting periods and taxes:
+
+- **Assets:** declining-balance now finishes inside the useful life (switch to straight-line), depreciation is caught up to the disposal date before gain/loss, deleting an asset reverses its capitalization atomically, previews before depreciation runs and disposals, register-to-control-account reconciliation, and whole-register totals instead of the visible page.
+- **Periods & close:** any closed covering period locks the date (an open sub-period can no longer bypass a closed year), contra balances flip instead of emitting negative legs, re-closing after a reopen posts a delta-only entry, and a readiness checklist blocks incomplete closes.
+- **Tax:** historical rates (Saudi 5% before Jul 2020), sequential period closing, a settlement (netting) journal at filing that leaves the net payable or carried forward, statutory due dates per country with overdue alerts, and one-click year period generation.
+- **Platform:** asset-register reads (summary, reconciliation, forecast rows) moved to a full typed-RPC `assets.*` surface.
 
 ## v0.37.2 — Filters say what they actually cover
 

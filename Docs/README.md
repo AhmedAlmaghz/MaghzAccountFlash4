@@ -5,7 +5,7 @@ slug: "README"
 group: "الدليل / Guide"
 language: "ar,en"
 created: 2026-09-12
-version: "0.36.18"
+version: "0.43.0"
 author: "Ahmed Almaghz"
 ---
 # MaghzAccountPro — User Documentation / توثيق المستخدم
@@ -22,9 +22,9 @@ Both guides mirror the same 17 sections plus appendices, with **112 screenshots*
 
 كلا الدليلين يغطي نفس الأقسام الـ17 إضافة إلى الملاحق، مع **112 لقطة شاشة** في مجلد كل لغة (`en/assets/`، `ar/assets/`)، ملتقطة بدقة 2× من التطبيق الفعلي.
 
-Each guide documents the current release **v0.36.16** — same structure, same numbers, same screenshots.
+Each guide documents the current release **v0.43.0** — same structure, same numbers, same screenshots.
 
-كل دليل يوثّق الإصدار الحالي **v0.36.16** — نفس البنية، نفس الأرقام، نفس لقطات الشاشة.
+كل دليل يوثّق الإصدار الحالي **v0.43.0** — نفس البنية، نفس الأرقام، نفس لقطات الشاشة.
 
 ---
 

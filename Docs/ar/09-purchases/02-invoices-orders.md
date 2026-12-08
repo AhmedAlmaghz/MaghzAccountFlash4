@@ -6,7 +6,7 @@ slug: "ar/09-purchases/02-invoices-orders"
 group: "المشتريات"
 language: "ar"
 created: 2026-09-12
-version: "0.37.2"
+version: "0.43.0"
 author: "Ahmed Almaghz"
 ---
 
