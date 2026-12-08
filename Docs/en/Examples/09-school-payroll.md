@@ -6,7 +6,7 @@ slug: "en/Examples/09-school-payroll"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.43.0"
+version: "0.44.0"
 author: "Ahmed Almaghz"
 ---
 

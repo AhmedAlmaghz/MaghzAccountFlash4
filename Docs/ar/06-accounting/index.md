@@ -5,7 +5,7 @@ slug: "ar/06-accounting/index"
 group: "المحاسبة"
 language: "ar"
 created: 2026-09-12
-version: "0.43.0"
+version: "0.44.0"
 author: "Ahmed Almaghz"
 ---
 # وحدة المحاسبة — دليل الاستخدام
