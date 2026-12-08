@@ -136,6 +136,11 @@ contextBridge.exposeInMainWorld('electronDB', {
     closePreviewRows: (payload) => ipcRenderer.invoke('db:rpc:accounting.closePreviewRows', { ...payload, sessionToken }),
     periodGuard: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuard', { ...payload, sessionToken }),
     periodGuardByEnd: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuardByEnd', { ...payload, sessionToken }),
+    txByReference: (payload) => ipcRenderer.invoke('db:rpc:accounting.txByReference', { ...payload, sessionToken }),
+    clsLegs: (payload) => ipcRenderer.invoke('db:rpc:accounting.clsLegs', { ...payload, sessionToken }),
+    clsRefs: (payload) => ipcRenderer.invoke('db:rpc:accounting.clsRefs', { ...payload, sessionToken }),
+    annualPeriodStatus: (payload) => ipcRenderer.invoke('db:rpc:accounting.annualPeriodStatus', { ...payload, sessionToken }),
+    closedAnnualPeriodId: (payload) => ipcRenderer.invoke('db:rpc:accounting.closedAnnualPeriodId', { ...payload, sessionToken }),
   },
   inventory: {
     getProducts: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProducts', { ...payload, sessionToken }),
@@ -347,6 +352,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     previewRefs: (payload) => ipcRenderer.invoke('db:rpc:assets.previewRefs', { ...payload, sessionToken }),
     paginatedCount: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedCount', { ...payload, sessionToken }),
     paginatedRows: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedRows', { ...payload, sessionToken }),
+    txByReference: (payload) => ipcRenderer.invoke('db:rpc:assets.txByReference', { ...payload, sessionToken }),
+    txLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.txLegs', { ...payload, sessionToken }),
   },
   pos: {
     getProducts: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getProducts', { ...payload, sessionToken }),

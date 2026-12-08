@@ -52,7 +52,12 @@ const CEILINGS: Record<string, number> = {
   // statement instead of three) — the desktop path runs the same predicates
   // through accounting.periodGuard; the fallback text the renderer still
   // owns SHRANK, which is the ratchet moving the right way.
-  accounting: 99,
+  // 99 -> 97 (pre-write reads RPC): the CLS legs+refs probes collapsed into
+  // one helper, the disposal reference probe now shares probeTxByReference
+  // with delete, and the update/dispose current-row reads reuse assets.byId
+  // — measured −2 across the accounting module as the probes moved behind
+  // accounting.*/assets.* (helper bodies carry one fallback statement each).
+  accounting: 97,
   hr: 75,
   manufacturing: 58,
   sales: 61,
@@ -120,7 +125,8 @@ const CEILINGS: Record<string, number> = {
 // Raised 733 -> 735 (settlement + forecast): tax +1 (VATSET dup probe),
 // accounting +1 (depreciation-forecast asset list read).
 // Lowered 735 -> 732 (period-reads RPC): accounting −3 as argued above.
-const TOTAL_CEILING = 732;
+// Lowered 732 -> 730 (pre-write reads RPC): accounting −2 as argued above.
+const TOTAL_CEILING = 730;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

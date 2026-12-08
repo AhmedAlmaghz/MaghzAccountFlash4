@@ -4028,6 +4028,100 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // ── Pre-write reads for close/dispose/delete (Phase 8 RPC tranche) ───────
+  // Session-derived company; these are read-only probes that gate the
+  // guarded transaction channel (CLS journal, disposal, delete reversal).
+
+  registerRpc('accounting.txByReference', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.clsLegs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             WHERE je.company_id = $1::uuid AND t.status = 'posted'
+               AND (t.reference = $2 OR t.reference LIKE $3)
+             GROUP BY je.account_id`,
+      params: [session.user.companyId, String(p.reference || ''), `${String(p.reference || '')}-%`],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.clsRefs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT reference FROM transactions WHERE company_id = $1::uuid AND (reference = $2 OR reference LIKE $3)`,
+      params: [session.user.companyId, String(p.reference || ''), `${String(p.reference || '')}-%`],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.annualPeriodStatus', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2`,
+      params: [session.user.companyId, Number(p.year) || 0],
+    }),
+    validate: (p) => {
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  registerRpc('accounting.closedAnnualPeriodId', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM accounting_periods
+             WHERE company_id = $1::uuid AND start_date = $2::date AND end_date = $3::date AND status = 'closed'`,
+      params: [session.user.companyId, String(p.startDate || ''), String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  registerRpc('assets.txByReference', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('assets.txLegs', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT account_id, debit, credit, memo FROM journal_entries WHERE transaction_id = $2::uuid AND company_id = $1::uuid ORDER BY debit DESC`,
+      params: [session.user.companyId, String(p.transactionId || '')],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.transactionId || ''))) throw new Error('transactionId must be a uuid');
+    },
+  });
+
   // core.getDefaultAccountId — resolve a posting account for the session company.
   // 36 call sites across ten files funnel through this one function, so the
   // single raw SELECT here was the whole dependency for every posting path.

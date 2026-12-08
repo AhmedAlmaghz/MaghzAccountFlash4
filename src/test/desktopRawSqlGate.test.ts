@@ -142,11 +142,18 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  *
  * Lowered 400 -> 393 (period-reads RPC): fiscalYearStart, coveringPeriods,
  * periodList, closePreviewRows and the two sequencing-guard probes moved
- * behind the accounting surface (yearEnd 18 -> 11). The remaining reachable
- * statements are the guarded mutations (open/generate/close/reopen flips
- * and the CLS transaction) which stay on the transaction channel by design.
+ * behind the accounting surface (yearEnd 18 -> 11).
+ *
+ * Lowered 393 -> 382 (pre-write reads RPC): the CLS existence/legs/refs
+ * probes, the annual-status and closed-annual-id lookups, the asset
+ * txByReference/txLegs probes and the update/dispose/delete current-row
+ * reads moved behind the accounting/assets surfaces (yearEnd 11 -> 6,
+ * assets 9 -> 3). The 11-statement drop exceeds those 9 because the gate's
+ * segmenter also credits the closeFiscalYear pre-check segment as guarded
+ * once its probes route via RPC — recorded from the measured total, not
+ * derived. Pre-write READS only; mutations and journals stay guarded.
  */
-const CEILING = 393;
+const CEILING = 382;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -176,9 +183,9 @@ const BASELINE: Record<string, number> = {
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 18,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 11,
+  'src/modules/accounting/yearEnd.ts': 6,
   'src/modules/sales/api.ts': 13,
-  'src/modules/accounting/assets.ts': 9,
+  'src/modules/accounting/assets.ts': 3,
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,

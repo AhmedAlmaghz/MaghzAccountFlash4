@@ -428,6 +428,44 @@ async function loadDepreciationPreview(
  */
 type RpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
 
+type TxRefProbe = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+
+/** Existence probe for a journal reference (RPC or fallback). */
+async function probeTxByReference(
+  companyId: string,
+  reference: string,
+  adapter: Db
+): Promise<TxRefProbe> {
+  if (isElectronPg() && assetsRpc()?.txByReference) {
+    const res = (await assetsRpc()!.txByReference!({ reference })) as RpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const res = await adapter.query(
+      `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      [companyId, reference]
+    );
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
+/** Journal legs of one transaction (RPC or fallback) — delete-reversal source. */
+async function probeTxLegs(
+  companyId: string,
+  transactionId: string,
+  adapter: Db
+): Promise<TxRefProbe> {
+  if (isElectronPg() && assetsRpc()?.txLegs) {
+    const res = (await assetsRpc()!.txLegs!({ transactionId })) as RpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const res = await adapter.query(
+      `SELECT account_id, debit, credit, memo FROM journal_entries WHERE transaction_id = $1::uuid AND company_id = $2::uuid ORDER BY debit DESC`,
+      [transactionId, companyId]
+    );
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
 function assetsRpc(): NonNullable<NonNullable<Window['electronDB']>['assets']> | null {
   return (typeof window !== 'undefined' && window.electronDB?.assets) || null;
 }
@@ -860,12 +898,19 @@ export const fixedAssetsApi = {
         return { success: false, error: 'Purchase date cannot be in the future' };
       }
       const adapter = await getDbAdapter();
-      const cur = await adapter.query(
-        `SELECT status, cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
-      const row = cur.rows?.[0] as Record<string, unknown> | undefined;
+      let row: Record<string, unknown> | undefined;
+      if (isElectronPg() && assetsRpc()?.byId) {
+        const res = (await assetsRpc()!.byId!({ id })) as RpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        row = res.rows?.[0];
+      } else {
+        const cur = await adapter.query(
+          `SELECT status, cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [id, companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        row = cur.rows?.[0] as Record<string, unknown> | undefined;
+      }
       if (!row) return { success: false, error: 'Fixed asset not found' };
       if (String(row.status) !== 'active') return { success: false, error: 'Disposed assets are terminal' };
       // Anchors (cost, purchase date) are immutable once depreciation posted.
@@ -945,19 +990,13 @@ export const fixedAssetsApi = {
       const code = String(row.code || '');
       const statements: TxStatement[] = [];
       if (code) {
-        const capTx = await adapter.query(
-          `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-          [companyId, code]
-        );
+        const capTx = await probeTxByReference(companyId, code, adapter);
         if (!capTx.success) return { success: false, error: capTx.error };
-        const capId = (capTx.rows?.[0] as Record<string, unknown> | undefined)?.id;
+        const capId = capTx.rows?.[0]?.id;
         if (capId) {
-          const legsRes = await adapter.query(
-            `SELECT account_id, debit, credit, memo FROM journal_entries WHERE transaction_id = $1::uuid AND company_id = $2::uuid ORDER BY debit DESC`,
-            [capId, companyId]
-          );
+          const legsRes = await probeTxLegs(companyId, String(capId), adapter);
           if (!legsRes.success) return { success: false, error: legsRes.error };
-          const legs = ((legsRes.rows || []) as Record<string, unknown>[]);
+          const legs = legsRes.rows || [];
           if (legs.length) {
             const reversalDate = todayStr();
             const { assertAccountingPeriodOpen } = await import('@/modules/accounting/yearEnd');
@@ -968,10 +1007,7 @@ export const fixedAssetsApi = {
             const taxGate = await assertTaxPeriodOpenForAsset(companyId, reversalDate, adapter);
             if (!taxGate.open) return { success: false, error: taxGate.error };
             const reversalRef = `REV-${code}`;
-            const dup = await adapter.query(
-              `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-              [companyId, reversalRef]
-            );
+            const dup = await probeTxByReference(companyId, reversalRef, adapter);
             if (!dup.success) return { success: false, error: dup.error };
             if (dup.rows?.length) return { success: false, error: 'Capitalization already reversed — refresh and retry' };
             const entries = legs.map((l) => ({
@@ -1107,10 +1143,17 @@ export const fixedAssetsApi = {
         return { success: false, error: 'Cash box is required when disposal has proceeds' };
       }
       const adapter = await getDbAdapter();
-      const cur = await adapter.query(
-        `SELECT * FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
+      let cur: { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+      if (isElectronPg() && assetsRpc()?.byId) {
+        const res = (await assetsRpc()!.byId!({ id })) as RpcEnvelope;
+        cur = { success: res.success, rows: res.rows || [], error: res.error };
+      } else {
+        const res = await adapter.query(
+          `SELECT * FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [id, companyId]
+        );
+        cur = { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+      }
       if (!cur.success) return { success: false, error: cur.error };
       const row = cur.rows?.[0] as Record<string, unknown> | undefined;
       if (!row) return { success: false, error: 'Fixed asset not found' };
@@ -1144,10 +1187,7 @@ export const fixedAssetsApi = {
       if (loss > 0 && !misc) return { success: false, error: 'Misc-expense account not configured (52301)' };
       if (gain > 0 && !surplus) return { success: false, error: 'Disposal-gains account not configured (41902)' };
       const reference = `DSP-${asset.code}`;
-      const dup = await adapter.query(
-        `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-        [companyId, reference]
-      );
+      const dup = await probeTxByReference(companyId, reference, adapter);
       if (!dup.success) return { success: false, error: dup.error };
       if (dup.rows?.length) return { success: false, error: `Disposal journal ${reference} already exists — the asset may need a page refresh` };
       const entries: Array<{ accountId: string; debit: number; credit: number; memo: string }> = [];

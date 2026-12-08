@@ -57,6 +57,12 @@ export interface ElectronDB extends PreloadDB {
     coveringPeriods(payload: { date: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     periodList(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     closePreviewRows(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Pre-write CLS probes (session company in the main process).
+    txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    clsLegs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    clsRefs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    annualPeriodStatus(payload: { year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closedAnnualPeriodId(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     periodGuard(payload: { kind: 'laterClosed' | 'earlierOpen' | 'openSubperiod'; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     periodGuardByEnd(payload: { kind: 'earlierOpenByEnd' | 'laterClosedByEnd'; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
@@ -297,6 +303,9 @@ export interface ElectronDB extends PreloadDB {
     previewRefs(payload: { references: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     paginatedCount(payload: { status?: 'active' | 'disposed' | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     paginatedRows(payload: { status?: 'active' | 'disposed' | null; search?: string | null; page: number; pageSize: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Pre-write journal probes (session company in the main process).
+    txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    txLegs(payload: { transactionId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

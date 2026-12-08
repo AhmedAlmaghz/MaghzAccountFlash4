@@ -126,6 +126,109 @@ async function probePeriodGuard(
   }
 }
 
+/** CLS existence probe (RPC or fallback) — drives the heal/delta branch. */
+async function probeClsExists(
+  companyId: string,
+  reference: string,
+  adapter: Queryable
+): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+  if (isElectronPg() && periodsRpcReady('txByReference')) {
+    const res = (await accountingRpc()!.txByReference!({ reference })) as PeriodRpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const res = await adapter.query(
+      `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      [companyId, reference]
+    );
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
+/** Prior CLS legs + references for the delta re-close (RPC or fallback). */
+async function probeClsLegsAndRefs(
+  companyId: string,
+  reference: string,
+  adapter: Queryable
+): Promise<{
+  success: boolean;
+  legs?: Record<string, unknown>[];
+  refs?: Record<string, unknown>[];
+  error?: string;
+}> {
+  if (isElectronPg() && periodsRpcReady('clsLegs') && periodsRpcReady('clsRefs')) {
+    const rpc = accountingRpc()!;
+    const [legsRes, refsRes] = await Promise.all([
+      rpc.clsLegs!({ reference }) as Promise<PeriodRpcEnvelope>,
+      rpc.clsRefs!({ reference }) as Promise<PeriodRpcEnvelope>,
+    ]);
+    if (!legsRes.success) return { success: false, error: legsRes.error };
+    if (!refsRes.success) return { success: false, error: refsRes.error };
+    return {
+      success: true,
+      legs: (legsRes.rows || []) as Record<string, unknown>[],
+      refs: (refsRes.rows || []) as Record<string, unknown>[],
+    };
+  } else {
+    const legsRes = await adapter.query(
+      `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+         FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+        WHERE je.company_id = $1::uuid AND t.status = 'posted'
+          AND (t.reference = $2 OR t.reference LIKE $3)
+        GROUP BY je.account_id`,
+      [companyId, reference, `${reference}-%`]
+    );
+    if (!legsRes.success) return { success: false, error: legsRes.error };
+    const refsRes = await adapter.query(
+      `SELECT reference FROM transactions WHERE company_id = $1::uuid AND (reference = $2 OR reference LIKE $3)`,
+      [companyId, reference, `${reference}-%`]
+    );
+    if (!refsRes.success) return { success: false, error: refsRes.error };
+    return {
+      success: true,
+      legs: (legsRes.rows || []) as Record<string, unknown>[],
+      refs: (refsRes.rows || []) as Record<string, unknown>[],
+    };
+  }
+}
+
+/** Annual-period status by year (RPC or fallback) — second-close guard. */
+async function probeAnnualPeriodStatus(
+  companyId: string,
+  year: number,
+  adapter: Queryable
+): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+  if (isElectronPg() && periodsRpcReady('annualPeriodStatus')) {
+    const res = (await accountingRpc()!.annualPeriodStatus!({ year })) as PeriodRpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const res = await adapter.query(
+      `SELECT status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2`,
+      [companyId, year]
+    );
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
+/** Closed annual period id by exact bounds (RPC or fallback) — reopen lookup. */
+async function probeClosedAnnualPeriodId(
+  companyId: string,
+  startDate: string,
+  endDate: string,
+  adapter: Queryable
+): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }> {
+  if (isElectronPg() && periodsRpcReady('closedAnnualPeriodId')) {
+    const res = (await accountingRpc()!.closedAnnualPeriodId!({ startDate, endDate })) as PeriodRpcEnvelope;
+    return { success: res.success, rows: res.rows || [], error: res.error };
+  } else {
+    const res = await adapter.query(
+      `SELECT id FROM accounting_periods
+        WHERE company_id = $1::uuid AND start_date = $2::date AND end_date = $3::date AND status = 'closed'`,
+      [companyId, startDate, endDate]
+    );
+    return { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+  }
+}
+
 /** Fiscal-year start (MM-DD) from the company row (RPC or fallback). */
 async function loadFiscalYearStartMd(companyId: string, adapter?: Queryable): Promise<string> {
   if (!adapter && isElectronPg() && periodsRpcReady('fiscalYearStart')) {
@@ -185,7 +288,7 @@ export async function assertAccountingPeriodOpen(
     const day = String(date || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return blockedPeriod(companyId, day, 'Posting date is required');
     let rows: Record<string, unknown>[];
-    if (!adapter && isElectronPg() && periodsRpcReady('coveringPeriods')) {
+    if (isElectronPg() && periodsRpcReady('coveringPeriods')) {
       const res = (await accountingRpc()!.coveringPeriods!({ date: day })) as PeriodRpcEnvelope;
       if (!res.success) return blockedPeriod(companyId, day, 'Accounting period lookup failed');
       rows = (res.rows || []) as Record<string, unknown>[];
@@ -655,10 +758,7 @@ export async function closeFiscalYear(
       return { success: false, error: `Cannot close ${year} — sub-periods of this year are still open. Close them oldest-first` };
     }
     const reference = `CLS-${year}`;
-    const existing = await adapter.query(
-      `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-      [companyId, reference]
-    );
+    const existing = await probeClsExists(companyId, reference, adapter);
     if (!existing.success) return { success: false, error: existing.error };
     const preview = await previewFiscalClose(companyId, year);
     if (!preview.success || !preview.data) return { success: false, error: preview.error };
@@ -677,17 +777,10 @@ export async function closeFiscalYear(
     let closingNet = net;
     let healOnly = false;
     if (existing.rows?.length) {
-      const legsRes = await adapter.query(
-        `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
-           FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-          WHERE je.company_id = $1::uuid AND t.status = 'posted'
-            AND (t.reference = $2 OR t.reference LIKE $3)
-          GROUP BY je.account_id`,
-        [companyId, reference, `${reference}-%`]
-      );
-      if (!legsRes.success) return { success: false, error: legsRes.error };
+      const clsProbe = await probeClsLegsAndRefs(companyId, reference, adapter);
+      if (!clsProbe.success) return { success: false, error: clsProbe.error };
       const legs = new Map<string, { dr: number; cr: number }>();
-      for (const r of (legsRes.rows || []) as Record<string, unknown>[]) {
+      for (const r of clsProbe.legs || []) {
         legs.set(String(r.account_id), { dr: Number(r.dr) || 0, cr: Number(r.cr) || 0 });
       }
       if (!legs.size) {
@@ -713,11 +806,7 @@ export async function closeFiscalYear(
         if (!deltaLines.length) {
           healOnly = true;
         } else {
-          const refsRes = await adapter.query(
-            `SELECT reference FROM transactions WHERE company_id = $1::uuid AND (reference = $2 OR reference LIKE $3)`,
-            [companyId, reference, `${reference}-%`]
-          );
-          const seq = refsRes.success ? ((refsRes.rows || []) as Record<string, unknown>[]).filter((r) => String(r.reference || '')).length + 1 : 2;
+          const seq = (clsProbe.refs || []).filter((r) => String(r.reference || '')).length + 1;
           closingReference = `${reference}-${Math.max(2, seq)}`;
           closingLines = deltaLines;
           closingNet = Math.round(deltaNet * 100) / 100;
@@ -792,11 +881,8 @@ export async function closeFiscalYear(
       });
     }
     // Already closed with its JE → refuse a second close.
-    const period = await adapter.query(
-      `SELECT status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2`,
-      [companyId, year]
-    );
-    if (period.success && period.rows?.[0] && String((period.rows[0] as Record<string, unknown>).status) === 'closed' && existing.rows?.length) {
+    const period = await probeAnnualPeriodStatus(companyId, year, adapter);
+    if (period.success && period.rows?.[0] && String(period.rows[0].status) === 'closed' && existing.rows?.length) {
       return { success: false, error: `Fiscal year ${year} is already closed` };
     }
     const result = await runTransaction(statements);
@@ -836,13 +922,9 @@ export async function reopenAccountingPeriod(
     }
     const adapter = await getDbAdapter();
     const { startDate, endDate } = await getFiscalYearBounds(companyId, year, adapter);
-    const row = await adapter.query(
-      `SELECT id FROM accounting_periods
-        WHERE company_id = $1::uuid AND start_date = $2::date AND end_date = $3::date AND status = 'closed'`,
-      [companyId, startDate, endDate]
-    );
+    const row = await probeClosedAnnualPeriodId(companyId, startDate, endDate, adapter);
     if (!row.success) return { success: false, error: row.error };
-    const id = (row.rows?.[0] as Record<string, unknown> | undefined)?.id;
+    const id = row.rows?.[0]?.id;
     if (!id) return { success: false, error: `Fiscal year ${year} is not closed` };
     return reopenAccountingPeriodById(companyId, String(id), userId, reason);
   } catch (e) {

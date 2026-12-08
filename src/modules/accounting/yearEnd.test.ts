@@ -309,6 +309,64 @@ describe('closeFiscalYear', () => {
     });
   }
 
+  it('probes CLS existence/legs/refs through typed RPC on desktop', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const txByReference = vi.fn(async () => ({ success: true, rows: [{ id: 't-cls' }] }));
+    const clsLegs = vi.fn(async () => ({
+      success: true,
+      rows: [
+        { account_id: 'a-rev', dr: 1000, cr: 0 },
+        { account_id: 'a-retained', dr: 0, cr: 600 },
+      ],
+    }));
+    const clsRefs = vi.fn(async () => ({ success: true, rows: [{ reference: 'CLS-2024' }] }));
+    const annualPeriodStatus = vi.fn(async () => ({ success: true, rows: [{ status: 'open' }] }));
+    (window as unknown as Record<string, unknown>).electronDB = {
+      accounting: { txByReference, clsLegs, clsRefs, annualPeriodStatus },
+      core: {
+        getDefaultAccountId: vi.fn(async () => ({ success: true, rows: [{ account_id: 'a-retained' }] })),
+        findAccountByCode: vi.fn(async () => ({ success: true, rows: [{ id: 'a-retained' }] })),
+      },
+    };
+    const { tx } = mockDb(async (sql) => {
+      if (sql.includes('FROM companies')) return { success: true, rows: [] };
+      if (sql.includes('FROM accounts')) {
+        return {
+          success: true,
+          rows: [
+            { account_id: 'a-rev', code: '41101', name: 'مبيعات', type: 'revenue', rev_net: 1000, exp_net: 0 },
+            { account_id: 'a-exp', code: '52101', name: 'رواتب', type: 'expense', rev_net: 0, exp_net: 400 },
+          ],
+        };
+      }
+      if (sql.includes('FROM default_accounts')) return { success: true, rows: [{ account_id: 'a-retained' }] };
+      return { success: true, rows: [] };
+    });
+    try {
+      const res = await closeFiscalYear(COMPANY_ID, 2024, 'user-1');
+      expect(res.success, res.success ? '' : (res as { error: string }).error).toBe(true);
+      expect(txByReference).toHaveBeenCalledWith({ reference: 'CLS-2024' });
+      expect(clsLegs).toHaveBeenCalledWith({ reference: 'CLS-2024' });
+      expect(clsRefs).toHaveBeenCalledWith({ reference: 'CLS-2024' });
+      // Preview fully covered by the prior CLS except the 400 expense leg →
+      // delta JE posts (Dr retained 400 / Cr expense 400): proves legs data
+      // flowed through RPC, not the adapter fallback.
+      const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
+      const flat = je.params || [];
+      const n = (flat.length - 6) / 4;
+      const legs = Array.from({ length: n }, (_, i) => ({
+        acc: String(flat[6 + i * 4]),
+        debit: Number(flat[6 + i * 4 + 1]),
+        credit: Number(flat[6 + i * 4 + 2]),
+      }));
+      expect(legs.find((l) => l.acc === 'a-exp')).toMatchObject({ debit: 0, credit: 400 });
+      expect(legs.find((l) => l.acc === 'a-retained')).toMatchObject({ debit: 400, credit: 0 });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
   it('refuses a year that has not ended yet', async () => {
     mockDb(async () => ({ success: true, rows: [] }));
     const res = await closeFiscalYear(COMPANY_ID, 2100, 'user-1');
