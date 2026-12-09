@@ -3860,8 +3860,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const page = Math.max(1, Math.floor(Number(p.page) || 1));
       const offset = (page - 1) * pageSize;
       params.push(pageSize, offset);
+      // Count LEFT JOIN LATERAL page ON true (pagedTotalGate contract): the
+      // total survives an out-of-range page, unlike a window-count total
+      // which attaches to the first row and vanishes with it.
       return {
-        sql: `SELECT *, (COUNT(*) OVER())::int AS total_count FROM fixed_assets WHERE ${where} ORDER BY code LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count FROM fixed_assets WHERE ${where}) c
+                LEFT JOIN LATERAL (
+                  SELECT * FROM (SELECT * FROM fixed_assets WHERE ${where} ORDER BY code LIMIT $${params.length - 1} OFFSET $${params.length}) _p
+                ) pg ON true`,
         params,
       };
     },
@@ -8626,6 +8633,7 @@ export function registerAuthHandlers() {
     { table: 'bom_lines', scope: { type: 'children', parent: 'boms', fk: 'bom_id' } },
     { table: 'work_order_consumptions', scope: { type: 'children', parent: 'work_orders', fk: 'work_order_id' } },
     { table: 'payroll_lines', scope: { type: 'children', parent: 'payroll_runs', fk: 'payroll_run_id' } },
+    { table: 'stock_adjustment_lines', scope: { type: 'children', parent: 'stock_adjustments', fk: 'adjustment_id' } },
     { table: 'product_units', scope: { type: 'company' } },
     { table: 'pos_payments', scope: { type: 'company' } },
     { table: 'pos_shifts', scope: { type: 'company' } },
@@ -8657,6 +8665,7 @@ export function registerAuthHandlers() {
     { table: 'ai_chat_sessions', scope: { type: 'company' } },
     { table: 'ai_job_items', scope: { type: 'company' } },
     { table: 'ai_job_batches', scope: { type: 'company' } },
+    { table: 'ai_usage_log', scope: { type: 'company' } },
     { table: 'audit_logs', scope: { type: 'company' } },
     { table: 'stock', scope: { type: 'company' } },
     { table: 'customers', scope: { type: 'company' } },
@@ -8704,10 +8713,10 @@ export function registerAuthHandlers() {
     'accounting_periods', 'fixed_assets',
     'stock', 'stock_movements', 'inventory_layers', 'stock_adjustments', 'warehouse_transfers',
     'attendance', 'leaves', 'payroll_runs', 'end_of_service', 'ai_chat_sessions',
-    'ai_chat_messages', 'ai_job_batches', 'ai_job_items', 'audit_logs', 'product_product_categories',
+    'ai_chat_messages', 'ai_job_batches', 'ai_job_items', 'ai_usage_log', 'audit_logs', 'product_product_categories',
     'warehouse_transfer_lines', 'quotation_lines', 'sales_invoice_lines',
     'sales_return_lines', 'purchase_invoice_lines', 'purchase_order_lines',
-    'purchase_return_lines', 'bom_lines', 'work_order_consumptions', 'payroll_lines',
+    'purchase_return_lines', 'bom_lines', 'work_order_consumptions', 'payroll_lines', 'stock_adjustment_lines',
   ];
 
   const SAFE_IDENT = /^[a-z][a-z0-9_]{0,63}$/;

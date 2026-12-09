@@ -194,6 +194,11 @@ export function resolveBatchItems(inputs: BatchItemInput[]): ResolveResult {
     }
     // Semantic refs inside args also imply a backward dependency. Without
     // this, batchClaim/doomed (after_seq only) cannot order or cascade refs.
+    // An UNKNOWN ref is not an enqueue-time error: the producer may live in
+    // an earlier batch/session and the ref is resolved (or honestly failed)
+    // at run time by the runner — rejecting here killed valid {{ref}} flows
+    // whose producer was not in this batch (the enqueue contract says
+    // placeholders resolve at run time, not enqueue time).
     for (const name of extractRefNames(workInputs[i].args ?? {})) {
       let target: number | undefined;
       if (refToSeq.has(name)) target = refToSeq.get(name);
@@ -201,9 +206,7 @@ export function resolveBatchItems(inputs: BatchItemInput[]): ResolveResult {
         const n = Number(name);
         if (n >= 0 && n < workInputs.length) target = n;
       }
-      if (target === undefined) {
-        return { ok: false, error: `العنصر ${i}: المرجع "${name}" غير موجود في الدفعة` };
-      }
+      if (target === undefined) continue;
       if (target === i) {
         return { ok: false, error: `العنصر ${i}: لا يمكن الاعتماد على نفس العنصر` };
       }

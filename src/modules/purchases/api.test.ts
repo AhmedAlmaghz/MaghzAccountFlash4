@@ -512,7 +512,10 @@ describe('purchasesApi.postInvoice explicit discount leg', () => {
     const adapter = {
       query: vi.fn(async (sql: string, p: unknown[]) => {
         if (sql.includes('FROM purchase_invoices')) {
-          return { success: true, rows: [{ supplier_id: SUPPLIER_ID, date: '2026-01-01', total_amount: 1035, paid_amount: 0, subtotal: 1000, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
+          // Stored subtotal is NET of the header discount (editor semantics):
+          // lines gross 1050 (incl. the 50 line discount inside line_total),
+          // header discount 150 in discount_amount → stored 900; VAT 135.
+          return { success: true, rows: [{ supplier_id: SUPPLIER_ID, date: '2026-01-01', total_amount: 1035, paid_amount: 0, subtotal: 900, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
         }
         if (sql.includes('FROM purchase_invoice_lines')) {
           return { success: true, rows: [{ line_disc: 50 }] };

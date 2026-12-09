@@ -428,7 +428,10 @@ export const purchasesApi = {
       // process never owns the sequence table — one implementation only.
       // validation.data carries Zod defaults (isActive=true, balance=0) — raw
       // `data` would send undefined → NOT NULL violation on is_active.
-      let supplierData = validation.data;
+      // Defensive: a {success:true} without data (partial mocks, future
+      // validators) must not crash code reads below — fall back to the
+      // caller's payload, which is what the defaults were filling anyway.
+      let supplierData = validation.data ?? data;
       if (!supplierData.code) {
         const seq = await getNextDocumentNumber(supplierData.companyId, 'supplier');
         if (seq.success && seq.number) {
@@ -1187,7 +1190,11 @@ export const purchasesApi = {
       // mirroring sales postInvoice.
       const subtotal = Number(inv.subtotal) || 0;
       const discountAmount = Math.round((Number(inv.discount_amount) || 0) * 100) / 100;
-      const grossSubtotal = subtotal;
+      // The editor stores the NET subtotal (after the header discount; line
+      // discounts already reduce line_total), so gross = net + header
+      // discount and inventory is debited at gross — the old
+      // `gross = subtotal` left the entry short by the header discount.
+      const grossSubtotal = Math.round((subtotal + (discountAmount > 0 ? discountAmount : 0)) * 100) / 100;
 
       // Resolve discount account if needed
       let discountId: string | undefined;

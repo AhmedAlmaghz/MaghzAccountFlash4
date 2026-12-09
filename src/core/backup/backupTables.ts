@@ -40,6 +40,7 @@ export const CHILD_TABLES: PlannedTable[] = [
   CHILD('bom_lines', 'boms', 'bom_id'),
   CHILD('work_order_consumptions', 'work_orders', 'work_order_id'),
   CHILD('payroll_lines', 'payroll_runs', 'payroll_run_id'),
+  CHILD('stock_adjustment_lines', 'stock_adjustments', 'adjustment_id'),
 ];
 
 /**
@@ -87,6 +88,9 @@ export const DELETE_ORDER: PlannedTable[] = [
   C('ai_chat_sessions'),
   C('ai_job_items'),
   C('ai_job_batches'),
+  // Durable AI usage ledger (0014): FK to companies/users (CASCADE) and an
+  // optional session ref (SET NULL) — delete with the AI operations.
+  C('ai_usage_log'),
   C('audit_logs'),
   C('stock'),
   // masters (referenced by the documents above)
@@ -188,6 +192,7 @@ const INSERT_TABLES = [
   'ai_chat_messages',
   'ai_job_batches',
   'ai_job_items',
+  'ai_usage_log',
   'audit_logs',
   'product_product_categories',
   'warehouse_transfer_lines',
@@ -200,6 +205,7 @@ const INSERT_TABLES = [
   'bom_lines',
   'work_order_consumptions',
   'payroll_lines',
+  'stock_adjustment_lines',
 ];
 
 export const INSERT_ORDER: PlannedTable[] = (() => {

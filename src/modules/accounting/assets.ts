@@ -557,8 +557,12 @@ export const fixedAssetsApi = {
         ]);
         if (!countRes.success) return { success: false, error: countRes.error };
         if (!rowsRes.success) return { success: false, error: rowsRes.error };
-        const total = Number((countRes.rows?.[0] as Record<string, unknown> | undefined)?.total || 0);
-        const items = (rowsRes.rows || []).map((r) => mapAssetRow(r));
+        const countTotal = Number((countRes.rows?.[0] as Record<string, unknown> | undefined)?.total || 0);
+        // LATERAL contract: one row always carries total_count; an empty
+        // page arrives as has_row=false with NULL asset columns — skip it.
+        const rowTotal = Number(rowsRes.rows?.[0]?.total_count) || 0;
+        const total = countTotal > 0 ? countTotal : rowTotal;
+        const items = (rowsRes.rows || []).filter((r) => r.has_row !== false && r.id != null).map((r) => mapAssetRow(r));
         return { success: true, data: { items, total, page: p, pageSize: ps, totalPages: Math.max(1, Math.ceil(total / ps)) } };
       }
       const conditions = [`company_id = $1::uuid`];

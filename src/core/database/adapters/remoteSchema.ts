@@ -139,7 +139,7 @@ export async function ensureRemoteSchema(
               .replace(/\s+/g, ' ')
               .trim()
               .slice(0, 400);
-            throw new Error(`${r.error || 'statement failed'} (stmt ${sIdx + 1}/${stmts.length}, statement: ${preview})`);
+            throw new Error(`${r.error || 'statement failed'} (stmt ${sIdx + 1}/${stmts.length}) (statement: ${preview})`);
           }
         }
       } catch (err) {

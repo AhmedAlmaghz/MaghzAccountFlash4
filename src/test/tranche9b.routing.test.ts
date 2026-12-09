@@ -32,7 +32,14 @@ const ID = '00000000-0000-0000-0000-0000000000aa';
 const COMPANY = '00000000-0000-0000-0000-0000000000bb';
 
 function setWindow(surfaces: Record<string, unknown>): void {
-  (globalThis as unknown as { window: Record<string, unknown> }).window = { electronDB: surfaces };
+  // jsdom exposes `window` as a getter-only accessor on globalThis in
+  // Vitest 5 — assignment throws. Define the bridge on the real window
+  // object instead (the surface production code reads).
+  Object.defineProperty(window, 'electronDB', {
+    value: surfaces,
+    configurable: true,
+    writable: true,
+  });
 }
 
 beforeEach(() => {

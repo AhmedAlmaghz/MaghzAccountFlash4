@@ -258,7 +258,10 @@ export const salesApi = {
 
       // validation.data يحمل الـ Zod defaults (isActive=true, balance=0) — الكود الخام (data)
       // لا يحملها، فيمرر undefined → صف columns NOT NULL بدون default يرفض الاستعلام صامتاً.
-      let customerData = validation.data;
+      // Defensive: a {success:true} without data (partial mocks, future
+      // validators) must not crash code/company reads below — fall back to
+      // the caller's payload, which is what the defaults were filling anyway.
+      let customerData = validation.data ?? data;
       if (!customerData.code) {
         const seq = await getNextDocumentNumber(customerData.companyId, 'customer');
         if (seq.success && seq.number) {
@@ -1079,7 +1082,11 @@ export const salesApi = {
       // 0007 (discount/tax live on the invoice head: discountPercent/vatAmount).
       const subtotal = Number(inv.subtotal) || 0;
       const discountAmount = Math.round((Number(inv.discount_amount) || 0) * 100) / 100;
-      const grossSubtotal = subtotal;
+      // The editor stores the NET subtotal (after the header discount; line
+      // discounts already reduce line_total), so gross = net + header
+      // discount. The old `gross = subtotal` left the JE short by exactly
+      // the header discount (Dr Debtors+Discount > Cr Sales+VAT).
+      const grossSubtotal = Math.round((subtotal + (discountAmount > 0 ? discountAmount : 0)) * 100) / 100;
       // ── Phase 1 (IAS 2): perpetual COGS. Resolve the posting-time unit
       // cost per base unit (method-aware), freeze it on the lines (returns
       // reverse the ORIGINAL cost), and book Dr COGS / Cr Inventory in the

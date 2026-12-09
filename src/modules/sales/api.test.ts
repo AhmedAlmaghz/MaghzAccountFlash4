@@ -717,8 +717,10 @@ describe('salesApi.postInvoice customer balance tracking', () => {
   });
 
   it('posts an explicit discount leg: Dr Debtors + Dr Discount = Cr Gross + Cr VAT', async () => {
-    // subtotal 1000 (net of lines) + line discount 50 + header 100 = 150;
-    // VAT 15% on net 900 = 135; total 1035; gross 1050.
+    // Lines gross 1050 (1000 net of the 50 line discount already inside
+    // line_total); header discount stored in discount_amount = 150, so the
+    // stored subtotal is NET = 1050 - 150 = 900. VAT 15% on 900 = 135;
+    // total 1035; posting gross = 900 + 150 = 1050.
     const adapter = makeMockAdapter(async (sql, p) => {
       if (sql.includes('WITH backfill')) {
         return { success: true, rows: [{ line_disc: 50, cogs: 0, zero_lines: 0 }] };
@@ -730,7 +732,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
         return { success: true, rows: [] };
       }
       if (sql.includes('FROM sales_invoices')) {
-        return { success: true, rows: [{ customer_id: 'c1', total_amount: 1035, paid_amount: 0, subtotal: 1000, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
+        return { success: true, rows: [{ customer_id: 'c1', total_amount: 1035, paid_amount: 0, subtotal: 900, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
       }
       if (sql.includes('default_accounts')) {
         return { success: true, rows: [{ account_id: 'acc-' + String(p[1]) }] };

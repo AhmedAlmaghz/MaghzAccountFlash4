@@ -31,14 +31,16 @@ describe('documentation carries the current release stamp', () => {
     expect(pages.length).toBeGreaterThan(100);
   });
 
-  it('every page declares a version in its frontmatter', () => {
+  // 146 pages read from disk twice (this + the next test) — well past the
+  // 5s default on a loaded machine; the budget is stated, not hidden.
+  it('every page declares a version in its frontmatter', { timeout: 60_000 }, () => {
     const missing = pages
       .filter((f) => !/^version:\s*"[^"]+"/m.test(readFileSync(f, 'utf8')))
       .map((f) => f.replace(ROOT + '\\', ''));
     expect(missing, 'a page without a version stamp would silently keep an old badge').toEqual([]);
   });
 
-  it('every page matches package.json', () => {
+  it('every page matches package.json', { timeout: 60_000 }, () => {
     const rel = PKG.version.replace(/^v/, '');
     const stale = pages
       .map((f) => ({ f: f.replace(ROOT + '\\', ''), m: /version:\s*"([^"]+)"/.exec(readFileSync(f, 'utf8')) }))
