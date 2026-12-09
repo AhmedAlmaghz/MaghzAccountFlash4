@@ -19,6 +19,7 @@ const SURFACES = [
   'sales',
   'pos',
   'tax',
+  'assets',
   'purchases',
   'audit',
   'core',

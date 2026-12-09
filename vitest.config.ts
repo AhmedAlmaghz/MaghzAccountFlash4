@@ -11,7 +11,11 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     css: false,
-    exclude: ['node_modules', 'dist', 'e2e/**', 'test-results/**', 'playwright-report/**'],
+    // electron/*.test.js are main-process/package gates (packaging, session,
+    // IPC parity). Vitest's default include already matches them; exclude
+    // release outputs explicitly so packaged copies never run as tests.
+    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)', 'electron/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
+    exclude: ['node_modules', 'dist', 'e2e/**', 'test-results/**', 'playwright-report/**', 'release/**', 'release-local/**', 'release-new/**'],
   },
   resolve: {
     alias: {

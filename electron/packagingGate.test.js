@@ -69,7 +69,9 @@ describe('packaging gate (electron asar contents)', () => {
     expect(FILES).toContain('api/_lib/providerPolicy.js');
   });
 
-  it('seedDemoData + migrationRunner import cleanly in the packaged layout', async () => {
+  // Staging copies + three real module imports run well past Vitest's 5s
+  // default on a loaded machine; the budget is stated here, not hidden.
+  it('seedDemoData + migrationRunner import cleanly in the packaged layout', { timeout: 60_000 }, async () => {
     // Fidelity rule: the stage contains ONLY what build.files covers — the
     // test stages through the same list the packager reads, so deleting an
     // entry reproduces the production ERR_MODULE_NOT_FOUND here.
