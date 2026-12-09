@@ -6,7 +6,7 @@ slug: "ar/10-pos/02-shifts"
 group: "نقاط البيع POS"
 language: "ar"
 created: 2026-09-12
-version: "0.45.1"
+version: "0.45.2"
 author: "Ahmed Almaghz"
 ---
 

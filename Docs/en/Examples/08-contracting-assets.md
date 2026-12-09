@@ -6,7 +6,7 @@ slug: "en/Examples/08-contracting-assets"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.45.1"
+version: "0.45.2"
 author: "Ahmed Almaghz"
 ---
 

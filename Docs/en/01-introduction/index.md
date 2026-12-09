@@ -6,7 +6,7 @@ slug: "en/01-introduction/index"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.45.1"
+version: "0.45.2"
 author: "Ahmed Almaghz"
 ---
 

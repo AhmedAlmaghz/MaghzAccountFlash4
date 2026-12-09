@@ -6,7 +6,7 @@ slug: "en/07-inventory/02-warehouses-stock"
 group: "Inventory"
 language: "en"
 created: 2026-09-12
-version: "0.45.1"
+version: "0.45.2"
 author: "Ahmed Almaghz"
 ---
 
