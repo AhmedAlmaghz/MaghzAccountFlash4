@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.45.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.45.1 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.45.0"
+version: "0.45.1"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,21 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.45.0`
+- **Current version:** `v0.45.1`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.45.1 — Desktop startup crash fix
+
+<sub>2026-12-09</sub>
+
+Hotfix: the v0.45.0 desktop build stopped at startup with `ERR_MODULE_NOT_FOUND` because the main-process AI handler imported the provider policy module from `src/` — a location the Electron packager never ships into `app.asar`.
+
+- The single-source policy module (`providerPolicy.js`) moved to `api/_lib/` beside the other explicitly packed shared modules; the legacy renderer import path keeps working through a re-export shim.
+- The file is listed in `build.files`, and the packaging gate now stages and really imports it in the packed layout — the exact import that was missing in production.
+- The locally built package was verified by listing `app.asar` contents before release.
 
 ## v0.45.0 — RPC migration for pre-write reads
 

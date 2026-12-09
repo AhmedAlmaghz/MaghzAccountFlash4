@@ -6,7 +6,7 @@ slug: "ar/Examples/10-wholesale-aging"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.45.0"
+version: "0.45.1"
 author: "Ahmed Almaghz"
 ---
 
