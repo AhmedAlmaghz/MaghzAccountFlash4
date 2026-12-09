@@ -59,9 +59,14 @@ describe('packaging gate (electron asar contents)', () => {
     expect(uncovered, 'imports escaping the packaged set').toEqual([]);
   });
 
-  it('build.files still carries the two shared single-source modules', () => {
+  it('build.files still carries the three shared single-source modules', () => {
     expect(FILES).toContain('api/_lib/dbCore.js');
     expect(FILES).toContain('api/_lib/dbPasswords.js');
+    // Regression pin (v0.45.0 desktop outage): aiHandler imported the policy
+    // core from src/, which the packager never ships — the packaged app
+    // died at startup with ERR_MODULE_NOT_FOUND. The file now lives in
+    // api/_lib/ and must stay listed here.
+    expect(FILES).toContain('api/_lib/providerPolicy.js');
   });
 
   it('seedDemoData + migrationRunner import cleanly in the packaged layout', async () => {
@@ -80,6 +85,7 @@ describe('packaging gate (electron asar contents)', () => {
       'electron/migrationRunner.js',
       'api/_lib/dbCore.js',
       'api/_lib/dbPasswords.js',
+      'api/_lib/providerPolicy.js',
     ];
     try {
       for (const rel of staged) {
@@ -102,6 +108,13 @@ describe('packaging gate (electron asar contents)', () => {
       expect(typeof pw.hashPasswordNode).toBe('function');
       const core = await import(pathToFileURL(join(stage, 'api/_lib/dbCore.js')).href);
       expect(typeof core.normalizeIdempotent).toBe('function');
+      // The exact module whose absence killed the packaged desktop app:
+      // staged ONLY because build.files now lists it, and imported through
+      // the same relative specifier aiHandler uses (../api/_lib/...).
+      const policy = await import(pathToFileURL(join(stage, 'api/_lib/providerPolicy.js')).href);
+      expect(policy.REQUEST_TIMEOUT_MS).toBe(90000);
+      expect(typeof policy.providerCallCap).toBe('function');
+      expect(typeof policy.isTransientProviderError).toBe('function');
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }

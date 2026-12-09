@@ -8,7 +8,7 @@ import {
   TEST_TIMEOUT_MS,
   providerCallCap as policyProviderCallCap,
   isTransientProviderError as isTransientProviderErrorMain,
-} from '../src/modules/ai/api/providerPolicy.js';
+} from '../api/_lib/providerPolicy.js';
 
 /**
  * AI Harness — LLM proxy (Electron main process).
