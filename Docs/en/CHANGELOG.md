@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.46.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.47.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.46.0"
+version: "0.47.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,22 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.46.0`
+- **Current version:** `v0.47.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.47.0 — No posting by default: posting requires an explicit request
+
+<sub>2026-12-10</sub>
+
+Product directive: **no agent command may post anything unless the user explicitly asked to post in that command.** Everything the agent creates now lands as a draft; posting is opt-in per request phrase ("رحّلها"، "اعتمدها"، "نفّذ القيد"):
+
+- **Deterministic gate (`engine/postGate.ts`):** the engine stamps the intent from the user's own text at send time (negation-aware Arabic detector — "بدون ترحيل" always vetoes; cash wording is not posting intent). The model cannot set or widen it.
+- **Three walls:** tool calls to post before any confirmation card (including whole batches carrying posting items); the executor re-checks on every path and force-downgrades posted-status creates to draft; the batch client refuses posting items at enqueue.
+- **Persisted intent (migration 0016):** `post_requested` on the batch row — the worker gates from the row (legacy NULL = false), appends re-read the header (stricter-wins), and resume refuses legacy batches still carrying posting items.
+- **Voucher and stock-adjustment creates land as drafts** (allocation/JE/balances happen only at `post_*`); prompt rule 57 mirrors the behavior: drafts first, then the agent offers to post.
 
 ## v0.46.0 — AI job-queue restructure: one shared core, draft protocol, no silent loss
 

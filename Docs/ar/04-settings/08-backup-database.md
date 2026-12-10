@@ -6,7 +6,7 @@ slug: "ar/04-settings/08-backup-database"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "0.46.0"
+version: "0.47.0"
 author: "Ahmed Almaghz"
 ---
 

@@ -1,12 +1,12 @@
 ---
 title: "Keyboard Shortcuts — the Keyboard Is Enough"
 sidebarTitle: "Keyboard Shortcuts"
-description: "Every shortcut in MaghzAccount v0.46.0: the command palette, the AI assistant chat, and completing a POS sale — with the conflict and protection rules."
+description: "Every shortcut in MaghzAccount v0.47.0: the command palette, the AI assistant chat, and completing a POS sale — with the conflict and protection rules."
 slug: "en/99-appendix/03-shortcuts"
 group: "Appendices"
 language: "en"
 created: 2026-09-12
-version: "0.46.0"
+version: "0.47.0"
 author: "Ahmed Almaghz"
 ---
 

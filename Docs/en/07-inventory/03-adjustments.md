@@ -6,7 +6,7 @@ slug: "en/07-inventory/03-adjustments"
 group: "Inventory"
 language: "en"
 created: 2026-09-12
-version: "0.46.0"
+version: "0.47.0"
 author: "Ahmed Almaghz"
 ---
 
