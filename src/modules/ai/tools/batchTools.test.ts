@@ -601,7 +601,7 @@ describe('ai.enqueue_batch dependency auto-order (session 2026-09-24)', () => {
         labelAr: 'أداة',
         descriptionAr: 'وصف',
         permission: 'sales.create',
-        dangerLevel: 'write',
+        dangerLevel: name.includes('post') ? 'post' : 'write',
         parameters: { type: 'object', properties: {} },
         execute: async () => ({}),
       });
@@ -616,7 +616,7 @@ describe('ai.enqueue_batch dependency auto-order (session 2026-09-24)', () => {
         { tool: 'sales.post_invoice', args: { invoiceId: UUID } },
         { tool: 'sales.create_customer', args: { name: 'عميل جديد' } },
       ],
-    }, ctx)) as Record<string, unknown>;
+    }, { ...ctx, postRequested: true })) as Record<string, unknown>;
     expect(out.batchId).toBe('b1');
     const sent = mockedApi.batchCreate.mock.calls[0][0].items;
     expect(sent.map((s: { tool_name: string }) => s.tool_name)).toEqual([
@@ -634,7 +634,7 @@ describe('ai.enqueue_batch dependency auto-order (session 2026-09-24)', () => {
         { tool: 'sales.create_customer', args: { name: 'ع' } },
         { tool: 'sales.post_invoice', args: { invoiceId: UUID }, after: 0 },
       ],
-    }, ctx)) as Record<string, unknown>;
+    }, { ...ctx, postRequested: true })) as Record<string, unknown>;
     expect(out.batchId).toBe('b1');
     const sent = mockedApi.batchCreate.mock.calls[0][0].items;
     // customer (layer 0) first, then invoice, then post — after remapped to the invoice's new seq

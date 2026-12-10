@@ -14,6 +14,7 @@
 import { getBatch } from '../api/batch';
 import { aiApi } from '../api';
 import { batchItemLabel, planBatchResume } from './batchQueue';
+import { isPostingToolName } from './postGate';
 import { batchProgressLine, isBatchActive } from './batchRunner';
 
 export interface BatchResumeDeps {
@@ -93,6 +94,20 @@ export async function resumeBatch(
       deps.addMessage({ role: 'assistant', kind: 'error', content: msg });
       deps.pushHistoryAssistant(msg);
       return { started: false, message: msg };
+    }
+    // Phase-24 post gate: a legacy batch (post_requested NULL → false)
+    // carrying posting items must NEVER be run as-is — its posting items
+    // refuse at run time, but a resume that silently requeues everything
+    // hides that. Name it honestly and stop (draft items stay resumable
+    // by creating a fresh draft batch without the posting items).
+    if (detail.postRequested !== true) {
+      const postingItems = (detail.items ?? []).filter((i) => isPostingToolName(i.toolName));
+      if (postingItems.length > 0) {
+        const msg = `لا يمكن استئناف هذه الدفعة كما هي: تحتوي ${postingItems.length} عنصر ترحيل ولم يطلب الأمر الأصلي الترحيل صراحة (قاعدة «لا ترحيل بلا طلب صريح»). أنشئ دفعة مسودات جديدة بعناصر الإنشاء فقط، أو اطلب الترحيل صراحة في أمر جديد.`;
+        deps.addMessage({ role: 'assistant', kind: 'error', content: msg });
+        deps.pushHistoryAssistant(msg);
+        return { started: false, message: msg };
+      }
     }
     // Phase-23: an approved-but-never-claimed batch (status 'pending') was
     // previously invisible to resumption and forgotten forever. Its

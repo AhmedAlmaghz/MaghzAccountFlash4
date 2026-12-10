@@ -1465,6 +1465,7 @@ export function registerAiHandlers() {
         status: payload.status,
         expectedCount: payload.expectedCount ?? null,
         requestHash: payload.requestHash ?? null,
+        postRequested: payload.postRequested === true,
         items: payload.items,
       });
       return { success: true, data };
@@ -1676,6 +1677,7 @@ export function registerAiHandlers() {
       const data = await batchCore.findDoneTwin(batchExec(pool), {
         companyId: ctx.companyId,
         requestHash: payload.requestHash ?? null,
+        postRequested: payload.postRequested === true,
         idempotencyKey: payload.idempotencyKey ?? null,
         excludeBatchId: payload.excludeBatchId,
       });

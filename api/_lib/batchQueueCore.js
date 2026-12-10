@@ -272,7 +272,10 @@ function isSeqConflictError(err) {
  * fix both transports carried).
  */
 export async function createBatch(exec, input) {
-  const { companyId, userId, title, kind, sessionId, expectedCount, requestHash } = input;
+  // Phase-24: postRequested is the ORIGINATING request's posting intent,
+  // stamped by the engine (never model-controlled). Only an explicit
+  // `true` persists — anything else stores NULL/false (fail-closed).
+  const { companyId, userId, title, kind, sessionId, expectedCount, requestHash, postRequested } = input;
   const status = input.status === 'draft' ? 'draft' : 'pending';
   const items = Array.isArray(input.items) ? input.items : [];
   if (status !== 'draft' && items.length === 0) throw new Error('items must be a non-empty array');
@@ -303,8 +306,8 @@ export async function createBatch(exec, input) {
   let createdBatchId = null;
   const inserted = await withUnitOfWork(exec, async (query) => {
     const header = await query(
-      `INSERT INTO ai_job_batches (company_id, user_id, session_id, kind, title, total_count, status, expected_count, request_hash)
-       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, $6, $7::varchar, $8, $9::varchar)
+      `INSERT INTO ai_job_batches (company_id, user_id, session_id, kind, title, total_count, status, expected_count, request_hash, post_requested)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, $4::varchar, $5::varchar, $6, $7::varchar, $8, $9::varchar, $10::boolean)
        RETURNING id`,
       [
         companyId,
@@ -316,6 +319,7 @@ export async function createBatch(exec, input) {
         status,
         Number.isInteger(expectedCount) && expectedCount >= 0 ? expectedCount : null,
         typeof requestHash === 'string' && requestHash ? requestHash.slice(0, 64) : null,
+        postRequested === true,
       ],
     );
     const batchId = header[0].id;
@@ -934,6 +938,8 @@ function mapHeader(h) {
     status: h.status,
     expectedCount: h.expected_count === null || h.expected_count === undefined ? null : Number(h.expected_count),
     requestHash: h.request_hash || null,
+    // Phase-24: NULL (legacy) reads false — fail-closed.
+    postRequested: h.post_requested === true,
     createdAt: h.created_at,
     updatedAt: h.updated_at,
   };
@@ -942,7 +948,7 @@ function mapHeader(h) {
 export async function getBatch(exec, { companyId, userId, batchId }) {
   const header = await exec.query(
     `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-            status, expected_count, request_hash, created_at, updated_at
+            status, expected_count, request_hash, post_requested, created_at, updated_at
        FROM ai_job_batches
       WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid`,
     [batchId, companyId, userId],
@@ -986,7 +992,7 @@ export async function listBatches(exec, { companyId, userId, status }) {
   }
   const rows = await exec.query(
     `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-            status, expected_count, request_hash, created_at, updated_at
+            status, expected_count, request_hash, post_requested, created_at, updated_at
        FROM ai_job_batches ${where}
       ORDER BY updated_at DESC
       LIMIT 20`,

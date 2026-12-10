@@ -38,11 +38,13 @@ beforeAll(async () => {
   const root = process.cwd();
   const base = readFileSync(join(root, 'drizzle/0000_init.sql'), 'utf8');
   const m0015 = readFileSync(join(root, 'drizzle/0015_ai_batch_queue_v2.sql'), 'utf8');
+  const m0016 = readFileSync(join(root, 'drizzle/0016_ai_batch_post_intent.sql'), 'utf8');
   // Baseline uses statement-breakpoint markers (drizzle runner syntax);
   // strip them and run in one exec — the baseline is idempotent by design.
   const clean = (s) => s.replace(/--> statement-breakpoint/g, ';');
   await db.exec(clean(base));
   await db.exec(clean(m0015));
+  await db.exec(clean(m0016));
   await db.query(
     `INSERT INTO companies (id, name) VALUES ($1, 'شركة الاختبار') ON CONFLICT (id) DO NOTHING`,
     [COMPANY],
@@ -254,6 +256,21 @@ describe('batchQueueCore (real PG via PGlite)', () => {
       companyId: COMPANY, requestHash: 'u:DIFFERENT', idempotencyKey: 'twin-key', excludeBatchId: other.batchId,
     });
     expect(miss).toBeNull();
+  });
+
+  it('Phase-24: postRequested persists explicitly and reads back fail-closed', async () => {
+    const withIntent = await core.createBatch(exec, {
+      companyId: COMPANY, userId: USER, title: 'بنية ترحيل', postRequested: true, items: [item(80)],
+    });
+    const d1 = await core.getBatch(exec, { companyId: COMPANY, userId: USER, batchId: withIntent.batchId });
+    expect(d1.postRequested).toBe(true);
+    const without = await core.createBatch(exec, {
+      companyId: COMPANY, userId: USER, title: 'بدون نية', items: [item(81)],
+    });
+    const d2 = await core.getBatch(exec, { companyId: COMPANY, userId: USER, batchId: without.batchId });
+    expect(d2.postRequested).toBe(false);
+    const listed = await core.listBatches(exec, { companyId: COMPANY, userId: USER });
+    expect(listed.find((b) => b.id === withIntent.batchId)?.postRequested).toBe(true);
   });
 
   it('retryFailed requeues and revives the doomed chain', async () => {

@@ -189,7 +189,7 @@ export const accountingWriteTools: ToolDefinition[] = [
   {
     name: 'accounting.create_receipt_voucher',
     labelAr: 'إنشاء سند قبض',
-    descriptionAr: 'ينشئ سند قبض مرحّل لقبض مبلغ من عميل — يُنشأ القيد المحاسبي ويُخفَّض رصيد العميل تلقائياً. استخدم search.customers أولاً.',
+    descriptionAr: 'ينشئ سند قبض مسودةً لقبض مبلغ من عميل. لا يُرحَّل ولا يُنشأ القيد إلا إذا طلب المستخدم الترحيل صراحة في أمره (حينها تُمرَّر status="posted") — وإلا يبقى مسودة ويُرحَّل لاحقاً بـ accounting.post_receipt_voucher. استخدم search.customers أولاً.',
     permission: 'accounting.create',
     dangerLevel: 'write',
     parameters: {
@@ -197,7 +197,8 @@ export const accountingWriteTools: ToolDefinition[] = [
       properties: {
         customerId: { type: 'string', description: 'معرف العميل (من search.customers)' },
         amount: { type: 'number', description: 'المبلغ المقبوض' },
-        invoiceId: { type: 'string', description: 'معرف فاتورة المبيعات المراد تخصيص الدفعة لها (اختياري — ابحث بـ search.sales_invoices). عند تمريره يُحدَّث paid_amount/hالة الفاتورة والأعمار تلقائياً' },
+        invoiceId: { type: 'string', description: 'معرف فاتورة المبيعات المراد تخصيص الدفعة لها (اختياري — ابحث بـ search.sales_invoices). عند الترحيل فقط يُحدَّث paid_amount/حالة الفاتورة' },
+        status: { type: 'string', enum: ['draft', 'posted'], description: 'افتراضي draft. مرّر "posted" فقط إذا طلب المستخدم الترحيل صراحة في أمره — غير ذلك يُجبر النظام على draft' },
         amountApplied: { type: 'number', description: 'المبلغ المخصص للفاتورة (اختياري — افتراضياً كامل المستحق أو مقدار السند أيهما أقل). لا يتجاوز المبلغ المقبوض ولا المستحق' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — يحدد حساب الخزنة التي يُرحل عليها القيد' },
         date: { type: 'string', description: 'تاريخ السند YYYY-MM-DD (افتراضي اليوم)' },
@@ -207,7 +208,7 @@ export const accountingWriteTools: ToolDefinition[] = [
       },
       required: ['customerId', 'amount'],
     },
-    summarizeArgs: (a) => `إنشاء سند قبض مرحّل بمبلغ ${a.amount}${a.invoiceId ? ` — مخصص لفاتورة ${String(a.invoiceId).slice(0, 8)}…` : ' (على الحساب)'} (${a.paymentMethod === 'bank' ? 'بنك' : a.paymentMethod === 'check' ? 'شيك' : 'نقداً'})`,
+    summarizeArgs: (a, ctx) => `إنشاء سند قبض ${ctx?.postRequested && a.status === 'posted' ? 'مرحّل' : 'مسودة'} بمبلغ ${a.amount}${a.invoiceId ? ` — مخصص لفاتورة ${String(a.invoiceId).slice(0, 8)}…` : ' (على الحساب)'} (${a.paymentMethod === 'bank' ? 'بنك' : a.paymentMethod === 'check' ? 'شيك' : 'نقداً'})`,
     execute: async (args, ctx) => {
       const customerId = str(args.customerId);
       const amount = num(args.amount);
@@ -273,17 +274,29 @@ export const accountingWriteTools: ToolDefinition[] = [
           cashBoxId: cashBoxId || undefined,
           notes: notesCombined || undefined,
           reference: reference || undefined,
-          status: 'posted',
+          // Phase-24 no-posting-by-default: draft unless the user
+          // explicitly asked to post (ctx.postRequested) AND asked for
+          // posted status. The executor also forces 'draft' otherwise.
+          status: ctx.postRequested === true && str(args.status) === 'posted' ? 'posted' : 'draft',
           // P0-9 idempotency: forward ctx.idempotencyKey so retries never duplicate the voucher.
           ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
         },
         ctx.userId
       );
       if (!res.success) return { error: res.error || 'فشل إنشاء السند' };
+      const landedPosted = ctx.postRequested === true && str(args.status) === 'posted';
       return {
-        created: true, voucherId: res.id, voucherNumber: docNumber.number, amount, status: 'posted',
-        journalPosted: true,
-        ...(invoiceId ? { invoiceId, invoiceNumber, amountApplied, note: `المبلغ طُبِّق على الفاتورة ${invoiceNumber} — حُدِّث المتبقي وحالة السداد تلقائياً` } : { note: 'دفعة على الحساب: القيد المزدوج أُنشئ ورصيد العميل خُفِّض تلقائياً' }),
+        created: true, voucherId: res.id, voucherNumber: docNumber.number, amount, status: landedPosted ? 'posted' : 'draft',
+        ...(landedPosted
+          ? {
+              journalPosted: true,
+              ...(invoiceId ? { invoiceId, invoiceNumber, amountApplied, note: `المبلغ طُبِّق على الفاتورة ${invoiceNumber} — حُدِّث المتبقي وحالة السداد تلقائياً` } : { note: 'دفعة على الحساب: القيد المزدوج أُنشئ ورصيد العميل خُفِّض تلقائياً' }),
+            }
+          : {
+              note: invoiceId
+                ? `سند مسودة — لم يُخصَّص على الفاتورة ${invoiceNumber} بعد؛ رحِّله بـ accounting.post_receipt_voucher عند طلب المستخدم`
+                : 'سند مسودة — رحِّله بـ accounting.post_receipt_voucher عند طلب المستخدم',
+            }),
         ...(reference ? { reference } : {}),
       };
     },
@@ -292,7 +305,7 @@ export const accountingWriteTools: ToolDefinition[] = [
   {
     name: 'accounting.create_payment_voucher',
     labelAr: 'إنشاء سند صرف',
-    descriptionAr: 'ينشئ سند صرف مرحّل — لمورد (يُحدَّث رصيده تلقائياً) أو لمصروف مباشر عبر expenseAccountId دون مورد. إن غاب الحساب والخزنة حُددا تلقائياً من البيان (ثم الافتراضي) ويُكشف القرار في النتيجة. استخدم search.suppliers أو search.accounts (نوع مصروف) أولاً.',
+    descriptionAr: 'ينشئ سند صرف مسودةً — لمورد أو لمصروف مباشر عبر expenseAccountId دون مورد. لا يُرحَّل ولا يُنشأ القيد إلا إذا طلب المستخدم الترحيل صراحة في أمره (status="posted") — وإلا مسودة تُرحَّل لاحقاً بـ accounting.post_payment_voucher. إن غاب الحساب والخزنة حُددا تلقائياً من البيان (ثم الافتراضي) ويُكشف القرار في النتيجة. استخدم search.suppliers أو search.accounts (نوع مصروف) أولاً.',
     permission: 'accounting.create',
     dangerLevel: 'write',
     parameters: {
@@ -301,7 +314,8 @@ export const accountingWriteTools: ToolDefinition[] = [
         supplierId: { type: 'string', description: 'معرف المورد (من search.suppliers) — إلزامي ما لم يُمرَّر expenseAccountId' },
         expenseAccountId: { type: 'string', description: 'حساب المصروف للمصروفات المباشرة بلا مورد (من search.accounts — يُستنتج من البيان ثم الافتراضي عند غيابه)' },
         amount: { type: 'number', description: 'المبلغ المدفوع' },
-        invoiceId: { type: 'string', description: 'معرف فاتورة المشتريات المراد تخصيص الدفعة لها (اختياري — للموردين فقط، ابحث بـ search.purchase_invoices). عند تمريره يُحدَّث paid_amount/حالة الفاتورة والأعمار تلقائياً' },
+        invoiceId: { type: 'string', description: 'معرف فاتورة المشتريات المراد تخصيص الدفعة لها (اختياري — للموردين فقط، ابحث بـ search.purchase_invoices). عند الترحيل فقط يُحدَّث paid_amount/حالة الفاتورة' },
+        status: { type: 'string', enum: ['draft', 'posted'], description: 'افتراضي draft. مرّر "posted" فقط إذا طلب المستخدم الترحيل صراحة في أمره — غير ذلك يُجبر النظام على draft' },
         amountApplied: { type: 'number', description: 'المبلغ المخصص للفاتورة (اختياري — افتراضياً كامل المستحق أو مقدار السند أيهما أقل). لا يتجاوز المبلغ المدفوع ولا المستحق' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — يُستنتج من البيان ثم الافتراضية عند غيابه' },
         date: { type: 'string', description: 'تاريخ السند YYYY-MM-DD (افتراضي اليوم)' },
@@ -312,7 +326,7 @@ export const accountingWriteTools: ToolDefinition[] = [
       },
       required: ['amount'],
     },
-    summarizeArgs: (a) => {
+    summarizeArgs: (a, ctx) => {
       const r = a as Record<string, unknown>;
       const method = r.paymentMethod === 'bank' ? 'بنك' : r.paymentMethod === 'check' ? 'شيك' : 'نقداً';
       const party = r.supplierId
@@ -320,7 +334,8 @@ export const accountingWriteTools: ToolDefinition[] = [
         : r.expenseAccountId
           ? ' — مصروف مباشر'
           : ' — مصروف: الحساب والخزنة تلقائياً من البيان (أو الافتراضي)';
-      return `إنشاء سند صرف مرحّل بمبلغ ${r.amount} (${method})${party}`;
+      const posted = ctx?.postRequested === true && r.status === 'posted';
+      return `إنشاء سند صرف ${posted ? 'مرحّل' : '(مسودة)'} بمبلغ ${r.amount} (${method})${party}`;
     },
     execute: async (args, ctx) => {
       const supplierId = str(args.supplierId);
@@ -412,22 +427,31 @@ export const accountingWriteTools: ToolDefinition[] = [
           cashBoxId: cashBoxId || undefined,
           notes: notesCombined || undefined,
           reference: reference || undefined,
-          status: 'posted',
+          // Phase-24 no-posting-by-default: draft unless the user
+          // explicitly asked to post (ctx.postRequested) AND posted status.
+          status: ctx.postRequested === true && str(args.status) === 'posted' ? 'posted' : 'draft',
           // P0-9 idempotency: forward ctx.idempotencyKey so retries never duplicate the voucher.
           ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
         },
         ctx.userId
       );
       if (!res.success) return { error: res.error || 'فشل إنشاء السند' };
+      const landedPosted = ctx.postRequested === true && str(args.status) === 'posted';
       return {
-        created: true, voucherId: res.id, voucherNumber: docNumber.number, amount, status: 'posted',
-        journalPosted: true,
-        ...(invoiceId
-          ? { invoiceId, invoiceNumber, amountApplied, note: `المبلغ طُبِّق على الفاتورة ${invoiceNumber} — حُدِّث المتبقي وحالة السداد تلقائياً` }
+        created: true, voucherId: res.id, voucherNumber: docNumber.number, amount, status: landedPosted ? 'posted' : 'draft',
+        ...(landedPosted ? { journalPosted: true } : {}),
+        ...(landedPosted
+          ? (invoiceId
+              ? { invoiceId, invoiceNumber, amountApplied, note: `المبلغ طُبِّق على الفاتورة ${invoiceNumber} — حُدِّث المتبقي وحالة السداد تلقائياً` }
+              : {
+                  note: supplierId
+                    ? 'القيد المزدوج أُنشئ ورصيد المورد زاد تلقائياً'
+                    : expenseNote || 'القيد المزدوج أُنشئ (مدين حساب المصروف / دائن الخزنة)',
+                })
           : {
-              note: supplierId
-                ? 'القيد المزدوج أُنشئ ورصيد المورد زاد تلقائياً'
-                : expenseNote || 'القيد المزدوج أُنشئ (مدين حساب المصروف / دائن الخزنة)',
+              note: invoiceId
+                ? `سند مسودة — لم يُخصَّص على الفاتورة ${invoiceNumber} بعد؛ رحِّله بـ accounting.post_payment_voucher عند طلب المستخدم`
+                : 'سند مسودة — رحِّله بـ accounting.post_payment_voucher عند طلب المستخدم',
             }),
         ...(expenseAccountId && !supplierId ? { expenseAccountId } : {}),
         ...(box && box.via !== 'explicit' && box.name ? { cashBoxName: box.name } : {}),
@@ -439,13 +463,14 @@ export const accountingWriteTools: ToolDefinition[] = [
   {
     name: 'accounting.create_expense_voucher',
     labelAr: 'سند مصروف عام',
-    descriptionAr: 'ينشئ سند صرف لمصروف عام غير مرتبط بمورد — يُرحّل تلقائياً ويُنشأ القيد (مدين حساب المصروف / دائن الخزنة). إن غاب الحساب والخزنة حُددا تلقائياً من البيان (ثم الافتراضي) ويُكشف القرار في النتيجة. استخدم search.accounts (ابحث عن مصروف) و search.cash_boxes أولاً.',
+    descriptionAr: 'ينشئ سند صرف مسودةً لمصروف عام غير مرتبط بمورد. لا يُرحَّل ولا يُنشأ القيد إلا إذا طلب المستخدم الترحيل صراحة في أمره (status="posted") — وإلا مسودة تُرحَّل لاحقاً بـ accounting.post_payment_voucher. إن غاب الحساب والخزنة حُددا تلقائياً من البيان (ثم الافتراضي) ويُكشف القرار في النتيجة. استخدم search.accounts (ابحث عن مصروف) و search.cash_boxes أولاً.',
     permission: 'accounting.create',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
         expenseAccountId: { type: 'string', description: 'معرف حساب المصروف (من search.accounts — نوع مصروف، ورقة — يُستنتج من البيان ثم الافتراضي عند غيابه)' },
+        status: { type: 'string', enum: ['draft', 'posted'], description: 'افتراضي draft. مرّر "posted" فقط إذا طلب المستخدم الترحيل صراحة في أمره — غير ذلك يُجبر النظام على draft' },
         amount: { type: 'number', description: 'مبلغ المصروف' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — تُستنتج من البيان ثم الافتراضية عند غيابها' },
         paymentMethod: { type: 'string', enum: ['cash', 'bank', 'check'], description: 'طريقة الدفع (افتراضي cash — bank تعني حوالة/محفظة)' },
@@ -501,19 +526,24 @@ export const accountingWriteTools: ToolDefinition[] = [
           cashBoxId: cashBoxId || undefined,
           notes: notesCombined || undefined,
           reference: reference || undefined,
-          status: 'posted',
+          // Phase-24 no-posting-by-default: draft unless explicitly requested.
+          status: ctx.postRequested === true && str(args.status) === 'posted' ? 'posted' : 'draft',
           // P0-9 idempotency: forward ctx.idempotencyKey so retries never duplicate the voucher.
           ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
         },
         ctx.userId
       );
       if (!res.success) return { error: res.error || 'فشل إنشاء سند المصروف' };
+      const landedPosted = ctx.postRequested === true && str(args.status) === 'posted';
       return {
         created: true, voucherId: res.id, voucherNumber: docNumber.number, amount,
         expenseAccountId, expenseAccountName: resolved.name, resolvedVia: resolved.via,
         ...(box && box.name ? { cashBoxName: box.name } : {}),
-        status: 'posted',
-        journalPosted: true, note: expenseNote, ...(reference ? { reference } : {}),
+        status: landedPosted ? 'posted' : 'draft',
+        ...(landedPosted
+          ? { journalPosted: true, note: expenseNote }
+          : { note: `سند مصروف مسودة — ${expenseNote.replace('القيد أُنشئ', 'سيُنشأ القيد عند الترحيل')}؛ رحِّله بـ accounting.post_payment_voucher عند طلب المستخدم` }),
+        ...(reference ? { reference } : {}),
       };
     },
   },

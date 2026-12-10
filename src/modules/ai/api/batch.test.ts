@@ -81,6 +81,18 @@ describe('enqueueBatch', () => {
     expect(mockedApi.batchCreate).not.toHaveBeenCalled();
   });
 
+  it('Phase-24: rejects posting items when the request did not ask to post', async () => {
+    const res = await enqueueBatch({
+      items: [
+        { tool: 'sales.create_invoice', args: { x: 1 } },
+        { tool: 'sales.post_invoice', args: { x: 2 } },
+      ],
+    });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/ترحيل ممنوع|أداة ترحيل/);
+    expect(mockedApi.batchCreate).not.toHaveBeenCalled();
+  });
+
   it('rejects read tools (batches are writes-only)', async () => {
     registerTool({
       name: 'sales.get_invoices',
@@ -107,9 +119,13 @@ describe('enqueueBatch', () => {
 
   it('creates the batch with resolved seq + idempotency keys', async () => {
     mockedApi.batchCreate.mockResolvedValue({ success: true, data: { batchId: 'b1', total: 2, inserted: 2 } });
+    // Phase-24: posting items require the ORIGINATING request's explicit
+    // posting intent — this fixture stamps it (the real stamp comes from
+    // the engine's text detector via ctx).
     const res = await enqueueBatch({
       title: 'دفعة اختبار',
       kind: 'sales_invoice',
+      postRequested: true,
       items: [
         { tool: 'sales.create_invoice', args: { x: 1 }, ref: 'first' },
         { tool: 'sales.post_invoice', args: { x: 2 }, after: 'first' },

@@ -460,6 +460,8 @@ export const batchTools: ToolDefinition[] = [
         // worker can prove completeness and skip exact re-entries.
         expectedCount: effective.length,
         requestHash: ctx.requestHash,
+        // Phase-24: stamp the engine's posting intent (user's own words).
+        postRequested: ctx.postRequested === true,
       });
       if (!res.success || !res.data) return { error: res.error || 'فشل إنشاء الدفعة' };
       // P2: disclose dedup — exact-duplicate items are dropped by the
@@ -633,6 +635,7 @@ export const batchTools: ToolDefinition[] = [
         kind: str(args.kind) || 'mixed',
         expectedCount,
         requestHash: ctx.requestHash,
+        postRequested: ctx.postRequested === true,
       });
       if (!res.success || !res.data) return { error: res.error || 'فشل إنشاء المسودة' };
       return {
@@ -691,6 +694,9 @@ export const batchTools: ToolDefinition[] = [
         userId: ctx.userId,
         batchId,
         items: effective,
+        // Phase-24: validated against the draft's persisted intent
+        // (stricter-wins inside appendBatch) — passed for defense in depth.
+        postRequested: ctx.postRequested === true,
       });
       if (!res.success || !res.data) return { error: res.error || 'فشل إلحاق العناصر بالمسودة' };
       const d = res.data;

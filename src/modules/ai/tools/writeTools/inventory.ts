@@ -270,7 +270,7 @@ export const inventoryWriteTools: ToolDefinition[] = [
   {
     name: 'inventory.create_stock_adjustment',
     labelAr: 'تسوية مخزون',
-    descriptionAr: 'ينشئ تسوية مخزون لتصحيح الفرق بين الكمية النظامية والكمية الفعلية. استخدم search.products أولاً.',
+    descriptionAr: 'ينشئ تسوية مخزون لتصحيح الفرق بين الكمية النظامية والكمية الفعلية كمسودة. لا تُرحَّل (حركة مخزون + قيد) إلا إذا طلب المستخدم الترحيل صراحة في أمره — وإلا يبقى مسودة تُرحَّل بـ inventory.post_stock_adjustment. استخدم search.products أولاً.',
     permission: 'inventory.create',
     dangerLevel: 'write',
     parameters: {
@@ -333,6 +333,20 @@ export const inventoryWriteTools: ToolDefinition[] = [
         adjustmentNumber: adjNum.number,
       });
       if (!res.success) return { error: res.error || 'فشل إنشاء التسوية' };
+      // Phase-24 no-posting-by-default: leave the draft unless the user
+      // explicitly asked to post (ctx.postRequested).
+      if (ctx.postRequested !== true) {
+        return {
+          created: true,
+          adjustmentId: res.id,
+          adjustmentNumber: adjNum.number,
+          productId,
+          difference,
+          status: 'draft',
+          ...(unitNote ? { unitConversion: unitNote } : {}),
+          note: 'تسوية مسودة — رحِّلها بـ inventory.post_stock_adjustment عند طلب المستخدم',
+        };
+      }
       const postRes = await inventoryApi.postStockAdjustment(res.id!, ctx.companyId);
       if (!postRes.success) {
         return {

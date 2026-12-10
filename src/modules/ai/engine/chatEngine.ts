@@ -32,6 +32,7 @@ import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
 import { hashRequestText } from './batchQueue';
+import { detectExplicitPostIntent } from './postGate';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
 import type { StreamOutcome } from './streaming';
@@ -193,6 +194,14 @@ class ChatEngine {
    */
   private lastRequestHash: string | null = null;
 
+  /**
+   * Post-gate intent for the current send (2026-12-10): true only when
+   * the user's own text explicitly asked to post. Stamped onto ctx so
+   * every tool path (cards, executor, batch tools) shares ONE decision
+   * made from the user's words — never from model output.
+   */
+  private lastPostRequested = false;
+
   /** Stable key for a (toolName, args) pair — single source in ./confirmations. */
   private static writeAttemptKey(toolName: string, args: unknown): string {
     return writeAttemptKeyFn(toolName, args);
@@ -207,6 +216,7 @@ class ChatEngine {
       // قراءة فقط: أدوات الدفعات تستعلمه لإسقاط إعادة إنشاء كيان مُنشأ سابقاً.
       ledger: this.ledger,
       requestHash: this.lastRequestHash ?? undefined,
+      postRequested: this.lastPostRequested,
     };
   }
 
@@ -283,6 +293,7 @@ class ChatEngine {
     // Phase-23: stamp this send's request fingerprint before any tool runs
     // (ctx getter reads it; batch rows persist it for the twin guard).
     this.lastRequestHash = text.trim() ? hashRequestText(text) : null;
+    this.lastPostRequested = detectExplicitPostIntent(text);
     // Phase-23: fresh global iteration budget for this send (confirmation
     // resumes within the send share it; see loopOrchestration).
     this.globalIterations = 0;

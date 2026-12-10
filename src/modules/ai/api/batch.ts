@@ -3,6 +3,7 @@ import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useAiStore } from '../store';
 import { resolveBatchItems, resolveAppendItems, type BatchItemInput } from '../engine/batchQueue';
+import { isPostingToolName } from '../engine/postGate';
 import { getTool } from '../tools/registry';
 import { canExecute } from '../engine/toolExecutor';
 import type { JobBatchDetail, JobBatchItemInput, JobBatchSummary } from './batchTypes';
@@ -24,6 +25,8 @@ export interface EnqueueBatchOptions {
   expectedCount?: number;
   /** Hash of the originating user request (re-entry twin guard). */
   requestHash?: string;
+  /** Phase-24: explicit posting intent of the originating request. */
+  postRequested?: boolean;
 }
 
 function currentContext(): { companyId: string; userId: string } | null {
@@ -50,12 +53,19 @@ function resolveContext(override?: BatchContextOverride): { companyId: string; u
  * Fail fast here instead of discovering it 40 items into the run (shared by
  * one-shot enqueue and draft appends — same wall, same messages).
  */
-function validateBatchItems(items: BatchItemInput[]): string | null {
+function validateBatchItems(items: BatchItemInput[], postRequested?: boolean): string | null {
   for (let i = 0; i < items.length; i++) {
     const tool = getTool(items[i].tool);
     if (!tool) return `العنصر ${i}: أداة غير معروفة ${items[i].tool}`;
     if (tool.dangerLevel === 'read') {
       return `العنصر ${i}: ${items[i].tool} أداة قراءة — الدفعات للعمليات الكتابية فقط`;
+    }
+    // POST GATE at the client wall (Phase-24): a batch whose originating
+    // request did not explicitly ask to post must not even CONTAIN posting
+    // items — failing here (before approval) beats failing mid-run. The
+    // executor + worker re-check authoritatively from persisted intent.
+    if (!postRequested && (tool.dangerLevel === 'post' || isPostingToolName(items[i].tool))) {
+      return `العنصر ${i}: ${items[i].tool} أداة ترحيل — والترحيل ممنوع ما لم يطلبه المستخدم صراحة في أمره. أعد الإرسال بأدوات الإنشاء فقط (مسودات)`;
     }
     if (!canExecute(tool)) {
       return `العنصر ${i}: ليس لديك صلاحية ${tool.permission} للأداة ${tool.name}`;
@@ -77,7 +87,7 @@ export async function enqueueBatch(
   const ctx = resolveContext(opts);
   if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
   if (opts.items.length === 0) return { success: false, error: 'الدفعة فارغة — لا توجد عناصر للتنفيذ' };
-  const invalid = validateBatchItems(opts.items);
+  const invalid = validateBatchItems(opts.items, opts.postRequested);
   if (invalid) return { success: false, error: invalid };
 
   const resolved = resolveBatchItems(opts.items);
@@ -105,6 +115,7 @@ export async function enqueueBatch(
     status: 'pending',
     expectedCount: opts.expectedCount ?? resolved.items.length,
     requestHash: opts.requestHash ?? null,
+    postRequested: opts.postRequested === true,
     items: payloadItems,
   });
   if (!res.success || !res.data) return { success: false, error: res.error || 'فشل إنشاء الدفعة' };
@@ -123,6 +134,8 @@ export interface PlanBatchOptions {
   expectedCount?: number;
   /** Hash of the originating user request (re-entry twin guard). */
   requestHash?: string;
+  /** Phase-24: explicit posting intent of the originating request. */
+  postRequested?: boolean;
 }
 
 /**
@@ -145,6 +158,7 @@ export async function planBatch(
     status: 'draft',
     expectedCount: opts.expectedCount ?? null,
     requestHash: opts.requestHash ?? null,
+    postRequested: opts.postRequested === true,
     items: [],
   });
   if (!res.success || !res.data) return { success: false, error: res.error || 'فشل إنشاء المسودة' };
@@ -154,6 +168,13 @@ export async function planBatch(
 export interface AppendBatchOptions {
   batchId: string;
   items: BatchItemInput[];
+  /**
+   * Phase-24: posting intent override for validation ONLY. The batch's
+   * PERSISTED intent is authoritative — appendBatch re-reads it from the
+   * header and uses the stricter of (persisted, passed) so a caller can
+   * never widen a draft's posting rights after planning.
+   */
+  postRequested?: boolean;
 }
 
 /**
@@ -172,7 +193,16 @@ export async function appendBatch(
   const ctx = resolveContext(opts);
   if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
   if (opts.items.length === 0) return { success: false, error: 'لا توجد عناصر للإلحاق' };
-  const invalid = validateBatchItems(opts.items);
+  // Phase-24: the draft header's persisted intent is authoritative for
+  // appends (stricter-wins against any caller-passed flag) — read it
+  // BEFORE validating so a no-posting draft can never gain posting items.
+  const headerRes = await aiApi.batchGet(ctx.companyId, ctx.userId, opts.batchId);
+  if (!headerRes.success || !headerRes.data) {
+    return { success: false, error: headerRes.error || 'تعذّر قراءة ترويسة الدفعة' };
+  }
+  const persistedPost = headerRes.data.postRequested === true;
+  const effectivePost = persistedPost && opts.postRequested === true;
+  const invalid = validateBatchItems(opts.items, effectivePost);
   if (invalid) return { success: false, error: invalid };
 
   const idx = await aiApi.batchIndex(ctx.companyId, ctx.userId, opts.batchId);

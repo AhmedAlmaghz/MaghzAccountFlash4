@@ -905,6 +905,40 @@ desktop. Deeper causes, all fixed here:
   parameter) — both fixed and pinned by the real-PG tests.
 - **Release:** `v0.46.0`.
 
+## 5y. Phase-24 no-posting-by-default gate (2026-12-10)
+
+User directive: **no agent command may post anything unless the user
+explicitly asked to post in that command.** Enforcement is deterministic
+(`engine/postGate.ts`), never prompt-only:
+
+- **Intent detection:** `detectExplicitPostIntent(userText)` — Arabic
+  posting verbs (رحّل/ترحيل/اعتمد/قيّد…) folded (tashkeel/alef/tatweel),
+  English post/posting; ANY negation (بدون ترحيل / لا ترحّل / مسودة فقط /
+  draft only) vetoes. Cash wording ("دفع نقداً") is NOT posting intent.
+  The engine stamps the decision on `ctx.postRequested` at send time.
+- **Three walls:** `runToolCalls` refuses posting calls (incl. whole
+  `ai.enqueue_batch` carrying posting items) BEFORE cards with a tool
+  result; `executeToolCall` re-checks (covers the batch worker) and
+  force-downgrades posted-status creates to draft; `api/batch.ts`
+  refuses posting items at enqueue (`postRequested` stamped on the row).
+- **Persisted intent (migration 0016):** `ai_job_batches.post_requested`.
+  The worker gates from the ROW (legacy NULL = false, fail-closed);
+  appends re-read the header (stricter-wins — a draft can never gain
+  posting rights mid-plan); `ai.resume_batch` refuses legacy batches
+  that still carry posting items.
+- **Voucher tools default to draft:** `create_receipt/payment/expense`
+  now land `status:'draft'` unless intent + `status:'posted'` (new arg);
+  allocation/balances/JE then happen only at `post_*_voucher`.
+  `inventory.create_stock_adjustment` likewise leaves a draft unless
+  intent. `create_and_post_*` wizards are posting tools (name-gated).
+- **Prompt rule 57** mirrors the gate for the model (drafts first, then
+  offer posting) — guidance, with the code gate as the guarantee.
+- **Tests:** `postGate.test.ts` (detector incl. negation corpus, name
+  patterns), `postGateFlow.test.ts` (executor refusal/downgrade +
+  runToolCalls pre-card refusal), batchRunner gate case, batch client
+  rejection, core persistence round-trip. Green across the touched
+  suites; tsc/eslint clean.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

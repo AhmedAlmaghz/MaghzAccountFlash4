@@ -26,7 +26,9 @@ import { runToolCallsStage, type ToolCallsDeps } from './runToolCalls';
 const READ_DEF = { name: 'read.balance', dangerLevel: 'read', labelAr: 'الرصيد' };
 const WRITE_DEF = {
   name: 'sales.create_invoice',
-  dangerLevel: 'post',
+  // Phase-24: the confirmable-write fixture is a DRAFT create (the real
+  // tool is dangerLevel 'write'); 'post' fixtures belong to postGateFlow.
+  dangerLevel: 'write',
   labelAr: 'فاتورة بيع',
   summarizeArgs: async () => 'ملخص فاتورة',
 };
@@ -167,7 +169,7 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
       expect.objectContaining({
         toolName: 'sales.create_invoice',
         status: 'pending-confirmation',
-        dangerLevel: 'post',
+        dangerLevel: 'write',
         argsSummary: 'ملخص فاتورة',
         thoughtSignature: 'sig-9',
       }),

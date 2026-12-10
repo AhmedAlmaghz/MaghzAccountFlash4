@@ -44,6 +44,8 @@ export interface CreateBatchInput extends BatchIdentity {
   status?: 'pending' | 'draft';
   expectedCount?: number | null;
   requestHash?: string | null;
+  /** Phase-24 posting intent (explicit true only; stored fail-closed). */
+  postRequested?: boolean;
   items: BatchItemInput[];
 }
 
@@ -100,6 +102,7 @@ export interface BatchHeaderOut {
   status: string;
   expectedCount: number | null;
   requestHash: string | null;
+  postRequested: boolean;
   createdAt: string;
   updatedAt: string;
 }

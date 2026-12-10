@@ -13,6 +13,7 @@ import {
 import type { JobBatchDetail, JobBatchItem, JobBatchSummary } from '../api/batchTypes';
 import { BATCH_CLAIM_LIMIT } from '../api/batchTypes';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
+import { isPostingToolName, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * B1 wave width: independent items per parallel flight. 3 is deliberate —
@@ -425,6 +426,19 @@ async function runBatchInner(
     blocked: boolean;
     outcome: Awaited<ReturnType<typeof executeToolCall>>;
   }> => {
+    // POST GATE FIRST (Phase-24): the batch's PERSISTED intent decides —
+    // never the current session's text (a restart/resume must not gain
+    // posting rights the original command never granted). Legacy NULL =
+    // false. Checked before JEV so a blocked posting item never spends a
+    // guard call; the JEV-posting tests stamp postRequested:true.
+    const postRequested = detail?.postRequested === true;
+    const toolDef = getTool(toolName);
+    if (!postRequested && (toolDef?.dangerLevel === 'post' || isPostingToolName(toolName))) {
+      return {
+        blocked: true,
+        outcome: { ok: false, error: POST_BLOCKED_MESSAGE },
+      };
+    }
     const postingCheck = await checkJevPostingTool(companyId, toolName, getTool(toolName), args);
     if (postingCheck.result.verdict === 'block') {
       return {
@@ -437,7 +451,9 @@ async function runBatchInner(
     }
     return {
       blocked: false,
-      outcome: await executeToolCall(toolName, args, { companyId, userId }),
+      outcome: await executeToolCall(toolName, args, {
+        companyId, userId, postRequested,
+      }),
     };
   };
 

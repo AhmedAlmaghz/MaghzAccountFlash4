@@ -10,6 +10,7 @@ import { isWriteDanger } from '../types';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
 import { stableStringify } from './stableStringify';
 import { buildIdempotencyKey } from './batchQueue';
+import { isPostingToolName, argsForcePostedStatus, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * Tool result cache — avoids redundant read queries within a session.
@@ -212,6 +213,29 @@ export async function executeToolCall(
   // free-form dates ("12-8", "15 أغسطس 2026") are normalized before any
   // tool sees them — present and future tools inherit this for free.
   const { args: cleanArgs } = sanitizeToolArgs(args);
+
+  // POST GATE (2026-12-10): posting requires an explicit user request.
+  // ctx.postRequested is stamped by the engine from the originating text
+  // (batch worker: from the persisted batch intent) — the model cannot
+  // set it. Catches posting tools AND create-with-posted-status smuggles
+  // on every path incl. the batch worker (runToolCalls refuses earlier
+  // with a card-less tool result; this is the execution backstop).
+  // Post gate is NOT test-skipped: it is a product invariant, and its own
+  // flow tests must exercise the real refusal (unlike rate limits).
+  if (!ctx.postRequested) {
+    const isPosting = tool.dangerLevel === 'post' || isPostingToolName(name);
+    if (isPosting) {
+      return { ok: false, error: POST_BLOCKED_MESSAGE, errorClass: classifyToolError(POST_BLOCKED_MESSAGE, 'PERMISSION') };
+    }
+    if (isWriteDanger(tool.dangerLevel) && argsForcePostedStatus(cleanArgs)) {
+      // A create that tries to land directly in 'posted': force the draft
+      // status instead of refusing — drafts are the default outcome of
+      // every non-posting command, and the tool layer also defaults to
+      // draft (defense in depth, silent downgrade is safe here because
+      // 'draft' is the documented default product behavior).
+      cleanArgs.status = 'draft';
+    }
+  }
 
   // Phase-1 schema gate: validate against the tool's DECLARED parameters
   // (required/enum/container types) before any execution path — a malformed

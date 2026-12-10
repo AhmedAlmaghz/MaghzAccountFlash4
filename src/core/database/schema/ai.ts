@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, integer, text, timestamp, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, integer, text, timestamp, jsonb, boolean } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { companies, users } from './core';
 
@@ -53,6 +53,10 @@ export const aiJobBatches = pgTable('ai_job_batches', {
   expectedCount: integer('expected_count'),
   // Hash of the originating user request text — cross-session twin guard.
   requestHash: varchar('request_hash', { length: 64 }),
+  // Posting intent of the originating request (Phase-24, migration 0016):
+  // true only when the user explicitly asked to post. NULL (legacy) reads
+  // as false — fail-closed.
+  postRequested: boolean('post_requested'),
   // Set when a draft is committed (approved) and becomes runnable.
   sealedAt: timestamp('sealed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),

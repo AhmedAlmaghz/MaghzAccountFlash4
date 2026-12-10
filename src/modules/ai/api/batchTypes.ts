@@ -52,6 +52,8 @@ export interface JobBatchSummary {
   expectedCount: number | null;
   /** Hash of the originating user request — re-entry twin guard input. */
   requestHash: string | null;
+  /** Phase-24: originating request explicitly asked to post (else false). */
+  postRequested: boolean;
   createdAt: string;
   updatedAt: string;
 }

@@ -29,6 +29,7 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { resolveArgsForCard, resolveBatchPlanForCard } from './cardResolvers';
 import { buildIdempotencyKey } from './batchQueue';
+import { isPostingToolName, POST_BLOCKED_MESSAGE } from './postGate';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
 
@@ -80,6 +81,32 @@ export async function runToolCallsStage(
     return true; // loop continues — the model re-emits chunked
   }
 
+  // POST GATE (2026-12-10): posting tools are refused BEFORE any card
+  // unless the user's originating text explicitly asked to post
+  // (ctx.postRequested, stamped by the engine — see postGate.ts). The
+  // refusal is a tool result, not a card: the model learns immediately
+  // to create drafts instead. Composite create+post wizards are posting
+  // tools too (name pattern), and ai.enqueue_batch carrying posting
+  // items is refused whole (drafts-only alternative is spelled out).
+  const postBlockedCalls = viableCalls.filter((tc) => {
+    if (deps.ctx.postRequested) return false;
+    if (isPostingToolName(tc.name)) return true;
+    if (tc.name === 'ai.enqueue_batch') {
+      const items = Array.isArray(tc.arguments?.items) ? (tc.arguments.items as Array<Record<string, unknown>>) : [];
+      return items.some((it) => isPostingToolName(String(it?.tool ?? it?.type ?? it?.action ?? '')));
+    }
+    const resolved = resolveTool(tc.name);
+    return resolved?.dangerLevel === 'post';
+  });
+  for (const tc of postBlockedCalls) {
+    deps.pushToolResultAfterPartner(tc.id, POST_BLOCKED_MESSAGE);
+  }
+  const gatedCalls = viableCalls.filter((tc) => !postBlockedCalls.includes(tc));
+  if (toolCalls.length > 0 && gatedCalls.length === 0) {
+    deps.touchProgress();
+    return true; // loop continues — the model re-emits draft-only calls
+  }
+
   // Separate read vs write tool calls.
   // FAIL-CLOSED: only tools that are registered AND explicitly 'read'
   // take the silent path. Unknown names (model hallucination) default
@@ -88,7 +115,7 @@ export async function runToolCallsStage(
   const readCalls: typeof toolCalls = [];
   const writeCalls: typeof toolCalls = [];
 
-  for (const tc of viableCalls) {
+  for (const tc of gatedCalls) {
     // Adaptive expansion: a registered tool the model called but the
     // router didn't advertise joins the next iteration's set — routing
     // mistakes cost one turn, not a failure.

@@ -43,11 +43,12 @@ beforeEach(() => {
 describe('inventory.create_stock_adjustment — draft+post pipeline (P0-5 regression)', () => {
   // The old tool INSERTed with status:'posted' — zero stock_movements, zero
   // journal entry, zero stock update (the posting pipeline was bypassed and
-  // the row could never be posted later). It must create DRAFT then post.
-  it('creates as draft then posts through postStockAdjustment', async () => {
+  // the row could never be posted later). It must create DRAFT then post —
+  // Phase-24: the post step runs ONLY with explicit posting intent.
+  it('creates as draft then posts through postStockAdjustment (explicit intent)', async () => {
     const res = (await findTool('inventory.create_stock_adjustment').execute(
       { productId: 'prod-1', warehouseId: 'wh-1', systemQty: 100, actualQty: 98, reason: 'جرد' },
-      ctx,
+      { ...ctx, postRequested: true },
     )) as Record<string, unknown>;
     expect(res.created).toBe(true);
     expect(res.posted).toBe(true);
@@ -57,11 +58,25 @@ describe('inventory.create_stock_adjustment — draft+post pipeline (P0-5 regres
     expect(mockedApi.postStockAdjustment).toHaveBeenCalledWith('adj-1', ctx.companyId);
   });
 
+  it('leaves a draft WITHOUT posting when no explicit intent (Phase-24 default)', async () => {
+    const res = (await findTool('inventory.create_stock_adjustment').execute(
+      { productId: 'prod-1', warehouseId: 'wh-1', systemQty: 100, actualQty: 98, reason: 'جرد' },
+      ctx,
+    )) as Record<string, unknown>;
+    expect(res.created).toBe(true);
+    expect(res.posted).toBeUndefined();
+    expect(res.status).toBe('draft');
+    expect(mockedApi.createStockAdjustment).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'draft' }),
+    );
+    expect(mockedApi.postStockAdjustment).not.toHaveBeenCalled();
+  });
+
   it('leaves an honest draft (not fake posted) when posting fails', async () => {
     mockedApi.postStockAdjustment.mockResolvedValueOnce({ success: false, error: 'لا يوجد حساب مخزون' } as never);
     const res = (await findTool('inventory.create_stock_adjustment').execute(
       { productId: 'prod-1', warehouseId: 'wh-1', systemQty: 100, actualQty: 98 },
-      ctx,
+      { ...ctx, postRequested: true },
     )) as Record<string, unknown>;
     expect(res.posted).toBeUndefined();
     expect(res.status).toBe('draft');

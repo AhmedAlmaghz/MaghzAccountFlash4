@@ -197,6 +197,14 @@ export interface ToolContext {
    * same command in later sessions. Absent outside the engine loop.
    */
   requestHash?: string;
+  /**
+   * Post-gate intent (2026-12-10 directive): true ONLY when the user's
+   * originating text explicitly asked to post (see engine/postGate.ts).
+   * Posting tools + posted-status creates are refused when absent/false.
+   * Stamped by the chat engine at send time and re-stamped by the batch
+   * worker from the persisted batch intent — never model-controlled.
+   */
+  postRequested?: boolean;
 }
 
 /**

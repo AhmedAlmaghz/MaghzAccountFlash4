@@ -1407,7 +1407,7 @@ export const browserAiBridge = {
   async batchCreate(payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
     sessionId?: string | null; status?: 'pending' | 'draft';
-    expectedCount?: number | null; requestHash?: string | null;
+    expectedCount?: number | null; requestHash?: string | null; postRequested?: boolean;
     items: JobBatchItemInput[];
   }): Promise<{ success: boolean; data?: { batchId: string; total: number; inserted: number }; error?: string }> {
     try {
@@ -1423,6 +1423,7 @@ export const browserAiBridge = {
         status: payload.status,
         expectedCount: payload.expectedCount ?? null,
         requestHash: payload.requestHash ?? null,
+        postRequested: payload.postRequested === true,
         items: payload.items,
       });
       return { success: true, data };

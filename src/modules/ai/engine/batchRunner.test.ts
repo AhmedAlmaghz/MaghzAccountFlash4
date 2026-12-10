@@ -97,7 +97,7 @@ describe('runBatch', () => {
     });
 
     expect(mockedExec).toHaveBeenCalledTimes(2);
-    expect(mockedExec).toHaveBeenCalledWith('sales.create_invoice', { x: 1 }, { companyId: 'c1', userId: 'u1' });
+    expect(mockedExec).toHaveBeenCalledWith('sales.create_invoice', { x: 1 }, { companyId: 'c1', userId: 'u1', postRequested: false });
     expect(mockedApi.batchItemDone).toHaveBeenCalledWith(
       'c1', 'u1', 'b1', 'i1', 'INV-1', { invoiceNumber: 'INV-1' },
     );
@@ -379,7 +379,7 @@ describe('ref substitution', () => {
 
     await runBatch('c1', 'u1', 'b1');
 
-    expect(mockedExec).toHaveBeenNthCalledWith(2, 't.use', { supplierId: 's-1' }, { companyId: 'c1', userId: 'u1' });
+    expect(mockedExec).toHaveBeenNthCalledWith(2, 't.use', { supplierId: 's-1' }, { companyId: 'c1', userId: 'u1', postRequested: false });
     // outputs persisted via resultData on done
     expect(mockedApi.batchItemDone).toHaveBeenCalledWith(
       'c1', 'u1', 'b1', 'i1', 's-1', expect.objectContaining({ id: 's-1' }),
@@ -443,7 +443,7 @@ describe('JEV enforcement', () => {
         data: { retried: false, finalStatus: 'partial' },
       });
       mockedApi.batchGet
-        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', postRequested: true }) })
         .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
 
       const final = await runBatch('c1', 'u1', 'b1');
@@ -508,7 +508,7 @@ describe('JEV enforcement', () => {
       data: { retried: false, finalStatus: 'partial' },
     });
     mockedApi.batchGet
-      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', postRequested: true }) })
       .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
 
     const final = await runBatch('c1', 'u1', 'b1', { rateLimitWindowMs: 1 });
@@ -519,6 +519,45 @@ describe('JEV enforcement', () => {
       'c1', 'u1', 'b1', 'recheck-1', expect.stringContaining('JEV'), 'JEV_POSTING_BLOCKED', false,
     );
     expect(final?.status).toBe('partial');
+  });
+
+  it('Phase-24 post gate: posting item refused when batch intent is absent (legacy/null)', async () => {
+    const { registerTool, clearToolRegistry } = await import('../tools/registry');
+    clearToolRegistry();
+    registerTool({
+      name: 'sales.post_invoice',
+      labelAr: 'ترحيل فاتورة',
+      descriptionAr: 'ترحيل فاتورة مبيعات',
+      permission: 'sales.post',
+      dangerLevel: 'post',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => ({}),
+    });
+    try {
+      mockedApi.batchClaim.mockResolvedValueOnce({
+        success: true,
+        data: [{ id: 'gate-1', seq: 0, toolName: 'sales.post_invoice', args: {}, afterSeq: null, attempts: 1 }],
+      });
+      mockedApi.batchItemFail.mockResolvedValue({
+        success: true,
+        data: { retried: false, finalStatus: 'partial' },
+      });
+      // No postRequested on the detail → legacy read as false (fail-closed).
+      mockedApi.batchGet
+        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+        .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
+
+      const final = await runBatch('c1', 'u1', 'b1');
+
+      expect(mockedExec).not.toHaveBeenCalled();
+      expect(jevMocks.checkJevPostingTool).not.toHaveBeenCalled();
+      expect(mockedApi.batchItemFail).toHaveBeenCalledWith(
+        'c1', 'u1', 'b1', 'gate-1', expect.stringContaining('الترحيل ممنوع'), expect.anything(), false,
+      );
+      expect(final?.status).toBe('partial');
+    } finally {
+      clearToolRegistry();
+    }
   });
 });
 
@@ -651,7 +690,7 @@ describe('B1 parallel flights — independent items overlap, dependents wait', (
 
     const final = await runBatch('c1', 'u1', 'b1');
     expect(mockedExec).toHaveBeenCalledWith(
-      'purchases.create_invoice', { supplierId: 'sup-uuid-1' }, { companyId: 'c1', userId: 'u1' },
+      'purchases.create_invoice', { supplierId: 'sup-uuid-1' }, { companyId: 'c1', userId: 'u1', postRequested: false },
     );
     expect(final?.status).toBe('done');
   });

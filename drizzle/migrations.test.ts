@@ -46,6 +46,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0013_purchase_invoice_idempotency.sql',
       '0014_ai_usage_log.sql',
       '0015_ai_batch_queue_v2.sql',
+      '0016_ai_batch_post_intent.sql',
     ]);
   });
 
@@ -507,6 +508,13 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
 
   // Phase-23 queue v2 (migration 0015 — additive file, not the baseline):
   // draft status + completeness columns + materialized dependency edges.
+  // Phase-24 (migration 0016): persisted posting intent on the batch row.
+  it('0016 adds ai_job_batches.post_requested (nullable, fail-closed)', () => {
+    const m0016 = readFileSync(join(MIGRATIONS_DIR, '0016_ai_batch_post_intent.sql'), 'utf-8');
+    expect(m0016).toMatch(/ADD COLUMN IF NOT EXISTS post_requested boolean/);
+    expect(m0016).not.toMatch(/post_requested boolean NOT NULL/);
+  });
+
   it('0015 adds draft status, expected_count, request_hash, sealed_at', () => {
     const m0015 = readFileSync(join(MIGRATIONS_DIR, '0015_ai_batch_queue_v2.sql'), 'utf-8');
     expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS expected_count integer/);

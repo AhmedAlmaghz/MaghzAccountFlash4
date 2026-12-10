@@ -95,7 +95,7 @@ interface ElectronAI {
   batchCreate: (payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
     sessionId?: string | null; status?: 'pending' | 'draft';
-    expectedCount?: number | null; requestHash?: string | null;
+    expectedCount?: number | null; requestHash?: string | null; postRequested?: boolean;
     items: JobBatchItemInput[];
   }) => Promise<IpcResult<{ batchId: string; total: number; inserted: number }>>;
   batchAppend: (payload: { companyId: string; userId: string; batchId: string; items: JobBatchItemInput[] }) => Promise<IpcResult<{ appended: number; deduped: number; total: number; firstSeq: number }>>;
@@ -420,7 +420,7 @@ async function getEffectiveBridge(): Promise<ElectronAI | null> {
   async batchCreate(payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
     sessionId?: string | null; status?: 'pending' | 'draft';
-    expectedCount?: number | null; requestHash?: string | null;
+    expectedCount?: number | null; requestHash?: string | null; postRequested?: boolean;
     items: JobBatchItemInput[];
   }): Promise<IpcResult<{ batchId: string; total: number; inserted: number }>> {
     const b = await getEffectiveBridge();
