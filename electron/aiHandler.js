@@ -9,6 +9,10 @@ import {
   providerCallCap as policyProviderCallCap,
   isTransientProviderError as isTransientProviderErrorMain,
   buildFailoverPlan as buildFailoverPlanMain,
+  buildChatCompletionBody as buildChatCompletionBodyMain,
+  resolveDefaultModel as resolveDefaultModelMain,
+  ghostModelFamily as ghostModelFamilyMain,
+  extractModelIds as extractModelIdsMain,
 } from '../api/_lib/providerPolicy.js';
 // Phase-23 shared job-queue core: THE single implementation of every
 // ai_job_* statement — the web bridge (browserBridge.ts) executes this
@@ -46,6 +50,18 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/opena
 // Default model (kept in sync with src/modules/ai/api/browserBridge.ts and
 // the gemini preset in providers.ts — enforced by providerDefaults.test.ts).
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+// Phase-25: host → catalog default model (mirror of providers.ts presets;
+// providerDefaults.test.ts pins the Gemini row). An empty stored model on
+// a non-Gemini host resolves HERE instead of the global Gemini default.
+const PRESET_MODEL_BY_HOST = {
+  'generativelanguage.googleapis.com': 'gemini-3.5-flash-lite',
+  'api.openai.com': 'gpt-4o-mini',
+  'openrouter.ai': 'google/gemini-3.8-flash',
+  'api.groq.com': 'llama-3.3-70b-versatile',
+  'localhost': 'llama3.1',
+  '127.0.0.1': 'llama3.1',
+  '::1': 'llama3.1',
+};
 // REQUEST_TIMEOUT_MS / STREAM_TIMEOUT_MS / TEST_TIMEOUT_MS: imported from
 // the shared policy core above (streaming stays below the 120s watchdog).
 
@@ -174,10 +190,22 @@ function encryptApiKey(plain) {
   throw new Error('تشفير نظام التشغيل غير متاح لحفظ مفتاح الذكاء الاصطناعي');
 }
 
+/**
+ * Phase-25 envelope sniffing: both transports share the `enc:v1:` prefix
+ * but write INCOMPATIBLE bodies (browser: `iv:ct` base64url with a colon;
+ * desktop: safeStorage base64 without one). A colon-bearing envelope read
+ * here is a FOREIGN (browser-vault) key — report it honestly instead of
+ * claiming 'encrypted-device' while hasApiKey is false.
+ */
+function isForeignEnvelope(stored) {
+  return typeof stored === 'string' && stored.startsWith(ENC_PREFIX) && stored.slice(ENC_PREFIX.length).includes(':');
+}
+
 function decryptApiKey(stored) {
   if (!stored) return null;
   try {
     if (stored.startsWith(ENC_PREFIX)) {
+      if (isForeignEnvelope(stored)) return null; // browser-vault key — unreadable here
       const payload = stored.slice(ENC_PREFIX.length);
       return safeStorage.decryptString(Buffer.from(payload, 'base64'));
     }
@@ -328,16 +356,9 @@ async function callSystemOne({ baseUrl, apiKey, model, state, questions, timeout
 }
 
 async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, temperature, maxTokens, timeoutMs }) {
-  const body = {
-    model,
-    messages,
-    temperature: temperature ?? 0.2,
-    max_tokens: maxTokens ?? 2048,
-  };
-  if (Array.isArray(tools) && tools.length > 0) {
-    body.tools = tools;
-    body.tool_choice = 'auto';
-  }
+  // Phase-25: shared body builder (reasoning models get
+  // max_completion_tokens and no temperature — the legacy shape 400s).
+  const body = buildChatCompletionBodyMain({ model, messages, tools, temperature, maxTokens });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
@@ -450,18 +471,9 @@ async function* callChatCompletionStream({
   maxTokens,
   timeoutMs,
 }) {
-  const body = {
-    model,
-    messages,
-    temperature: temperature ?? 0.2,
-    max_tokens: maxTokens ?? 2048,
-    stream: true,
-    stream_options: { include_usage: true },
-  };
-  if (Array.isArray(tools) && tools.length > 0) {
-    body.tools = tools;
-    body.tool_choice = 'auto';
-  }
+  const body = buildChatCompletionBodyMain({
+    model, messages, tools, temperature, maxTokens, stream: true,
+  });
 
   const controller = new AbortController();
   // Streaming gets its own (longer) budget — see STREAM_TIMEOUT_MS.
@@ -504,14 +516,15 @@ async function* callChatCompletionStream({
           if (payload === '[DONE]') continue;
           try {
             const chunk = JSON.parse(payload);
+            // Phase-25: usage rides its OWN final chunk (choices: []) with
+            // stream_options.include_usage — capture it BEFORE bailing on
+            // the missing choice, or the session budget sees zero forever.
+            if (chunk.usage) finalUsage = chunk.usage;
             const choice = chunk.choices?.[0];
             if (!choice) continue;
 
             const delta = choice.delta || {};
             const finishReason = choice.finish_reason;
-
-            // Usage can appear in the final chunk (OpenAI stream_options)
-            if (chunk.usage) finalUsage = chunk.usage;
 
             if (delta.content) {
               yield { type: 'content', content: delta.content };
@@ -790,7 +803,12 @@ export function registerAiHandlers() {
           // OpenAI-compatible endpoint, so 'gemini' is the honest label.
           provider: settings[PROVIDER_SETTING] || 'gemini',
           baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
-          model: settings[MODEL_SETTING] || DEFAULT_MODEL,
+          model: resolveDefaultModelMain({
+            model: settings[MODEL_SETTING],
+            baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
+            presetDefaults: PRESET_MODEL_BY_HOST,
+            globalDefault: DEFAULT_MODEL,
+          }),
           enabled: settings[ENABLED_SETTING] !== 'false',
           hasApiKey: Boolean(apiKey),
           maskedKey: maskKey(storedKey || envKey),
@@ -798,7 +816,9 @@ export function registerAiHandlers() {
           // Honest at-rest state: legacy plaintext rows are still readable and
           // must not be reported as encrypted (the UI warns accordingly).
           keyStorage: storedRaw
-            ? (storedRaw.startsWith(ENC_PREFIX) ? 'encrypted-device' : 'plaintext-legacy')
+            ? (isForeignEnvelope(storedRaw)
+                ? 'foreign-envelope'
+                : storedRaw.startsWith(ENC_PREFIX) ? 'encrypted-device' : 'plaintext-legacy')
             : 'none',
           browserDisabled: settings['ai.browser_disabled'] === 'true',
           tokenBudget: (() => {
@@ -829,6 +849,26 @@ export function registerAiHandlers() {
       if (!auth.ok) return { success: false, error: auth.error };
       const companyId = auth.session.user.companyId;
       const { provider, baseUrl, model, apiKey, enabled, tokenBudget, revokeKey } = payload;
+
+      // Phase-25 VALIDATE-FIRST (both transports): a ghost model name or an
+      // invalid token budget must reject BEFORE anything is written — the
+      // old ordering persisted provider/baseUrl/model/etc. and then errored,
+      // corrupting a previously-good config behind an error toast.
+      const ghostModel = ghostModelFamilyMain(typeof model === 'string' ? model : '');
+      const ghostFallback = ghostModelFamilyMain(typeof payload.fallbackModel === 'string' ? payload.fallbackModel : '');
+      if (ghostModel || ghostFallback) {
+        const bad = ghostModel ? model : payload.fallbackModel;
+        return { success: false, error: `النموذج "${bad}" غير موجود — ‏${ghostModel || ghostFallback}‏ اسم وهمي لم يصدر أبداً وسيرد المزود 404 عند أول محادثة` };
+      }
+      if (tokenBudget !== undefined && tokenBudget !== null) {
+        const n = Number(tokenBudget);
+        if (!Number.isFinite(n) || n < 0) {
+          return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
+        }
+      }
+      if (typeof apiKey === 'string' && apiKey !== '' && !apiKey.trim()) {
+        return { success: false, error: 'مفتاح API فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
+      }
 
       // Revocation deletes the stored key entirely (rotation = revoke here,
       // then paste the new provider-side key). Runs before apiKey handling.
@@ -865,16 +905,9 @@ export function registerAiHandlers() {
         await upsertAiSetting(companyId, 'ai.browser_disabled', payload.browserDisabled ? 'true' : 'false');
       }
       if (tokenBudget !== undefined) {
-        // 0/null = unlimited. Reject NaN/negatives loudly (mirror browserBridge).
-        if (tokenBudget !== null) {
-          const n = Number(tokenBudget);
-          if (!Number.isFinite(n) || n < 0) {
-            return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
-          }
-          await upsertAiSetting(companyId, 'ai.token_budget_per_session', String(Math.floor(n)));
-        } else {
-          await upsertAiSetting(companyId, 'ai.token_budget_per_session', '0');
-        }
+        // 0/null = unlimited. Validated above (validate-first) — plain write.
+        const n = tokenBudget === null ? 0 : Math.floor(Number(tokenBudget));
+        await upsertAiSetting(companyId, 'ai.token_budget_per_session', String(n));
       }
 
       if (typeof apiKey === 'string' && apiKey.trim()) {
@@ -884,13 +917,45 @@ export function registerAiHandlers() {
         // Explicit empty string clears the key.
         await upsertAiSetting(companyId, KEY_SETTING, '');
         cachedApiKeys.delete(companyId);
-      } else if (typeof apiKey === 'string') {
-        // Whitespace-only: ambiguous between save and clear — refuse
-        // loudly instead of silently doing nothing.
-        return { success: false, error: 'مفتاح API فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
       }
+      // (whitespace-only apiKey already refused in validate-first above)
 
       return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Phase-25 live model catalog: GET {baseUrl}/models (free GET — NOT
+  // metered, no completion is billed). Same auth pair as test-connection;
+  // key = typed payload key or the stored one. Providers without a
+  // /models endpoint answer honestly (the UI keeps freeform entry).
+  ipcMain.handle('ai:list-models', async (event, payload = {}) => {
+    try {
+      let auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.settings' });
+      if (!auth.ok) {
+        const alt = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
+        if (!alt.ok) return { success: false, error: auth.error };
+        auth = alt;
+      }
+      const companyId = auth.session.user.companyId;
+      const key = (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ? payload.apiKey.trim() : await resolveApiKey(companyId);
+      if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
+      const settings = await readAiSettings(companyId);
+      const baseUrl = normalizeBaseUrl(payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: controller.signal,
+        });
+        if (!res.ok) return { success: false, error: `المزود رد ${res.status} على طلب قائمة النماذج` };
+        const data = await res.json().catch(() => null);
+        return { success: true, data: extractModelIdsMain(data) };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -899,10 +964,21 @@ export function registerAiHandlers() {
   // Test connectivity with the configured (or provided) credentials.
   ipcMain.handle('ai:test-connection', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
-      if (!auth.ok) return { success: false, error: auth.error };
+      // Phase-25: same permission pair as save-config + browser bridge —
+      // settings.edit alone locked out ai.settings-only admins who can open
+      // the page but could not test on desktop-PG.
+      let auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.settings' });
+      if (!auth.ok) {
+        const alt = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
+        if (!alt.ok) return { success: false, error: auth.error };
+        auth = alt;
+      }
       const companyId = auth.session.user.companyId;
       const { baseUrl, model, apiKey } = payload;
+      const ghostTest = ghostModelFamilyMain(typeof model === 'string' ? model : '');
+      if (ghostTest) {
+        return { success: false, error: `النموذج "${model}" غير موجود — ‏${ghostTest}‏ اسم وهمي لم يصدر أبداً وسيرد المزود 404 عند أول محادثة` };
+      }
       const key = apiKey || (await resolveApiKey(companyId));
       if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
 
@@ -911,10 +987,17 @@ export function registerAiHandlers() {
       // previously an unmetered free route.
       const testStamp = acquireProviderCall(auth.session.user.id, settings);
       if (testStamp === false) return { success: false, error: rateLimitMessage() };
+      const effBaseUrl = baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
+      const effModel = resolveDefaultModelMain({
+        model: model || settings[MODEL_SETTING],
+        baseUrl: effBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       const result = await callChatCompletion({
-        baseUrl: baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
+        baseUrl: effBaseUrl,
         apiKey: key,
-        model: model || settings[MODEL_SETTING] || DEFAULT_MODEL,
+        model: effModel,
         messages: [{ role: 'user', content: 'ping' }],
         maxTokens: 1,
         timeoutMs: TEST_TIMEOUT_MS,
@@ -923,7 +1006,7 @@ export function registerAiHandlers() {
         refundProviderCall(auth.session.user.id, testStamp);
         return result;
       }
-      return { success: true, data: { model: model || settings[MODEL_SETTING] || DEFAULT_MODEL } };
+      return { success: true, data: { model: effModel } };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -967,7 +1050,12 @@ export function registerAiHandlers() {
       }
 
       const primaryBaseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const primaryModel = settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const primaryModel = resolveDefaultModelMain({
+        model: settings[MODEL_SETTING],
+        baseUrl: primaryBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       const completion = await callChatCompletion({
         baseUrl: primaryBaseUrl,
         apiKey,
@@ -1154,7 +1242,12 @@ export function registerAiHandlers() {
       }
 
       const primaryBaseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const primaryModel = settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const primaryModel = resolveDefaultModelMain({
+        model: settings[MODEL_SETTING],
+        baseUrl: primaryBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       // B3 failover needs the loop restartable: pre-chunk failures may
       // re-open on the fallback, post-chunk failures must not (no resume).
       let emitted = false;

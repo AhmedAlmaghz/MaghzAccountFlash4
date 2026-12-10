@@ -13,6 +13,9 @@ import {
   STREAM_TIMEOUT_MS,
   TEST_TIMEOUT_MS,
   providerCallCap as policyProviderCallCap,
+  buildChatCompletionBody,
+  resolveDefaultModel,
+  extractModelIds,
 } from './providerPolicy.js';
 import type {
   AiChatSessionSummary,
@@ -211,6 +214,17 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/opena
 // Default model — see electron/aiHandler.js (kept in sync by
 // providerDefaults.test.ts) and the gemini preset in providers.ts.
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+// Phase-25: host → catalog default model (mirror of providers.ts presets
+// and electron/aiHandler.js; providerDefaults.test.ts pins the Gemini row).
+const PRESET_MODEL_BY_HOST: Record<string, string> = {
+  'generativelanguage.googleapis.com': 'gemini-3.5-flash-lite',
+  'api.openai.com': 'gpt-4o-mini',
+  'openrouter.ai': 'google/gemini-3.8-flash',
+  'api.groq.com': 'llama-3.3-70b-versatile',
+  'localhost': 'llama3.1',
+  '127.0.0.1': 'llama3.1',
+  '::1': 'llama3.1',
+};
 // REQUEST_TIMEOUT_MS/STREAM_TIMEOUT_MS/TEST_TIMEOUT_MS now come from
 // ./providerPolicy.js (Phase-2 shared core — single source for both
 // transports; streaming stays below the 120s renderer watchdog).
@@ -335,7 +349,7 @@ function isValidMessages(messages: unknown): messages is LlmMessage[] {
 }
 
 type StoredKeyState =
-  | { key: null; storage: 'none' }
+  | { key: null; storage: 'none' | 'foreign-envelope' }
   | { key: string; storage: 'encrypted-device' | 'plaintext-legacy' };
 
 /**
@@ -354,8 +368,13 @@ async function readApiKey(
   if (!raw) return { key: null, storage: 'none' };
   if (isEncryptedEnvelope(raw)) {
     const key = await decryptApiKey(raw);
-    // Undecryptable (device key lost) → honest "no key", never a crash.
-    return key ? { key, storage: 'encrypted-device' } : { key: null, storage: 'none' };
+    if (key) return { key, storage: 'encrypted-device' };
+    // Phase-25: an envelope WITHOUT the browser `iv:ct` colon shape is a
+    // desktop safeStorage key this transport cannot read — report it as
+    // foreign instead of a misleading 'none'. A colon-bearing but
+    // undecryptable row (lost device key) stays 'none'.
+    const rest = raw.slice('enc:v1:'.length);
+    return { key: null, storage: rest.includes(':') ? 'none' : 'foreign-envelope' };
   }
   return { key: raw, storage: 'plaintext-legacy' };
 }
@@ -376,16 +395,14 @@ interface CallOptions {
 }
 
 async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean; data?: LlmCompletionData; error?: string }> {
-  const body: Record<string, unknown> = {
+  // Phase-25: shared body builder (reasoning models adapted per-model).
+  const body = buildChatCompletionBody({
     model: opts.model,
     messages: opts.messages,
-    temperature: opts.temperature ?? 0.2,
-    max_tokens: opts.maxTokens ?? 2048,
-  };
-  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
-    body.tools = opts.tools;
-    body.tool_choice = 'auto';
-  }
+    tools: opts.tools,
+    temperature: opts.temperature,
+    maxTokens: opts.maxTokens,
+  }) as Record<string, unknown>;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
@@ -525,21 +542,15 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
   // The old code built it once with the primary model and reused it on
   // the fallback host — a different-model fallback (the normal case)
   // sent an unknown model name and 404'd.
-  const makeBody = (model: string): Record<string, unknown> => {
-    const body: Record<string, unknown> = {
+  const makeBody = (model: string): Record<string, unknown> =>
+    buildChatCompletionBody({
       model,
       messages: opts.messages,
-      temperature: opts.temperature ?? 0.2,
-      max_tokens: opts.maxTokens ?? 2048,
+      tools: opts.tools,
+      temperature: opts.temperature,
+      maxTokens: opts.maxTokens,
       stream: true,
-      stream_options: { include_usage: true },
-    };
-    if (Array.isArray(opts.tools) && opts.tools.length > 0) {
-      body.tools = opts.tools;
-      body.tool_choice = 'auto';
-    }
-    return body;
-  };
+    }) as Record<string, unknown>;
 
   const controller = new AbortController();
   trackController(opts.streamId, controller);
@@ -636,13 +647,14 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
               usage?: LlmStreamChunk['usage'];
               thought_signature?: string;
             };
+            // Phase-25: usage rides its own final chunk (choices: []) —
+            // capture BEFORE the !choice bail (mirror of aiHandler.js).
+            if (chunk.usage) finalUsage = chunk.usage;
             const choice = chunk.choices?.[0];
             if (!choice) continue;
 
             const delta = choice.delta || {};
             const finishReason = choice.finish_reason;
-
-            if (chunk.usage) finalUsage = chunk.usage;
 
             if (delta.content) {
               emitChunk({ type: 'content', content: delta.content }, opts.streamId);
@@ -889,12 +901,17 @@ export const browserAiBridge = {
         data: {
           provider: settings[PROVIDER_SETTING] || 'gemini',
           baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
-          model: settings[MODEL_SETTING] || DEFAULT_MODEL,
+          model: resolveDefaultModel({
+            model: settings[MODEL_SETTING],
+            baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
+            presetDefaults: PRESET_MODEL_BY_HOST,
+            globalDefault: DEFAULT_MODEL,
+          }),
           enabled: settings[ENABLED_SETTING] !== 'false',
           hasApiKey: !!apiKey,
           maskedKey: maskKey(apiKey),
           keySource: apiKey ? 'db' : null,
-          keyStorage: apiKey ? storage : 'none',
+          keyStorage: apiKey ? storage : storage === 'foreign-envelope' ? 'foreign-envelope' : 'none',
           browserDisabled: isBrowserDisabled(settings),
           tokenBudget: readTokenBudget(settings),
           hasFallbackKey: !!fallbackKey,
@@ -990,6 +1007,39 @@ export const browserAiBridge = {
     }
   },
 
+  // Phase-25 live model catalog (mirror of ai:list-models in main):
+  // free GET, unmetered — same auth pair as testConnection.
+  async listModels(payload: {
+    companyId: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<{ success: boolean; data?: string[]; error?: string }> {
+    try {
+      const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.settings', 'settings.edit']);
+      if (authErr) return { success: false, error: authErr };
+      const settings = await readAiSettingsFast(payload.companyId);
+      if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
+      const stored = payload.apiKey ? { key: payload.apiKey } : await readApiKey(payload.companyId, settings);
+      if (!stored.key) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
+      const baseUrl = normalizeBaseUrl(payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${stored.key}` },
+          signal: controller.signal,
+        });
+        if (!res.ok) return { success: false, error: `المزود رد ${res.status} على طلب قائمة النماذج` };
+        const data = await res.json().catch(() => null);
+        return { success: true, data: extractModelIds(data) };
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
   async testConnection(payload: {
     companyId: string;
     baseUrl?: string;
@@ -1002,7 +1052,12 @@ export const browserAiBridge = {
       const settings = await readAiSettingsFast(payload.companyId);
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const baseUrl = payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const model = payload.model || settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const model = resolveDefaultModel({
+        model: payload.model || settings[MODEL_SETTING],
+        baseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       const providerId = payload.baseUrl ? resolveProviderId(payload.baseUrl) : settings[PROVIDER_SETTING];
       const check = validateModelForProvider(providerId, model);
       if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
@@ -1020,6 +1075,9 @@ export const browserAiBridge = {
         apiKey,
         model,
         messages: [{ role: 'user', content: 'ping' }],
+        // Phase-25: a test ping is ONE token of output (mirror of the
+        // desktop path) — the old default billed up to 2048 tokens.
+        maxTokens: 1,
         timeoutMs: TEST_TIMEOUT_MS,
       });
       if (!result.success) {
@@ -1059,7 +1117,12 @@ export const browserAiBridge = {
       acquiredStamp = acquireProviderCall(meterUserId, settings);
       if (acquiredStamp === false) return { success: false, error: rateLimitMessage() };
       const baseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const model = settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const model = resolveDefaultModel({
+        model: settings[MODEL_SETTING],
+        baseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
 
       const attempt = {
         baseUrl,
@@ -1154,7 +1217,12 @@ export const browserAiBridge = {
           return;
         }
         const baseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-        const model = settings[MODEL_SETTING] || DEFAULT_MODEL;
+        const model = resolveDefaultModel({
+        model: settings[MODEL_SETTING],
+        baseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
         const streamed = await runStream({
           baseUrl,
           apiKey,

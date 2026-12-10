@@ -72,6 +72,12 @@ export interface LlmCompletionData {
    * primary. Optional — transports set it, the engine ignores it.
    */
   failoverFrom?: string | null;
+  /**
+   * Phase-25: provider cut a TEXT answer at the output ceiling
+   * (finish_reason 'length'). The finalize path discloses it instead of
+   * presenting a truncated reply as complete.
+   */
+  textTruncated?: boolean;
 }
 
 // ─── Public AI configuration (as seen by the renderer — key always masked) ──
@@ -85,7 +91,7 @@ export interface AiPublicConfig {
   maskedKey: string | null;
   keySource: 'env' | 'db' | null;
   /** How the browser-mode key is stored at rest (P1-1). */
-  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'none';
+  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'foreign-envelope' | 'none';
   /** Browser-only kill-switch (P1-1): when true the browser bridge refuses all LLM traffic. */
   browserDisabled: boolean;
   /** Session token budget (B2): max total tokens per chat session; null/0 = unlimited. */

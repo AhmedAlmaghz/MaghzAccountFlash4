@@ -43,7 +43,110 @@ export function isTransientProviderError(message) {
 }
 
 export function isTransientProviderStatus(status) {
-  return status === 429 || status === 503 || status === 529;
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 524 || status === 529;
+}
+
+/**
+ * Reasoning-class model detection (Phase-25): OpenAI o-series and gpt-5
+ * family reject the legacy `max_tokens` parameter (they require
+ * `max_completion_tokens`) and reject a non-default `temperature`.
+ * Sending the classic shape to them 400s on every call — the shared body
+ * builder below adapts per model instead of per provider.
+ */
+export function isReasoningModel(model) {
+  const m = String(model || '').trim().toLowerCase();
+  if (!m) return false;
+  const bare = m.includes('/') ? m.slice(m.lastIndexOf('/') + 1) : m;
+  return /^o\d/.test(bare) || /^gpt-5/.test(bare);
+}
+
+/**
+ * THE shared chat-completions body builder (both transports).
+ *
+ * Legacy shape (gpt-4o/Gemini/Groq/Ollama/OpenRouter chat): max_tokens +
+ * temperature as given. Reasoning shape (o-series / gpt-5): max_completion_tokens
+ * and NO temperature (the API rejects non-default values there), plus
+ * reasoning_effort passthrough when the caller supplies one. Streaming
+ * adds stream/stream_options ONLY when the preset supports it (some
+ * OpenAI-compatible gateways 400 on unknown stream_options).
+ *
+ * options: { model, messages, tools?, temperature?, maxTokens?,
+ *   reasoningEffort?, stream?, supportsStreamOptions? }
+ */
+/**
+ * Provider-aware default model (Phase-25): the OLD fallback chain ended
+ * in the global Gemini DEFAULT_MODEL on EVERY host, so an empty model
+ * field paired an OpenAI key with a Gemini name and 404'd. Resolution
+ * order: explicit model → provider's catalog default (by baseUrl host) →
+ * the supplied global default (only correct for the Gemini host itself).
+ * `presetDefaults` is injected by each transport (its preset table) so
+ * this stays a single implementation with per-transport tables.
+ */
+export function resolveDefaultModel({ model, baseUrl, presetDefaults, globalDefault }) {
+  const explicit = (model || '').trim();
+  if (explicit) return explicit;
+  let host = '';
+  try { host = new URL(baseUrl || '').hostname.toLowerCase(); } catch { /* keep '' */ }
+  const byHost = presetDefaults && host ? presetDefaults[host] : undefined;
+  return byHost || globalDefault || '';
+}
+
+/**
+ * Model-name ghost guard (Phase-25): families that NEVER existed look
+ * plausible (gemini-2.* / gemini-1.*). Mirrors providers.ts NEVER_EXISTED
+ * so the desktop save/test paths can reject them too — previously they
+ * validated NOTHING and the typo surfaced only as a provider 404.
+ * Returns the ghost family name or null.
+ */
+export function ghostModelFamily(model) {
+  const m = String(model || '').trim();
+  if (!m) return null;
+  if (/gemini-2\./i.test(m)) return 'gemini-2.*';
+  if (/gemini-1\./i.test(m)) return 'gemini-1.*';
+  return null;
+}
+
+/**
+ * Normalize a provider's GET /models payload into a flat id list
+ * (Phase-25 live catalog). OpenAI/Groq/OpenRouter/Ollama/Gemini-openai
+ * all answer { data: [{ id }] }; some gateways answer a bare array or
+ * { models: [...] } — accept all three shapes, dedupe, cap at 500.
+ */
+export function extractModelIds(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const list = Array.isArray(payload) ? payload : (Array.isArray(payload.data) ? payload.data : (Array.isArray(payload.models) ? payload.models : []));
+  const ids = [];
+  for (const m of list) {
+    const id = typeof m === 'string' ? m : (m && typeof m.id === 'string' ? m.id : '');
+    if (id && !ids.includes(id)) ids.push(id);
+    if (ids.length >= 500) break;
+  }
+  return ids;
+}
+
+export function buildChatCompletionBody(opts) {
+  const {
+    model, messages, tools,
+    temperature, maxTokens,
+    reasoningEffort, stream, supportsStreamOptions,
+  } = opts || {};
+  const body = {
+    model,
+    messages,
+    ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {}),
+  };
+  if (isReasoningModel(model)) {
+    if (maxTokens !== undefined && maxTokens !== null) body.max_completion_tokens = maxTokens;
+    if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+  } else {
+    body.temperature = temperature ?? 0.2;
+    body.max_tokens = maxTokens ?? 2048;
+  }
+  if (stream) {
+    body.stream = true;
+    if (supportsStreamOptions !== false) body.stream_options = { include_usage: true };
+  }
+  return body;
 }
 
 /**

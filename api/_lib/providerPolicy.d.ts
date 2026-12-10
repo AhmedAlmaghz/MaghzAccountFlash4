@@ -32,3 +32,29 @@ export function buildFailoverPlan(
   primary: TripConfig | null,
   fallback: { baseUrl?: string; model?: string; apiKey?: string } | null,
 ): FailoverPlan | null;
+
+export function isReasoningModel(model: string | null | undefined): boolean;
+
+export interface ChatCompletionBodyOptions {
+  model: string;
+  messages: unknown[];
+  tools?: unknown[];
+  temperature?: number;
+  maxTokens?: number;
+  reasoningEffort?: string;
+  stream?: boolean;
+  supportsStreamOptions?: boolean;
+}
+
+export function buildChatCompletionBody(opts: ChatCompletionBodyOptions): Record<string, unknown>;
+
+export function ghostModelFamily(model: string | null | undefined): string | null;
+
+export function extractModelIds(payload: unknown): string[];
+
+export function resolveDefaultModel(opts: {
+  model?: string | null;
+  baseUrl?: string | null;
+  presetDefaults?: Record<string, string>;
+  globalDefault?: string;
+}): string;

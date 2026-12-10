@@ -137,10 +137,16 @@ export function reconstructResponseFromChunks(chunks: LlmStreamChunk[]): LlmComp
     };
   });
 
+  // Phase-25: finish_reason 'length' on a TEXT answer means the provider
+  // cut the reply at the output ceiling — presenting it as complete was a
+  // silent truncation. Flag it so the finalize path tells the user (the
+  // tool-call case is already refused via argsTruncated above).
+  const textTruncated = finishReason === 'length' && toolCalls.length === 0 && (content || '').length > 0;
   return {
     content: content || '',
     toolCalls,
     finishReason,
     usage,
+    ...(textTruncated ? { textTruncated: true } : {}),
   };
 }

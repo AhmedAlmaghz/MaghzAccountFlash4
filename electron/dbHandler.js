@@ -502,9 +502,22 @@ async function assertOnboardingAllowed(event, sessionToken) {
     companyExists = false;
   }
   if (companyExists) {
-    const err = new Error('Not allowed after initial setup');
-    err.code = 'setup-locked';
-    throw err;
+    // Phase-25 recovery valve: a company WITHOUT any user (e.g. demo seed
+    // committed the company then its own transaction failed) can never be
+    // logged into, yet this lock made every retry permanently impossible.
+    // A userless company is by definition an unfinished setup — allow the
+    // onboarding channels to finish it. A company WITH users stays locked.
+    try {
+      const users = await pool.query('SELECT 1 FROM users LIMIT 1');
+      if (users.rows.length > 0) {
+        const err = new Error('Not allowed after initial setup');
+        err.code = 'setup-locked';
+        throw err;
+      }
+    } catch (err) {
+      if (err && err.code === 'setup-locked') throw err;
+      // Users table unreadable (fresh schema) — treat as unfinished setup.
+    }
   }
   return session || null;
 }
@@ -9305,7 +9318,7 @@ export async function seedInitialData(adminPassword, company) {
       INSERT INTO users (company_id, username, email, full_name, role, password_hash)
       VALUES ($1, $2, $3, $4, $5, $6)
       RETURNING id;
-    `, [companyId, 'مدير النظام', 'admin@maghz-erp.com', 'مدير النظام', 'admin', adminPasswordHash]);
+    `, [companyId, 'admin', 'admin@maghz-erp.com', 'مدير النظام', 'admin', adminPasswordHash]);
 
     const adminId = userResult.rows[0].id;
     writeSecurityAudit({ action: 'seed:admin-created', companyId, username: 'admin' });
@@ -9343,8 +9356,14 @@ export async function seedInitialData(adminPassword, company) {
       VALUES ($1, '11101', 'الصندوق الرئيسي', 'Main Cash', $2, 'asset', 'debit', FALSE, 5000000);
     `, [companyId, cashGroupId]);
 
-    await client.query(`
-      
+    // Equity group (code '3') — restored (Phase-25): commit 180facf4 deleted
+    // this INSERT while deduplicating cash handling but left the empty query
+    // and every equityId consumer behind, so EVERY fresh-database seed hit
+    // "equityRes is not defined", rolled back, and the wizard looped forever
+    // (companies count stayed 0, so the already-seeded guard never fired).
+    const equityRes = await client.query(`
+      INSERT INTO accounts (company_id, code, name_ar, name_en, type, nature, is_group)
+      VALUES ($1, '3', 'حقوق الملكية', 'Equity', 'equity', 'credit', TRUE) RETURNING id;
     `, [companyId]);
     const equityId = equityRes.rows[0].id;
 
@@ -9845,6 +9864,16 @@ export function registerOnboardingHandlers() {
     }
     try {
       let rawUrl = config && config.databaseUrl ? String(config.databaseUrl) : null;
+      // Phase-25: NO url and NO explicit host/user/database parts = the
+      // caller (wizard finish step after a reload, where the store's
+      // partialize stripped the URL) has nothing to repoint TO. Synthesizing
+      // postgres://maghz@localhost/... here and ending the seeded pool sent
+      // boot to an EMPTY database → wizard reset → endless re-seed loop.
+      // Keep the current pool (env/vault/pasted-URL) untouched instead.
+      const hasParts = Boolean(config && (config.host || config.database || config.user));
+      if (!rawUrl && !hasParts) {
+        return { success: true, connectionId: null, unchanged: true };
+      }
       if (!rawUrl) {
         const host = (config && config.host) || 'localhost';
         const port = parseInt((config && config.port) || '5432', 10) || 5432;

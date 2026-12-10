@@ -939,6 +939,57 @@ explicitly asked to post in that command.** Enforcement is deterministic
   rejection, core persistence round-trip. Green across the touched
   suites; tsc/eslint clean.
 
+## 5z. Phase-25 provider calling + onboarding seeding loop fix (2026-12-10)
+
+Two user reports audited together: "verify AI providers in settings" and
+"the wizard seeds forever on local PostgreSQL".
+
+**Seeding root cause (deterministic crash, not a timing race):**
+`seedInitialData` (electron/dbHandler.js) referenced `equityRes` which was
+never declared — commit `180facf4` deleted the equity-group INSERT ('3')
+but left an EMPTY query plus `equityId` consumers (31101, 32). Every
+fresh-DB seed: BEGIN → inserts up to 11101 → empty query → ReferenceError →
+ROLLBACK → companies stays 0 → wizard retry loop that can never succeed.
+Fixes: equity insert restored verbatim from pre-image; admin username
+'مدير النظام' → 'admin' (login matches username=$1 — the seeded admin
+could never log in); `db:update-config` with no URL/parts is now a no-op
+instead of synthesizing a default empty DB and repointing the pool (the
+post-reload split-brain); `assertOnboardingAllowed` exempts
+company-without-users (unfinished setup) from setup-locked; wizard allows
+pg mode without a pasted URL when the local server probe answers (main
+pool already env/vault-configured); demo seeders no longer duplicate
+document lines on re-runs (lines insert only with a freshly inserted
+header). Regression: `electron/seedInitialData.static.test.js` pins all
+six invariants statically (the function needs the Electron app context).
+
+**Provider audit fixes (both transports, shared core):**
+- Preset switching in the settings UI now sets the preset's catalog
+  `defaultModel` (was: previous provider's model lingered; empty model
+  resolved to the GLOBAL Gemini default on any host and 404'd).
+  `resolveDefaultModel` in providerPolicy.js resolves explicit → host
+  preset → global, used at every call site (getConfig/test/complete/
+  stream, both transports).
+- Shared `buildChatCompletionBody`: reasoning models (o-series/gpt-5)
+  get `max_completion_tokens` and NO temperature (legacy shape 400s);
+  `reasoning_effort` passthrough; `stream_options` gated per preset.
+- Streamed usage captured from the choices-empty final chunk (was
+  dropped — session budget saw zero); `finish_reason:'length'` on text
+  answers is disclosed in finalize instead of presented as complete.
+- Desktop save/test validate ghost model families (gemini-1.*/2.*) via
+  shared `ghostModelFamily`, validate-first (no more partial-save
+  corruption); test-connection permission unified (ai.settings OR
+  settings.edit) and browser test ping capped at maxTokens 1.
+- Cross-transport key envelopes: `enc:v1:` bodies now sniffed —
+  a foreign-format envelope reports `keyStorage:'foreign-envelope'`
+  (both transports + UI warning) instead of a misleading
+  'encrypted-device'/'none'.
+- Live catalog: `ai:list-models` (GET /models, free/unmetered, same auth
+  pair) + `extractModelIds` normalizer + settings UI fetch button with
+  datalist picker. Transient statuses expanded (500/502/524).
+
+Verified: providerPolicy + seed static gates, providers/browserBridge/
+chatEngine/streaming suites, tsc, eslint, vite build.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

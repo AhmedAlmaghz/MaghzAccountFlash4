@@ -234,7 +234,12 @@ export async function finalizeText(
     }
   } catch { /* guard best-effort */ }
 
-  const cleaned = stripImitationToolBlocks(raw);
+  // Phase-25: disclose output-ceiling truncation instead of presenting a
+  // cut-off reply as the complete answer.
+  const truncationNote = data.textTruncated
+    ? '\n\n⚠️ نُشر هذا الرد مقطوعاً عند سقف إنتاج النموذج (لم يكتمل) — اطلب «أكمل» لمتابعته، أو اطلب تقسيم الردود الطويلة إلى أجزاء.'
+    : '';
+  const cleaned = stripImitationToolBlocks(raw) + truncationNote;
   if (streamedContent && streamingId) {
     // Streaming already displayed this content in the placeholder
     // bubble — update it with the final sanitized text instead of

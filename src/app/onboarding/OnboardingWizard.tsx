@@ -389,6 +389,11 @@ function DatabaseStep({ onNext, onBack }: { onNext: () => void; onBack: () => vo
   const isDesktop = typeof window !== 'undefined' && !!(window as { electronEnv?: { isElectron?: boolean } }).electronEnv?.isElectron;
   const relayUp = useRelayStatus(!isDesktop && dbMode === 'pg');
   const webBlocked = !isDesktop && dbMode === 'pg' && !!urlInput.trim() && urlProvider !== null && urlProvider !== 'neon' && relayUp !== true;
+  // Phase-25: a desktop install whose local PostgreSQL already answers via
+  // the main-process pool (env/vault-configured) may proceed in pg mode
+  // WITHOUT pasting a URL — the pool already targets that server. Only the
+  // probe proves reachability; pure-web still requires a URL.
+  const [serverReachable, setServerReachable] = useState(false);
 
   // Pre-select the server card when one answers (desktop only). Local state
   // only — nothing is pinned until Next (which writes the explicit flag),
@@ -400,7 +405,10 @@ function DatabaseStep({ onNext, onBack }: { onNext: () => void; onBack: () => vo
       try {
         const { probeServerDatabase } = await import('@/core/database/adapters');
         const r = await probeServerDatabase();
-        if (!cancelled && r.reachable) setDbMode('pg');
+        if (!cancelled && r.reachable) {
+          setDbMode('pg');
+          setServerReachable(true);
+        }
       } catch { /* probe is best-effort; PGlite stays pre-selected */ }
     })();
     return () => { cancelled = true; };
@@ -531,8 +539,13 @@ function DatabaseStep({ onNext, onBack }: { onNext: () => void; onBack: () => vo
         return;
       }
     } else if (dbMode === 'pg' && !effectiveUrl) {
-      setError(t('onboarding.connectionFailed'));
-      return;
+      // Phase-25: desktop + reachable local server (main pool already
+      // configured via env/vault) needs no pasted URL — proceed. Pure web
+      // without a URL still fails honestly below.
+      if (!(isDesktop && serverReachable)) {
+        setError(t('onboarding.connectionFailed'));
+        return;
+      }
     }
     try {
       // Explicit: the user just picked a backend in the wizard, so pin it

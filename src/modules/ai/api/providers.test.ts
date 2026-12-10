@@ -117,7 +117,12 @@ describe('provider failover plan (B3)', () => {
     expect(isTransientProviderStatus(529)).toBe(true);
     expect(isTransientProviderStatus(401)).toBe(false);
     expect(isTransientProviderStatus(404)).toBe(false);
-    expect(isTransientProviderStatus(500)).toBe(false);
+    // Phase-25: gateway/server blips (500/502/524) classify transient —
+    // deliberately expanding the old 429/503/529-only set.
+    expect(isTransientProviderStatus(500)).toBe(true);
+    expect(isTransientProviderStatus(502)).toBe(true);
+    expect(isTransientProviderStatus(524)).toBe(true);
+    expect(isTransientProviderStatus(400)).toBe(false);
     expect(isTransientProviderError('LLM provider error (503): overloaded')).toBe(true);
     expect(isTransientProviderError('انتهت مهلة الاتصال بمزود الذكاء الاصطناعي (timeout)')).toBe(true);
     expect(isTransientProviderError('LLM provider error (401): invalid key')).toBe(false);

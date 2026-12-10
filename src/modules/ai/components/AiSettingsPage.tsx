@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff } from 'lucide-react';
+import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useAppStore } from '@/core/store';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
@@ -15,7 +15,7 @@ import { Input } from '@/core/ui/components/Input';
 import { useToastStore } from '@/core/store/toastStore';
 import { cn } from '@/core/utils';
 
-const PROVIDERS = PROVIDER_PRESETS.map((p) => ({ id: p.id, label: `ai.settings.presets.${p.id}`, baseUrl: p.baseUrl }));
+const PROVIDERS = PROVIDER_PRESETS.map((p) => ({ id: p.id, label: `ai.settings.presets.${p.id}`, baseUrl: p.baseUrl, defaultModel: p.defaultModel }));
 
 export default function AiSettingsPage() {
   const { t } = useTranslation();
@@ -29,6 +29,10 @@ export default function AiSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  // Phase-25 live catalog (GET /models): fetched ids drive a <select>.
+  const [modelCatalog, setModelCatalog] = useState<string[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   // Browser/PGlite mode stores the API key UNENCRYPTED in the local settings
   // table (no OS safeStorage outside Electron) — warn the user explicitly.
@@ -117,6 +121,14 @@ export default function AiSettingsPage() {
     if (preset && preset.baseUrl) {
       setBaseUrl(preset.baseUrl);
     }
+    // Phase-25: switching provider MUST also switch the model — the old
+    // handler left the previous provider's model in the field, so an
+    // OpenAI pick kept the Gemini name (browser rejected on save, desktop
+    // silently 404'd at first chat). The preset default is a real catalog
+    // model; the user can still override afterwards.
+    if (preset && preset.defaultModel) {
+      setModel(preset.defaultModel);
+    }
   }, []);
 
   const handleFbProviderChange = useCallback((id: string) => {
@@ -124,6 +136,9 @@ export default function AiSettingsPage() {
     const preset = PROVIDERS.find((p) => p.id === id);
     if (preset && preset.baseUrl) {
       setFbBaseUrl(preset.baseUrl);
+    }
+    if (preset && preset.defaultModel) {
+      setFbModel(preset.defaultModel);
     }
   }, []);
 
@@ -193,6 +208,33 @@ export default function AiSettingsPage() {
       setRevoking(false);
     }
   }, [company?.id, revokeArmed, addToast, t]);
+
+  const handleFetchModels = useCallback(async () => {
+    if (!company?.id) return;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const res = await aiApi.listModels({
+        companyId: company.id,
+        baseUrl,
+        apiKey: apiKey || undefined,
+      });
+      if (res.success && res.data) {
+        setModelCatalog(res.data);
+        if (res.data.length === 0) {
+          setCatalogError(t('ai.settings.modelsEmpty'));
+        } else if (!model || !res.data.includes(model)) {
+          setModel(res.data[0]);
+        }
+      } else {
+        setCatalogError(res.error || t('ai.settings.modelsFailed'));
+      }
+    } catch {
+      setCatalogError(t('ai.settings.modelsFailed'));
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [company?.id, baseUrl, apiKey, model, t]);
 
   const handleTest = useCallback(async () => {
     if (!company?.id) return;
@@ -442,13 +484,40 @@ export default function AiSettingsPage() {
             placeholder={PROVIDERS.find((p) => p.id === provider)?.baseUrl || 'https://...'}
           />
 
-          {/* Model */}
-          <Input
-            label={t('ai.settings.model')}
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder="gpt-4o, claude-3.5-sonnet, ..."
-          />
+          {/* Model — live catalog picker when fetched, freeform otherwise */}
+          <div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input
+                  label={t('ai.settings.model')}
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={PROVIDERS.find((p) => p.id === provider)?.defaultModel || 'gpt-4o-mini'}
+                  list="ai-model-catalog"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleFetchModels()}
+                disabled={catalogLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-50 h-[42px]"
+              >
+                {catalogLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                {t('ai.settings.fetchModels')}
+              </button>
+            </div>
+            {modelCatalog.length > 0 && (
+              <datalist id="ai-model-catalog">
+                {modelCatalog.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            )}
+            {catalogError && (
+              <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{catalogError}</p>
+            )}
+            {!model && (
+              <p className="mt-1 text-xs text-zinc-400">{t('ai.settings.modelDefaultHint')}</p>
+            )}
+          </div>
 
           {/* API Key */}
           <div className="relative">
@@ -545,6 +614,13 @@ export default function AiSettingsPage() {
               {config?.keyStorage === 'plaintext-legacy' && (
                 <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 leading-relaxed">
                   ⚠️ {t('ai.settings.browserLegacyKeyNote')}
+                </p>
+              )}
+              {/* Phase-25: key encrypted by the OTHER transport's vault —
+                  unreadable here; re-entering it overwrites the row. */}
+              {config?.keyStorage === 'foreign-envelope' && (
+                <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 leading-relaxed">
+                  ⚠️ {t('ai.settings.foreignEnvelopeNote')}
                 </p>
               )}
               {/* Desktop-only kill-switch for shared machines (browser only —

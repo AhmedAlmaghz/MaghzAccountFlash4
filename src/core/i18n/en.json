@@ -551,7 +551,12 @@
       "jevDiagOn": "JEV is driving: last route",
       "jevDiagOff": "JEV is not driving the chat right now",
       "jevSearchLabel": "Unified search (JEV)",
-      "jevSearchHint": "Searches all entities (customers/suppliers/products/accounts/invoices/vouchers/journals/employees...) with a single decision call"
+      "jevSearchHint": "Searches all entities (customers/suppliers/products/accounts/invoices/vouchers/journals/employees...) with a single decision call",
+      "foreignEnvelopeNote": "The stored key is encrypted in the other transport's format (web/desktop) and cannot be read here — re-enter it to save it in this transport's format (this replaces the old one).",
+      "fetchModels": "Fetch models",
+      "modelsEmpty": "The provider returned an empty list — enter the model name manually.",
+      "modelsFailed": "Could not fetch the model list from the provider — check the URL and key, or type the name manually.",
+      "modelDefaultHint": "Empty = the preset default model above."
     },
     "errors": {
       "generic": "An error occurred while processing your request",

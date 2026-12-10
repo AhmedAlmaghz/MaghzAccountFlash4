@@ -858,11 +858,9 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, inv.number, custIds[inv.custIdx].id, inv.date, subtotal, vatAmount, totalAmount, adminId]
       );
-      let invId = insRes.rows[0]?.id;
-      if (!invId) {
-        const sel = await client.query(`SELECT id FROM sales_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text`, [companyId, inv.number]);
-        invId = sel.rows[0]?.id;
-      }
+      const invId = insRes.rows[0]?.id;
+      // Phase-25: header NOT EXISTS means it already exists (with lines) —
+      // re-inserting lines on every demo re-run silently duplicated them.
       if (invId) {
         for (const line of inv.lines) {
           const p = prodInfos[line.prodIdx];
@@ -897,11 +895,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, po.number, supIds[po.supIdx].id, po.date, total, adminId]
       );
-      let poId = insRes.rows[0]?.id;
-      if (!poId) {
-        const sel = await client.query(`SELECT id FROM purchase_orders WHERE company_id = $1::uuid AND order_number = $2::text`, [companyId, po.number]);
-        poId = sel.rows[0]?.id;
-      }
+      const poId = insRes.rows[0]?.id;
       if (poId) {
         for (const line of po.lines) {
           await client.query(
@@ -933,11 +927,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, pi.number, supIds[pi.supIdx].id, pi.date, subtotal, vatAmount, total, adminId]
       );
-      let piId = insRes.rows[0]?.id;
-      if (!piId) {
-        const sel = await client.query(`SELECT id FROM purchase_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text`, [companyId, pi.number]);
-        piId = sel.rows[0]?.id;
-      }
+      const piId = insRes.rows[0]?.id;
       if (piId) {
         for (const line of pi.lines) {
           await client.query(
@@ -969,11 +959,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, q.number, custIds[q.custIdx].id, q.date, Math.round(total), adminId]
       );
-      let qId = insRes.rows[0]?.id;
-      if (!qId) {
-        const sel = await client.query(`SELECT id FROM quotations WHERE company_id = $1::uuid AND quotation_number = $2::text`, [companyId, q.number]);
-        qId = sel.rows[0]?.id;
-      }
+      const qId = insRes.rows[0]?.id;
       if (qId) {
         for (const line of q.lines) {
           const p = prodInfos[line.prodIdx];

@@ -42,6 +42,11 @@ interface ElectronAI {
     model?: string;
     apiKey?: string;
   }) => Promise<IpcResult<{ model: string }>>;
+  listModels?: (payload: {
+    companyId: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }) => Promise<IpcResult<string[]>>;
   complete: (payload: {
     companyId: string;
     messages: LlmMessage[];
@@ -236,6 +241,18 @@ async function getEffectiveBridge(): Promise<ElectronAI | null> {
     const b = await getEffectiveBridge();
     if (!b) return { success: false, error: NOT_AVAILABLE };
     return b.testConnection(payload);
+  },
+
+  /** Phase-25 live model catalog (GET /models) — free, unmetered listing. */
+  async listModels(payload: {
+    companyId: string;
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<IpcResult<string[]>> {
+    const b = await getEffectiveBridge();
+    if (!b) return { success: false, error: NOT_AVAILABLE };
+    if (!b.listModels) return { success: false, error: 'listModels unavailable on this bridge' };
+    return b.listModels(payload);
   },
 
   async complete(payload: {
