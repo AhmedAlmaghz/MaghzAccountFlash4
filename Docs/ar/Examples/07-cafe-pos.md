@@ -6,7 +6,7 @@ slug: "ar/Examples/07-cafe-pos"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.47.0"
+version: "0.47.1"
 author: "Ahmed Almaghz"
 ---
 

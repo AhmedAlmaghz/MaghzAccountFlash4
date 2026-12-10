@@ -6,7 +6,7 @@ slug: "ar/16-multicurrency/02-fx-revaluation"
 group: "العملات المتعددة"
 language: "ar"
 created: 2026-09-20
-version: "0.47.0"
+version: "0.47.1"
 author: "Ahmed Almaghz"
 ---
 

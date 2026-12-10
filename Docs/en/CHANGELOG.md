@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.47.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.47.1 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.47.0"
+version: "0.47.1"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,19 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.47.0`
+- **Current version:** `v0.47.1`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.47.1 — Onboarding seeding loop fix + provider calling hardening
+
+<sub>2026-12-10</sub>
+
+The onboarding wizard seeded forever on local PostgreSQL: a deleted equity-group insert left an empty query and an undefined `equityRes` reference in `seedInitialData`, so every fresh-database seed crashed, rolled back, and retried identically. Fixed (insert restored, seeded admin username corrected to `admin`, update-config no longer repoints the pool to a synthesized empty database, setup-locked recovery valve, demo lines no longer duplicated) with a static regression gate.
+
+Provider calling hardened in both transports via the shared policy core: preset switching sets the preset's catalog model and empty models resolve per-host (no more global-Gemini default on foreign hosts); a shared body builder adapts reasoning models (`max_completion_tokens`, no temperature); streamed usage captured from the choices-empty final chunk; `finish_reason: 'length'` disclosed on text answers; desktop save/test validate ghost models validate-first; test-connection permission unified and capped at 1 token; foreign key envelopes reported honestly; live `GET /models` catalog in settings.
 
 ## v0.47.0 — No posting by default: posting requires an explicit request
 
