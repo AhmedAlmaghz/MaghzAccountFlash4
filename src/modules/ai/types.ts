@@ -52,6 +52,14 @@ export interface LlmToolCallResult {
   arguments: Record<string, unknown>;
   /** Raw function object from the provider response — preserves extra fields (e.g. Gemini thought_signature). */
   function?: Record<string, unknown>;
+  /**
+   * Phase-23: the provider's argument JSON was truncated (output ceiling)
+   * and could not be parsed — `arguments` is a meaningless {}. The engine
+   * must refuse to execute this call and tell the model to re-emit in
+   * smaller chunks (draft appends), instead of carding an empty/garbled
+   * call whose omitted remainder is silently forgotten.
+   */
+  argsTruncated?: boolean;
 }
 
 export interface LlmCompletionData {
@@ -182,6 +190,13 @@ export interface ToolContext {
   ledger?: ToolLedgerView;
   /** Stable at-most-once key for writes; tools may forward to server idempotency. */
   idempotencyKey?: string;
+  /**
+   * Hash of the originating user request (Phase-23). Batch creation paths
+   * stamp it on the batch row; the worker's re-entry twin guard uses it
+   * (with the item idempotency key) to skip exact re-executions of the
+   * same command in later sessions. Absent outside the engine loop.
+   */
+  requestHash?: string;
 }
 
 /**

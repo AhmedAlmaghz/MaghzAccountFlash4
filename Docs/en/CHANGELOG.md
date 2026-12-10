@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.45.2 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.46.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.45.2"
+version: "0.46.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,24 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.45.2`
+- **Current version:** `v0.46.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.46.0 — AI job-queue restructure: one shared core, draft protocol, no silent loss
+
+<sub>2026-12-10</sub>
+
+The batch queue previously existed as two hand-mirrored implementations (desktop PostgreSQL vs web PGlite) that had silently drifted: desktop still rejected batches over 500 items ("enqueue in chunks") while web accepted them, web's claim gate wedged forever, and long lists were truncated by the model output ceiling and forgotten. This release makes one batch under one approval structurally real:
+
+- **Single queue core (`api/_lib/batchQueueCore.js`):** every `ai_job_*` statement lives in one runtime-neutral module executed identically by both transports (desktop pg transactions; web via the core's compensation path). ~660 duplicated lines per transport deleted; `build.files` ships the core into the asar; the PGlite integration suite runs the real SQL.
+- **Draft protocol for long lists:** `ai.plan_batch` (expectedCount = the user's declared total) → repeated `ai.append_batch` (≤40 items/call, same batch) → `ai.commit_batch` (one approval; the card renders the full persisted plan). Truncated tool calls are detected and refused with chunked re-emission instructions instead of silently dropping the remainder.
+- **Proven completeness:** expected vs staged is compared at commit, in the outcome, in the task ledger, and on the progress card (`shortBy`); truncated lists can no longer be claimed complete.
+- **No duplicates on re-entry:** batches stamp `request_hash`; the worker skips exact twins from the same original request (`DUPLICATE_DONE`), and voucher creation arbitrates via a real `ON CONFLICT` unique index.
+- **Materialized dependency edges (migration 0015):** multi-producer `{{ref}}` graphs gate claims and failure cascades correctly on every transport; approved-but-never-claimed (`pending`) and staged `draft` batches are surfaced for resumption instead of forgotten.
+- **Parity repairs found in the same audit:** desktop session saves honor `appendOnly` (transcripts were truncated to the tail), desktop failover uses the shared plan shape (was a TypeError), the task ledger is per-item (60 invoices no longer collapse into one row), and approve→resume loops are bounded by a global iteration budget.
 
 ## v0.45.2 — Full CI green: fourteen GitHub test-failure fixes
 

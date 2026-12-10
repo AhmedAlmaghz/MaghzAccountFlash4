@@ -24,6 +24,8 @@ import { inventoryApi } from '@/modules/inventory/api';
 import { hrApi } from '@/modules/hr/api';
 import { crmApi } from '@/modules/crm/api';
 import type { ToolContext } from '../types';
+import { aiApi } from '../api/index';
+import { summarizeBatchPlan } from './batchQueue';
 
 /** Display label for an id, or null when it cannot be resolved. */
 type IdResolver = (id: string, ctx: ToolContext) => Promise<string | null>;
@@ -194,4 +196,29 @@ export async function resolveArgsForCard(
 
   await Promise.all(jobs);
   return labels;
+}
+
+/**
+ * Phase-23: full staged-plan text for an ai.commit_batch approval card.
+ * The card's synchronous summary can only name the batch id — approving a
+ * 200-item financial plan blind would defeat the confirmation. This loads
+ * the persisted draft rows and renders the SAME plan text preview shows
+ * (system-derived, never model-authored). Best-effort: any failure returns
+ * '' and the card keeps its base summary (execute re-verifies the draft).
+ */
+export async function resolveBatchPlanForCard(
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<string> {
+  const batchId = typeof args.batchId === 'string' ? args.batchId.trim() : '';
+  if (!batchId || !ctx.companyId || !ctx.userId) return '';
+  try {
+    const res = await aiApi.batchGet(ctx.companyId, ctx.userId, batchId);
+    if (!res.success || !res.data) return '';
+    const d = res.data;
+    const head = `خطة الدفعة ${d.totalCount} عملية${d.expectedCount !== null ? ` (متوقع ${d.expectedCount})` : ''} — راجع كل سطر قبل الموافقة:`;
+    return `${head}\n${summarizeBatchPlan(d.items ?? [], d.expectedCount)}`;
+  } catch {
+    return '';
+  }
 }

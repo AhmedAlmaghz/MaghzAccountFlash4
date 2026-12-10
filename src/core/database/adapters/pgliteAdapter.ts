@@ -114,6 +114,7 @@ import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_line
 import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
 import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoice_idempotency.sql?raw';
 import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
+import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -138,6 +139,9 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0013_purchase_invoice_idempotency', sql: schemaPurchaseInvoiceIdempotency },
   // 0014 adds ai_usage_log (Phase-3 durable token/cost ledger).
   { name: '0014_ai_usage_log', sql: schemaAiUsageLog },
+  // 0015 adds the batch-queue v2 surface: draft status, expected_count,
+  // request_hash, sealed_at, ai_job_item_deps (Phase-23 single-batch core).
+  { name: '0015_ai_batch_queue_v2', sql: schemaAiBatchQueueV2 },
 ];
 
 /**

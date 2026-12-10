@@ -6,7 +6,7 @@ slug: "en/99-appendix/05-faq"
 group: "Appendices"
 language: "en"
 created: 2026-09-12
-version: "0.45.2"
+version: "0.46.0"
 author: "Ahmed Almaghz"
 ---
 

@@ -34,6 +34,14 @@ import type { ChatMessage, LlmCompletionData, LlmTool } from '../types';
  */
 const TRANSIENT_RETRY_DELAY_MS = 15_000;
 
+/**
+ * Hard ceiling on TOTAL loop cycles across all confirmation resumes of one
+ * user send (Phase-23). Generous vs the 10/stretch cap (a send may
+ * legitimately approve 2–3 batches), finite so no approve→resume cycle can
+ * spin forever re-emitting the same partial.
+ */
+export const GLOBAL_MAX_ITERATIONS = 40;
+
 export interface LoopOrchestrationDeps {
   /** Current recovery generation (fresh read at every check). */
   epoch: () => number;
@@ -41,6 +49,16 @@ export interface LoopOrchestrationDeps {
   iterationCount: () => number;
   incrementIteration: () => void;
   decrementIteration: () => void;
+  /**
+   * Phase-23 cross-confirmation budget: MAX_ITERATIONS resets after every
+   * drained confirmation (resumeLoopIfDrained), so an
+   * approve→resume→approve cycle was unbounded — the model could re-run
+   * batches forever within one user send. The engine supplies a global
+   * counter spanning the whole send; absent in unit tests (then only the
+   * per-stretch cap applies, as before).
+   */
+  globalIterationCount?: () => number;
+  incrementGlobalIteration?: () => void;
   sessionUsage: () => TokenUsage;
   sessionTokenBudget: () => number | null;
   touchProgress: () => void;
@@ -94,7 +112,10 @@ export async function runLoopStage(deps: LoopOrchestrationDeps): Promise<void> {
   // 429/503/529 or a lost stream get a single backoff retry, not an
   // error dead-end.
   let retriedOnce = false;
-  while (deps.iterationCount() < MAX_ITERATIONS) {
+  while (
+    deps.iterationCount() < MAX_ITERATIONS
+    && (deps.globalIterationCount?.() ?? 0) < GLOBAL_MAX_ITERATIONS
+  ) {
     if (myEpoch !== deps.epoch()) return;
     // User pressed stop between turns — end the loop gracefully.
     if (deps.consumeAbort()) {
@@ -114,6 +135,7 @@ export async function runLoopStage(deps: LoopOrchestrationDeps): Promise<void> {
     }
 
     deps.incrementIteration();
+    deps.incrementGlobalIteration?.();
     deps.touchProgress();
 
     const llmTools = await deps.routeCycleTools();

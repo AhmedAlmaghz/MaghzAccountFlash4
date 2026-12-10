@@ -2,7 +2,7 @@ import { aiApi } from './index';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useAiStore } from '../store';
-import { resolveBatchItems, type BatchItemInput } from '../engine/batchQueue';
+import { resolveBatchItems, resolveAppendItems, type BatchItemInput } from '../engine/batchQueue';
 import { getTool } from '../tools/registry';
 import { canExecute } from '../engine/toolExecutor';
 import type { JobBatchDetail, JobBatchItemInput, JobBatchSummary } from './batchTypes';
@@ -20,6 +20,10 @@ export interface EnqueueBatchOptions {
   title?: string;
   kind?: string;
   items: BatchItemInput[];
+  /** Declared item total of the originating request (completeness check). */
+  expectedCount?: number;
+  /** Hash of the originating user request (re-entry twin guard). */
+  requestHash?: string;
 }
 
 function currentContext(): { companyId: string; userId: string } | null {
@@ -41,6 +45,28 @@ function resolveContext(override?: BatchContextOverride): { companyId: string; u
   return currentContext();
 }
 
+/**
+ * Every item must name a registered WRITE tool the user is allowed to run.
+ * Fail fast here instead of discovering it 40 items into the run (shared by
+ * one-shot enqueue and draft appends — same wall, same messages).
+ */
+function validateBatchItems(items: BatchItemInput[]): string | null {
+  for (let i = 0; i < items.length; i++) {
+    const tool = getTool(items[i].tool);
+    if (!tool) return `العنصر ${i}: أداة غير معروفة ${items[i].tool}`;
+    if (tool.dangerLevel === 'read') {
+      return `العنصر ${i}: ${items[i].tool} أداة قراءة — الدفعات للعمليات الكتابية فقط`;
+    }
+    if (!canExecute(tool)) {
+      return `العنصر ${i}: ليس لديك صلاحية ${tool.permission} للأداة ${tool.name}`;
+    }
+    if (!items[i].args || typeof items[i].args !== 'object') {
+      return `العنصر ${i}: الوسائط args يجب أن تكون كائناً`;
+    }
+  }
+  return null;
+}
+
 export async function enqueueBatch(
   opts: EnqueueBatchOptions & BatchContextOverride,
 ): Promise<{
@@ -51,21 +77,8 @@ export async function enqueueBatch(
   const ctx = resolveContext(opts);
   if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
   if (opts.items.length === 0) return { success: false, error: 'الدفعة فارغة — لا توجد عناصر للتنفيذ' };
-  // Every item must name a registered tool the user is allowed to run.
-  // Fail fast here instead of discovering it 40 items into the run.
-  for (let i = 0; i < opts.items.length; i++) {
-    const tool = getTool(opts.items[i].tool);
-    if (!tool) return { success: false, error: `العنصر ${i}: أداة غير معروفة ${opts.items[i].tool}` };
-    if (tool.dangerLevel === 'read') {
-      return { success: false, error: `العنصر ${i}: ${opts.items[i].tool} أداة قراءة — الدفعات للعمليات الكتابية فقط` };
-    }
-    if (!canExecute(tool)) {
-      return { success: false, error: `العنصر ${i}: ليس لديك صلاحية ${tool.permission} للأداة ${tool.name}` };
-    }
-    if (!opts.items[i].args || typeof opts.items[i].args !== 'object') {
-      return { success: false, error: `العنصر ${i}: الوسائط args يجب أن تكون كائناً` };
-    }
-  }
+  const invalid = validateBatchItems(opts.items);
+  if (invalid) return { success: false, error: invalid };
 
   const resolved = resolveBatchItems(opts.items);
   if (!resolved.ok) return { success: false, error: resolved.error };
@@ -74,6 +87,9 @@ export async function enqueueBatch(
     tool_name: it.tool,
     args: it.args,
     after_seq: it.afterSeq,
+    // Phase-23: full edge set (after + every ref producer) — the core
+    // persists these to ai_job_item_deps; after_seq alone was lossy.
+    ...(it.dependsOn.length > 0 ? { depends_on: { seqs: it.dependsOn } } : {}),
     idempotency_key: it.idempotencyKey,
     label: it.label,
     ref: it.ref,
@@ -86,6 +102,9 @@ export async function enqueueBatch(
     title: opts.title?.slice(0, 200) ?? null,
     kind: opts.kind?.slice(0, 40) ?? 'mixed',
     sessionId,
+    status: 'pending',
+    expectedCount: opts.expectedCount ?? resolved.items.length,
+    requestHash: opts.requestHash ?? null,
     items: payloadItems,
   });
   if (!res.success || !res.data) return { success: false, error: res.error || 'فشل إنشاء الدفعة' };
@@ -95,6 +114,118 @@ export async function enqueueBatch(
   // many of its items were exact duplicates.
   const inserted = res.data.inserted ?? res.data.total;
   return { success: true, data: { batchId: res.data.batchId, total: res.data.total, inserted, deduped: Math.max(0, opts.items.length - inserted) } };
+}
+
+export interface PlanBatchOptions {
+  title?: string;
+  kind?: string;
+  /** Declared item total of the originating user request (completeness). */
+  expectedCount?: number;
+  /** Hash of the originating user request (re-entry twin guard). */
+  requestHash?: string;
+}
+
+/**
+ * Phase-23 plan→append→commit, step 1: create an empty DRAFT batch.
+ * Nothing executes from a draft — execution requires commitBatch, which
+ * the user approves with the full staged plan on the card.
+ */
+export async function planBatch(
+  opts: PlanBatchOptions & BatchContextOverride,
+): Promise<{ success: boolean; data?: { batchId: string }; error?: string }> {
+  const ctx = resolveContext(opts);
+  if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
+  const sessionId = useAiStore.getState().sessionId;
+  const res = await aiApi.batchCreate({
+    companyId: ctx.companyId,
+    userId: ctx.userId,
+    title: opts.title?.slice(0, 200) ?? null,
+    kind: opts.kind?.slice(0, 40) ?? 'mixed',
+    sessionId,
+    status: 'draft',
+    expectedCount: opts.expectedCount ?? null,
+    requestHash: opts.requestHash ?? null,
+    items: [],
+  });
+  if (!res.success || !res.data) return { success: false, error: res.error || 'فشل إنشاء المسودة' };
+  return { success: true, data: { batchId: res.data.batchId } };
+}
+
+export interface AppendBatchOptions {
+  batchId: string;
+  items: BatchItemInput[];
+}
+
+/**
+ * Phase-23, step 2: stage more items into a draft (repeatable, each call a
+ * modest model-emitted chunk — no single call ever needs to carry the
+ * whole list). Resolution against the draft index happens here (dedupe +
+ * dependency translation); the shared core re-validates authoritatively.
+ */
+export async function appendBatch(
+  opts: AppendBatchOptions & BatchContextOverride,
+): Promise<{
+  success: boolean;
+  data?: { appended: number; deduped: number; total: number; firstSeq: number };
+  error?: string;
+}> {
+  const ctx = resolveContext(opts);
+  if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
+  if (opts.items.length === 0) return { success: false, error: 'لا توجد عناصر للإلحاق' };
+  const invalid = validateBatchItems(opts.items);
+  if (invalid) return { success: false, error: invalid };
+
+  const idx = await aiApi.batchIndex(ctx.companyId, ctx.userId, opts.batchId);
+  if (!idx.success || !idx.data) return { success: false, error: idx.error || 'تعذّر قراءة فهرس الدفعة' };
+  const resolved = resolveAppendItems(opts.items, idx.data);
+  if (!resolved.ok) return { success: false, error: resolved.error };
+  if (resolved.items.length === 0) {
+    return {
+      success: true,
+      data: { appended: 0, deduped: resolved.deduped, total: idx.data.length, firstSeq: resolved.baseSeq },
+    };
+  }
+  const payloadItems: JobBatchItemInput[] = resolved.items.map((it) => ({
+    tool_name: it.tool,
+    args: it.args,
+    after_seq: it.afterSeq,
+    depends_on: it.dependsOn,
+    idempotency_key: it.idempotencyKey,
+    label: it.label,
+    ref: it.ref,
+  }));
+  const res = await aiApi.batchAppend({
+    companyId: ctx.companyId,
+    userId: ctx.userId,
+    batchId: opts.batchId,
+    items: payloadItems,
+  });
+  if (!res.success || !res.data) return { success: false, error: res.error || 'فشل إلحاق العناصر' };
+  return {
+    success: true,
+    data: {
+      appended: res.data.appended,
+      deduped: resolved.deduped + (res.data.deduped ?? 0),
+      total: res.data.total,
+      firstSeq: res.data.firstSeq,
+    },
+  };
+}
+
+/**
+ * Phase-23, step 3: seal a draft (draft → pending). The approval card for
+ * ai.commit_batch fires BEFORE this executes (write-tool confirmation), so
+ * the human always sees the full staged plan first.
+ */
+export async function commitBatch(
+  batchId: string,
+  override?: BatchContextOverride,
+): Promise<{ success: boolean; data?: { total: number; expectedCount: number | null }; error?: string }> {
+  const ctx = resolveContext(override);
+  if (!ctx) return { success: false, error: 'لا توجد شركة نشطة أو مستخدم مسجل' };
+  const res = await aiApi.batchCommit({ companyId: ctx.companyId, userId: ctx.userId, batchId });
+  if (!res.success || !res.data) return { success: false, error: res.error || 'فشل اعتماد الدفعة' };
+  return { success: true, data: { total: res.data.total, expectedCount: res.data.expectedCount } };
 }
 
 export async function getBatch(batchId: string, override?: BatchContextOverride): Promise<{
@@ -139,20 +270,35 @@ export async function recoverBatch(
  * the same resume flow). Old partials are history, not work: only those
  * updated in the last 7 days are offered, so the banner never nags about
  * batches the user long abandoned.
+ *
+ * Phase-23 additions: 'pending' batches (approved but never claimed — e.g.
+ * the enqueue committed while its tool call timed out, or the app closed
+ * between approval and the first claim) are ALWAYS offered — they were
+ * previously invisible and forgotten forever. 'draft' batches with staged
+ * items (plan created, commit never reached) are offered within the 7-day
+ * window so an interrupted plan→append sequence can be finished instead
+ * of silently lost; empty drafts are clutter and stay hidden.
  */
 export async function findResumableBatches(): Promise<JobBatchSummary[]> {
   const running = await listBatches('running');
   const paused = await listBatches('paused');
+  const pending = await listBatches('pending');
   const partial = await listBatches('partial');
+  const draft = await listBatches('draft');
   const weekAgo = Date.now() - 7 * 24 * 3600_000;
   const seen = new Map<string, JobBatchSummary>();
-  for (const list of [running.data ?? [], paused.data ?? []]) {
+  for (const list of [running.data ?? [], paused.data ?? [], pending.data ?? []]) {
     for (const b of list) {
       if (!seen.has(b.id)) seen.set(b.id, b);
     }
   }
   for (const b of partial.data ?? []) {
     if (b.failedCount <= 0 || seen.has(b.id)) continue;
+    const updated = new Date(b.updatedAt).getTime();
+    if (Number.isFinite(updated) && updated >= weekAgo) seen.set(b.id, b);
+  }
+  for (const b of draft.data ?? []) {
+    if (b.totalCount <= 0 || seen.has(b.id)) continue;
     const updated = new Date(b.updatedAt).getTime();
     if (Number.isFinite(updated) && updated >= weekAgo) seen.set(b.id, b);
   }

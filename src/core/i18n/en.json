@@ -673,7 +673,10 @@
       "item_running": "Running",
       "item_done": "Done",
       "item_failed": "Failed",
-      "item_skipped": "Skipped"
+      "item_skipped": "Skipped",
+      "status_draft": "Draft — awaiting approval",
+      "expected": "Expected total",
+      "missing": "missing"
     },
     "voiceBar": {
       "placeholder": "Type your message or speak...",

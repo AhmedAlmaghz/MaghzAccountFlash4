@@ -64,6 +64,17 @@ export async function resumeBatch(
       deps.pushHistoryAssistant(msg);
       return { started: false, message: msg };
     }
+    // Phase-23: a draft was staged but never approved — resuming it as a
+    // run would spin the worker against the claim gate. Point at the
+    // append→commit protocol instead (the banner now surfaces drafts so
+    // an interrupted plan is finishable, not forgotten).
+    if (detail.status === 'draft') {
+      const pending = (detail.items ?? []).filter((i) => i.status === 'queued').length;
+      const msg = `الدفعة مسودة لم تُعتمد بعد — فيها ${detail.totalCount} عملية مُلحقة (${pending} بانتظار الاعتماد). أكمل إلحاق بقية العناصر بـ ai.append_batch ثم اعتمدها بـ ai.commit_batch، أو قل «صفّر الطابور» للتخلص منها.`;
+      deps.addMessage({ role: 'assistant', kind: 'text', content: msg });
+      deps.pushHistoryAssistant(msg);
+      return { started: false, message: msg };
+    }
     // Nothing left to resume — a partial/running batch with no
     // queued/running items is TERMINAL work; running it again just
     // re-emits the same summary (6 duplicate messages in session 2026-09-14).
@@ -83,6 +94,11 @@ export async function resumeBatch(
       deps.pushHistoryAssistant(msg);
       return { started: false, message: msg };
     }
+    // Phase-23: an approved-but-never-claimed batch (status 'pending') was
+    // previously invisible to resumption and forgotten forever. Its
+    // approval already happened (enqueue/commit returned success) — running
+    // it needs no new confirmation, exactly like an unpause below.
+    const isPendingStart = detail.status === 'pending';
     if (detail.failedCount > 0) {
       // Permanent failures re-fail IDENTICALLY on every resume — refuse
       // honestly with per-item fixes instead of burning a worker cycle.
@@ -100,8 +116,13 @@ export async function resumeBatch(
         deps.pushHistoryAssistant(msg);
         return { started: false, message: msg };
       }
-    } else if (detail.status === 'paused') {
-      const unpause = await aiApi.batchSetStatus(deps.companyId, deps.userId, batchId, 'running');
+    } else if (detail.status === 'paused' || isPendingStart) {
+      // 'pending' already counts as approved (claim flips it internally);
+      // setStatus running from pending is rejected by the transition map,
+      // so only paused batches get the explicit unpause call.
+      const unpause = detail.status === 'paused'
+        ? await aiApi.batchSetStatus(deps.companyId, deps.userId, batchId, 'running')
+        : { success: true };
       if (!unpause.success) {
         const msg = unpause.error || 'فشل إلغاء الإيقاف';
         deps.addMessage({ role: 'assistant', kind: 'error', content: msg });

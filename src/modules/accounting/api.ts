@@ -13,6 +13,19 @@ import type { Account, Transaction, JournalEntry, TrialBalanceRow, LedgerRow, Re
 /** LOCAL calendar day — a UTC date is yesterday for GMT+3 between 00:00–03:00. */
 const localToday = (): string => toDateString(new Date()) ?? '';
 
+/**
+ * Rows of the first statement in a runTransaction result (Phase-23 voucher
+ * arbitration). Adapter result shapes vary ({rows} wrappers vs raw row
+ * arrays) — normalize defensively; an absent shape reads as "no rows",
+ * which the arbitration treats as conflict (then re-reads by key).
+ */
+function firstTxRows(results: unknown[] | undefined): unknown[] {
+  const r = results?.[0] as { rows?: unknown[] } | unknown[] | undefined;
+  if (Array.isArray(r)) return r;
+  if (r && Array.isArray(r.rows)) return r.rows;
+  return [];
+}
+
 type AccountingRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
 
 /**
@@ -867,7 +880,7 @@ export const accountingApi = {
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
           sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
           params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
@@ -965,6 +978,42 @@ export const accountingApi = {
       } else if (data.invoiceId && amountApplied > 0) {
         // Draft but invoice-linked: validate linkage without touching balances.
         // No-op — invoice/balance moves happen only when posted.
+      }
+      // Phase-23 idempotency arbitration: with a key, the voucher INSERT
+      // runs FIRST alone — the partial unique index arbitrates concurrent
+      // duplicates (the old SELECT-then-INSERT fast path raced under
+      // wave-parallel batch execution and double-posted vouchers + JEs).
+      // A conflict returns the existing voucher WITHOUT re-running its JE /
+      // balance legs; if the JE leg fails afterwards, the just-inserted
+      // voucher is compensated (deleted) so no posted voucher lacks its
+      // journal entry.
+      if (data.idempotencyKey) {
+        const first = await runTransaction([statements[0]]);
+        if (!first.success) return { success: false, error: first.error };
+        if (firstTxRows(first.results).length === 0) {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId],
+          );
+          if (existing.success && existing.rows?.[0]) return { success: true, id: String(existing.rows[0].id) };
+          return { success: false, error: 'تعارض idempotency دون صف موجود — أعد المحاولة' };
+        }
+        const rest = statements.slice(1);
+        if (rest.length > 0) {
+          const second = await runTransaction(rest);
+          if (!second.success) {
+            try {
+              const adapter = await getDbAdapter();
+              await adapter.query(
+                `DELETE FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
+                [id, data.companyId],
+              );
+            } catch { /* compensation best-effort; the error below is the honest signal */ }
+            return { success: false, error: second.error };
+          }
+        }
+        return { success: true, id };
       }
       const result = await runTransaction(statements);
       if (!result.success) {
@@ -1434,7 +1483,7 @@ export const accountingApi = {
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
           sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
           params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
@@ -1547,6 +1596,38 @@ export const accountingApi = {
         }
       } else if (data.invoiceId && amountApplied > 0) {
         // Draft but invoice-linked: no-op — invoice/balance moves happen only when posted.
+      }
+      // Phase-23 idempotency arbitration (mirror of createReceiptVoucher):
+      // the partial unique index arbitrates concurrent duplicates; a
+      // conflict returns the existing voucher without re-running JE legs,
+      // and a failed JE leg compensates by deleting the new voucher.
+      if (data.idempotencyKey) {
+        const first = await runTransaction([statements[0]]);
+        if (!first.success) return { success: false, error: first.error };
+        if (firstTxRows(first.results).length === 0) {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId],
+          );
+          if (existing.success && existing.rows?.[0]) return { success: true, id: String(existing.rows[0].id) };
+          return { success: false, error: 'تعارض idempotency دون صف موجود — أعد المحاولة' };
+        }
+        const rest = statements.slice(1);
+        if (rest.length > 0) {
+          const second = await runTransaction(rest);
+          if (!second.success) {
+            try {
+              const adapter = await getDbAdapter();
+              await adapter.query(
+                `DELETE FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
+                [id, data.companyId],
+              );
+            } catch { /* compensation best-effort; the error below is the honest signal */ }
+            return { success: false, error: second.error };
+          }
+        }
+        return { success: true, id };
       }
       const result = await runTransaction(statements);
       if (!result.success) {

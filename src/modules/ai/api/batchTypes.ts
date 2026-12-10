@@ -3,19 +3,35 @@
  * (electron/aiHandler.js), the PGlite browser fallback (browserBridge.ts)
  * and the renderer client (api/batch.ts).
  *
- * Zero imports: type-only, so no module cycles. Keep the three
- * implementations SQL-identical — the migrations test asserts the key
- * patterns exist in both.
+ * Zero imports: type-only, so no module cycles. Phase-23: there is ONE
+ * implementation of every statement (api/_lib/batchQueueCore.js) executed
+ * by both transports — this file only carries the wire shapes.
  */
 
-export type JobBatchStatus = 'pending' | 'running' | 'paused' | 'done' | 'partial' | 'cancelled';
+/** 'draft' = staged plan (plan→append→commit), not yet approved/runnable. */
+export type JobBatchStatus = 'draft' | 'pending' | 'running' | 'paused' | 'done' | 'partial' | 'cancelled';
 
 export type JobItemStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped';
+
+/**
+ * Materialized dependencies for one item (Phase-23). The core resolves all
+ * three kinds into ai_job_item_deps rows:
+ *  - seqs: global seq numbers of items written by EARLIER calls (or, for a
+ *    one-shot create, payload indices),
+ *  - refs: producer ref NAMES (resolve against prior items or same call),
+ *  - locals: same-call positions (append calls only).
+ */
+export interface JobBatchItemDeps {
+  seqs?: number[];
+  refs?: string[];
+  locals?: number[];
+}
 
 export interface JobBatchItemInput {
   tool_name: string;
   args: Record<string, unknown>;
   after_seq: number | null;
+  depends_on?: JobBatchItemDeps;
   idempotency_key: string;
   /** Human display note (direction badge…) — never executed. */
   label?: string | null;
@@ -32,6 +48,10 @@ export interface JobBatchSummary {
   failedCount: number;
   skippedCount: number;
   status: JobBatchStatus;
+  /** Plan-time declared item total (migration 0015 completeness check); null if unset. */
+  expectedCount: number | null;
+  /** Hash of the originating user request — re-entry twin guard input. */
+  requestHash: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -50,6 +70,8 @@ export interface JobBatchItem {
   lastError: string | null;
   errorCode: string | null;
   resultRef: string | null;
+  /** Persisted key (twin guard / ledger registration). Present on core reads+claims. */
+  idempotencyKey?: string | null;
 }
 
 export interface JobBatchDetail extends JobBatchSummary {

@@ -825,6 +825,86 @@ typed-RPC) — both fail identically on clean HEAD.
 - **Verification:** as above. Tool count unchanged: 286. JEV key
   still absent.
 
+## 5x. Phase-23 queue restructure — one core, draft protocol, no silent loss (2026-12-10)
+
+User report: many vouchers/invoices → partial execution, silent forgetting,
+re-runs on re-entry, "trying to re-create batches", and desktop/web
+divergence despite a supposedly shared API. Audit found Phase-22 removed
+the *renderer* 500 cap but the Electron transport still rejected >500
+items ("enqueue in chunks") — the product directive never reached the
+desktop. Deeper causes, all fixed here:
+
+- **Single queue core (`api/_lib/batchQueueCore.js`, + `.d.ts`, shipped in
+  the asar via `build.files`):** EVERY `ai_job_*` statement now lives in one
+  runtime-neutral module executed by BOTH transports (desktop pg Pool with
+  real transactions; browser adapter with the core's compensation path +
+  seq-conflict retry). Deleted ~660 lines of hand-mirrored SQL per
+  transport. Drift eliminated: the 500 cap, web's fragile LIKE ref-gate
+  (wedged batches forever), non-atomic web creates (orphan headers),
+  swallowed adapter failures returning fake success, unsafe JSON.parse
+  after claim flips, header-flip race. PGlite type-inference traps handled
+  (no unused/trailing parameters, no `CASE WHEN $n IS NULL` — lease
+  refresh is a JS-guarded statement).
+- **Transport dispatch pinned per page session** (`api/index.ts`): first
+  resolution wins until reload — the auto-probed db-mode flip could
+  previously create a batch on one backend and claim it on the other.
+- **Non-queue parity fixes found by the same audit:** desktop `ai:save-session`
+  now forwards `appendOnly` (was silently truncating transcripts to the
+  tail); desktop failover uses the shared `buildFailoverPlan` shape (was
+  TypeError on every fallback attempt).
+- **Materialized dependency edges (migration 0015):** `ai_job_item_deps`
+  stores after_seq AND every `{{ref}}/@ref` producer; claim gate +
+  doomed-cascade + revive all read ONE edge shape on every transport.
+  Renderer `resolveBatchItems` now emits the FULL edge set (`dependsOn`),
+  not just the first dep. New columns: `expected_count`, `request_hash`,
+  `sealed_at`; new status `draft`.
+- **Plan→append→commit protocol (tools 286 → 289):** one tool call cannot
+  carry a long list (10,240-token output ceiling truncates it silently —
+  now flagged `argsTruncated` and refused with chunked re-emission
+  instructions). Long lists stage into ONE draft via `ai.plan_batch`
+  (expectedCount = the user's declared total) + repeated
+  `ai.append_batch` (≤40/call, same batch, dependency-translated against
+  a fresh index, dedupe remapping) and execute under ONE approval at
+  `ai.commit_batch` whose card renders the FULL persisted plan.
+  Completeness is proven: commit/outcome/ledger/card all compare staged
+  vs expected; shortfalls are named (`shortBy`) everywhere, never papered
+  over. Draft staging is `dangerLevel:'read'` (allowlisted — executes no
+  financial write; per-item RBAC at append AND at run).
+- **Re-entry twin guard:** batches stamp `requestHash` (whitespace-normalized
+  hash of the originating user text). The worker skips an item whose exact
+  idempotency key already DONE under the same request hash in another
+  batch (`DUPLICATE_DONE`) — new-session re-issues no longer duplicate
+  documents. Voucher APIs gained real `ON CONFLICT` arbitration (was
+  SELECT-then-INSERT, racy under wave parallelism) with JE-leg
+  compensation.
+- **Anti-loss hardening:** `pending` batches (approved, never claimed)
+  are now resumable + banner-visible (were forgotten forever); drafts
+  surface in the banner; task ledger is PER-ITEM (60 invoices no longer
+  collapse into 1 row keyed on the tool name); ledger salvage re-reads
+  the batch when a turn dies mid-run; stall watchdog heartbeats during
+  rate-limit/backoff waits; RATE_LIMIT waits up to 3 windows in place;
+  claim-error streaks are capped; a global 40-cycle budget bounds
+  approve→resume loops; `ai.resume_batch` gained the terminal/draft
+  guards the engine path had.
+- **Tests:** `api/_lib/batchQueueCore.test.js` runs the REAL core SQL on
+  PGlite (600-item create, draft lifecycle, multi-producer gating,
+  cascade, isolation, twins, revive, truncation parity) — 10/10.
+  `batchQueue.append.test.ts` (16) + `batchDraftTools.test.ts` (12) cover
+  resolution and tools. `vitest.config` include widened to `api/_lib/**`
+  and `drizzle/**` (those suites silently never ran). Green: core 10,
+  migrations 174, relay 49, append+draft 28, batchTools 46, batchRunner
+  28, toolsContract 14, browserBridge 12, chatEngine 33, packagingGate 7,
+  preloadParity 5, tsc 0, eslint 0, vite build ✓. Tool count: 289.
+- **Integrity note:** two server restarts during this phase NUL-padded
+  `api/_lib/batchQueueCore.js` (tail past `findDoneTwin`) and
+  `vitest.config.ts` (tail past the old include line) — both repaired
+  from the clean prefix (recorded logic preserved verbatim) and verified
+  by full NUL+UTF-8 scan. The repair also surfaced one latent defect the
+  restart had hidden: a dead duplicate `return` in `findDoneTwin` and a
+  stride bug in `insertDepsChunked` (`2 + i*3` reserving a phantom
+  parameter) — both fixed and pinned by the real-PG tests.
+- **Release:** `v0.46.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

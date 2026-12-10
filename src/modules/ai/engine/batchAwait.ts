@@ -9,6 +9,7 @@
  * module owns no engine state, so the flow is unit-testable with fakes.
  */
 import { runBatch, batchProgressLine } from './batchRunner';
+import { aiApi } from '../api/index';
 import { composeBatchFinalContent, completedKeysOf } from './batchQueue';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { TaskLedger } from './taskLedger';
@@ -75,12 +76,32 @@ export async function runBatchToCompletion(
   try {
     const final = await runBatch(deps.companyId, deps.userId, batchId, {
       shouldStop: () => deps.shouldStop(),
+      // Phase-23: heartbeat during rate-limit/backoff waits so the stall
+      // watchdog never kills a healthy batch that is merely waiting.
+      onWaitTick: () => deps.touchProgress(),
       onProgress: (detail) => {
         if (deps.epoch !== deps.currentEpoch()) return;
         reportBatchProgress(deps, messageId, 'executing', batchProgressLine(detail));
       },
     });
-    if (deps.epoch !== deps.currentEpoch()) return null;
+    if (deps.epoch !== deps.currentEpoch()) {
+      // Phase-23 salvage: the turn was abandoned (watchdog/stop/reset)
+      // mid-run. Items already executed must STILL enter the ledger's
+      // duplicate guard — previously the epoch exit returned before
+      // recordFromBatchDetail, so a resend of the same command happily
+      // re-executed everything that had already landed. Best-effort
+      // re-read; failures here must never sink the (already dead) cycle.
+      void (async () => {
+        try {
+          const res = await aiApi.batchGet(deps.companyId, deps.userId, batchId);
+          if (res.success && res.data) {
+            deps.ledger.recordFromBatchDetail(res.data);
+            deps.ledger.registerCompletedKeys(completedKeysOf(res.data));
+          }
+        } catch { /* best-effort salvage */ }
+      })();
+      return null;
+    }
     if (!final) {
       deps.updateCard(messageId, { status: 'error', resultSummary: 'تعذّر قراءة حالة الدفعة' });
       return null;

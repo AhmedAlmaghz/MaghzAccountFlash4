@@ -673,7 +673,10 @@
       "item_running": "يُنفَّذ",
       "item_done": "تم",
       "item_failed": "فشل",
-      "item_skipped": "تُخطّي"
+      "item_skipped": "تُخطّي",
+      "status_draft": "مسودة — بانتظار الاعتماد",
+      "expected": "العدد المتوقع",
+      "missing": "ينقص"
     },
     "voiceBar": {
       "placeholder": "اكتب رسالتك أو تحدث صوتياً...",

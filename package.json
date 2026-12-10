@@ -83,6 +83,7 @@
       "api/_lib/dbCore.js",
       "api/_lib/dbPasswords.js",
       "api/_lib/providerPolicy.js",
+      "api/_lib/batchQueueCore.js",
       "package.json"
     ],
     "win": {

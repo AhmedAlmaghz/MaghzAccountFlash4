@@ -109,14 +109,33 @@ export function reconstructResponseFromChunks(chunks: LlmStreamChunk[]): LlmComp
     }
   }
 
-  const toolCalls = Object.values(toolCallAccumulators).map((tc) => ({
-    id: tc.id,
-    name: tc.name,
-    arguments: (() => {
-      try { return JSON.parse(tc.args || '{}'); } catch { return {}; }
-    })(),
-    function: Object.keys(tc.extraFunctionProps).length > 0 ? tc.extraFunctionProps : {},
-  }));
+  const toolCalls = Object.values(toolCallAccumulators).map((tc) => {
+    // Phase-23: a NON-EMPTY argument string that fails to parse was cut off
+    // by the provider output ceiling (finish_reason 'length'). Returning
+    // {} silently used to card an empty call and forget the remainder —
+    // flag it so the engine refuses execution and instructs chunked
+    // re-emission (ai.append_batch) instead.
+    let argsObj: Record<string, unknown> = {};
+    let argsTruncated = false;
+    if (tc.args && tc.args.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(tc.args);
+        argsObj = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? parsed as Record<string, unknown>
+          : {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) argsTruncated = true;
+      } catch {
+        argsTruncated = true;
+      }
+    }
+    return {
+      id: tc.id,
+      name: tc.name,
+      arguments: argsObj,
+      ...(argsTruncated ? { argsTruncated: true } : {}),
+      function: Object.keys(tc.extraFunctionProps).length > 0 ? tc.extraFunctionProps : {},
+    };
+  });
 
   return {
     content: content || '',

@@ -6,7 +6,7 @@ slug: "en/04-settings/07-hr-settings"
 group: "Settings"
 language: "en"
 created: 2026-09-12
-version: "0.45.2"
+version: "0.46.0"
 author: "Ahmed Almaghz"
 ---
 

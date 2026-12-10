@@ -27,7 +27,7 @@ import { compactToolResultForLlm, summarizeResult } from './resultCards';
 import { renderErrorGuidance } from './errorTaxonomy';
 import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
-import { resolveArgsForCard } from './cardResolvers';
+import { resolveArgsForCard, resolveBatchPlanForCard } from './cardResolvers';
 import { buildIdempotencyKey } from './batchQueue';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
@@ -61,6 +61,25 @@ export async function runToolCallsStage(
   toolCalls: LlmCompletionData['toolCalls'],
   myEpoch: number,
 ): Promise<boolean> {
+  // Phase-23 truncated-call refusal: a call whose argument JSON was cut
+  // off by the provider output ceiling carries {} — executing/card­ing it
+  // silently drops the un-emitted remainder (the classic "executed part,
+  // forgot the rest"). Refuse each such call with an actionable
+  // tool-result and keep the loop alive so the model re-emits in smaller
+  // chunks (draft appends). Valid sibling calls still proceed normally.
+  const viableCalls = toolCalls.filter((tc) => !tc.argsTruncated);
+  for (const tc of toolCalls) {
+    if (!tc.argsTruncated) continue;
+    deps.pushToolResultAfterPartner(
+      tc.id,
+      `⛔ استدعاء "${tc.name}" بُتر أثناء الإخراج (تجاوز سقف إنتاج النموذج) فلم يُنفَّذ منه شيء ووسائطه غير مكتملة. أعد الإرسال بأجزاء أصغر: للقوائم الطويلة افتح مسودة بـ ai.plan_batch ثم ألحق بـ ai.append_batch (≤40 عنصراً في الاستدعاء) واعتمد بـ ai.commit_batch في النهاية — ولا تحشر القائمة كلها في استدعاء واحد.`,
+    );
+  }
+  if (toolCalls.length > 0 && viableCalls.length === 0) {
+    deps.touchProgress();
+    return true; // loop continues — the model re-emits chunked
+  }
+
   // Separate read vs write tool calls.
   // FAIL-CLOSED: only tools that are registered AND explicitly 'read'
   // take the silent path. Unknown names (model hallucination) default
@@ -69,7 +88,7 @@ export async function runToolCallsStage(
   const readCalls: typeof toolCalls = [];
   const writeCalls: typeof toolCalls = [];
 
-  for (const tc of toolCalls) {
+  for (const tc of viableCalls) {
     // Adaptive expansion: a registered tool the model called but the
     // router didn't advertise joins the next iteration's set — routing
     // mistakes cost one turn, not a failure.
@@ -305,15 +324,24 @@ export async function runToolCallsStage(
         toolCall: pending,
       });
 
-      void resolveArgsForCard(tc.arguments, deps.ctx).then((labels) => {
+      void (async () => {
+        const labels = await resolveArgsForCard(tc.arguments, deps.ctx).catch(() => [] as string[]);
+        const extra: string[] = [...labels];
+        // Phase-23: a commit card approves the WHOLE staged plan — its
+        // synchronous summary only names the batch id, so load the full
+        // persisted plan onto the card before the user can approve.
+        if (tc.name === 'ai.commit_batch') {
+          const planText = await resolveBatchPlanForCard(tc.arguments, deps.ctx).catch(() => '');
+          if (planText) extra.push(planText);
+        }
         // Epoch guard: labels resolving after a recovery belong to a
         // dead session — never mutate its cards.
         if (myEpoch !== deps.currentEpoch()) return;
-        if (labels.length === 0) return;
+        if (extra.length === 0) return;
         deps.updateToolCall(messageId, {
-          argsSummary: [pending.argsSummary, ...labels].filter(Boolean).join(' — '),
+          argsSummary: [pending.argsSummary, ...extra].filter(Boolean).join(' — '),
         });
-      }).catch(() => { /* best-effort enrichment */ });
+      })().catch(() => { /* best-effort enrichment */ });
     }
 
     // Stop loop — waiting for user confirmation

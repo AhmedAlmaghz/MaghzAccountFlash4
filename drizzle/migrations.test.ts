@@ -45,6 +45,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0012_idempotency_keys.sql',
       '0013_purchase_invoice_idempotency.sql',
       '0014_ai_usage_log.sql',
+      '0015_ai_batch_queue_v2.sql',
     ]);
   });
 
@@ -502,6 +503,19 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
   it('AI queue claim-lease + queued pick indexes (0022/0028)', () => {
     expect(sql).toMatch(/idx_ai_job_items_lease" ON "ai_job_items" \(batch_id, status, claim_expires_at\) WHERE/);
     expect(sql).toMatch(/idx_ai_job_items_queued" ON "ai_job_items" \(batch_id, seq\) WHERE/);
+  });
+
+  // Phase-23 queue v2 (migration 0015 — additive file, not the baseline):
+  // draft status + completeness columns + materialized dependency edges.
+  it('0015 adds draft status, expected_count, request_hash, sealed_at', () => {
+    const m0015 = readFileSync(join(MIGRATIONS_DIR, '0015_ai_batch_queue_v2.sql'), 'utf-8');
+    expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS expected_count integer/);
+    expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS request_hash varchar\(64\)/);
+    expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS sealed_at timestamp with time zone/);
+    expect(m0015).toMatch(/'draft', 'pending', 'running', 'paused', 'done', 'partial', 'cancelled'/);
+    expect(m0015).toMatch(/CREATE TABLE IF NOT EXISTS ai_job_item_deps/);
+    expect(m0015).toMatch(/idx_ai_job_items_done_key/);
+    expect(m0015).toMatch(/idx_ai_job_batches_request_hash/);
   });
 
   it('product_units one-base/default-per-product partial uniques (0021)', () => {

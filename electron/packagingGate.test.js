@@ -67,6 +67,10 @@ describe('packaging gate (electron asar contents)', () => {
     // died at startup with ERR_MODULE_NOT_FOUND. The file now lives in
     // api/_lib/ and must stay listed here.
     expect(FILES).toContain('api/_lib/providerPolicy.js');
+    // Phase-23: the shared job-queue core — aiHandler imports it the same
+    // way; missing it from build.files would kill the packaged desktop app
+    // at startup exactly like providerPolicy did in v0.45.0.
+    expect(FILES).toContain('api/_lib/batchQueueCore.js');
   });
 
   // Staging copies + three real module imports run well past Vitest's 5s
@@ -88,6 +92,7 @@ describe('packaging gate (electron asar contents)', () => {
       'api/_lib/dbCore.js',
       'api/_lib/dbPasswords.js',
       'api/_lib/providerPolicy.js',
+      'api/_lib/batchQueueCore.js',
     ];
     try {
       for (const rel of staged) {
@@ -117,6 +122,12 @@ describe('packaging gate (electron asar contents)', () => {
       expect(policy.REQUEST_TIMEOUT_MS).toBe(90000);
       expect(typeof policy.providerCallCap).toBe('function');
       expect(typeof policy.isTransientProviderError).toBe('function');
+      // Phase-23 queue core: staged ONLY because build.files lists it (the
+      // v0.45.0 failure mode) — and it must import with zero dependencies.
+      const queueCore = await import(pathToFileURL(join(stage, 'api/_lib/batchQueueCore.js')).href);
+      expect(typeof queueCore.createBatch).toBe('function');
+      expect(typeof queueCore.claimBatch).toBe('function');
+      expect(queueCore.BATCH_MAX_ATTEMPTS).toBe(4);
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }

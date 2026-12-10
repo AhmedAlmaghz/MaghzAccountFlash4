@@ -6,7 +6,7 @@ slug: "ar/04-settings/01-company"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "0.45.2"
+version: "0.46.0"
 author: "Ahmed Almaghz"
 ---
 

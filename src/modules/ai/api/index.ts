@@ -94,8 +94,14 @@ interface ElectronAI {
   purgeOldSessions: (payload: { companyId: string; userId: string }) => Promise<IpcResult<{ purged: number; purgedBatches?: number; retentionDays: number; keptForever?: boolean }>>;
   batchCreate: (payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
-    sessionId?: string | null; items: JobBatchItemInput[];
+    sessionId?: string | null; status?: 'pending' | 'draft';
+    expectedCount?: number | null; requestHash?: string | null;
+    items: JobBatchItemInput[];
   }) => Promise<IpcResult<{ batchId: string; total: number; inserted: number }>>;
+  batchAppend: (payload: { companyId: string; userId: string; batchId: string; items: JobBatchItemInput[] }) => Promise<IpcResult<{ appended: number; deduped: number; total: number; firstSeq: number }>>;
+  batchCommit: (payload: { companyId: string; userId: string; batchId: string }) => Promise<IpcResult<{ batchId: string; total: number; expectedCount: number | null }>>;
+  batchIndex: (payload: { companyId: string; userId: string; batchId: string }) => Promise<IpcResult<{ seq: number; ref: string | null; idempotencyKey: string }[]>>;
+  batchFindTwin: (payload: { companyId: string; userId: string; requestHash?: string | null; idempotencyKey?: string | null; excludeBatchId: string }) => Promise<IpcResult<{ batchId: string; seq: number } | null>>;
   batchClaim: (payload: { companyId: string; userId: string; batchId: string; limit?: number; workerId?: string }) => Promise<IpcResult<JobBatchItem[]>>;
   batchItemDone: (payload: {
     companyId: string; userId: string; batchId: string; itemId: string; resultRef?: string | null;
@@ -173,7 +179,7 @@ function newStreamId(): string {
  * Mirror the auth fix: the main bridge is authoritative ONLY when db mode
  * is 'pg'; otherwise use the browser bridge even inside Electron.
  */
-async function getEffectiveBridge(): Promise<ElectronAI | null> {
+async function resolveEffectiveBridgeOnce(): Promise<ElectronAI | null> {
   const b = bridge();
   if (b) {
     try {
@@ -190,6 +196,24 @@ async function getEffectiveBridge(): Promise<ElectronAI | null> {
   } catch {
     return null;
   }
+}
+
+// Phase-23: PIN the transport choice for the page session. The choice reads
+// the STORED db-mode flag, but the adapter auto-probes and persists 'pg' on
+// first acquisition — so per-call resolution could serve a batch's create
+// from one backend and its claims from the other (split-brain: the claim
+// gate then finds no such batch and the work is silently forgotten). First
+// resolution wins until reload; a null (load failure) is NOT pinned so a
+// later call can retry.
+let effectiveBridgePromise: Promise<ElectronAI | null> | null = null;
+
+async function getEffectiveBridge(): Promise<ElectronAI | null> {
+  if (!effectiveBridgePromise) {
+    effectiveBridgePromise = resolveEffectiveBridgeOnce();
+  }
+  const resolved = await effectiveBridgePromise;
+  if (!resolved) effectiveBridgePromise = null;
+  return resolved;
 }export const aiApi = {
   async getConfig(companyId: string): Promise<IpcResult<AiPublicConfig>> {
     const b = await getEffectiveBridge();
@@ -395,11 +419,41 @@ async function getEffectiveBridge(): Promise<ElectronAI | null> {
   // ─── Job queue (ONE approval for MANY tool calls) ────────────────────────
   async batchCreate(payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
-    sessionId?: string | null; items: JobBatchItemInput[];
+    sessionId?: string | null; status?: 'pending' | 'draft';
+    expectedCount?: number | null; requestHash?: string | null;
+    items: JobBatchItemInput[];
   }): Promise<IpcResult<{ batchId: string; total: number; inserted: number }>> {
     const b = await getEffectiveBridge();
     if (!b) return { success: false, error: NOT_AVAILABLE };
     return b.batchCreate(payload);
+  },
+
+  async batchAppend(payload: { companyId: string; userId: string; batchId: string; items: JobBatchItemInput[] }): Promise<IpcResult<{ appended: number; deduped: number; total: number; firstSeq: number }>> {
+    const b = await getEffectiveBridge();
+    if (!b) return { success: false, error: NOT_AVAILABLE };
+    if (!b.batchAppend) return { success: false, error: 'batchAppend unavailable on this bridge' };
+    return b.batchAppend(payload);
+  },
+
+  async batchCommit(payload: { companyId: string; userId: string; batchId: string }): Promise<IpcResult<{ batchId: string; total: number; expectedCount: number | null }>> {
+    const b = await getEffectiveBridge();
+    if (!b) return { success: false, error: NOT_AVAILABLE };
+    if (!b.batchCommit) return { success: false, error: 'batchCommit unavailable on this bridge' };
+    return b.batchCommit(payload);
+  },
+
+  async batchIndex(companyId: string, userId: string, batchId: string): Promise<IpcResult<{ seq: number; ref: string | null; idempotencyKey: string }[]>> {
+    const b = await getEffectiveBridge();
+    if (!b) return { success: false, error: NOT_AVAILABLE };
+    if (!b.batchIndex) return { success: false, error: 'batchIndex unavailable on this bridge' };
+    return b.batchIndex({ companyId, userId, batchId });
+  },
+
+  async batchFindTwin(companyId: string, userId: string, requestHash: string | null, idempotencyKey: string | null, excludeBatchId: string): Promise<IpcResult<{ batchId: string; seq: number } | null>> {
+    const b = await getEffectiveBridge();
+    if (!b) return { success: false, error: NOT_AVAILABLE };
+    if (!b.batchFindTwin) return { success: true, data: null };
+    return b.batchFindTwin({ companyId, userId, requestHash, idempotencyKey, excludeBatchId });
   },
 
   async batchClaim(companyId: string, userId: string, batchId: string, limit?: number, workerId?: string): Promise<IpcResult<JobBatchItem[]>> {

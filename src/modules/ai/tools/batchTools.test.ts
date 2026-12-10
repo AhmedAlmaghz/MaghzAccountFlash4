@@ -30,7 +30,8 @@ const clear = batchTools.find((t) => t.name === 'ai.clear_queue')!;
 
 describe('batchTools registration', () => {
   it('exposes enqueue / preview / resume / status / clear with summaries and ai.use gate', () => {
-    expect(batchTools).toHaveLength(5);
+    // Phase-23: + plan/append/commit (draft staging protocol) = 8 tools.
+    expect(batchTools).toHaveLength(8);
     for (const t of batchTools) {
       expect(t.permission).toBe('ai.use');
       expect(typeof t.summarizeArgs === 'function' || t.dangerLevel === 'read').toBe(true);
@@ -38,6 +39,14 @@ describe('batchTools registration', () => {
     expect(enqueue.dangerLevel).toBe('write');
     expect(resume.dangerLevel).toBe('write');
     expect(status.dangerLevel).toBe('read');
+    // Staging executes nothing financial → 'read'; commit is the approval point.
+    const plan = batchTools.find((t) => t.name === 'ai.plan_batch')!;
+    const append = batchTools.find((t) => t.name === 'ai.append_batch')!;
+    const commit = batchTools.find((t) => t.name === 'ai.commit_batch')!;
+    expect(plan.dangerLevel).toBe('read');
+    expect(append.dangerLevel).toBe('read');
+    expect(commit.dangerLevel).toBe('write');
+    expect(typeof commit.summarizeArgs).toBe('function');
     expect(getTool('ai.enqueue_batch')).toBeUndefined(); // not auto-registered here
   });
 

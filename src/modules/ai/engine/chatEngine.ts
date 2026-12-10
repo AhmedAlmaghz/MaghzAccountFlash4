@@ -31,6 +31,7 @@ import { addUsage, checkBudget, emptyUsage, type TokenUsage } from './usageMeter
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
 import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
+import { hashRequestText } from './batchQueue';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
 import type { StreamOutcome } from './streaming';
@@ -109,6 +110,8 @@ class ChatEngine {
   private history: LlmMessage[] = [];
   private pendingWriteCalls: PendingToolCall[] = [];
   private iterationCount = 0;
+  /** Phase-23: total cycles across confirmation resumes of ONE send (reset per send). */
+  private globalIterations = 0;
   private store = useAiStore.getState;
   /** The tenant this engine's history currently belongs to (company-switch guard). */
   private scopedCompanyId: string | null = null;
@@ -180,6 +183,16 @@ class ChatEngine {
   private sessionTokenBudget: number | null = null;
   private budgetWarned = false;
 
+  /**
+   * Phase-23: hash of the current send's user text. Stamped onto every
+   * ToolContext (via the ctx getter) so batch creation paths can persist
+   * it on the batch row — the worker's re-entry twin guard then recognizes
+   * an exact re-issue of the same command in a later session (whose
+   * in-memory ledger is empty) and skips already-executed items instead
+   * of duplicating financial documents.
+   */
+  private lastRequestHash: string | null = null;
+
   /** Stable key for a (toolName, args) pair — single source in ./confirmations. */
   private static writeAttemptKey(toolName: string, args: unknown): string {
     return writeAttemptKeyFn(toolName, args);
@@ -193,6 +206,7 @@ class ChatEngine {
       userId: user?.id ?? '',
       // قراءة فقط: أدوات الدفعات تستعلمه لإسقاط إعادة إنشاء كيان مُنشأ سابقاً.
       ledger: this.ledger,
+      requestHash: this.lastRequestHash ?? undefined,
     };
   }
 
@@ -266,6 +280,12 @@ class ChatEngine {
    * message so history stays meaningful after the binary expires.
    */
   async send(text: string, attachments: PreparedAttachment[] = []): Promise<void> {
+    // Phase-23: stamp this send's request fingerprint before any tool runs
+    // (ctx getter reads it; batch rows persist it for the twin guard).
+    this.lastRequestHash = text.trim() ? hashRequestText(text) : null;
+    // Phase-23: fresh global iteration budget for this send (confirmation
+    // resumes within the send share it; see loopOrchestration).
+    this.globalIterations = 0;
     // Orchestration lives in ./sendTurn (Phase-14 extraction); this
     // wires engine state (store/history/ledger/cycle fields) into its
     // deps. Cycle-state reset stays engine-side (the fields are ours);
@@ -842,6 +862,8 @@ class ChatEngine {
       iterationCount: () => this.iterationCount,
       incrementIteration: () => { this.iterationCount++; },
       decrementIteration: () => { this.iterationCount--; },
+      globalIterationCount: () => this.globalIterations,
+      incrementGlobalIteration: () => { this.globalIterations++; },
       sessionUsage: () => this.sessionUsage,
       sessionTokenBudget: () => this.sessionTokenBudget,
       touchProgress: () => this.touchProgress(),

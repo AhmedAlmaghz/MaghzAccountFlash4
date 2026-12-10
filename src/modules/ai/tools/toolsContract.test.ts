@@ -171,6 +171,12 @@ describe('AI tools contract gate (CI)', () => {
       'ai.classify_document', // reads own-company identity only
       'ai.batch_status',     // own batches only (user+company scoped)
       'ai.preview_batch',    // validates the caller's own draft items only (no data read)
+      // Phase-23 staging tools: create/append rows in the CALLER's own draft
+      // batch only — no business data read or written, nothing executes
+      // until ai.commit_batch's approval card. Per-item RBAC is enforced at
+      // append time (api/batch.ts) and again by the executor at run time.
+      'ai.plan_batch',
+      'ai.append_batch',
       'ai.recall_facts',     // user-pinned company facts only (ai_memory category, company scoped)
       'app.list_pages',      // navigation catalog (permission-filtered)
       'app.navigate',        // navigation (guard-checked target)

@@ -14,7 +14,10 @@ export default defineConfig({
     // electron/*.test.js are main-process/package gates (packaging, session,
     // IPC parity). Vitest's default include already matches them; exclude
     // release outputs explicitly so packaged copies never run as tests.
-    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)', 'electron/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
+    // Phase-23: api/_lib shared cores (batchQueueCore/providerPolicy) and
+    // the drizzle migration contract carry real tests too — they were
+    // silently outside this include before (never ran in CI).
+    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)', 'electron/**/*.{test,spec}.?(c|m)[jt]s?(x)', 'api/_lib/**/*.{test,spec}.?(c|m)[jt]s?(x)', 'drizzle/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
     exclude: ['node_modules', 'dist', 'e2e/**', 'test-results/**', 'playwright-report/**', 'release/**', 'release-local/**', 'release-new/**'],
   },
   resolve: {

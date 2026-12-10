@@ -1,7 +1,7 @@
 import type { ToolDefinition, ToolLedgerView } from '../types';
 import { aiApi } from '../api/index';
-import { enqueueBatch, getBatch, listBatches, clearQueue } from '../api/batch';
-import { planBatchResume, resolveBatchItems, summarizeBatchProgress, summarizeMission, buildIdempotencyKey, batchToolLayer, type BatchItemInput } from '../engine/batchQueue';
+import { enqueueBatch, getBatch, listBatches, clearQueue, planBatch, appendBatch, commitBatch } from '../api/batch';
+import { planBatchResume, resolveBatchItems, summarizeBatchProgress, summarizeMission, summarizeBatchPlan, buildIdempotencyKey, batchToolLayer, type BatchItemInput } from '../engine/batchQueue';
 import { isBatchActive } from '../engine/batchRunner';
 import { getTool } from './registry';
 import { canExecute } from '../engine/toolExecutor';
@@ -347,7 +347,7 @@ export const batchTools: ToolDefinition[] = [
     name: 'ai.enqueue_batch',
     labelAr: 'إنشاء دفعة عمليات',
     descriptionAr:
-      'ينشئ دفعة عمليات مجمّعة تحت موافقة واحدة بدل بطاقة تأكيد لكل عملية — استخدمه لأي طلب يحوي أكثر من عمليتين كتابيتين (إدخال فواتير/سندات/منتجات/عملاء بالجملة، أو عمليات مركبة مرتبطة) فالموافقة واحدة بزر واحد. رتّب العناصر بحيث يسبق المُعتمَد عليه: المورّد قبل فواتيره، والفاتورة قبل سندها — واربطها عبر after (رقم تسلسلي أو ref دلالي). كشبكة أمان: النظام يعيد ترتيب العناصر تلقائياً حسب الاعتمادية (كيانات ← مستندات ← ترحيل/سندات) عندما تنسى الربط — وبطاقة الموافقة تعرض الترتيب الفعلي للتنفيذ. لتمرير مخرجات عنصر لاحق (معرف المورّد المنشأ مثلاً) استخدم {{ref.id}} أو {{ref.field}} داخل النصوص، أو @ref كقيمة كاملة — تُستبدل تلقائياً من المخرجات المحفوظة، والمرجع المجهول يُفشل العنصر بخطأ واضح. كل المعرفات (عميل/مورد/منتج/خزنة) يجب أن تكون UUID من أدوات البحث — لا تمرر أبداً كلمات حرفية مثل "bank" أو أسماء. شكل كل عنصر حصراً: {"tool": "<domain.verb>", "args": {...}, "after"?: رقم/اسم, "ref"?: "اسم", "label"?: "وصف"} — مثال: {"items": [{"tool": "sales.create_invoice", "args": {"customerId": "..."}}]}. كل عنصر يُنفَّذ بنفس صلاحياته وتدقيقه كالاستدعاء المفرد. حارس التكرار: أي عنصر يعيد إنشاء كيان (مورد/عميل/منتج/مستودع/موظف…) أُنشئ سابقاً في نفس الجلسة يُسقط تلقائياً مع إفصاح في النتيجة — فلا تعِد إنشاء ما في "ما نُفّذ" بسجل المهمة؛ ابحث عنه بـsearch.* بدلاً من ذلك.',
+      'ينشئ دفعة عمليات مجمّعة تحت موافقة واحدة بدل بطاقة تأكيد لكل عملية — استخدمه لأي طلب يحوي أكثر من عمليتين كتابيتين (إدخال فواتير/سندات/منتجات/عملاء بالجملة، أو عمليات مركبة مرتبطة) فالموافقة واحدة بزر واحد. رتّب العناصر بحيث يسبق المُعتمَد عليه: المورّد قبل فواتيره، والفاتورة قبل سندها — واربطها عبر after (رقم تسلسلي أو ref دلالي). كشبكة أمان: النظام يعيد ترتيب العناصر تلقائياً حسب الاعتمادية (كيانات ← مستندات ← ترحيل/سندات) عندما تنسى الربط — وبطاقة الموافقة تعرض الترتيب الفعلي للتنفيذ. لتمرير مخرجات عنصر لاحق (معرف المورّد المنشأ مثلاً) استخدم {{ref.id}} أو {{ref.field}} داخل النصوص، أو @ref كقيمة كاملة — تُستبدل تلقائياً من المخرجات المحفوظة، والمرجع المجهول يُفشل العنصر بخطأ واضح. كل المعرفات (عميل/مورد/منتج/خزنة) يجب أن تكون UUID من أدوات البحث — لا تمرر أبداً كلمات حرفية مثل "bank" أو أسماء. شكل كل عنصر حصراً: {"tool": "<domain.verb>", "args": {...}, "after"?: رقم/اسم, "ref"?: "اسم", "label"?: "وصف"} — مثال: {"items": [{"tool": "sales.create_invoice", "args": {"customerId": "..."}}]}. كل عنصر يُنفَّذ بنفس صلاحياته وتدقيقه كالاستدعاء المفرد. حارس التكرار: أي عنصر يعيد إنشاء كيان (مورد/عميل/منتج/مستودع/موظف…) أُنشئ سابقاً في نفس الجلسة يُسقط تلقائياً مع إفصاح في النتيجة — فلا تعِد إنشاء ما في "ما نُفّذ" بسجل المهمة؛ ابحث عنه بـsearch.* بدلاً من ذلك. حدود الإخراج: استدعاء أداة واحد لا يحمل بأمان أكثر من ~40 عنصراً (سقف إخراج النموذج قد يبتر الاستدعاء الأكبر) — للقوائم الأطول استخدم بروتوكول المسودة: ai.plan_batch بـ expectedCount يساوي عدد عناصر قائمة المستخدم، ثم ai.append_batch مرات متعددة (≤40 عنصراً في كل مرة) بنفس الدفعة، ثم ai.commit_batch مرة واحدة للاعتماد والتنفيذ. لا تُقسِّم أبداً على دفعات متعددة.',
     permission: 'ai.use',
     dangerLevel: 'write',
     parameters: {
@@ -456,6 +456,10 @@ export const batchTools: ToolDefinition[] = [
         title: str(args.title) || `دفعة ${effective.length} عملية`,
         kind: str(args.kind) || 'mixed',
         items: effective,
+        // Phase-23: stamp declared-total + request fingerprint so the
+        // worker can prove completeness and skip exact re-entries.
+        expectedCount: effective.length,
+        requestHash: ctx.requestHash,
       });
       if (!res.success || !res.data) return { error: res.error || 'فشل إنشاء الدفعة' };
       // P2: disclose dedup — exact-duplicate items are dropped by the
@@ -479,25 +483,48 @@ export const batchTools: ToolDefinition[] = [
     name: 'ai.preview_batch',
     labelAr: 'معاينة دفعة (تجربة جافة)',
     descriptionAr:
-      'يفحص دفعة مقترحة دون إنشائها: التطبيع، الفحص المسبق، الصلاحيات المسبقة، التكرار الجلسي، وسلامة الاعتمادات (DAG) — ثم يعرض خطة مرقمة بما سيُنفَّذ. استخدمه للدفعات الكبيرة (>10) أو المعقدة قبل ai.enqueue_batch، واعرض خطته على المستخدم للمراجعة.',
+      'يفحص دفعة دون تنفيذها ويعرض خطة مرقمة بما سيُنفَّذ. وضعان: (1) items مقترحة — التطبيع والفحص المسبق والصلاحيات والتكرار وسلامة الاعتمادات قبل ai.enqueue_batch (للدفعات الصغيرة/المعقدة). (2) batchId لمسودة قائمة — يعرض خطتها المُلحقة كما ستظهر في بطاقة الاعتماد (بلا إعادة إصدار للعناصر، فهو مجاني للقوائم الطويلة).',
     permission: 'ai.use',
     dangerLevel: 'read',
     parameters: {
       type: 'object',
       properties: {
+        batchId: { type: 'string', description: 'معرف مسودة قائمة لمعاينة خطتها المُلحقة (بديل عن items)' },
         items: {
           type: 'array',
           description: 'عناصر الدفعة المقترحة بنفس صيغة ai.enqueue_batch — كلها في دفعة واحدة بلا حد أقصى',
           items: BATCH_ITEM_SCHEMA,
         },
       },
-      required: ['items'],
     },
     execute: async (args, ctx) => {
+      // Phase-23 mode 2: preview a STAGED draft by id. No re-emission —
+      // the plan renders from persisted rows (the same text the commit
+      // card will show), so verifying a 500-item draft costs no output
+      // tokens at all.
+      const previewBatchId = str(args.batchId);
+      if (previewBatchId) {
+        const got = await getBatch(previewBatchId, { companyId: ctx.companyId, userId: ctx.userId });
+        if (!got.success || !got.data) return { error: got.error || 'الدفعة غير موجودة' };
+        const d = got.data;
+        const planText = summarizeBatchPlan(d.items ?? [], d.expectedCount);
+        return {
+          verdict: d.status === 'draft' ? 'ready' : 'already-sealed',
+          batchId: d.id,
+          status: d.status,
+          total: d.totalCount,
+          expectedCount: d.expectedCount,
+          progress: summarizeBatchProgress(d.doneCount, d.failedCount, d.skippedCount, d.totalCount),
+          plan: planText,
+          summary: d.status === 'draft'
+            ? `المسودة فيها ${d.totalCount} عملية مُلحقة ${d.expectedCount !== null ? `(متوقع ${d.expectedCount})` : ''} — راجع الخطة ثم ai.commit_batch للاعتماد والتنفيذ`
+            : `الدفعة بحالة "${d.status}" — ليست مسودة قابلة للإلحاق/الاعتماد`,
+        };
+      }
       // Dry run — mirrors the enqueue pipeline (normalize → preflight →
       // duplicates → DAG) plus upfront RBAC, but creates NOTHING.
       const rawItems = Array.isArray(args.items) ? args.items as Array<Record<string, unknown>> : [];
-      if (rawItems.length === 0) return { error: 'items فارغة — لا توجد عناصر للمعاينة' };
+      if (rawItems.length === 0) return { error: 'items فارغة — لا توجد عناصر للمعاينة (مرّر items أو batchId لمسودة)' };
       const items = normalizeBatchItems(rawItems);
       const problems: Array<{ index: number; problem: string }> = [];
 
@@ -569,6 +596,163 @@ export const batchTools: ToolDefinition[] = [
     },
   },
   {
+    // ── Phase-23 plan→append→commit protocol ─────────────────────────────
+    // Why: one tool call physically cannot carry a long list (provider
+    // output ceiling ~10k tokens truncates it, silently). Staging into a
+    // DRAFT batch across many modest appends makes truncation structurally
+    // impossible: every chunk lands durably before the next is emitted,
+    // expectedCount proves completeness at commit, and ONE approval card
+    // (commit) still covers the whole request. Draft staging executes NO
+    // financial write — hence dangerLevel 'read' (allowlisted in
+    // toolsContract: harness-internal staging only, no business data
+    // read or written; per-item RBAC still enforced at append AND again
+    // by the executor at run time).
+    name: 'ai.plan_batch',
+    labelAr: 'فتح مسودة دفعة',
+    descriptionAr:
+      'الخطوة 1 من بروتوكول القوائم الطويلة: يُنشئ مسودة دفعة فارغة (لا تُنفَّذ فيها أي عملية بعد) ويعيد batchId. مرّر expectedCount = العدد الدقيق لعناصر قائمة المستخدم الأصلية — يُقارَن عند الاعتماد بما أُلحق فعلاً فلا تختفي عناصر بصمت. ثم ألحق العناصر عبر ai.append_batch دفعات صغيرة (≤40 عنصراً في الاستدعاء)، وأنهِ بـ ai.commit_batch. استخدمه متى زاد الطلب عن ~40 عملية أو عندما كانت القائمة أطول من أن تُكتب في استدعاء أداة واحد بأمان.',
+    permission: 'ai.use',
+    dangerLevel: 'read',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'عنوان الدفعة (يظهر في شريط التقدم وبطاقة الاعتماد)' },
+        kind: { type: 'string', description: 'نوع الدفعة: sales_invoice / purchase_invoice / mixed …' },
+        expectedCount: { type: 'number', description: 'عدد عناصر قائمة المستخدم الكلي كما طلبها — مرجعية الاكتمال عند الاعتماد' },
+      },
+    },
+    execute: async (args, ctx) => {
+      const rawExpected = args.expectedCount;
+      const expectedCount = typeof rawExpected === 'number' && Number.isFinite(rawExpected) && rawExpected >= 0
+        ? Math.floor(rawExpected)
+        : undefined;
+      const res = await planBatch({
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        title: str(args.title) || 'مسودة دفعة',
+        kind: str(args.kind) || 'mixed',
+        expectedCount,
+        requestHash: ctx.requestHash,
+      });
+      if (!res.success || !res.data) return { error: res.error || 'فشل إنشاء المسودة' };
+      return {
+        batchId: res.data.batchId,
+        expectedCount: expectedCount ?? null,
+        summary: `فُتحت مسودة الدفعة ${res.data.batchId.slice(0, 8)}…${expectedCount !== undefined ? ` بمتوقع ${expectedCount} عملية` : ''} — ألحق العناصر الآن بـ ai.append_batch (≤40 عنصراً في كل استدعاء، بالترتيب الاعتمادي) ثم اعتمد بـ ai.commit_batch. المسودة لا تُنفّذ شيئاً قبل الاعتماد.`,
+      };
+    },
+  },
+  {
+    name: 'ai.append_batch',
+    labelAr: 'إلحاق عناصر بمسودة دفعة',
+    descriptionAr:
+      'الخطوة 2: يُلحق عناصر إلى مسودة دفعة موجودة (لا يُنشئ دفعة جديدة أبداً) — شكّل كل عنصر حصراً {"tool": "...", "args": {...}, "after"?: رقم/اسم, "ref"?: "اسم", "label"?: "وصف"} بنفس صيغة ai.enqueue_batch، و≤40 عنصراً في الاستدعاء الواحد. كرّر الاستدعاء حتى يبلغ المجموع (total في النتيجة) عدد قائمة المستخدم كاملاً. الاعتماد: after برقم = تسلسل عالمي من نتائج append السابقة، وباسم ref = منتِج بالاسم (أي عنصر سابق في المسودة أو نفس هذا الاستدعاء) — لروابط داخل الاستدعاء الواحد استخدم أسماء ref دائماً. العناصر المكررة (نفس البيانات أُلحقت سابقاً) تُسقط وتُحتسب في deduped. لا يُنفَّذ شيء من المسودة حتى ai.commit_batch.',
+    permission: 'ai.use',
+    dangerLevel: 'read',
+    parameters: {
+      type: 'object',
+      properties: {
+        batchId: { type: 'string', description: 'معرف المسودة من ai.plan_batch' },
+        items: {
+          type: 'array',
+          description: 'عناصر هذا الاستدعاء فقط (≤40) — تُلحق بالمسودة نفسها، لا تُنشئ دفعة جديدة',
+          items: BATCH_ITEM_SCHEMA,
+        },
+      },
+      required: ['batchId', 'items'],
+    },
+    execute: async (args, ctx) => {
+      const batchId = str(args.batchId);
+      if (!batchId) return { error: 'batchId مطلوب — أنشئ المسودة أولاً بـ ai.plan_batch' };
+      const rawItems = Array.isArray(args.items) ? args.items as Array<Record<string, unknown>> : [];
+      if (rawItems.length === 0) return { error: 'items فارغة — لا عناصر للإلحاق في هذا الاستدعاء' };
+      const items = normalizeBatchItems(rawItems);
+      // Same pre-flight wall as enqueue: broken items die HERE (before the
+      // user ever sees an approval card for a plan that cannot run).
+      const invalidItems = preflightValidateItems(items);
+      if (invalidItems.length > 0) {
+        return {
+          error: `فشل الفحص المسبق لـ ${invalidItems.length} عنصراً — لم يُلحق شيء. أصلح وأعد هذا الاستدعاء:\n${invalidItems.slice(0, 8).map((e) => `- العنصر ${e.index + 1}: ${e.problem}`).join('\n')}`,
+          invalidItems,
+        };
+      }
+      // Session-duplicate guard (same as enqueue): re-staging an entity
+      // created earlier this session is dropped with disclosure; its
+      // dependents in this call cascade-drop with it.
+      const { effective, skippedDuplicates } = filterSessionDuplicates(items, ctx.ledger ?? null);
+      if (effective.length === 0) {
+        return {
+          error: 'كل عناصر هذا الاستدعاء أُنشئت سابقاً في هذه الجلسة — لم يُلحق شيء. استخدم أدوات البحث للوصول إليها بدل إعادة الإنشاء.',
+          skippedDuplicates,
+        };
+      }
+      const res = await appendBatch({
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        batchId,
+        items: effective,
+      });
+      if (!res.success || !res.data) return { error: res.error || 'فشل إلحاق العناصر بالمسودة' };
+      const d = res.data;
+      return {
+        batchId,
+        appended: d.appended,
+        deduped: d.deduped,
+        total: d.total,
+        firstSeq: d.firstSeq,
+        ...(skippedDuplicates.length > 0 ? { skippedDuplicates } : {}),
+        summary: `أُلحق ${d.appended} عنصراً (التسلسل ${d.firstSeq + 1}…${d.firstSeq + d.appended}) — مجموع المسودة الآن ${d.total} عملية${d.deduped > 0 ? `، أُسقط ${d.deduped} مكرر` : ''}. واصل الإلحاق حتى يبلغ المجموع عدد قائمة المستخدم كاملاً ثم ai.commit_batch.`,
+      };
+    },
+  },
+  {
+    name: 'ai.commit_batch',
+    labelAr: 'اعتماد وتنفيذ دفعة',
+    descriptionAr:
+      'الخطوة 3 والأخيرة: يعتمد المسودة وينفّذها كاملة تحت موافقة واحدة — بطاقة التأكيد تعرض الخطة الكاملة المُلحقة (كل العناصر بأدواتها واعتمادياتها والمتوقع مقابل المُلحق) قبل أن يضغط المستخدم موافقاً. لا تستدعِه إلا بعد أن يبلغ مجموع المسودة (نتائج ai.append_batch) عدد قائمة المستخدم كاملاً؛ إن بقي نقص فألحق البقية أولاً. التنفيذ يبدأ فور الموافقة والتقدم يظهر على البطاقة.',
+    permission: 'ai.use',
+    dangerLevel: 'write',
+    parameters: {
+      type: 'object',
+      properties: {
+        batchId: { type: 'string', description: 'معرف المسودة المكتملة من ai.plan_batch' },
+      },
+      required: ['batchId'],
+    },
+    summarizeArgs: (a) => `اعتماد وتشغيل دفعة ${String(a.batchId || '').slice(0, 8)}… — الخطة الكاملة تُحمَّل على البطاقة قبل الموافقة`,
+    execute: async (args, ctx) => {
+      const batchId = str(args.batchId);
+      if (!batchId) return { error: 'batchId مطلوب — استخدم ai.batch_status لعرض الدفعات' };
+      // Verify draft + totals BEFORE flipping: a commit against a missing
+      // or already-sealed batch must fail honestly, not start nothing.
+      const got = await getBatch(batchId, { companyId: ctx.companyId, userId: ctx.userId });
+      if (!got.success || !got.data) return { error: got.error || 'الدفعة غير موجودة' };
+      const detail = got.data;
+      if (detail.status !== 'draft') {
+        return {
+          error: detail.status === 'pending' || detail.status === 'running'
+            ? 'الدفعة مُعتمدة وتعمل/بانتظار التشغيل أصلاً — لا حاجة لاعتماد ثانٍ'
+            : `لا يمكن اعتماد دفعة بحالة "${detail.status}" — الاعتماد للمسودات فقط`,
+        };
+      }
+      if (detail.totalCount === 0) {
+        return { error: 'المسودة فارغة — لم يُلحق بها أي عنصر بعد (ai.append_batch) فلا شيء لاعتماده' };
+      }
+      const res = await commitBatch(batchId, { companyId: ctx.companyId, userId: ctx.userId });
+      if (!res.success || !res.data) return { error: res.error || 'فشل اعتماد المسودة' };
+      const { total, expectedCount } = res.data;
+      const shortBy = expectedCount !== null && expectedCount > total ? expectedCount - total : 0;
+      return {
+        batchId,
+        total,
+        expectedCount,
+        ...(shortBy > 0 ? { shortBy } : {}),
+        summary: `اعتُمدت الدفعة (${total} عملية${expectedCount !== null ? ` من متوقع ${expectedCount}` : ''})${shortBy > 0 ? ` — ⚠️ تنبيه: ${shortBy} عنصراً من قائمة المستخدم لم يُلحق قبل الاعتماد؛ أخبر المستخدم صراحة` : ''} — ستبدأ فوراً وتتابع التقدم على البطاقة`,
+        startBatchRun: batchId,
+      };
+    },
+  },
+  {
     name: 'ai.resume_batch',
     labelAr: 'استئناف دفعة متوقفة',
     descriptionAr:
@@ -603,6 +787,30 @@ export const batchTools: ToolDefinition[] = [
       const detail = got.data;
       if (detail.status === 'done') return { error: 'الدفعة مكتملة أصلاً — لا شيء لاستئنافه' };
       if (detail.status === 'cancelled') return { error: 'الدفعة ملغاة — أنشئ دفعة جديدة بدلاً من ذلك' };
+      // Phase-23 parity with the engine banner path (batchResume.ts): a
+      // draft was never approved, and a terminal partial has nothing left
+      // to run. Without these guards the model could loop
+      // approve→resume→same-partial forever (each approval reset the
+      // iteration budget), re-emitting identical summaries.
+      if (detail.status === 'draft') {
+        return {
+          batchId,
+          resumed: false,
+          message: `الدفعة مسودة لم تُعتمد بعد (${summarizeBatchProgress(detail.doneCount, detail.failedCount, detail.skippedCount, detail.totalCount)}) — أكمل إلحاق بقية العناصر بـ ai.append_batch ثم اعتمدها بـ ai.commit_batch.`,
+        };
+      }
+      const pendingItems = (detail.items ?? []).filter((i) => i.status === 'queued' || i.status === 'running').length;
+      // Terminal-zombie guard ONLY: nothing pending AND nothing failed —
+      // re-running would re-emit the same summary forever. With failures
+      // present, the permanent/transient planning below owns the answer
+      // (retry the transient ones, refuse the permanent honestly).
+      if (pendingItems === 0 && detail.failedCount === 0 && (detail.status === 'partial' || detail.status === 'running')) {
+        return {
+          batchId,
+          resumed: false,
+          message: `لا جديد للاستئناف — الدفعة منتهية جزئياً (${summarizeBatchProgress(detail.doneCount, detail.failedCount, detail.skippedCount, detail.totalCount)}). إن أردت إعادة الفاشلة بالذات قل ذلك صراحة، ولا تستدعِ الاستئناف مجدداً لهذه الدفعة.`,
+        };
+      }
       if (detail.failedCount > 0) {
         // Same honesty contract as the banner resume (chatEngine): permanent
         // failures re-fail verbatim, so report them with fixes instead of a
@@ -661,8 +869,8 @@ export const batchTools: ToolDefinition[] = [
       const d = got.data;
       // Errors as STRINGS (never objects) — the card renderer and the LLM
       // both choke on nested objects ([object Object] blindness, 2026-09-08).
-      const errors = d.items
-        .filter((i) => i.status === 'failed')
+      const allFailed = d.items.filter((i) => i.status === 'failed');
+      const errors = allFailed
         .slice(0, 5)
         .map((i) => `#${i.seq} ${i.toolName}: ${i.lastError || '؟'}${i.errorCode ? ` (${i.errorCode})` : ''}`);
       return {
@@ -670,6 +878,10 @@ export const batchTools: ToolDefinition[] = [
         title: d.title,
         status: d.status,
         progress: summarizeBatchProgress(d.doneCount, d.failedCount, d.skippedCount, d.totalCount),
+        expectedCount: d.expectedCount,
+        // Phase-23: never let a sliced 5 hide a 40-failure tail — the
+        // count is part of the honest answer ("ما المتبقي؟").
+        errorsTotal: allFailed.length,
         errors,
       };
     },

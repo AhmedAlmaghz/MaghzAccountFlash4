@@ -31,10 +31,9 @@ import type {
   JobBatchItemInput,
   JobBatchSummary,
 } from './batchTypes';
-import {
-  BATCH_CLAIM_LIMIT,
-  BATCH_MAX_ATTEMPTS,
-} from './batchTypes';
+// Phase-23: the queue core (single source with the desktop transport).
+import * as batchCore from './batchQueueCore.js';
+import type { BatchExec } from './batchQueueCore.js';
 
 /**
  * Browser-side AI bridge (PGlite mode).
@@ -427,10 +426,14 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
         for (const key of Object.keys(fn)) {
           if (key !== 'name' && key !== 'arguments') extras[key] = fn[key];
         }
+        const parsedArgs = safeParseArgs(fn.arguments);
         return {
           id: (tc as { id?: string }).id || `call_${(crypto.randomUUID()).slice(9, 23).replace(/-/g, '')}`,
           name: fn.name || '',
-          arguments: safeParseArgs(fn.arguments),
+          arguments: parsedArgs.arguments,
+          // Phase-23: truncated argument JSON flagged, never silently {}
+          // (mirror of aiHandler.js — see types.ts LlmToolCallResult).
+          ...(parsedArgs.argsTruncated ? { argsTruncated: true } : {}),
           function: extras,
         };
       })
@@ -468,9 +471,17 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
   }
 }
 
-function safeParseArgs(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== 'string' || !raw.trim()) return {};
-  try { return JSON.parse(raw) as Record<string, unknown>; } catch { return {}; }
+function safeParseArgs(raw: unknown): { arguments: Record<string, unknown>; argsTruncated?: boolean } {
+  if (typeof raw !== 'string' || !raw.trim()) return { arguments: {} };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { arguments: {}, argsTruncated: true };
+    }
+    return { arguments: parsed as Record<string, unknown> };
+  } catch {
+    return { arguments: {}, argsTruncated: true };
+  }
 }
 
 // ─── Streaming ──────────────────────────────────────────────────────────────
@@ -726,16 +737,6 @@ function isValidChatMessageAttachments(attachments: unknown): boolean {
   );
 }
 
-function parseBatchResultData(raw: unknown): Record<string, string | number | boolean> | null {
-  try {
-    const val = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!val || typeof val !== 'object' || Array.isArray(val)) return null;
-    return val as Record<string, string | number | boolean>;
-  } catch {
-    return null;
-  }
-}
-
 function parseMessageAttachments(raw: unknown): ChatMessage['attachments'] {
   try {
     const val = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -856,6 +857,23 @@ async function persistSession(payload: AiSaveSessionPayload): Promise<string> {
 }
 
 // ─── Public surface (mirrors window.electronAI) ─────────────────────────────
+
+/**
+ * Executor for the shared batchQueueCore: adapts the DbAdapter's
+ * result-object query into the core's throwing-rows contract, so a failed
+ * statement can never again pass silently (the old web copy ignored
+ * several adapter failures and reported success).
+ */
+async function batchCoreExec(): Promise<BatchExec> {
+  const adapter = await getDbAdapter();
+  return {
+    query: async (sql: string, params: unknown[]) => {
+      const res = await adapter.query<Record<string, unknown>>(sql, params);
+      if (!res.success) throw new Error(res.error || 'Database query failed');
+      return res.rows ?? [];
+    },
+  };
+}
 
 export const browserAiBridge = {
   async getConfig(companyId: string): Promise<{ success: boolean; data?: AiPublicConfig; error?: string }> {
@@ -1373,62 +1391,74 @@ export const browserAiBridge = {
     }
   },
 
-  // ─── Job queue (mirrors the ai:batch-* IPC channels) ────────────────────
-  // Same SQL shapes as electron/aiHandler.js — single-user browser DB, so
-  // sequential adapter.query calls replace the main-process transactions.
+  // ─── Job queue — shared core (Phase-23) ─────────────────────────────────
+  // Every ai_job_* statement lives in api/_lib/batchQueueCore.js — the
+  // exact code the Electron transport runs against PostgreSQL. This bridge
+  // supplies only the executor (DbAdapter → throwing query) and the auth
+  // envelope. The previous ~660-line copy here had drifted from the
+  // desktop copy in user-visible ways (no create cap, a LIKE-based ref
+  // gate that wedged batches forever, non-atomic creates leaving orphan
+  // headers, silently swallowed adapter failures) — see batchQueueCore.js.
+  // No exec.transaction: the DbAdapter's transaction() is a statement-batch
+  // API, not a callback session, so the core's compensation path applies
+  // (creates delete their header on failure; appends retry on seq
+  // conflict) — identical end states on both transports.
 
   async batchCreate(payload: {
     companyId: string; userId: string; title?: string | null; kind?: string;
-    sessionId?: string | null; items: JobBatchItemInput[];
+    sessionId?: string | null; status?: 'pending' | 'draft';
+    expectedCount?: number | null; requestHash?: string | null;
+    items: JobBatchItemInput[];
   }): Promise<{ success: boolean; data?: { batchId: string; total: number; inserted: number }; error?: string }> {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const { companyId, userId, items } = payload;
-      if (!Array.isArray(items) || items.length === 0) return { success: false, error: 'items must be a non-empty array' };
-      const adapter = await getDbAdapter();
-      const header = await adapter.query<{ id: string }>(
-        `INSERT INTO ai_job_batches (company_id, user_id, session_id, kind, title, total_count, status)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'pending')
-         RETURNING id`,
-        [
-          companyId, userId,
-          payload.sessionId || null,
-          (payload.kind || 'mixed').slice(0, 40),
-          (payload.title || null) as string | null,
-          items.length,
-        ]
-      );
-      if (!header.success || !header.rows || header.rows.length === 0) {
-        return { success: false, error: header.error || 'Failed to create batch' };
-      }
-      const batchId = String(header.rows[0].id);
-      const placeholders: string[] = [];
-      const params: unknown[] = [batchId, companyId];
-      items.forEach((it, i) => {
-        const base = 2 + i * 7;
-        placeholders.push(`($2::uuid, $1::uuid, $${base + 1}, $${base + 2}, $${base + 3}::jsonb, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`);
-        params.push(i, it.tool_name.slice(0, 120), JSON.stringify(it.args), it.after_seq, it.idempotency_key.slice(0, 200), it.label ? it.label.slice(0, 200) : null, it.ref ? it.ref.slice(0, 100) : null);
+      const exec = await batchCoreExec();
+      const data = await batchCore.createBatch(exec, {
+        companyId: payload.companyId,
+        userId: payload.userId,
+        title: payload.title ?? null,
+        kind: payload.kind,
+        sessionId: payload.sessionId ?? null,
+        status: payload.status,
+        expectedCount: payload.expectedCount ?? null,
+        requestHash: payload.requestHash ?? null,
+        items: payload.items,
       });
-      const ins = await adapter.query<{ id: string }>(
-        `INSERT INTO ai_job_items
-           (company_id, batch_id, seq, tool_name, args, after_seq, idempotency_key, label, ref)
-         VALUES ${placeholders.join(', ')}
-         ON CONFLICT (batch_id, idempotency_key) DO NOTHING
-         RETURNING id`,
-        params
-      );
-      if (!ins.success) return { success: false, error: ins.error };
-      const inserted = (ins.rows || []).length;
-      // P2 fix (mirrors aiHandler): total_count must equal the DEDUPED
-      // insert count, not items.length — intra-payload idempotency
-      // collisions silently drop duplicates while the header kept the
-      // pre-dedupe count (phantom "remaining" on done batches).
-      await adapter.query(
-        `UPDATE ai_job_batches SET total_count = $3, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [batchId, companyId, inserted]
-      );
-      return { success: true, data: { batchId, total: inserted, inserted } };
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
+  async batchAppend(payload: {
+    companyId: string; userId: string; batchId: string; items: JobBatchItemInput[];
+  }): Promise<{ success: boolean; data?: { appended: number; deduped: number; total: number; firstSeq: number }; error?: string }> {
+    try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
+      const exec = await batchCoreExec();
+      const data = await batchCore.appendBatchItems(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, items: payload.items,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
+  async batchCommit(payload: {
+    companyId: string; userId: string; batchId: string;
+  }): Promise<{ success: boolean; data?: { batchId: string; total: number; expectedCount: number | null }; error?: string }> {
+    try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
+      const exec = await batchCoreExec();
+      const data = await batchCore.commitBatch(exec, {
+        companyId: payload.companyId, userId: payload.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1438,84 +1468,12 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const take = Math.max(1, Math.min(Number(payload.limit) || 10, BATCH_CLAIM_LIMIT));
-      const workerId = typeof payload.workerId === 'string' && payload.workerId ? payload.workerId.slice(0, 64) : null;
-      const adapter = await getDbAdapter();
-      const res = await adapter.query<{
-        id: string; seq: number; tool_name: string; args: unknown; after_seq: number | null; label: string | null; ref: string | null; attempts: number;
-      }>(
-        // Lease protocol (migration 0028): the `touched` CTE refreshes THIS
-        // worker's own running leases every round (no extra channel), and
-        // `updated` stamps new claims with (workerId, +30min). Recover only
-        // fails EXPIRED leases — never a live worker's in-flight items.
-        `WITH touched AS (
-           UPDATE ai_job_items SET claim_expires_at = NOW() + INTERVAL '30 minutes', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-             AND $5::varchar IS NOT NULL AND claimed_by = $5::varchar
-         ),
-         claimed AS (
-           SELECT i.id FROM ai_job_items i
-           WHERE i.batch_id = $1::uuid AND i.company_id = $2::uuid AND i.status = 'queued'
-             AND i.attempts < 4
-             AND (i.after_seq IS NULL OR i.after_seq IN (
-               SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'done'
-             ))
-             AND NOT EXISTS (
-               SELECT 1 FROM ai_job_items d
-               WHERE d.batch_id = $1::uuid AND d.company_id = $2::uuid
-                 AND d.ref IS NOT NULL AND d.status <> 'done'
-                 AND (
-                   i.args::text LIKE '%@' || d.ref || '%'
-                   OR i.args::text LIKE '%{{' || d.ref || '%'
-                 )
-             )
-             AND EXISTS (
-               SELECT 1 FROM ai_job_batches b
-               WHERE b.id = $1::uuid AND b.company_id = $2::uuid
-                 AND b.user_id = $4::uuid AND b.status IN ('pending', 'running')
-             )
-           ORDER BY i.seq LIMIT $3
-           FOR UPDATE SKIP LOCKED
-         ),
-         updated AS (
-           UPDATE ai_job_items u SET status = 'running', attempts = u.attempts + 1,
-             claimed_by = $5::varchar,
-             claim_expires_at = CASE WHEN $5::varchar IS NULL THEN NULL ELSE NOW() + INTERVAL '30 minutes' END,
-             updated_at = NOW()
-           FROM claimed WHERE u.id = claimed.id
-           RETURNING u.id
-         )
-         SELECT i.id, i.seq, i.tool_name, i.args, i.after_seq, i.label, i.ref, i.attempts
-           FROM ai_job_items i JOIN updated ON updated.id = i.id
-          ORDER BY i.seq`,
-        [payload.batchId, payload.companyId, take, payload.userId, workerId]
-      );
-      if (!res.success) return { success: false, error: res.error };
-      await adapter.query(
-        `UPDATE ai_job_batches SET status = 'running', updated_at = NOW()
-         WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid AND status = 'pending'`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      return {
-        success: true,
-        // P1 parity fix (mirrors aiHandler): the rows ARE running after the
-        // claim UPDATE — reporting 'queued' was a silent contract lie.
-        data: (res.rows || []).map((r) => ({
-          id: String(r.id),
-          seq: Number(r.seq),
-          toolName: String(r.tool_name),
-          args: (typeof r.args === 'string' ? JSON.parse(r.args) : (r.args || {})) as Record<string, unknown>,
-          afterSeq: r.after_seq === null ? null : Number(r.after_seq),
-          label: r.label || null,
-          ref: r.ref || null,
-          resultData: null,
-          status: 'running' as const,
-          attempts: Number(r.attempts) || 0,
-          lastError: null,
-          errorCode: null,
-          resultRef: null,
-        })),
-      };
+      const exec = await batchCoreExec();
+      const data = await batchCore.claimBatch(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, limit: payload.limit, workerId: payload.workerId,
+      });
+      return { success: true, data: data as JobBatchItem[] };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1527,47 +1485,13 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      let resultJson: string | null = null;
-      try {
-        // P3 fix: truncate (ids first) instead of nulling oversized payloads
-        // — NULL result_data orphaned dependents on resume (UNRESOLVED_REF
-        // despite a succeeded parent).
-        const { truncateScalarsForPersist } = await import('../engine/batchQueue');
-        const shrunk = truncateScalarsForPersist(payload.resultData);
-        const raw = JSON.stringify(shrunk);
-        resultJson = raw && raw.length <= 2000 ? raw : null;
-      } catch { resultJson = null; }
-      const upd = await adapter.query<{ updated: string }>(
-        `WITH upd AS (
-           UPDATE ai_job_items SET status = 'done', result_ref = $4, result_data = $6::jsonb, updated_at = NOW()
-           WHERE id = $1::uuid AND batch_id = $2::uuid AND company_id = $3::uuid AND status = 'running'
-           RETURNING id
-         )
-         UPDATE ai_job_batches b SET done_count = done_count + (SELECT COUNT(*) FROM upd), updated_at = NOW()
-         WHERE b.id = $2::uuid AND b.company_id = $3::uuid AND b.user_id = $5::uuid
-         RETURNING (SELECT COUNT(*) FROM upd) AS updated`,
-        [payload.itemId, payload.batchId, payload.companyId, payload.resultRef ? payload.resultRef.slice(0, 200) : null, payload.userId, resultJson]
-      );
-      if (!upd.success || !upd.rows || Number(upd.rows[0].updated) === 0) {
-        return { success: false, error: 'Item not found or not running' };
-      }
-      const fin = await adapter.query<{ status: string }>(
-        // P2 parity fix (mirrors aiHandler finalizeBatch): scope the terminal
-        // flip by user_id — a same-company batchId guess could otherwise flip
-        // another user's finished batch.
-        `UPDATE ai_job_batches
-            SET status = CASE WHEN (failed_count + skipped_count) > 0 THEN 'partial' ELSE 'done' END,
-                updated_at = NOW()
-          WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid AND status = 'running'
-            AND NOT EXISTS (
-              SELECT 1 FROM ai_job_items
-              WHERE batch_id = $1::uuid AND status IN ('queued', 'running')
-            )
-          RETURNING status`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      return { success: true, data: { finalStatus: fin.rows && fin.rows[0] ? String(fin.rows[0].status) : null } };
+      const exec = await batchCoreExec();
+      const data = await batchCore.itemDone(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, itemId: payload.itemId,
+        resultRef: payload.resultRef ?? null, resultData: payload.resultData ?? null,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1580,82 +1504,13 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const cur = await adapter.query<{ seq: number; attempts: number }>(
-        `SELECT i.seq, i.attempts FROM ai_job_items i
-          JOIN ai_job_batches b ON b.id = i.batch_id
-         WHERE i.id = $1::uuid AND i.batch_id = $2::uuid AND i.company_id = $3::uuid
-           AND b.user_id = $4::uuid AND i.status = 'running'`,
-        [payload.itemId, payload.batchId, payload.companyId, payload.userId]
-      );
-      if (!cur.success || !cur.rows || cur.rows.length === 0) {
-        return { success: false, error: 'Item not found or not running' };
-      }
-      const attempts = Number(cur.rows[0].attempts) || 0;
-      const safeError = (payload.error || 'خطأ غير معروف').slice(0, 2000);
-      const safeCode = payload.errorCode ? payload.errorCode.slice(0, 40) : null;
-      if (payload.retryable !== false && attempts < BATCH_MAX_ATTEMPTS) {
-        await adapter.query(
-          `UPDATE ai_job_items SET status = 'queued', last_error = $2, error_code = $3, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $4::uuid`,
-          [payload.itemId, safeError, safeCode, payload.companyId]
-        );
-        return { success: true, data: { retried: true, attempts } };
-      }
-      // P2 fix: fail + doomed-skip + counters in ONE statement (was three
-      // separate queries — a crash between the fail UPDATE and the skip left
-      // queued orphans with a failed parent that nothing could ever clean:
-      // unclaimable, invisible to recover, stuck running forever).
-      const done = await adapter.query<{ failed_n: string; skipped_n: string }>(
-        `WITH RECURSIVE failed AS (
-           UPDATE ai_job_items SET status = 'failed', last_error = $2, error_code = $3, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $4::uuid AND status = 'running'
-           RETURNING seq
-         ),
-         doomed(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $5::uuid AND after_seq IN (SELECT seq FROM failed)
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN doomed d ON i.after_seq = d.seq
-           WHERE i.batch_id = $5::uuid
-         ),
-         skipped AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: فشل عنصر يعتمد عليه', updated_at = NOW()
-           WHERE batch_id = $5::uuid AND company_id = $4::uuid AND status = 'queued'
-             AND seq IN (SELECT seq FROM doomed)
-           RETURNING seq
-         ),
-         cnt AS (
-           UPDATE ai_job_batches SET failed_count = failed_count + (SELECT COUNT(*) FROM failed),
-             skipped_count = skipped_count + (SELECT COUNT(*) FROM skipped), updated_at = NOW()
-           WHERE id = $5::uuid AND company_id = $4::uuid AND user_id = $6::uuid
-         )
-         SELECT (SELECT COUNT(*) FROM failed) AS failed_n, (SELECT COUNT(*) FROM skipped) AS skipped_n`,
-        [payload.itemId, safeError, safeCode, payload.companyId, payload.batchId, payload.userId]
-      );
-      if (!done.success) return { success: false, error: done.error };
-      const skippedCount = Number(done.rows?.[0]?.skipped_n || 0);
-      if (Number(done.rows?.[0]?.failed_n || 0) === 0) {
-        return { success: false, error: 'Item not found or not running' };
-      }
-      const fin = await adapter.query<{ status: string }>(
-        // P2 parity fix (mirrors aiHandler finalizeBatch): scope the terminal
-        // flip by user_id — same rationale as the itemDone twin above.
-        `UPDATE ai_job_batches
-            SET status = CASE WHEN (failed_count + skipped_count) > 0 THEN 'partial' ELSE 'done' END,
-                updated_at = NOW()
-          WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid AND status = 'running'
-            AND NOT EXISTS (
-              SELECT 1 FROM ai_job_items
-              WHERE batch_id = $1::uuid AND status IN ('queued', 'running')
-            )
-          RETURNING status`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      return {
-        success: true,
-        data: { retried: false, skipped: skippedCount, finalStatus: fin.rows && fin.rows[0] ? String(fin.rows[0].status) : null },
-      };
+      const exec = await batchCoreExec();
+      const data = await batchCore.itemFail(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, itemId: payload.itemId,
+        error: payload.error, errorCode: payload.errorCode ?? null, retryable: payload.retryable,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1667,170 +1522,28 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const allowed: Record<string, string[]> = {
-        paused: ['pending', 'running'],
-        running: ['paused'],
-        cancelled: ['pending', 'running', 'paused'],
-      };
-      if (!allowed[payload.status]) return { success: false, error: 'status must be paused, running or cancelled' };
-      const adapter = await getDbAdapter();
-      const upd = await adapter.query<{ status: string }>(
-        `UPDATE ai_job_batches SET status = $3, updated_at = NOW()
-         WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid
-           AND status = ANY ($5)
-         RETURNING status`,
-        [payload.batchId, payload.companyId, payload.status, payload.userId, allowed[payload.status]]
-      );
-      if (!upd.success || !upd.rows || upd.rows.length === 0) {
-        return { success: false, error: upd.success ? 'Batch not found or transition not allowed' : upd.error };
-      }
-      let skipped = 0;
-      if (payload.status === 'cancelled') {
-        // P1 fix: park QUEUED items only. 'running' items belong to a live
-        // worker's in-flight chunk — flipping them to skipped while the
-        // write executes produced ledger-vs-record lies (executed but
-        // recorded skipped). In-flight items finish honestly via itemDone;
-        // with 10-item chunks at most ~9 complete after a cancel.
-        const res = await adapter.query(
-          `UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: أُلغيت الدفعة', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'queued'
-           RETURNING seq`,
-          [payload.batchId, payload.companyId]
-        );
-        skipped = res.rows ? res.rows.length : 0;
-        await adapter.query(
-          `UPDATE ai_job_batches SET skipped_count = skipped_count + $2, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $3::uuid`,
-          [payload.batchId, skipped, payload.companyId]
-        );
-      }
-      return { success: true, data: { status: payload.status, skipped } };
+      const exec = await batchCoreExec();
+      const data = await batchCore.setBatchStatus(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, status: payload.status,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
   },
 
-  /**
-   * Zero the whole queue — mirrors the ai:batch-clear IPC channel: cancel
-   * every live batch, park queued items as skipped, close stuck partials.
-   * History rows (done/failed) are preserved; only actionability ends.
-   */
   async batchClear(payload: {
     companyId: string; userId: string;
   }): Promise<{ success: boolean; data?: { cancelled: number; skipped: number; cleared: number }; error?: string }> {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const cleared = await adapter.query<{ cancelled: string; skipped: string }>(
-        `WITH live AS (
-           UPDATE ai_job_batches SET status = 'cancelled', updated_at = NOW()
-           WHERE company_id = $1::uuid AND user_id = $2::uuid AND status IN ('pending', 'running', 'paused')
-           RETURNING id
-         ),
-         parked AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: صُفّر الطابور العام', updated_at = NOW()
-           WHERE batch_id IN (SELECT id FROM live) AND company_id = $1::uuid AND status = 'queued'
-           RETURNING batch_id
-         ),
-         bump AS (
-           UPDATE ai_job_batches b SET skipped_count = skipped_count + c.n, updated_at = NOW()
-           FROM (SELECT batch_id, COUNT(*) AS n FROM parked GROUP BY batch_id) c
-           WHERE b.id = c.batch_id
-           RETURNING b.id
-         )
-         SELECT (SELECT COUNT(*) FROM live) AS cancelled, (SELECT COUNT(*) FROM parked) AS skipped`,
-        [payload.companyId, payload.userId]
-      );
-      if (!cleared.success) return { success: false, error: cleared.error };
-      const stuck = await adapter.query(
-        `UPDATE ai_job_batches SET status = 'cancelled', updated_at = NOW()
-         WHERE company_id = $1::uuid AND user_id = $2::uuid AND status = 'partial'
-         RETURNING id`,
-        [payload.companyId, payload.userId]
-      );
-      if (!stuck.success) return { success: false, error: stuck.error };
-      return {
-        success: true,
-        data: {
-          cancelled: Number(cleared.rows?.[0]?.cancelled || 0),
-          skipped: Number(cleared.rows?.[0]?.skipped || 0),
-          cleared: stuck.rows ? stuck.rows.length : 0,
-        },
-      };
-    } catch (err) {
-      return { success: false, error: (err as Error).message };
-    }
-  },
-
-  async batchRecover(payload: {
-    companyId: string; userId: string; batchId: string;
-  }): Promise<{ success: boolean; data?: { recoveredFailed: number; recoveredSkipped: number; finalStatus: string | null }; error?: string }> {
-    try {
-      const authErr = bridgeAuthError(payload, ['ai.use']);
-      if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const res = await adapter.query<{ failed: string; skipped: string }>(
-        `WITH RECURSIVE stale AS (
-           UPDATE ai_job_items SET status = 'failed',
-             last_error = 'توقف التنفيذ — انقطع الـ worker (تعطل الجلسة أو إغلاق التطبيق)',
-             error_code = 'INTERRUPTED', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-             -- Lease gate (migration 0028): only EXPIRED leases are dead.
-             -- A live worker refreshes its lease every claim round, so its
-             -- in-flight items are never failed by a second window's recover.
-             -- NULL-lease rows (pre-migration) are treated as expired.
-             AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
-           RETURNING seq
-         ),
-         doomed(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND after_seq IN (SELECT seq FROM stale)
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN doomed d ON i.after_seq = d.seq
-           WHERE i.batch_id = $1::uuid
-         ),
-         skipped AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: توقف عنصر يعتمد عليه', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'queued'
-             AND seq IN (SELECT seq FROM doomed)
-           RETURNING seq
-         )
-         UPDATE ai_job_batches b
-            SET failed_count = failed_count + (SELECT COUNT(*) FROM stale),
-                skipped_count = skipped_count + (SELECT COUNT(*) FROM skipped),
-                updated_at = NOW()
-          WHERE b.id = $1::uuid AND b.company_id = $2::uuid AND b.user_id = $3::uuid
-            AND b.status IN ('pending', 'running', 'paused')
-         RETURNING (SELECT COUNT(*) FROM stale) AS failed,
-                   (SELECT COUNT(*) FROM skipped) AS skipped`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      if (!res.success) return { success: false, error: res.error };
-      const row = (res.rows || [])[0];
-      const fin = await adapter.query<{ status: string }>(
-        // P2 parity fix (mirrors aiHandler finalizeBatch): scope by user_id.
-        `UPDATE ai_job_batches
-            SET status = CASE WHEN (failed_count + skipped_count) > 0 THEN 'partial' ELSE 'done' END,
-                updated_at = NOW()
-          WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid AND status = 'running'
-            AND NOT EXISTS (
-              SELECT 1 FROM ai_job_items
-              WHERE batch_id = $1::uuid AND status IN ('queued', 'running')
-            )
-          RETURNING status`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      return {
-        success: true,
-        data: {
-          recoveredFailed: row ? Number(row.failed) || 0 : 0,
-          recoveredSkipped: row ? Number(row.skipped) || 0 : 0,
-          finalStatus: fin.rows && fin.rows[0] ? String(fin.rows[0].status) : null,
-        },
-      };
+      const exec = await batchCoreExec();
+      const data = await batchCore.clearQueue(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1842,82 +1555,80 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const requeued = await adapter.query(
-        `UPDATE ai_job_items SET status = 'queued', attempts = 0,
-           last_error = NULL, error_code = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'failed'
-         RETURNING seq`,
-        [payload.batchId, payload.companyId]
-      );
-      if (!requeued.success || !requeued.rows || requeued.rows.length === 0) {
-        return { success: false, error: requeued.success ? 'No failed items to retry' : requeued.error };
-      }
-      // P2 fix (mirrors aiHandler): reverse the doomed cascade — un-skip
-      // skipped items whose chain now resolves to done-or-queued.
-      const unskipped = await adapter.query(
-        `WITH RECURSIVE revived(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'skipped'
-             AND (after_seq IS NULL OR after_seq IN (SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status IN ('done', 'queued')))
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN revived r ON i.after_seq = r.seq
-           WHERE i.batch_id = $1::uuid AND i.company_id = $2::uuid AND i.status = 'skipped'
-         )
-         UPDATE ai_job_items SET status = 'queued', attempts = 0,
-           last_error = NULL, error_code = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'skipped'
-           AND seq IN (SELECT seq FROM revived)
-         RETURNING seq`,
-        [payload.batchId, payload.companyId]
-      );
-      const unskippedCount = unskipped.success && unskipped.rows ? unskipped.rows.length : 0;
-      await adapter.query(
-        `UPDATE ai_job_batches SET status = 'running',
-           failed_count = failed_count - $2, skipped_count = skipped_count - $3, updated_at = NOW()
-         WHERE id = $1::uuid AND company_id = $4::uuid AND user_id = $5::uuid
-           AND status IN ('partial', 'paused')`,
-        [payload.batchId, requeued.rows.length, unskippedCount, payload.companyId, payload.userId]
-      );
-      return { success: true, data: { requeued: requeued.rows.length, unskipped: unskippedCount } };
+      const exec = await batchCoreExec();
+      const data = await batchCore.retryFailedBatch(exec, {
+        companyId: payload.companyId, userId: payload.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
   },
 
-  /**
-   * P1 stop-wedge fix: release claimed-but-unstarted items back to `queued`
-   * WITHOUT burning an attempt. Scoped to OUR workerId — a concurrent live
-   * worker's leases are never touched. The worker calls this on cooperative
-   * stop so the next resume claims immediately instead of wedging behind
-   * live 30-minute leases.
-   */
+  async batchRecover(payload: {
+    companyId: string; userId: string; batchId: string;
+  }): Promise<{ success: boolean; data?: { recoveredFailed: number; recoveredSkipped: number; finalStatus: string | null }; error?: string }> {
+    try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
+      const exec = await batchCoreExec();
+      const data = await batchCore.recoverBatch(exec, {
+        companyId: payload.companyId, userId: payload.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
   async batchRelease(payload: {
     companyId: string; userId: string; batchId: string; workerId: string; itemIds: string[];
   }): Promise<{ success: boolean; data?: { released: number }; error?: string }> {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const ids = Array.isArray(payload.itemIds) ? payload.itemIds.filter((x) => typeof x === 'string' && x) : [];
-      if (ids.length === 0) return { success: true, data: { released: 0 } };
-      if (ids.length > BATCH_CLAIM_LIMIT) return { success: false, error: 'too many itemIds' };
-      const adapter = await getDbAdapter();
-      const params: unknown[] = [payload.batchId, payload.companyId, payload.userId, payload.workerId];
-      const placeholders = ids.map((_, i) => `$${params.length + i + 1}::uuid`);
-      const res = await adapter.query(
-        `UPDATE ai_job_items SET status = 'queued', claimed_by = NULL,
-           claim_expires_at = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-           AND claimed_by = $4::varchar
-           AND id IN (${placeholders.join(', ')})
-           AND EXISTS (
-             SELECT 1 FROM ai_job_batches b
-             WHERE b.id = $1::uuid AND b.company_id = $2::uuid AND b.user_id = $3::uuid
-           )
-         RETURNING id`,
-        [...params, ...ids]
-      );
-      if (!res.success) return { success: false, error: res.error };
-      return { success: true, data: { released: (res.rows || []).length } };
+      const exec = await batchCoreExec();
+      const data = await batchCore.releaseBatchItems(exec, {
+        companyId: payload.companyId, userId: payload.userId,
+        batchId: payload.batchId, workerId: payload.workerId, itemIds: payload.itemIds,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
+  async batchIndex(payload: {
+    companyId: string; userId: string; batchId: string;
+  }): Promise<{ success: boolean; data?: { seq: number; ref: string | null; idempotencyKey: string }[]; error?: string }> {
+    try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
+      const exec = await batchCoreExec();
+      const data = await batchCore.batchIndex(exec, {
+        companyId: payload.companyId, userId: payload.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: (err as Error).message };
+    }
+  },
+
+  async batchFindTwin(payload: {
+    companyId: string; userId: string; requestHash?: string | null;
+    idempotencyKey?: string | null; excludeBatchId: string;
+  }): Promise<{ success: boolean; data?: { batchId: string; seq: number } | null; error?: string }> {
+    try {
+      const authErr = bridgeAuthError(payload, ['ai.use']);
+      if (authErr) return { success: false, error: authErr };
+      const exec = await batchCoreExec();
+      const data = await batchCore.findDoneTwin(exec, {
+        companyId: payload.companyId,
+        requestHash: payload.requestHash ?? null,
+        idempotencyKey: payload.idempotencyKey ?? null,
+        excludeBatchId: payload.excludeBatchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1929,65 +1640,11 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const header = await adapter.query<{
-        id: string; kind: string; title: string | null; total_count: number;
-        done_count: number; failed_count: number; skipped_count: number;
-        status: string; created_at: string; updated_at: string;
-      }>(
-        `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-                status, created_at, updated_at
-           FROM ai_job_batches
-          WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid`,
-        [payload.batchId, payload.companyId, payload.userId]
-      );
-      if (!header.success || !header.rows || header.rows.length === 0) {
-        return { success: false, error: header.success ? 'Batch not found' : header.error };
-      }
-      const items = await adapter.query<{
-        id: string; seq: number; tool_name: string; args: unknown; after_seq: number | null;
-        label: string | null; ref: string | null; status: string; attempts: number; last_error: string | null;
-        error_code: string | null; result_ref: string | null; result_data: unknown;
-      }>(
-        `SELECT id, seq, tool_name, args, after_seq, label, ref, status, attempts,
-                last_error, error_code, result_ref, result_data
-           FROM ai_job_items
-          WHERE batch_id = $1::uuid AND company_id = $2::uuid
-          ORDER BY seq ASC`,
-        [payload.batchId, payload.companyId]
-      );
-      if (!items.success) return { success: false, error: items.error };
-      const h = header.rows[0];
-      return {
-        success: true,
-        data: {
-          id: String(h.id),
-          kind: String(h.kind),
-          title: h.title,
-          totalCount: Number(h.total_count) || 0,
-          doneCount: Number(h.done_count) || 0,
-          failedCount: Number(h.failed_count) || 0,
-          skippedCount: Number(h.skipped_count) || 0,
-          status: h.status as JobBatchDetail['status'],
-          createdAt: String(h.created_at),
-          updatedAt: String(h.updated_at),
-          items: (items.rows || []).map((r) => ({
-            id: String(r.id),
-            seq: Number(r.seq),
-            toolName: String(r.tool_name),
-            args: (typeof r.args === 'string' ? JSON.parse(r.args) : (r.args || {})) as Record<string, unknown>,
-            afterSeq: r.after_seq === null ? null : Number(r.after_seq),
-            label: r.label || null,
-            ref: r.ref || null,
-            status: r.status as JobBatchItem['status'],
-            attempts: Number(r.attempts) || 0,
-            lastError: r.last_error,
-            errorCode: r.error_code,
-            resultRef: r.result_ref,
-            resultData: parseBatchResultData(r.result_data),
-          })),
-        },
-      };
+      const exec = await batchCoreExec();
+      const data = await batchCore.getBatch(exec, {
+        companyId: payload.companyId, userId: payload.userId, batchId: payload.batchId,
+      });
+      return { success: true, data: data as unknown as JobBatchDetail };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }
@@ -1999,41 +1656,11 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError(payload, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
-      const adapter = await getDbAdapter();
-      const params: unknown[] = [payload.companyId, payload.userId];
-      let where = 'WHERE company_id = $1::uuid AND user_id = $2::uuid';
-      if (payload.status) {
-        params.push(payload.status.slice(0, 20));
-        where += ' AND status = $3';
-      }
-      const res = await adapter.query<{
-        id: string; kind: string; title: string | null; total_count: number;
-        done_count: number; failed_count: number; skipped_count: number;
-        status: string; created_at: string; updated_at: string;
-      }>(
-        `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-                status, created_at, updated_at
-           FROM ai_job_batches ${where}
-          ORDER BY updated_at DESC
-          LIMIT 20`,
-        params
-      );
-      if (!res.success) return { success: false, error: res.error };
-      return {
-        success: true,
-        data: (res.rows || []).map((h) => ({
-          id: String(h.id),
-          kind: String(h.kind),
-          title: h.title,
-          totalCount: Number(h.total_count) || 0,
-          doneCount: Number(h.done_count) || 0,
-          failedCount: Number(h.failed_count) || 0,
-          skippedCount: Number(h.skipped_count) || 0,
-          status: h.status as JobBatchSummary['status'],
-          createdAt: String(h.created_at),
-          updatedAt: String(h.updated_at),
-        })),
-      };
+      const exec = await batchCoreExec();
+      const data = await batchCore.listBatches(exec, {
+        companyId: payload.companyId, userId: payload.userId, status: payload.status,
+      });
+      return { success: true, data: data as unknown as JobBatchSummary[] };
     } catch (err) {
       return { success: false, error: (err as Error).message };
     }

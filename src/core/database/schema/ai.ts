@@ -46,9 +46,28 @@ export const aiJobBatches = pgTable('ai_job_batches', {
   doneCount: integer('done_count').notNull().default(0),
   failedCount: integer('failed_count').notNull().default(0),
   skippedCount: integer('skipped_count').notNull().default(0),
+  // 'draft' (Phase-23): staged plan, not yet approved — see migration 0015.
   status: varchar('status', { length: 20 }).notNull().default('pending'),
+  // Declared item total for the originating user request (plan-time intent);
+  // commit compares it with the staged count so truncation is never silent.
+  expectedCount: integer('expected_count'),
+  // Hash of the originating user request text — cross-session twin guard.
+  requestHash: varchar('request_hash', { length: 64 }),
+  // Set when a draft is committed (approved) and becomes runnable.
+  sealedAt: timestamp('sealed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().default(sql`now()`),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().default(sql`now()`),
+});
+
+// Materialized dependency edges (Phase-23, migration 0015): one row per
+// (item → producer) pair — after_seq edges AND {{ref}}/@ref producers.
+// The claim gate and doomed-cascade join this table instead of matching
+// args text, identically on every transport.
+export const aiJobItemDeps = pgTable('ai_job_item_deps', {
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  batchId: uuid('batch_id').notNull().references(() => aiJobBatches.id, { onDelete: 'cascade' }),
+  itemSeq: integer('item_seq').notNull(),
+  dependsOnSeq: integer('depends_on_seq').notNull(),
 });
 
 // Phase-3: durable per-round-trip usage ledger (migration 0014). Written

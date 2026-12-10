@@ -35,6 +35,8 @@ describe('preload parity gate (CI)', () => {
       'stopStream',
       'batchCreate', 'batchClaim', 'batchItemDone', 'batchItemFail',
       'batchSetStatus', 'batchClear', 'batchRetryFailed', 'batchRecover', 'batchRelease', 'batchGet', 'batchList',
+      // Phase-23 plan→append→commit + twin guard surface.
+      'batchAppend', 'batchCommit', 'batchIndex', 'batchFindTwin',
     ];
     for (const src of [cjs]) {
       const methods = exposedMethods(src);
@@ -126,6 +128,7 @@ describe('preload parity gate (CI)', () => {
       'stopStream',
       'batchCreate', 'batchClaim', 'batchItemDone', 'batchItemFail',
       'batchSetStatus', 'batchClear', 'batchRetryFailed', 'batchRecover', 'batchRelease', 'batchGet', 'batchList',
+      'batchAppend', 'batchCommit', 'batchIndex', 'batchFindTwin',
     ];
     const missing = required.filter((r) => !new RegExp(`\\b${r}\\s*:`).test(stub));
     expect(missing, `e2e electronAI stub missing methods: ${missing.join(', ')}`).toEqual([]);
