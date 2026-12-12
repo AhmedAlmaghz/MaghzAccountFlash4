@@ -17,6 +17,7 @@ vi.mock('../api/index', () => ({
     batchList: vi.fn(),
     batchRecover: vi.fn(async () => ({ success: true, data: { recoveredFailed: 0, recoveredSkipped: 0, finalStatus: null } })),
     batchRelease: vi.fn(async () => ({ success: true, data: { released: 0 } })),
+    batchFindTwin: vi.fn(async () => ({ success: true, data: null })),
   },
 }));
 
@@ -103,6 +104,26 @@ describe('runBatch', () => {
     );
     expect(final?.status).toBe('done');
     expect(progress.length).toBeGreaterThan(0);
+  });
+
+  it('Phase-23 twin guard: executes when batchFindTwin reports no twin (absent)', async () => {
+    mockedApi.batchClaim.mockResolvedValueOnce({
+      success: true,
+      data: [
+        { id: 'i1', seq: 0, toolName: 'sales.create_invoice', args: { x: 1 }, afterSeq: null, attempts: 1, idempotencyKey: 'twin-key-1' },
+      ] as never,
+    });
+    mockedApi.batchFindTwin.mockResolvedValue({ success: true, data: null } as never);
+    mockedExec.mockResolvedValue({ ok: true, result: { invoiceNumber: 'INV-1' } });
+    mockedApi.batchItemDone.mockResolvedValue({ success: true, data: { finalStatus: null } });
+    mockedApi.batchGet
+      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', requestHash: 'req-hash-1' }) })
+      .mockResolvedValue({ success: true, data: detail({ status: 'done', doneCount: 1 }) });
+
+    await runBatch('c1', 'u1', 'b1');
+
+    expect(mockedApi.batchFindTwin).toHaveBeenCalledWith('c1', 'u1', 'req-hash-1', 'twin-key-1', 'b1');
+    expect(mockedExec).toHaveBeenCalledTimes(1);
   });
 
   it('tracks progress locally with header-only sync (bounded full reads)', async () => {

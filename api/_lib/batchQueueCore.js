@@ -538,8 +538,9 @@ export async function claimBatch(exec, { companyId, userId, batchId, limit, work
   // PGlite's extended-protocol inference cannot type a bare parameter in
   // IS NOT NULL ("could not determine data type of parameter $5") and one
   // statement shape must run identically on real PG and PGlite. When no
-  // worker id is supplied the refresh is skipped and new claims get NULL
-  // leases, which recoverBatch treats as expired (pre-0028 semantics).
+  // worker id is supplied the refresh is skipped; new claims still get an
+  // unconditional 30-minute lease (only claimed_by is NULL) — safer than
+  // the legacy NULL lease recoverBatch treats as expired.
   if (wid !== null) {
     await exec.query(
       `UPDATE ai_job_items SET claim_expires_at = NOW() + INTERVAL '30 minutes', updated_at = NOW()
@@ -585,11 +586,11 @@ export async function claimBatch(exec, { companyId, userId, batchId, limit, work
      SELECT i.id, i.seq, i.tool_name, i.args, i.after_seq, i.label, i.ref, i.attempts, i.idempotency_key
        FROM ai_job_items i JOIN updated ON updated.id = i.id
       ORDER BY i.seq`,
-    // $5 carries the worker id into the claim UPDATE (lease stamp);
-    // $6 is the attempts ceiling. wid===null stamps NULL leases, which
-    // recoverBatch treats as expired (pre-0028 legacy semantics). Do NOT
-    // leave an unused parameter in this list: PGlite cannot infer a type
-    // for a parameter the SQL never references.
+    // $5 carries the worker id into the claim UPDATE; claim_expires_at is
+    // stamped unconditionally (wid===null only nulls claimed_by).
+    // $6 is the attempts ceiling. Do NOT leave an unused parameter in
+    // this list: PGlite cannot infer a type for a parameter the SQL
+    // never references.
     [batchId, companyId, take, userId, wid, BATCH_MAX_ATTEMPTS],
   );
   return rows.map((r) => ({

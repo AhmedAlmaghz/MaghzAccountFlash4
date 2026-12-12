@@ -651,7 +651,12 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
             // capture BEFORE the !choice bail (mirror of aiHandler.js).
             if (chunk.usage) finalUsage = chunk.usage;
             const choice = chunk.choices?.[0];
-            if (!choice) continue;
+            if (!choice) {
+              // Phase-26: usage-only chunk — emit it now instead of losing
+              // finalUsage when no finish_reason chunk follows (mirror).
+              if (finalUsage) emitChunk({ type: 'finish', usage: finalUsage }, opts.streamId);
+              continue;
+            }
 
             const delta = choice.delta || {};
             const finishReason = choice.finish_reason;
@@ -948,6 +953,21 @@ export const browserAiBridge = {
         const check = validateModelForProvider(providerId, payload.model);
         if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
       }
+      // Phase-26 validate-first (mirror of desktop): budget + key shape are
+      // checked BEFORE any write — the old order persisted provider/baseUrl/
+      // model and then errored, corrupting a previously-good config.
+      if (payload.tokenBudget !== undefined && payload.tokenBudget !== null) {
+        const n = Number(payload.tokenBudget);
+        if (!Number.isFinite(n) || n < 0) {
+          return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
+        }
+      }
+      if (typeof payload.apiKey === 'string' && payload.apiKey !== '' && !payload.apiKey.trim()) {
+        return { success: false, error: 'مفتاح API فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
+      }
+      if (typeof payload.fallbackApiKey === 'string' && payload.fallbackApiKey !== '' && !payload.fallbackApiKey.trim()) {
+        return { success: false, error: 'مفتاح API الاحتياطي فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
+      }
       if (payload.provider !== undefined) await upsertAiSetting(companyId, PROVIDER_SETTING, payload.provider);
       if (payload.baseUrl !== undefined) await upsertAiSetting(companyId, BASE_URL_SETTING, payload.baseUrl);
       if (payload.model !== undefined) await upsertAiSetting(companyId, MODEL_SETTING, payload.model);
@@ -956,25 +976,24 @@ export const browserAiBridge = {
         await upsertAiSetting(companyId, BROWSER_DISABLED_SETTING, String(payload.browserDisabled));
       }
       if (payload.tokenBudget !== undefined) {
-        // 0/null = unlimited. Reject NaN/negatives loudly — a mistyped
-        // budget must not silently become "unlimited" or lock the chat.
-        if (payload.tokenBudget !== null) {
-          const n = Number(payload.tokenBudget);
-          if (!Number.isFinite(n) || n < 0) {
-            return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
-          }
-          await upsertAiSetting(companyId, BUDGET_SETTING, String(Math.floor(n)));
-        } else {
-          await upsertAiSetting(companyId, BUDGET_SETTING, '0');
-        }
+        // 0/null = unlimited. Validated above (validate-first) — plain write.
+        const n = payload.tokenBudget === null ? 0 : Math.floor(Number(payload.tokenBudget));
+        await upsertAiSetting(companyId, BUDGET_SETTING, String(n));
       }
       // Revocation deletes the row entirely (rotation = revoke here, then
       // paste the new provider-side key). Runs before apiKey handling so a
       // single payload can rotate atomically from the UI's perspective.
       if (payload.revokeKey) await deleteAiSetting(companyId, KEY_SETTING);
+      // Phase-26 trim + clear parity with desktop: whitespace-only was
+      // refused above; '' clears; a real key is trimmed before encryption
+      // (encrypting surrounding spaces made the stored key unusable).
+      if (typeof payload.apiKey === 'string' && payload.apiKey.trim()) {
+        await upsertAiSetting(companyId, KEY_SETTING, await encryptApiKey(payload.apiKey.trim()));
+      } else if (payload.apiKey === '') {
+        await deleteAiSetting(companyId, KEY_SETTING);
+      }
       // The settings table holds CIPHERTEXT only (P1-1) — legacy plaintext
       // rows are upgraded the first time the key is (re)saved.
-      if (payload.apiKey) await upsertAiSetting(companyId, KEY_SETTING, await encryptApiKey(payload.apiKey));
       // Fallback route (B3) — same vault, same validation, independent row.
       if (payload.fallbackProvider !== undefined) {
         await upsertAiSetting(companyId, FALLBACK_PROVIDER_SETTING, String(payload.fallbackProvider));
@@ -998,8 +1017,10 @@ export const browserAiBridge = {
         await upsertAiSetting(companyId, FALLBACK_MODEL_SETTING, String(payload.fallbackModel));
       }
       if (payload.revokeFallbackKey) await deleteAiSetting(companyId, FALLBACK_KEY_SETTING);
-      if (payload.fallbackApiKey) {
-        await upsertAiSetting(companyId, FALLBACK_KEY_SETTING, await encryptApiKey(payload.fallbackApiKey));
+      if (typeof payload.fallbackApiKey === 'string' && payload.fallbackApiKey.trim()) {
+        await upsertAiSetting(companyId, FALLBACK_KEY_SETTING, await encryptApiKey(payload.fallbackApiKey.trim()));
+      } else if (payload.fallbackApiKey === '') {
+        await deleteAiSetting(companyId, FALLBACK_KEY_SETTING);
       }
       return { success: true };
     } catch (err) {
@@ -1019,14 +1040,15 @@ export const browserAiBridge = {
       if (authErr) return { success: false, error: authErr };
       const settings = await readAiSettingsFast(payload.companyId);
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
-      const stored = payload.apiKey ? { key: payload.apiKey } : await readApiKey(payload.companyId, settings);
-      if (!stored.key) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
+      const stored = await readApiKey(payload.companyId, settings);
+      const key = (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ? payload.apiKey.trim() : stored.key;
+      if (!key) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
       const baseUrl = normalizeBaseUrl(payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL);
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
       try {
         const res = await fetch(`${baseUrl}/models`, {
-          headers: { Authorization: `Bearer ${stored.key}` },
+          headers: { Authorization: `Bearer ${key}` },
           signal: controller.signal,
         });
         if (!res.ok) return { success: false, error: `المزود رد ${res.status} على طلب قائمة النماذج` };
@@ -1053,16 +1075,16 @@ export const browserAiBridge = {
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const baseUrl = payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
       const model = resolveDefaultModel({
-        model: payload.model || settings[MODEL_SETTING],
+        model: (typeof payload.model === 'string' && payload.model.trim()) ? payload.model : settings[MODEL_SETTING],
         baseUrl,
         presetDefaults: PRESET_MODEL_BY_HOST,
         globalDefault: DEFAULT_MODEL,
       });
-      const providerId = payload.baseUrl ? resolveProviderId(payload.baseUrl) : settings[PROVIDER_SETTING];
+      const providerId = payload.baseUrl ? resolveProviderId(payload.baseUrl) : (settings[PROVIDER_SETTING] || resolveProviderId(baseUrl));
       const check = validateModelForProvider(providerId, model);
       if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
-      const stored = payload.apiKey ? { key: payload.apiKey } : await readApiKey(payload.companyId, settings);
-      const apiKey = stored.key;
+      const stored = await readApiKey(payload.companyId, settings);
+      const apiKey = (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ? payload.apiKey.trim() : stored.key;
       if (!apiKey) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
 
       // Metered like every other paid ping (Phase-0: test-connection was

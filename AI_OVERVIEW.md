@@ -990,6 +990,35 @@ six invariants statically (the function needs the Electron app context).
 Verified: providerPolicy + seed static gates, providers/browserBridge/
 chatEngine/streaming suites, tsc, eslint, vite build.
 
+## 5aa. Phase-26 re-audit remediation (2026-12-12)
+
+Full re-audit of Phases 23–25 surfaces, each verified against code before
+fixing (subagent-built, main-verified):
+
+- **Browser save-config parity (was partial-save corruption):**
+  validate-first rewritten to mirror desktop — token budget and key-shape
+  (whitespace-only) checks run BEFORE any write; keys trimmed before
+  encryption (surrounding spaces made stored keys unusable); `apiKey:''`
+  now CLEARS (delete row) like desktop instead of being a silent no-op.
+- **listModels/testConnection key resolution:** trimmed-or-stored,
+  whitespace-only payload model no longer blocks the settings model,
+  providerId falls back to the effective baseUrl's host preset.
+- **Negation articles:** `دون الترحيل` / `من دون ترحيل` / `بدون الترحيل`
+  veto (previously a false-positive — POST_VERB matched inside them).
+  Mixed-command global veto kept deliberately (fail-safe toward drafts).
+- **Dead preset removed:** `typesafe` left the provider grid (its host
+  serves /v1/systemone for JEV, not /chat/completions — every chat call
+  404'd); JEV keeps its dedicated card; i18n preset label removed.
+- **Streamed usage rescue:** transports emit a usage-only `finish` chunk
+  when the choices-empty usage chunk has no following finish_reason
+  chunk (previously captured usage was silently lost). Verified against
+  the reconstructor's independent usage/finishReason reads.
+- **Test blind spots closed:** executor post-gate refusal/downgrade
+  quartet (incl. caller-args immutability), batchRunner twin-mock +
+  absent-twin path, streaming truncation/usage pins, core persistence.
+  Known flaky: `chatEngine.test` read-loop test times out under load
+  (green on isolated rerun — pre-existing environment profile).
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

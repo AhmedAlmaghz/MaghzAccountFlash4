@@ -43,6 +43,15 @@ describe('detectExplicitPostIntent', () => {
     expect(detectExplicitPostIntent('رحّل ما تم اعتماده سابقاً، أما الجديدة فبدون ترحيل')).toBe(false);
   });
 
+  it('Phase-26 negation articles: دون الترحيل / من دون ترحيل veto', () => {
+    expect(detectExplicitPostIntent('أنشئها دون الترحيل')).toBe(false);
+    expect(detectExplicitPostIntent('أدخلها من دون ترحيل')).toBe(false);
+    expect(detectExplicitPostIntent('بدون الترحيل من فضلك')).toBe(false);
+    expect(detectExplicitPostIntent('لا ترحّلها أبداً')).toBe(false);
+    // Affirmative still detected when no negation present.
+    expect(detectExplicitPostIntent('أدخلها ورحّلها بعد ذلك')).toBe(true);
+  });
+
   it('cash payment wording is NOT a posting request', () => {
     expect(detectExplicitPostIntent('العميل دفع نقداً، سجّل الفاتورة')).toBe(false);
     expect(detectExplicitPostIntent('فاتورة نقدية فورية')).toBe(false);

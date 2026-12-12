@@ -521,7 +521,14 @@ async function* callChatCompletionStream({
             // the missing choice, or the session budget sees zero forever.
             if (chunk.usage) finalUsage = chunk.usage;
             const choice = chunk.choices?.[0];
-            if (!choice) continue;
+            if (!choice) {
+              // Phase-26: a usage-only chunk with NO later finish_reason chunk
+              // would lose finalUsage forever — emit it now (the renderer
+              // reads usage independently of finishReason). Guarded by
+              // finalUsage presence so plain empty choices stay silent.
+              if (finalUsage) yield { type: 'finish', usage: finalUsage };
+              continue;
+            }
 
             const delta = choice.delta || {};
             const finishReason = choice.finish_reason;

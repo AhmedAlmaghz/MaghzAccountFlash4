@@ -520,7 +520,6 @@
         "openrouter": "OpenRouter",
         "groq": "Groq",
         "ollama": "Ollama (local)",
-        "typesafe": "JEV / TypeSafe",
         "custom": "Custom"
       },
       "noKey": "No key",

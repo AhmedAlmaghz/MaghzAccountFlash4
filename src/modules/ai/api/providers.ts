@@ -83,15 +83,11 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     hintAr: 'أي اسم نموذج مسحوب محلياً (تحقق بـ ollama list)',
     hintEn: 'Any locally pulled model name (check with ollama list)',
   },
-  {
-    id: 'typesafe',
-    baseUrl: 'https://api.typesafe.ai',
-    defaultModel: 'jev-latest',
-    pattern: /^jev(-latest|-preview|-1\.\d+(\.\d+)?)?$/,
-    hosts: ['api.typesafe.ai'],
-    hintAr: 'أسماء JEV مثل jev-latest أو jev-1.13.0',
-    hintEn: 'JEV names like jev-latest or jev-1.13.0',
-  },
+  // NOTE (Phase-26): the former 'typesafe' chat preset was REMOVED from
+  // this grid — api.typesafe.ai serves /v1/systemone (JEV), NOT
+  // /chat/completions, so picking it as a chat provider 404'd every call.
+  // JEV keeps its dedicated card below; the host stays in the transport
+  // allow-lists for OpenAI-compatible gateways that front it.
   {
     id: 'custom',
     baseUrl: '',
