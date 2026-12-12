@@ -6,7 +6,7 @@ slug: "en/99-appendix/01-glossary"
 group: "Appendices"
 language: "en"
 created: 2026-09-12
-version: "0.47.3"
+version: "0.48.0"
 author: "Ahmed Almaghz"
 ---
 

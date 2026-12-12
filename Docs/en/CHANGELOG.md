@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.47.3 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.48.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.47.3"
+version: "0.48.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,19 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.47.3`
+- **Current version:** `v0.48.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.48.0 — Multi-user hardening: atomic year-reset numbering, completed optimistic concurrency, precise AI inputs
+
+<sub>2026-12-12</sub>
+
+- **Year-reset numbering works (migration 0017):** `year_reset` sequences restart their counter at `starting_number` when the calendar year flips, decided inside the same atomic allocator UPDATE (`period_year`) — previously only the prefix year changed while the counter kept climbing. The peek preview's off-by-one-step bug is fixed, partial unique indexes cover the four codes 0005 missed (products, employees, stock adjustments, warehouse transfers), and a `version` column guards sequence-config edits so two admins cannot clobber each other.
+- **Optimistic concurrency completed on every path:** sales invoice/quotation/return on the web engine checked `doc_version` outside the transaction then wrote anyway (TOCTOU letting two editors overwrite each other) — now an in-transaction `FOR UPDATE` guard. Purchase invoice/order/return had no protection at all — they now carry `docVersion` from the mappers through the APIs (both transports) into the editors, and purchase-invoice creation retries with a fresh number on a 23505 conflict, sales parity.
+- **AI inputs are sanitized and validated precisely:** the number parser disambiguates decimal commas (`12,5` = 12.5, previously 125), supports accounting-parentheses negatives and Arabic separators; dates are validated against the real calendar so `2026-02-31` never reaches PostgreSQL; sanitization deep-walks every nesting level with key-family rules (dates, amounts, booleans — closing the `Boolean('false') === true` trap); the validator accepts Arabic-Indic numbers and enforces declared schema bounds.
 
 ## v0.47.3 — Onboarding seeding terminates: boot probe + fresh-seed transaction integrity
 

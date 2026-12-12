@@ -99,7 +99,12 @@ function walk(dir, out = []) {
   return out;
 }
 
-const files = ['ar', 'en'].flatMap((l) => walk(path.join(ROOT, 'Docs', l)));
+// Walk the whole Docs tree, not only the localized subtrees: root-level
+// pages (CHANGELOG.md, README.md, audit/roadmap reports, videos/) carry the
+// same frontmatter stamp, and docsVersionGate scans every .md under Docs/.
+// The ar/en-only walk left seven root pages frozen at 0.45.2 across three
+// releases while the gate stayed red (found at the 0.48.0 release).
+const files = walk(path.join(ROOT, 'Docs'));
 
 let fmChanges = 0;
 let lineChanges = 0;
@@ -114,13 +119,18 @@ for (const file of files) {
   let changed = false;
 
   // ── frontmatter ─────────────────────────────────────────────────────────
-  if (lines[0] === '---') {
-    const end = lines.indexOf('---', 1);
+  // CRLF-tolerant: root-level pages (Docs/CHANGELOG.md) carry \r\n endings,
+  // so a strict `lines[0] === '---'` never entered this block and their
+  // stamps froze (found at the 0.48.0 release, gate red since 0.45.2).
+  const bare = (s) => (s.endsWith('\r') ? s.slice(0, -1) : s);
+  if (bare(lines[0]) === '---') {
+    const end = lines.findIndex((l, idx) => idx > 0 && bare(l) === '---');
     if (end > 0) {
       for (let i = 1; i < end; i++) {
-        const m = lines[i].match(/^version:\s*"?([\d.]+)"?\s*$/);
+        const cr = lines[i].endsWith('\r') ? '\r' : '';
+        const m = bare(lines[i]).match(/^version:\s*"?([\d.]+)"?\s*$/);
         if (m && m[1] !== VERSION) {
-          lines[i] = `version: "${VERSION}"`;
+          lines[i] = `version: "${VERSION}"${cr}`;
           fmChanges++;
           changed = true;
           continue;

@@ -6,7 +6,7 @@ slug: "en/04-settings/05-classifications"
 group: "Settings"
 language: "en"
 created: 2026-09-12
-version: "0.47.3"
+version: "0.48.0"
 author: "Ahmed Almaghz"
 ---
 
