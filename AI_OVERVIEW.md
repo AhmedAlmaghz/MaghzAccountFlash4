@@ -1057,6 +1057,53 @@ Verified: every drizzle file now splits into single statements (0004 →
 21), 0004 applied end-to-end on real PostgreSQL via per-statement
 prepared queries, remoteSchema + migrations + dbIpcParity suites green.
 
+## 5ad. Phase-29 boot-gate probe — wizard-vs-login decided by the database (2026-12-12)
+
+Live report: local PostgreSQL seeding "runs forever and does not affect
+the database". Verified against the live DB: it IS populated (company +
+admin + 70 accounts, demo invoices) — the seeder works; the BOOT GATE was
+the loop. `completed` is a persisted localStorage flag; when false the
+splash showed the wizard unconditionally and never asked the database.
+Re-seeding is a no-op (company exists), so the user looped forever.
+
+Fix: `main.tsx` probes `adapter.hasCompany()` once when `completed` is
+false (splash meanwhile — no wizard flash); a populated DB flips
+`completed` and lands on login. `hasCompany` added to PGlite adapter +
+DbAdapter interface (desktop already had it via RPC probe +
+`db:has-company`). Finish step no longer calls `updateConfig` without an
+in-memory pasted URL (persisted DEFAULT parts are always non-empty, so
+the old repoint synthesized an empty DB and bounced back to the wizard).
+Static contract pinned in `src/app/bootProbe.static.test.ts`.
+
+## 5ae. Phase-30 fresh-seed transaction integrity (2026-12-12)
+
+Live re-verification against the actual local PostgreSQL target
+(`MaghzERP`, distinct from populated `MaghzAccountFlash35`) found the
+remaining fresh-database loop was inside `seedInitialData`, not the boot
+gate: audit rows proved repeated admin creations, while every attempt
+rolled back. Two transaction defects:
+
+1. Six `INSERT … SELECT … WHERE NOT EXISTS` statements reused bare text
+   parameters (`$2` document_type, `$3` cash-box code, `$4` cost-center
+   code, `$2` function_key) in both target and subquery. PostgreSQL threw
+   `inconsistent types deduced for parameter $N`; the first failure was in
+   `additionalDocSeqs`. Converted all six to `VALUES … ON CONFLICT DO
+   NOTHING`, mirroring adjacent idempotent inserts.
+2. Soft steps used bare try/catch inside the main transaction. In
+   PostgreSQL the first failure (missing `activity_logs`) aborted the
+   transaction; the following COMMIT silently became ROLLBACK while the
+   function still reported success. Soft steps now run through
+   `bestEffort()` with `SAVEPOINT sp_seed_soft` / `ROLLBACK TO
+   SAVEPOINT`, so only the soft step rolls back.
+
+End-to-end proof on a throwaway database: real migrations (17) + real
+`seedInitialData` source returned in 555 ms and persisted company, admin,
+35 accounts, 19 document sequences, 22 default accounts, cash boxes and
+cost centers on an independent connection; real demo seeder then
+committed in 1.9 s (18 products, 9 customers, 5 sales invoices).
+Boot probe now requires explicit `success && exists === true`.
+Static guards added in `electron/seedInitialData.static.test.js`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

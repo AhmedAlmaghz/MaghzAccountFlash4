@@ -9582,8 +9582,7 @@ export async function seedInitialData(adminPassword, company) {
     for (const s of additionalDocSeqs) {
       await client.query(`
         INSERT INTO document_sequences (company_id, document_type, prefix, suffix, starting_number, current_number, increment_step, padding_length, year_reset, is_active)
-        SELECT $1, $2, $3, '', $4, $5, 1, 6, FALSE, TRUE
-        WHERE NOT EXISTS (SELECT 1 FROM document_sequences WHERE company_id = $1 AND document_type = $2);
+        VALUES ($1, $2, $3, '', $4, $5, 1, 6, FALSE, TRUE) ON CONFLICT DO NOTHING;
       `, [companyId, s.type, s.prefix, s.start, s.current]);
     }
 
@@ -9639,8 +9638,7 @@ export async function seedInitialData(adminPassword, company) {
       if (accRes.rows.length > 0) {
         await client.query(`
           INSERT INTO default_accounts (company_id, function_key, account_id, is_required)
-          SELECT $1, $2, $3, $4
-          WHERE NOT EXISTS (SELECT 1 FROM default_accounts WHERE company_id = $1 AND function_key = $2);
+          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
         `, [companyId, mapping.key, accRes.rows[0].id, mapping.required]);
       }
     }
@@ -9670,14 +9668,12 @@ export async function seedInitialData(adminPassword, company) {
 
       await client.query(`
         INSERT INTO cash_boxes (company_id, name, code, current_balance, account_id)
-        SELECT $1, $2, $3, $4, $5
-        WHERE NOT EXISTS (SELECT 1 FROM cash_boxes WHERE company_id = $1 AND code = $3);
+        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING;
       `, [companyId, 'صندوق فرع الحديدة', 'CB-HOD', 200000, cashBoxAccRes.rows[0].id]);
 
       await client.query(`
         INSERT INTO cash_boxes (company_id, name, code, current_balance, account_id)
-        SELECT $1, $2, $3, $4, $5
-        WHERE NOT EXISTS (SELECT 1 FROM cash_boxes WHERE company_id = $1 AND code = $3);
+        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING;
       `, [companyId, 'طµظ†ط¯ظˆظ‚ ظپط±ط¹ ط¹ط¯ظ†', 'CB-ADN', 300000, cashBoxAccRes.rows[0].id]);
     }
 
@@ -9689,14 +9685,12 @@ export async function seedInitialData(adminPassword, company) {
 
     await client.query(`
       INSERT INTO cost_centers (company_id, name_ar, name_en, code, type, budget_amount)
-      SELECT $1, $2, $3, $4, $5, $6
-      WHERE NOT EXISTS (SELECT 1 FROM cost_centers WHERE company_id = $1 AND code = $4);
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING;
     `, [companyId, 'قسم المبيعات', 'Sales Department', 'CC-SAL', 'department', 1500000]);
 
     await client.query(`
       INSERT INTO cost_centers (company_id, name_ar, name_en, code, type, budget_amount)
-      SELECT $1, $2, $3, $4, $5, $6
-      WHERE NOT EXISTS (SELECT 1 FROM cost_centers WHERE company_id = $1 AND code = $4);
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING;
     `, [companyId, 'قسم الإنتاج', 'Production Department', 'CC-PRD', 'department', 2500000]);
 
     // 5g. Seed payroll components
@@ -9724,22 +9718,39 @@ export async function seedInitialData(adminPassword, company) {
       VALUES ($1, 'SUP-001', 'مورد افتراضي', '+967700000002', 'demo@supplier.ye', 'جدة', 0, true) ON CONFLICT DO NOTHING;
     `, [companyId]);
 
+    // Best-effort steps must not poison the transaction: a failed statement
+    // aborts the whole tx in PostgreSQL, and a later COMMIT then silently
+    // ROLLBACKs the entire seed while reporting success. activity_logs does
+    // not exist in the current schema (no migration creates it), so the
+    // unguarded insert below used to discard every successful seed. Run
+    // each soft step inside a SAVEPOINT so a failure rolls back only itself.
+    const bestEffort = async (sql, params) => {
+      await client.query('SAVEPOINT sp_seed_soft');
+      try {
+        await client.query(sql, params);
+        await client.query('RELEASE SAVEPOINT sp_seed_soft');
+      } catch (e) {
+        console.warn('[DB] Best-effort seed step skipped:', e.message);
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_seed_soft'); } catch { /* tx already broken — outer catch handles */ }
+        try { await client.query('RELEASE SAVEPOINT sp_seed_soft'); } catch { /* ignore */ }
+      }
+    };
+
     // Set created_by for seeded document tables
     await client.query(`UPDATE accounts SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
     await client.query(`UPDATE customers SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
     await client.query(`UPDATE suppliers SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
-    try { await client.query(`UPDATE products SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE leads SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE opportunities SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE employees SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE work_orders SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE sales_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE purchase_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE transactions SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
+    await bestEffort(`UPDATE products SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE leads SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE opportunities SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE employees SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE work_orders SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE sales_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE purchase_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE transactions SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
 
-    // 7. Seed activity log (defensive: skip if table doesn't exist)
-    try {
-      await client.query(`
+    // 7. Seed activity log (defensive: table may not exist — savepoint-guarded)
+    await bestEffort(`
         INSERT INTO activity_logs (company_id, user_id, user_name, action, module, details)
         VALUES ($1, $2, $3, $4, $5, $6);
       `, [
@@ -9750,9 +9761,6 @@ export async function seedInitialData(adminPassword, company) {
         'الأساس (Core)',
         `تم إنشاء الجداول الأساسية وتأسيس دليل الحسابات للشركة "${companyId}" بالريال اليمني (YER) بنجاح.`
       ]);
-    } catch (logErr) {
-      console.warn('[DB] Could not write activity log:', logErr.message);
-    }
 
     await client.query('COMMIT');
     console.log('[DB] Initial data seeding completed with YER currency.');

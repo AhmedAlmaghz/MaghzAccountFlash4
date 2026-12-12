@@ -123,14 +123,29 @@ export const OnboardingWizard: React.FC = () => {
       // vault) stores the exact string the user tested — secrets never persist elsewhere.
       try {
         const adapter = await getDbAdapter();
-        const updated = await adapter.updateConfig({
-          host: dbConfig.host,
-          port: dbConfig.port,
-          database: dbConfig.database,
-          user: dbConfig.user,
-          password: dbConfig.password,
-          databaseUrl: dbConfig.databaseUrl || undefined,
-        });
+        // Phase-29: after a reload the store's partialize has stripped
+        // databaseUrl/password — calling updateConfig with only the DEFAULT
+        // host/database/user repointed the pool to a synthesized empty DB
+        // (the post-seed wizard loop). Skip the repoint entirely when we
+        // hold no URL and only default-valued parts.
+        // NOTE: non-empty host/database/user do NOT prove explicit parts —
+        // the persisted defaults (localhost/MaghzAccountFlash35/maghz) are
+        // always non-empty, so only a pasted URL held in memory this session
+        // (already saved+activated by the Database step) may repoint. In the
+        // pg-without-URL flow the main pool already targets the probed
+        // server that seeding used; repointing to synthesized defaults would
+        // make boot read a different (empty/password-less) database.
+        const hasUrl = !!dbConfig.databaseUrl;
+        const updated = hasUrl
+          ? await adapter.updateConfig({
+              host: dbConfig.host,
+              port: dbConfig.port,
+              database: dbConfig.database,
+              user: dbConfig.user,
+              password: dbConfig.password,
+              databaseUrl: dbConfig.databaseUrl || undefined,
+            })
+          : { success: true };
         // Keep the renderer's active-connection pointer in sync with the
         // vault (desktop main returns the saved id; Neon web persists itself).
         if (updated?.connectionId) {

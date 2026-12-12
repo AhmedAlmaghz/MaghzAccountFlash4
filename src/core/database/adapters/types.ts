@@ -20,6 +20,8 @@ export interface DbAdapter {
 
   // Company
   getCompany(): Promise<{ success: boolean; data?: any; error?: string }>;
+  /** Phase-29: sessionless existence probe for the boot gate. Optional — adapters without it degrade to the persisted onboarding flag. */
+  hasCompany?(): Promise<{ success: boolean; exists?: boolean; error?: string }>;
   updateCompany(data: any, updatedBy?: string | null): Promise<{ success: boolean; error?: string }>;
 
   // Accounts

@@ -74,6 +74,48 @@ describe('assertOnboardingAllowed recovery valve (Phase-25)', () => {
   });
 });
 
+describe('seedInitialData PG parameter-inference + tx-poison guards (Phase-26)', () => {
+  const body = seedInitialDataBody();
+  // Root causes proven live 2026-12-12 against local PostgreSQL (MaghzERP):
+  //  1. INSERT...SELECT ... WHERE NOT EXISTS reusing a TEXT param ($2
+  //     document_type, $3 cash-box code, $4 cost-center code, $2 function_key)
+  //     in both the target list and the subquery makes PostgreSQL throw
+  //     "inconsistent types deduced for parameter $N" — every fresh seed
+  //     rolled back at the additionalDocSeqs loop, companies stayed 0.
+  //  2. The activity_logs INSERT (table absent from every migration) sat in
+  //     a bare try/catch: the failure aborted the transaction, and the
+  //     following COMMIT silently became a ROLLBACK while seedInitialData
+  //     still returned success — the wizard looped on an empty database.
+  it('uses VALUES ... ON CONFLICT for the additional document sequences', () => {
+    expect(body).toMatch(/INSERT INTO document_sequences[\s\S]{0,300}?VALUES \(\$1, \$2, \$3, '', \$4, \$5, 1, 6, FALSE, TRUE\) ON CONFLICT DO NOTHING/);
+    expect(body).not.toMatch(/INSERT INTO document_sequences[\s\S]{0,400}?WHERE NOT EXISTS/);
+  });
+
+  it('uses VALUES ... ON CONFLICT for additional default accounts, cash boxes, cost centers', () => {
+    expect(body).not.toMatch(/INSERT INTO default_accounts[\s\S]{0,300}?WHERE NOT EXISTS/);
+    expect(body).not.toMatch(/INSERT INTO cash_boxes[\s\S]{0,300}?WHERE NOT EXISTS/);
+    expect(body).not.toMatch(/INSERT INTO cost_centers[\s\S]{0,300}?WHERE NOT EXISTS/);
+    expect(body).toContain('VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING');
+    expect(body.match(/VALUES \(\$1, \$2, \$3, \$4, \$5, \$6\) ON CONFLICT DO NOTHING/g)?.length).toBe(3);
+  });
+
+  it('runs best-effort steps inside a SAVEPOINT so failures cannot poison COMMIT', () => {
+    expect(body).toContain('SAVEPOINT sp_seed_soft');
+    expect(body).toContain('ROLLBACK TO SAVEPOINT sp_seed_soft');
+    expect(body).toMatch(/bestEffort\(`\s*INSERT INTO activity_logs/);
+    expect(body).not.toMatch(/try \{ await client\.query\(`UPDATE products/);
+    expect(body).not.toMatch(/catch \(logErr\)/);
+  });
+});
+
+describe('wizard finish repoint guard (Phase-26)', () => {
+  it('only calls updateConfig when a pasted URL is held in memory', () => {
+    const wizard = readFileSync(join(process.cwd(), 'src/app/onboarding/OnboardingWizard.tsx'), 'utf8');
+    expect(wizard).toMatch(/const hasUrl = !!dbConfig\.databaseUrl;\s*const updated = hasUrl/);
+    expect(wizard).not.toContain('hasExplicitParts');
+  });
+});
+
 describe('demo seeders skip duplicate lines (Phase-25)', () => {
   it('guards sales/purchase invoice lines behind the inserted header id', () => {
     expect(demoSrc).toMatch(/const invId = insRes\.rows\[0\]\?\.id;[\s\S]*?if \(invId\) \{[\s\S]*?INSERT INTO sales_invoice_lines/);

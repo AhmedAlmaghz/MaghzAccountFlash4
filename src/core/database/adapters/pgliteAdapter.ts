@@ -1244,6 +1244,19 @@ export const pgliteAdapter: DbAdapter = {
     return { success: false, error: 'No company found' };
   },
 
+  // Phase-29 boot probe (mirror of electronPgAdapter.hasCompany): lets the
+  // splash decide wizard-vs-login from the DATABASE, not the persisted
+  // local `completed` flag alone.
+  async hasCompany() {
+    try {
+      const result = await this.query('SELECT 1 FROM companies LIMIT 1');
+      if (!result.success) return { success: false, error: result.error || 'hasCompany failed' };
+      return { success: true, exists: (result.rows?.length ?? 0) > 0 };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
   async updateCompany(data: any, updatedBy?: string) {
     if (!data?.id) return { success: false, error: 'Company id required' };
     // P1 fix: COALESCE every optional column (mirrors the Electron RPC) —

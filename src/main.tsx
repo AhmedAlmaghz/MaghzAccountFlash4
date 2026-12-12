@@ -125,9 +125,31 @@ function App() {
   const setDbStatus = useAppStore((state) => state.setDbStatus);
   const setActiveCompany = useAppStore((state) => state.setActiveCompany);
   const completed = useOnboardingStore((state) => state.completed);
+  const setCompleted = useOnboardingStore((state) => state.setCompleted);
   const [dbError, setDbError] = useState(false);
   const [dbErrorDetail, setDbErrorDetail] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
+  // Phase-29 boot probe: `completed` is a PERSISTED local flag — it can be
+  // false while the database is already populated (seeded earlier via
+  // another device/mode, localStorage cleared, partialize quirks). The old
+  // gate trusted it blindly: wizard forever → user re-seeds → seed no-ops
+  // (company exists) → still wizard. Probe the DB once; a populated DB
+  // flips completed and lands on login.
+  const [bootProbed, setBootProbed] = useState(completed);
+
+  useEffect(() => {
+    if (completed || bootProbed) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const adapter = await getDbAdapter();
+        const probe = await adapter.hasCompany?.().catch(() => null);
+        if (!cancelled && probe?.success && probe.exists === true) setCompleted(true);
+      } catch { /* probe unavailable — wizard shows, as before */ }
+      if (!cancelled) setBootProbed(true);
+    })();
+    return () => { cancelled = true; };
+  }, [completed, bootProbed, setCompleted]);
 
   useEffect(() => {
     if (!completed) return;
@@ -220,6 +242,15 @@ function App() {
   }, [completed, retryKey, setDbStatus, setActiveCompany, t]);
 
   if (!completed) {
+    // While the boot probe runs, show a neutral splash — flashing the
+    // wizard first then swapping would look like another reset loop.
+    if (!bootProbed) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950" dir="rtl">
+          <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('loading')}</p>
+        </div>
+      );
+    }
     return <OnboardingWizard />;
   }
 
