@@ -6,7 +6,7 @@ slug: "en/Examples/10-wholesale-aging"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.47.2"
+version: "0.47.3"
 author: "Ahmed Almaghz"
 ---
 
