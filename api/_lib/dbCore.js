@@ -154,14 +154,117 @@ function normalizeIdempotent(rawSql) {
 }
 
 /**
- * Split a migration file on the drizzle breakpoint marker. DO-blocks stay
- * intact — they contain no breakpoint markers by repo convention.
+ * Split a migration file into single statements for transports that use
+ * the extended query protocol (Neon HTTP / pg prepared statements), which
+ * reject multi-command strings with 42601 ("cannot insert multiple
+ * commands into a prepared statement").
+ *
+ * Two modes:
+ *  1. Files WITH drizzle breakpoints (`--> statement-breakpoint`, the
+ *     0000 baseline and friends): split on the marker, exactly as before.
+ *  2. Files WITHOUT any marker (hand-written additive migrations such as
+ *     0004_doc_version_columns): split on top-level `;` terminators with a
+ *     small SQL-aware scanner that respects line/block comments, single
+ *     quotes ('' escape), double-quoted identifiers, dollar-quoted blocks
+ *     ($$…$$ / $tag$…$tag$ — DO $$ … $$ bodies) and treats ONLY a `;`
+ *     followed by whitespace/newline-or-EOF as a terminator, so `;` inside
+ *     strings/comments/bodies never splits.
+ *
+ * Root cause fixed (2026-12-12): mode 2 files were sent whole over the
+ * prepared-statement transports and failed 42601 on the FIRST statement.
  */
 function splitMigrationStatements(sql) {
-  return String(sql || '')
-    .split('--> statement-breakpoint')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const text = String(sql || '');
+  if (text.includes('--> statement-breakpoint')) {
+    return text
+      .split('--> statement-breakpoint')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  const out = [];
+  const n = text.length;
+  let start = 0;
+  let i = 0;
+  while (i < n) {
+    const ch = text[i];
+    // Line comment
+    if (ch === '-' && text[i + 1] === '-') {
+      const nl = text.indexOf('\n', i);
+      i = nl === -1 ? n : nl + 1;
+      continue;
+    }
+    // Block comment (nesting-aware per PG)
+    if (ch === '/' && text[i + 1] === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') { depth++; i += 2; }
+        else if (text[i] === '*' && text[i + 1] === '/') { depth--; i += 2; }
+        else i++;
+      }
+      continue;
+    }
+    // Single-quoted string ('' is an escaped quote; E'…' also lands here)
+    if (ch === "'") {
+      i++;
+      while (i < n) {
+        if (text[i] === "'") {
+          if (text[i + 1] === "'") { i += 2; continue; }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Double-quoted identifier ("" escape)
+    if (ch === '"') {
+      i++;
+      while (i < n) {
+        if (text[i] === '"') {
+          if (text[i + 1] === '"') { i += 2; continue; }
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    // Dollar-quoted string/block: $tag$ … $tag$
+    if (ch === '$') {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
+      if (m) {
+        const tag = m[0];
+        const close = text.indexOf(tag, i + tag.length);
+        i = close === -1 ? n : close + tag.length;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    // Terminator: ';' followed by whitespace/EOF only (never mid-token).
+    if (ch === ';') {
+      const next = text[i + 1];
+      if (next === undefined || /\s/.test(next)) {
+        const stmt = text.slice(start, i + 1).trim();
+        // Skip comment-only/empty fragments (leading banners attach to the
+        // NEXT real statement via start bookkeeping below — simpler: keep
+        // a fragment only when it has non-comment content).
+        const meaningful = stmt.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+        if (meaningful) out.push(stmt);
+        start = i + 1;
+      }
+      i++;
+      continue;
+    }
+    i++;
+  }
+  const tail = text.slice(start).trim();
+  if (tail) {
+    const meaningful = tail.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (meaningful) out.push(tail);
+  }
+  return out;
 }
 
 export {

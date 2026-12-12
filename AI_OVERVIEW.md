@@ -1038,6 +1038,25 @@ Continuation of Phases 25–26 cleanup:
   follows (both transports), so the session budget meters streamed turns
   correctly. Pinned by streaming reconstructor tests.
 
+## 5ac. Phase-28 remote migration 42601 fix — SQL-aware statement splitter (2026-12-12)
+
+Live failure: `Remote migration 0004_doc_version_columns failed: 42601 —
+cannot insert multiple commands into a prepared statement (stmt 1/1)`.
+Root cause: `splitMigrationStatements` (api/_lib/dbCore.js) split ONLY on
+`--> statement-breakpoint` markers. Nine additive migration files
+(0002, 0004, 0007–0016) have NO markers, so they were sent whole over the
+prepared-statement transports (Neon HTTP remoteSchema, Vercel relay pg),
+which reject multi-command strings. Desktop (simple query protocol) and
+PGlite (execRaw) masked it — only Remote broke.
+
+Fix: when no marker exists, split on top-level `;` terminators with a
+SQL-aware scanner (line/block comments incl. nesting, ''-escaped strings,
+"" identifiers, dollar-quoted $tag$…$tag$ DO blocks; terminator requires
+following whitespace/EOF). Marker files keep the exact old behavior.
+Verified: every drizzle file now splits into single statements (0004 →
+21), 0004 applied end-to-end on real PostgreSQL via per-statement
+prepared queries, remoteSchema + migrations + dbIpcParity suites green.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
