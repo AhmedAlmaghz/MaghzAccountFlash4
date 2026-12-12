@@ -1019,6 +1019,25 @@ fixing (subagent-built, main-verified):
   Known flaky: `chatEngine.test` read-loop test times out under load
   (green on isolated rerun — pre-existing environment profile).
 
+## 5ab. Phase-27 status-based transient classification + kill-switch parity (2026-12-12)
+
+Continuation of Phases 25–26 cleanup:
+
+- **Status-first transient classification:** `transientStatusMessage` in
+  the shared core maps 429 (quota) and 500/502/503/524/529 (overload) to
+  the honest Arabic messages; both transports' complete AND stream paths
+  now classify by HTTP status (regex on prose only as backstop in the
+  browser stream failover gate). Previously streaming surfaced raw texts
+  and 500/502/524 failovers depended on message luck.
+- **Kill-switch parity:** `ai.enabled=false` now also gates the desktop
+  JEV proxy (`ai:jev-systemone`), and `jevConfig` honors BOTH master
+  switches (`ai.enabled`, `ai.browser_disabled`) at the single source —
+  previously JEV traffic kept flowing while chat was administratively off.
+- **Streamed usage rescue (transport side):** a usage-only chunk emits a
+  `finish` chunk carrying finalUsage even when no finish_reason chunk
+  follows (both transports), so the session budget meters streamed turns
+  correctly. Pinned by streaming reconstructor tests.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

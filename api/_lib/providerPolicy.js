@@ -47,6 +47,23 @@ export function isTransientProviderStatus(status) {
 }
 
 /**
+ * Honest Arabic message for a transient HTTP status (Phase-27), shared by
+ * both transports so complete/stream/test classify IDENTICALLY by status
+ * (previously only complete got the 429/503 mapping; streaming surfaced
+ * raw `LLM provider error (503): ...` text and relied on regex luck).
+ * Returns null for non-transient statuses (caller keeps its own mapping).
+ */
+export function transientStatusMessage(status) {
+  if (status === 429) {
+    return 'انتهت حصة الذكاء الاصطناعي مؤقتاً (429) — انتظر دقيقة ثم قل "تابع". الدفعات الجارية محفوظة وتُستأنف من حيث توقفت.';
+  }
+  if (isTransientProviderStatus(status)) {
+    return `مزود الذكاء الاصطناعي مثقل حالياً (${status}) — انتظر قليلاً ثم أعد المحاولة. لا شيء نُفِّذ أو فُقد.`;
+  }
+  return null;
+}
+
+/**
  * Reasoning-class model detection (Phase-25): OpenAI o-series and gpt-5
  * family reject the legacy `max_tokens` parameter (they require
  * `max_completion_tokens`) and reject a non-default `temperature`.

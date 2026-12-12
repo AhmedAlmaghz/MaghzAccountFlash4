@@ -13,6 +13,7 @@ import {
   resolveDefaultModel as resolveDefaultModelMain,
   ghostModelFamily as ghostModelFamilyMain,
   extractModelIds as extractModelIdsMain,
+  transientStatusMessage as transientStatusMessageMain,
 } from '../api/_lib/providerPolicy.js';
 // Phase-23 shared job-queue core: THE single implementation of every
 // ai_job_* statement — the web bridge (browserBridge.ts) executes this
@@ -380,12 +381,10 @@ async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, tem
     if (!res.ok) {
       // Quota/overload errors get an honest Arabic message (never a raw JSON
       // dump): the batch worker keeps its state, so "تابع" later resumes.
-      if (res.status === 429) {
-        return { success: false, error: 'انتهت حصة الذكاء الاصطناعي مؤقتاً (429) — انتظر دقيقة ثم قل "تابع". الدفعات الجارية محفوظة وتُستأنف من حيث توقفت.' };
-      }
-      if (res.status === 503 || res.status === 529) {
-        return { success: false, error: `مزود الذكاء الاصطناعي مثقل حالياً (${res.status}) — انتظر قليلاً ثم أعد المحاولة. لا شيء نُفِّذ أو فُقد.` };
-      }
+      // Phase-27: classification by STATUS via the shared core (500/502/524
+      // included), not by message-text luck.
+      const transientMsg = transientStatusMessageMain(res.status);
+      if (transientMsg) return { success: false, error: transientMsg };
       const msg = data?.error?.message || data?.message || text?.slice(0, 300) || `HTTP ${res.status}`;
       return { success: false, error: `LLM provider error (${res.status}): ${msg}` };
     }
@@ -490,6 +489,11 @@ async function* callChatCompletionStream({
     });
 
     if (!res.ok || !res.body) {
+      // Phase-27: status-classified transient message (shared core) so the
+      // streaming path's failover/retry decisions read the same truth as
+      // complete() instead of regexing raw provider prose.
+      const transientMsg = transientStatusMessageMain(res.status);
+      if (transientMsg) throw new Error(transientMsg);
       const text = await res.text().catch(() => '');
       const msg = text?.slice(0, 300) || `HTTP ${res.status}`;
       throw new Error(`LLM provider error (${res.status}): ${msg}`);
@@ -1124,6 +1128,11 @@ export function registerAiHandlers() {
       const key = typeof apiKey === 'string' && apiKey.trim() ? apiKey.trim() : null;
       if (!key) return { success: false, error: 'JEV API key required — أدخل المفتاح في إعدادات JEV' };
       const settings = await readAiSettings(auth.session.user.companyId).catch(() => ({}));
+      // Phase-27 kill-switch parity: ai.enabled gates JEV proxy calls too
+      // (previously JEV bypassed both switches entirely while chat was off).
+      if (settings[ENABLED_SETTING] === 'false') {
+        return { success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' };
+      }
       const jevStamp = acquireProviderCall(auth.session.user.id, settings);
       if (jevStamp === false) {
         return { success: false, error: rateLimitMessage() };

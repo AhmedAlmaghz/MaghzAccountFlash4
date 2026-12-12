@@ -16,6 +16,8 @@ import {
   buildChatCompletionBody,
   resolveDefaultModel,
   extractModelIds,
+  transientStatusMessage,
+  isTransientProviderStatus,
 } from './providerPolicy.js';
 import type {
   AiChatSessionSummary,
@@ -422,12 +424,9 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
     try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
 
     if (!res.ok) {
-      if (res.status === 429) {
-        return { success: false, error: 'انتهت حصة الذكاء الاصطناعي مؤقتاً (429) — انتظر دقيقة ثم قل "تابع". الدفعات الجارية محفوظة وتُستأنف من حيث توقفت.' };
-      }
-      if (res.status === 503 || res.status === 529) {
-        return { success: false, error: `مزود الذكاء الاصطناعي مثقل حالياً (${res.status}) — انتظر قليلاً ثم أعد المحاولة. لا شيء نُفِّذ أو فُقد.` };
-      }
+      // Phase-27: status-classified transient message (shared core).
+      const transientMsg = transientStatusMessage(res.status);
+      if (transientMsg) return { success: false, error: transientMsg };
       const msg = data?.error?.message || data?.message || text?.slice(0, 300) || `HTTP ${res.status}`;
       return { success: false, error: `LLM provider error (${res.status}): ${msg}` };
     }
@@ -597,7 +596,8 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       const probe = `LLM provider error (${res.status}): ${text?.slice(0, 300)}`;
-      if (isTransientProviderError(probe) && opts.fallback) {
+      // Phase-27: status first (authoritative), text regex as backstop.
+      if ((isTransientProviderStatus(res.status) || isTransientProviderError(probe)) && opts.fallback) {
         let host = opts.baseUrl;
         try {
           host = new URL(opts.baseUrl).hostname;
@@ -612,6 +612,11 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
       }
     }
     if (!res.ok || !res.body) {
+      const transientMsg = transientStatusMessage(res.status);
+      if (transientMsg) {
+        emitDone({ success: false, error: transientMsg }, opts.streamId);
+        return false;
+      }
       const text = await res.text().catch(() => '');
       const msg = text?.slice(0, 300) || `HTTP ${res.status}`;
       emitDone({ success: false, error: `LLM provider error (${res.status}): ${msg}` }, opts.streamId);

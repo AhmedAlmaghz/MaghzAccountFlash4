@@ -50,6 +50,8 @@ export function buildChatCompletionBody(opts: ChatCompletionBodyOptions): Record
 
 export function ghostModelFamily(model: string | null | undefined): string | null;
 
+export function transientStatusMessage(status: number): string | null;
+
 export function extractModelIds(payload: unknown): string[];
 
 export function resolveDefaultModel(opts: {

@@ -30,6 +30,18 @@ export const JEV_SETTINGS_KEYS = {
   baseUrl: 'ai.jev_base_url',
 } as const;
 
+/**
+ * Master kill-switches honored by JEV too (Phase-27): the audit found JEV
+ * bypassing BOTH `ai.enabled` and `ai.browser_disabled` while chat was
+ * blocked — JEV calls kept leaving the machine. They are read from the
+ * same settings rows (browser bridge is the enforcer in web mode; the
+ * main-process proxy additionally checks ai.enabled server-side).
+ */
+export const AI_MASTER_SWITCH_KEYS = {
+  enabled: 'ai.enabled',
+  browserDisabled: 'ai.browser_disabled',
+} as const;
+
 export interface JevConfig {
   enabled: boolean;
   apiKey: string | null; // plaintext after decrypt, null if not configured
@@ -55,8 +67,8 @@ async function readJevSettingsRaw(companyId: string): Promise<Map<string, string
   try {
     const adapter = await getDbAdapter();
     const res = await adapter.query<{ key: string; value: string }>(
-      `SELECT key, value FROM settings WHERE company_id = $1 AND key IN (${Object.values(JEV_SETTINGS_KEYS).map((_, i) => `$${i + 2}`).join(',')})`,
-      [companyId, ...Object.values(JEV_SETTINGS_KEYS)],
+      `SELECT key, value FROM settings WHERE company_id = $1 AND key IN (${[...Object.values(JEV_SETTINGS_KEYS), ...Object.values(AI_MASTER_SWITCH_KEYS)].map((_, i) => `$${i + 2}`).join(',')})`,
+      [companyId, ...Object.values(JEV_SETTINGS_KEYS), ...Object.values(AI_MASTER_SWITCH_KEYS)],
     );
     if (!res.success || !res.rows) return new Map();
     const map = new Map<string, string>();
@@ -106,7 +118,12 @@ export async function getJevConfig(companyId: string): Promise<JevConfig> {
     }
   }
 
-  const enabled = parseBool(raw.get(JEV_SETTINGS_KEYS.enabled), false);
+  const jevEnabled = parseBool(raw.get(JEV_SETTINGS_KEYS.enabled), false);
+  // Phase-27 master switches: ai.enabled=false OR ai.browser_disabled=true
+  // disables JEV entirely (enabled=false → every caller degrades honestly).
+  const masterOff = String(raw.get(AI_MASTER_SWITCH_KEYS.enabled) ?? 'true').toLowerCase() === 'false'
+    || String(raw.get(AI_MASTER_SWITCH_KEYS.browserDisabled) ?? 'false').toLowerCase() === 'true';
+  const enabled = jevEnabled && !masterOff;
   const routerEnabled = parseBool(raw.get(JEV_SETTINGS_KEYS.routerEnabled), enabled);
   const guardEnabled = parseBool(raw.get(JEV_SETTINGS_KEYS.guardEnabled), enabled);
   const model = raw.get(JEV_SETTINGS_KEYS.model)?.trim() || JEV_DEFAULT_MODEL;

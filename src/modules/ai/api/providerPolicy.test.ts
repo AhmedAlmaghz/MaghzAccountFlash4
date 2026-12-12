@@ -7,6 +7,7 @@ import {
   isTransientProviderError,
   isTransientProviderStatus,
   buildFailoverPlan,
+  transientStatusMessage,
   isReasoningModel,
   buildChatCompletionBody,
   resolveDefaultModel,
@@ -135,6 +136,17 @@ describe('providerPolicy (shared core)', () => {
     expect(ghostModelFamily('gemini-3.5-flash-lite')).toBeNull();
     expect(ghostModelFamily('gpt-4o-mini')).toBeNull();
     expect(ghostModelFamily('')).toBeNull();
+  });
+
+  it('transientStatusMessage: shared Arabic mapping by status (Phase-27)', () => {
+    expect(transientStatusMessage(429)).toContain('429');
+    expect(transientStatusMessage(503)).toContain('503');
+    expect(transientStatusMessage(500)).toContain('500');
+    expect(transientStatusMessage(502)).toContain('502');
+    expect(transientStatusMessage(524)).toContain('524');
+    expect(transientStatusMessage(401)).toBeNull();
+    expect(transientStatusMessage(404)).toBeNull();
+    expect(transientStatusMessage(200)).toBeNull();
   });
 
   it('extractModelIds normalizes the three catalog shapes + dedupes + caps', () => {
