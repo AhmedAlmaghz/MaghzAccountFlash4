@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.47.1 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.47.2 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.47.1"
+version: "0.47.2"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,24 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.47.1`
+- **Current version:** `v0.47.2`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.47.2 — Re-audit remediation: save parity, status-based transients, kill-switch parity
+
+<sub>2026-12-12</sub>
+
+Post-release re-audit fixes across Phases 23–26:
+
+- **Browser save-config parity with desktop:** validate-first (budget + key shape checked before any write — a bad budget previously persisted other fields then errored), keys trimmed before encryption, `apiKey: ''` clears the stored key.
+- **Dead preset removed:** the `typesafe` chat preset is gone from the provider grid (its host serves `/v1/systemone` for JEV, not `/chat/completions` — every chat call 404'd); JEV keeps its dedicated card.
+- **Status-based transient classification:** quota/overload (429/500/502/503/524/529) classified by HTTP status via the shared core in complete AND stream paths on both transports, with the honest Arabic messages — no longer regex-on-prose luck.
+- **Kill-switch parity:** `ai.enabled=false` gates the desktop JEV proxy, and JEV honors both master switches at its single config source — JEV traffic no longer flows while the assistant is administratively off.
+- **Streamed usage rescue:** usage-only chunks are emitted even without a following finish_reason chunk, so streamed turns meter correctly.
+- **Negation articles** (`دون الترحيل` / `من دون ترحيل`) veto posting intent; test blind spots closed (executor post-gate quartet, batch twin path, streaming truncation/usage pins).
 
 ## v0.47.1 — Onboarding seeding loop fix + provider calling hardening
 

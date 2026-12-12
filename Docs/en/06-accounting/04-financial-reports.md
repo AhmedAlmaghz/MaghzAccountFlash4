@@ -6,7 +6,7 @@ slug: "en/06-accounting/04-financial-reports"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-12
-version: "0.47.1"
+version: "0.47.2"
 author: "Ahmed Almaghz"
 ---
 

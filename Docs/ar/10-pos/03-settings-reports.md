@@ -6,7 +6,7 @@ slug: "ar/10-pos/03-settings-reports"
 group: "نقاط البيع POS"
 language: "ar"
 created: 2026-09-12
-version: "0.47.1"
+version: "0.47.2"
 author: "Ahmed Almaghz"
 ---
 
