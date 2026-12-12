@@ -116,6 +116,7 @@ import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoic
 import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
 import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
 import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
+import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -145,6 +146,9 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0015_ai_batch_queue_v2', sql: schemaAiBatchQueueV2 },
   // 0016 adds ai_job_batches.post_requested (Phase-24 no-posting-by-default).
   { name: '0016_ai_batch_post_intent', sql: schemaAiBatchPostIntent },
+  // 0017: year-aware numbering (period_year + config OCC version) and the
+  // four code uniques 0005 missed (products/employees/adjustments/transfers).
+  { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
 ];
 
 /**

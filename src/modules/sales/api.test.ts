@@ -1735,6 +1735,38 @@ describe('salesApi update paths — line replacement is atomic (Phase FIN)', () 
     expect(res.error).toBeTruthy();
   });
 
+  it('OCC (2026-12-12): expectedVersion puts a FOR UPDATE doc_version guard FIRST in the tx (no TOCTOU)', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT doc_version FROM sales_invoices/.test(sql)) return { success: true, rows: [{ doc_version: 2 }] };
+      if (/SELECT status/.test(sql)) return { success: true, rows: [DRAFT_ROW] };
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { companyId: COMPANY_ID, lines, expectedVersion: 2 } as never);
+    expect(res.success).toBe(true);
+    const shipped = adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>;
+    expect(shipped).toHaveLength(4);
+    expect(shipped[0].sql).toMatch(/WITH guard AS \(SELECT id FROM sales_invoices.*doc_version = \$3::int FOR UPDATE\)/);
+    expect(shipped[0].params).toEqual([INVOICE_ID, COMPANY_ID, 2]);
+    expect(shipped[1].sql).toMatch(/UPDATE sales_invoices SET/);
+    expect(shipped[1].sql).toMatch(/doc_version = \$3::int|OR doc_version =/);
+  });
+
+  it('OCC: a guard failure (rival saved first) surfaces the friendly conflict, not raw PG text', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT doc_version FROM sales_invoices/.test(sql)) return { success: true, rows: [{ doc_version: 2 }] };
+      if (/SELECT status/.test(sql)) return { success: true, rows: [DRAFT_ROW] };
+      return { success: true, rows: [] };
+    });
+    adapter.transaction.mockResolvedValueOnce({ success: false, error: 'division by zero' } as never);
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { companyId: COMPANY_ID, lines, expectedVersion: 2 } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/modified by another user/);
+  });
+
   it('updateQuotation replaces header + lines atomically too', async () => {
     const adapter = updateAdapter(true);
     const res = await salesApi.updateQuotation('00000000-0000-0000-0000-000000000040', COMPANY_ID, { companyId: COMPANY_ID, lines } as never);

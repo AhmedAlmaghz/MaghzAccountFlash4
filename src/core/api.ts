@@ -28,17 +28,28 @@ export async function getDocumentSequences(companyId: string): Promise<{ success
   return result.success ? { success: true, data: mapRows<DocumentSequence>(result.rows) } : { success: false, error: result.error };
 }
 
-export async function updateDocumentSequence(id: string, data: Partial<DocumentSequence>, companyId: string, _userId?: string): Promise<{ success: boolean; error?: string }> {
+export async function updateDocumentSequence(id: string, data: Partial<DocumentSequence> & { expectedVersion?: number }, companyId: string, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  // 0017 OCC: when the caller loaded the row (version known), the UPDATE only
+  // lands if nobody else saved the sequence config meanwhile — predicate +
+  // version bump in ONE statement, so two admins cannot clobber each other
+  // and a lost save is reported instead of silently overwriting.
+  const expectedVersion = data.expectedVersion ?? data.version ?? null;
   if (isElectronPg() && coreRpc()) {
-    const res = (await coreRpc()!.updateDocumentSequence({ ...data, id })) as RpcEnvelope;
-    return res.success ? { success: true } : { success: false, error: res.error };
+    const res = (await coreRpc()!.updateDocumentSequence({ ...data, id, expectedVersion })) as RpcEnvelope;
+    if (!res.success) return { success: false, error: res.error };
+    return res.rows?.length
+      ? { success: true }
+      : { success: false, error: 'Sequence was modified by another user — reload the settings page' };
   }
   const adapter = await getDbAdapter();
   const result = await adapter.query(
-    'UPDATE document_sequences SET prefix = $1, suffix = $2, starting_number = $3, current_number = $4, increment_step = $5, padding_length = $6, year_reset = $7, is_active = $8, updated_by = $9, updated_at = NOW() WHERE id = $10 AND company_id = $11',
-    [data.prefix, data.suffix, data.startingNumber, data.currentNumber, data.incrementStep, data.paddingLength, data.yearReset, data.isActive, safeUserId(_userId), id, companyId]
+    'UPDATE document_sequences SET prefix = $1, suffix = $2, starting_number = $3, current_number = $4, increment_step = $5, padding_length = $6, year_reset = $7, is_active = $8, updated_by = $9, updated_at = NOW(), version = version + 1 WHERE id = $10 AND company_id = $11 AND ($12::int IS NULL OR version = $12::int) RETURNING id',
+    [data.prefix, data.suffix, data.startingNumber, data.currentNumber, data.incrementStep, data.paddingLength, data.yearReset, data.isActive, safeUserId(_userId), id, companyId, expectedVersion]
   );
-  return result.success ? { success: true } : { success: false, error: result.error };
+  if (!result.success) return { success: false, error: result.error };
+  return result.rows?.length
+    ? { success: true }
+    : { success: false, error: 'Sequence was modified by another user — reload the settings page' };
 }
 
 function formatSequenceNumber(seq: DocumentSequence): string {
@@ -53,6 +64,20 @@ function formatSequenceNumber(seq: DocumentSequence): string {
   // Avoid double dash
   const sep = prefix && !prefix.endsWith('-') ? '-' : '';
   return `${prefix}${sep}${num}${suffix}`;
+}
+
+/**
+ * Base cursor to hand formatSequenceNumber so the preview shows EXACTLY the
+ * number the next allocation will produce (format adds one increment_step).
+ * 0017: a year_reset sequence whose period_year is stale previews its first
+ * number of the new year (starting_number) — mirroring the allocator CASE.
+ * (Pre-0017 peek added the step twice and previewed one number too high.)
+ */
+function previewCursorBase(seq: DocumentSequence): number {
+  const step = Number(seq.incrementStep) || 1;
+  const resets = seq.yearReset && seq.periodYear != null && Number(seq.periodYear) !== new Date().getFullYear();
+  const nextCursor = resets ? Number(seq.startingNumber) : Number(seq.currentNumber) + step;
+  return nextCursor - step;
 }
 
 export async function getNextDocumentNumber(companyId: string, documentType: string, _userId?: string): Promise<{ success: boolean; number?: string; error?: string }> {
@@ -83,10 +108,13 @@ export async function getNextDocumentNumber(companyId: string, documentType: str
   // Try up to 10 times to handle the case where the sequence is behind
   // (e.g., after seed reset or manual inserts that didn't update the sequence)
   for (let attempt = 0; attempt < 10; attempt++) {
-    // Atomically increment and return the new value
+    // Atomically increment and return the new value. 0017: year_reset rows
+    // restart at starting_number when the calendar year flips — decided
+    // INSIDE the same row-locked UPDATE, so concurrent allocators across
+    // the year boundary can neither duplicate nor skip the reset.
     const updateResult = await adapter.query(
        `UPDATE document_sequences
-        SET current_number = current_number + increment_step, updated_by = $3, updated_at = NOW()
+        SET current_number = CASE WHEN year_reset AND COALESCE(period_year, EXTRACT(YEAR FROM NOW())::int) <> EXTRACT(YEAR FROM NOW())::int THEN starting_number ELSE current_number + increment_step END, period_year = EXTRACT(YEAR FROM NOW())::int, updated_by = $3, updated_at = NOW()
         WHERE company_id = $1 AND document_type = $2 AND is_active = true
         RETURNING *`,
       [companyId, documentType, safeUserId(_userId)]
@@ -191,7 +219,7 @@ export async function peekNextDocumentNumber(companyId: string, documentType: st
     const res = (await coreRpc()!.peekNextDocumentNumber({ documentType })) as RpcEnvelope;
     if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Sequence not found' };
     const seq = mapRows<DocumentSequence>(res.rows)[0];
-    const previewSeq = { ...seq, currentNumber: seq.currentNumber + (seq.incrementStep || 1) };
+    const previewSeq = { ...seq, currentNumber: previewCursorBase(seq) };
     return { success: true, number: formatSequenceNumber(previewSeq) };
   }
   const adapter = await getDbAdapter();
@@ -199,7 +227,7 @@ export async function peekNextDocumentNumber(companyId: string, documentType: st
   if (!result.success || !result.rows?.[0]) return { success: false, error: 'Sequence not found' };
   const seq = mapRows<DocumentSequence>([result.rows[0]])[0];
   // Preview only: use currentNumber (as if next consumption) without incrementing
-  const previewSeq = { ...seq, currentNumber: seq.currentNumber + (seq.incrementStep || 1) };
+  const previewSeq = { ...seq, currentNumber: previewCursorBase(seq) };
   return { success: true, number: formatSequenceNumber(previewSeq) };
 }
 

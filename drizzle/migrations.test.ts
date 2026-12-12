@@ -47,6 +47,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0014_ai_usage_log.sql',
       '0015_ai_batch_queue_v2.sql',
       '0016_ai_batch_post_intent.sql',
+      '0017_numbering_year_reset_and_uniques.sql',
     ]);
   });
 
@@ -509,6 +510,18 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
   // Phase-23 queue v2 (migration 0015 — additive file, not the baseline):
   // draft status + completeness columns + materialized dependency edges.
   // Phase-24 (migration 0016): persisted posting intent on the batch row.
+  it('0017 adds year-aware numbering + config OCC + the four missed code uniques (no dedupe deletes)', () => {
+    const m0017 = readFileSync(join(MIGRATIONS_DIR, '0017_numbering_year_reset_and_uniques.sql'), 'utf-8');
+    expect(m0017).toMatch(/ADD COLUMN IF NOT EXISTS period_year integer/);
+    expect(m0017).toMatch(/ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1/);
+    expect(m0017).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_products_company_code/);
+    expect(m0017).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_employees_company_number/);
+    expect(m0017).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_stock_adjustments_company_number/);
+    expect(m0017).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_warehouse_transfers_company_number/);
+    // Deliberate: fail loudly on duplicates instead of 0005-style deletes.
+    expect(m0017).not.toMatch(/^\s*DELETE FROM/m);
+  });
+
   it('0016 adds ai_job_batches.post_requested (nullable, fail-closed)', () => {
     const m0016 = readFileSync(join(MIGRATIONS_DIR, '0016_ai_batch_post_intent.sql'), 'utf-8');
     expect(m0016).toMatch(/ADD COLUMN IF NOT EXISTS post_requested boolean/);

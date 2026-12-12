@@ -1104,6 +1104,67 @@ committed in 1.9 s (18 products, 9 customers, 5 sales invoices).
 Boot probe now requires explicit `success && exists === true`.
 Static guards added in `electron/seedInitialData.static.test.js`.
 
+## 5af. Phase-31 multi-user + numbering audit and AI input hardening (2026-12-12)
+
+Full-system audit for concurrent multi-user work, automatic numbering,
+and the AI input pipeline (sanitize → validate → sequence). Verified
+already-strong: atomic allocator (`UPDATE … RETURNING`, row-locked),
+0005 hard uniques, Electron pool max 20, FOR UPDATE + doc_version on the
+sales trio (desktop), idempotency keys + ON CONFLICT arbitration,
+duplicate-number retry on sales create. Gaps found and closed:
+
+- **Numbering (migration 0017):** `document_sequences.period_year` —
+  the allocator now resets `current_number = starting_number` INSIDE the
+  same atomic UPDATE when the calendar year flips on year_reset rows
+  (previously the year prefix changed but the counter never reset).
+  `version` column guards sequence-config edits (OCC predicate +
+  RETURNING in both transports; the settings page passes
+  `expectedVersion`). The four uniques 0005 missed — products.code,
+  employees.employee_number, stock_adjustments, warehouse_transfers —
+  are now partial unique indexes (fail-loud on pre-existing duplicates;
+  deliberately no 0005-style dedupe DELETEs).
+- **Peek off-by-one fixed:** `peekNextDocumentNumber` previewed one step
+  too high (cursor+step, then format added step again) and ignored the
+  pending year reset. `previewCursorBase` now mirrors the allocator
+  exactly; pinned by exact-value tests (INV-0006 / INV-0001).
+- **OCC completed:** sales updateInvoice/Quotation/Return (non-Electron)
+  had a check-then-write TOCTOU — the expectedVersion pre-check now backs
+  an in-transaction FOR UPDATE guard (POS pattern) + doc_version
+  predicate; guard failure maps to the friendly conflict message.
+  Purchases had NO optimistic concurrency anywhere: updateInvoice now
+  bumps+guards `doc_version` in one RETURNING statement (renderer) and
+  FOR UPDATE + version check (Electron handler); updateOrder/Return got
+  the renderer pattern; all three purchases editors load and pass
+  `docVersion`. Types/mappers carry `docVersion` end-to-end.
+- **Purchases create retry:** duplicate-number (23505) now re-allocates
+  and retries ≤4 in both transports, sales parity.
+- **AI input hygiene (`argNormalizers`):** decimal-comma disambiguation
+  ("12,5"→12.5 — previously 125; "1.250,50"="1,250.50"), accounting
+  parentheses negatives, Arabic decimal ٫, %, scientific notation;
+  real-calendar date validation (2026-02-31 returns null instead of
+  slicing into PG; single-digit ISO normalized); deep sanitize walk at
+  every depth (was `lines`-only) with key-FAMILY rules — `*Date`,
+  `*Amount|*Price|*Qty|*Cost|*Balance|*Percent|*Rate|*Total`, boolean
+  prefixes (kills the `Boolean('false')===true` trap), null-words →
+  absence (enum-family keys exempt), Latin digits for code-like keys,
+  whitespace/ZWJ trim.
+- **AI input gate (`argValidator`):** number check uses the same
+  `parseFlexibleNumber` (Arabic-Indic digits no longer false-rejected);
+  enum compare is digit/case/space-insensitive; declared
+  minimum/maximum/minLength/maxLength/minItems/maxItems now enforced
+  when a schema states them.
+- **Batch sequencing:** the defense-in-depth DFS cycle check now walks
+  the full `allDeps` edge set instead of only the legacy first-dep
+  column.
+
+Verification: `tsc -b` 0 · eslint touched files 0 · argNormalizers 43 ·
+argValidator+core/api 32 · sales+purchases api 147 · gates bundle 228
+(migrations incl. 0017 pin, documentSequence, rpcArity, batchQueue) ·
+toolExecutor/taskLedger/append/registry 72 · chatEngine 33 (one known
+flaky timeout on first run, green on retry) · pgliteSmoke + remoteSchema
+(0017 applies on a fresh DB) · sequences live test · typedRpc/sqlNumbering/
+schemaDrift/editorPayloadParity · `check:gates` · `vite build`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

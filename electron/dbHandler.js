@@ -2410,16 +2410,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   registerRpc('core.updateDocumentSequence', {
     permission: 'settings.edit',
-    paramCount: 11,
+    paramCount: 12,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
     compose: (p, session) => ({
+      // 0017 OCC: version bump + optional expectedVersion predicate in the
+      // same statement; RETURNING id lets the renderer tell a conflict
+      // (0 rows) from a landed save instead of trusting `success` alone.
       sql: `UPDATE document_sequences
               SET prefix = $1, suffix = $2, starting_number = $3, current_number = $4,
                   increment_step = $5, padding_length = $6, year_reset = $7, is_active = $8,
-                  updated_by = $9::uuid, updated_at = NOW()
-            WHERE id = $10::uuid AND company_id = $11::uuid`,
+                  updated_by = $9::uuid, updated_at = NOW(), version = version + 1
+            WHERE id = $10::uuid AND company_id = $11::uuid AND ($12::int IS NULL OR version = $12::int)
+            RETURNING id`,
       params: [
         p.prefix ?? null,
         p.suffix ?? null,
@@ -2432,6 +2436,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         session.user.id,
         String(p.id),
         session.user.companyId,
+        p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null,
       ],
     }),
   });
@@ -2462,7 +2467,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `WITH bumped AS (
               UPDATE document_sequences
-                 SET current_number = current_number + increment_step, updated_by = $3::uuid, updated_at = NOW()
+                 SET current_number = CASE WHEN year_reset AND COALESCE(period_year, EXTRACT(YEAR FROM NOW())::int) <> EXTRACT(YEAR FROM NOW())::int THEN starting_number ELSE current_number + increment_step END, period_year = EXTRACT(YEAR FROM NOW())::int, updated_by = $3::uuid, updated_at = NOW()
                WHERE company_id = $1::uuid AND document_type = $2 AND is_active = true
               RETURNING *
             )
@@ -7875,10 +7880,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE`;
-      assertSqlAuthorized(session, checkSql, [String(p.id), cid]);
-      const check = await execQuery(client, checkSql, [String(p.id), cid]);
-      if (!check.rows?.length || !canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
+      // 0004 OCC (2026-12-12 audit — purchases had none): when the editor
+      // supplies expectedVersion, the row lock + version predicate make a
+      // stale save fail honestly instead of overwriting a rival's edit.
+      const expectedVersion = p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by, doc_version FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = expectedVersion !== null
+          ? await execQuery(client, 'SELECT 1 AS found FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid])
+          : { rows: [] };
+        await client.query('ROLLBACK');
+        if (exists.rows?.length) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+        return { success: false, error: 'Invoice not found' };
+      }
+      if (!canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
         await client.query('ROLLBACK');
         return { success: false, error: 'Invoice not found' };
       }
@@ -7924,7 +7944,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(p.cashBoxId || null); }
       if (p.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(p.reference || null); }
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
-      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`);
+      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`, `doc_version = COALESCE(doc_version, 1) + 1`);
       values.push(uid, String(p.id), cid);
       const updateSql = `UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
       assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });

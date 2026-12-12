@@ -230,14 +230,18 @@ export function resolveBatchItems(inputs: BatchItemInput[]): ResolveResult {
   }
 
   // Defense-in-depth DFS cycle check (unreachable with backward-only edges,
-  // but the graph shape must never be trusted implicitly).
+  // but the graph shape must never be trusted implicitly). Walks the FULL
+  // edge set (allDeps: explicit `after` + every {{ref}} producer), not just
+  // the legacy first-dep column — a cycle hiding in secondary edges would
+  // otherwise pass while the claim gate deadlocks on it at run time.
   const visitState = new Array<number>(workInputs.length).fill(0);
   const visit = (n: number): boolean => {
     if (visitState[n] === 1) return false;
     if (visitState[n] === 2) return true;
     visitState[n] = 1;
-    const dep = afterSeq[n];
-    if (dep !== null && !visit(dep)) return false;
+    for (const dep of allDeps[n]) {
+      if (!visit(dep)) return false;
+    }
     visitState[n] = 2;
     return true;
   };

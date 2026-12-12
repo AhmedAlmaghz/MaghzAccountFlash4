@@ -60,6 +60,9 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
   const [loading, setLoading] = useState(Boolean(id));
   const [status, setStatus] = useState<string>('draft');
   const [docNumber, setDocNumber] = useState('');
+  // 0004 OCC: version loaded with the document — a rival save meanwhile
+  // makes our save fail with a reload hint instead of overwriting it.
+  const [docVersion, setDocVersion] = useState(1);
 
   const backPath = '/purchases/invoices';
   const draft = useMemo(() => ({ customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines }), [customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines]);
@@ -115,6 +118,7 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
         setNotes(inv.notes ?? '');
         setStatus(inv.status ?? 'draft');
         setDocNumber(inv.invoiceNumber ?? '');
+        setDocVersion(inv.docVersion ?? 1);
         setLines(
           (inv.lines ?? []).map((l) => ({
             productId: l.productId ?? '',
@@ -194,6 +198,7 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
       // nothing (no request, no error the user can act on).
       companyId,
       invoiceNumber: docNumber,
+        expectedVersion: isEdit ? docVersion : undefined,
         supplierId: customerId || undefined,
         date,
         dueDate: dueDate || undefined,
@@ -238,7 +243,7 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
         addToast('error', (result?.error as string) || t('common.error'));
       }
     },
-    [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber]
+    [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
   );
 
   const title = isEdit ? t('purchases.invoice.edit') : t('purchases.invoice.new');

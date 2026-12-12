@@ -70,23 +70,43 @@ describe('settingsApi.getDocumentSequences', () => {
 });
 
 describe('settingsApi.updateDocumentSequence', () => {
-  it('updates sequence with all 9 fields + WHERE company_id filter', async () => {
-    const adapter = makeMockAdapter(async () => ({ success: true }));
+  it('updates sequence with all 9 fields + WHERE company_id filter + OCC version guard (0017)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [{ id: DOC_ID }] }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    await settingsApi.updateDocumentSequence(DOC_ID, {
+    const res = await settingsApi.updateDocumentSequence(DOC_ID, {
       prefix: 'INV-', suffix: '', startingNumber: 1, currentNumber: 5,
       incrementStep: 1, paddingLength: 4, yearReset: false, isActive: true,
     }, COMPANY_ID);
 
+    expect(res.success).toBe(true);
     expect(adapter.query).toHaveBeenCalledTimes(1);
     const [sql, params] = adapter.query.mock.calls[0];
     expect(sql).toMatch(/UPDATE document_sequences/);
     expect(sql).toMatch(/AND company_id = \$11/);
-    expect(params).toHaveLength(11);
+    expect(sql).toMatch(/version = version \+ 1/);
+    expect(sql).toMatch(/version = \$12::int/);
+    expect(params).toHaveLength(12);
     expect(params[8]).toBeNull();
     expect(params[9]).toBe(DOC_ID);
     expect(params[10]).toBe(COMPANY_ID);
+    expect(params[11]).toBeNull();
+  });
+
+  it('reports a conflict (no rows) instead of false success when the version moved', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await settingsApi.updateDocumentSequence(DOC_ID, {
+      prefix: 'INV-', suffix: '', startingNumber: 1, currentNumber: 5,
+      incrementStep: 1, paddingLength: 4, yearReset: false, isActive: true,
+      expectedVersion: 3,
+    }, COMPANY_ID);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/modified by another user/);
+    const params = adapter.query.mock.calls[0][1];
+    expect(params[11]).toBe(3);
   });
 });
 
@@ -302,7 +322,25 @@ describe('settingsApi.peekNextDocumentNumber', () => {
 
     const res = await settingsApi.peekNextDocumentNumber(COMPANY_ID, 'sales_invoice');
     expect(res.success).toBe(true);
-    expect(res.number).toMatch(/^INV-\d{4}$/);
+    // EXACT next number: cursor 5 + step 1 → 0006 (pre-0017 peek said 0007).
+    expect(res.number).toBe('INV-0006');
+  });
+
+  it('previews the restarted first number when a year_reset sequence is stale (0017)', async () => {
+    const adapter = makeMockAdapter(async () => ({
+      success: true,
+      rows: [{
+        id: DOC_ID, company_id: COMPANY_ID, document_type: 'sales_invoice',
+        prefix: 'INV-', suffix: '', startingNumber: 1, currentNumber: 5,
+        incrementStep: 1, paddingLength: 4, yearReset: true,
+        periodYear: new Date().getFullYear() - 1, isActive: true,
+      }],
+    }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await settingsApi.peekNextDocumentNumber(COMPANY_ID, 'sales_invoice');
+    expect(res.success).toBe(true);
+    expect(res.number).toBe('INV-0001');
   });
 
   it('returns error when sequence not found', async () => {

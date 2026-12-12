@@ -344,7 +344,7 @@ export interface ElectronDB extends PreloadDB {
     // and the main process owns the table + number-column maps so no identifier
     // is interpolated from a renderer payload.
     getDocumentSequences(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    updateDocumentSequence(payload: { id: string; prefix?: string | null; suffix?: string | null; startingNumber?: number | null; currentNumber?: number | null; incrementStep?: number | null; paddingLength?: number | null; yearReset?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateDocumentSequence(payload: { id: string; prefix?: string | null; suffix?: string | null; startingNumber?: number | null; currentNumber?: number | null; incrementStep?: number | null; paddingLength?: number | null; yearReset?: boolean | null; isActive?: boolean | null; expectedVersion?: number | null; version?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     peekNextDocumentNumber(payload: { documentType: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getNextDocumentNumber(payload: { documentType: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Reference data (Phase 0 tranche 7a). Read-only, company from the session,

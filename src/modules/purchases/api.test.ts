@@ -402,6 +402,42 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     expect(res.error).toMatch(/paid amount/i);
   });
 
+  it('OCC (2026-12-12): updateInvoice bumps doc_version and guards on expectedVersion in ONE statement', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      if (sql.startsWith('SELECT status')) {
+        return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
+      }
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { notes: 'hi', expectedVersion: 2 } as never);
+    expect(res.success).toBe(true);
+    const upd = captured.find((c) => c.sql.includes('UPDATE purchase_invoices'))!;
+    expect(upd.sql).toContain('doc_version = COALESCE(doc_version, 1) + 1');
+    expect(upd.sql).toMatch(/OR doc_version = \$\d+::int\) RETURNING id/);
+    expect(upd.params).toContain(2);
+  });
+
+  it('OCC: zero-row update with the row still present reports the conflict (not false success)', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.startsWith('SELECT status')) {
+        return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
+      }
+      if (sql.includes('UPDATE purchase_invoices')) {
+        return { success: true, rows: [] }; // version moved under us
+      }
+      return { success: true, rows: [{ found: 1 }] }; // existence probe
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { notes: 'hi', expectedVersion: 2 } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/modified by another user/);
+  });
+
   it('deleteInvoice rejects posted invoices and paid drafts', async () => {
     const posted = makeTxAdapter(async (sql) => {
       if (sql.startsWith('SELECT')) return { success: true, rows: [{ status: 'posted', paid_amount: 0 }] };

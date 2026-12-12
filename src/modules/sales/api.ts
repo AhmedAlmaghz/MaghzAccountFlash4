@@ -101,6 +101,18 @@ function buildArAging(rows: Record<string, unknown>[]): CustomerArAging[] {
 const isDuplicateKeyError = (err: string | undefined): boolean =>
   !!err && /23505|duplicate key|unique constraint/i.test(err);
 
+// OCC hardening (2026-12-12 audit): the friendly pre-check SELECT and the
+// header UPDATE used to be separate statements, so two editors who both
+// passed the check could still overwrite each other (classic TOCTOU). The
+// guard below runs INSIDE the same transaction as the write: FOR UPDATE
+// serializes rival transactions on the row, and the doc_version predicate
+// makes the loser fail (division by zero → whole tx rolls back) instead of
+// landing a stale save. The pre-check stays as the fast/clear path.
+const OCC_CONFLICT_MESSAGE = 'Document was modified by another user — reload the form';
+const occGuardSql = (table: string): string =>
+  `WITH guard AS (SELECT id FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid AND doc_version = $3::int FOR UPDATE) SELECT 1 / (SELECT COUNT(*) FROM guard) AS ok`;
+const isOccConflictError = (err: string | undefined): boolean => !!err && /division by zero/i.test(err);
+
 export const salesApi = {
   // ─── Customers ────────────────────────────────────────────────────────────
   async getCustomers(companyId: string): Promise<{ success: boolean; data?: Customer[]; error?: string }> {
@@ -925,10 +937,14 @@ export const salesApi = {
       // `success: true`: a failed re-insert left the invoice with NO lines while
       // the header kept its totals — a revenue document contradicting itself.
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
+      if (expectedVersion != null) {
+        tx.push({ sql: occGuardSql('sales_invoices'), params: [id, companyId, expectedVersion] });
+      }
       if (fields.length > 0) {
         values.push(id);
         values.push(companyId);
-        tx.push({ sql: `UPDATE sales_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values });
+        values.push(expectedVersion ?? null);
+        tx.push({ sql: `UPDATE sales_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values });
       }
       if (data.lines) {
         tx.push({
@@ -962,7 +978,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1516,7 +1532,8 @@ export const salesApi = {
       // updateInvoice: three discarded statements ended in an unconditional
       // success, so a failed re-insert left a document with no lines).
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
-      if (fields.length > 0) { values.push(id); values.push(companyId); tx.push({ sql: `UPDATE quotations SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values }); }
+      if (expectedVersion != null) { tx.push({ sql: occGuardSql('quotations'), params: [id, companyId, expectedVersion] }); }
+      if (fields.length > 0) { values.push(id); values.push(companyId); values.push(expectedVersion ?? null); tx.push({ sql: `UPDATE quotations SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values }); }
       if (data.lines) {
         tx.push({
           sql: 'DELETE FROM quotation_lines WHERE quotation_id = $1::uuid AND $2::uuid = (SELECT company_id FROM quotations WHERE id = $1)',
@@ -1534,7 +1551,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1867,7 +1884,8 @@ export const salesApi = {
       // updateInvoice: a discarded DELETE + INSERT pair reported success even
       // when the return ended up with no lines).
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
-      if (fields.length > 0) { values.push(id); values.push(companyId); tx.push({ sql: `UPDATE sales_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values }); }
+      if (expectedVersion != null) { tx.push({ sql: occGuardSql('sales_returns'), params: [id, companyId, expectedVersion] }); }
+      if (fields.length > 0) { values.push(id); values.push(companyId); values.push(expectedVersion ?? null); tx.push({ sql: `UPDATE sales_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values }); }
       if (data.lines) {
         tx.push({
           sql: 'DELETE FROM sales_return_lines WHERE return_id = $1::uuid AND $2::uuid = (SELECT company_id FROM sales_returns WHERE id = $1)',
@@ -1885,7 +1903,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات', errorCode: (txRes as { errorCode?: string }).errorCode };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {

@@ -46,6 +46,26 @@ describe('parseFlexibleNumber', () => {
     expect(parseFlexibleNumber('')).toBeUndefined();
     expect(parseFlexibleNumber(null)).toBeUndefined();
   });
+
+  it('decimal comma: 1-2 fraction digits are decimal, 3 are thousands (2026-12-12)', () => {
+    expect(parseFlexibleNumber('12,5')).toBe(12.5);
+    expect(parseFlexibleNumber('0,75')).toBe(0.75);
+    expect(parseFlexibleNumber('132,500')).toBe(132500);
+    expect(parseFlexibleNumber('1,250,000')).toBe(1250000);
+  });
+
+  it('both separators: the last one is decimal (US and EU)', () => {
+    expect(parseFlexibleNumber('1,250.50')).toBe(1250.5);
+    expect(parseFlexibleNumber('1.250,50')).toBe(1250.5);
+  });
+
+  it('accounting parentheses, Arabic decimal separator, percent, scientific', () => {
+    expect(parseFlexibleNumber('(1,200)')).toBe(-1200);
+    expect(parseFlexibleNumber('١٢٫٥')).toBe(12.5);
+    expect(parseFlexibleNumber('15%')).toBe(15);
+    expect(parseFlexibleNumber('1.5e3')).toBe(1500);
+    expect(parseFlexibleNumber('.5')).toBe(0.5);
+  });
 });
 
 describe('normalizeDateArg (today = 2026-08-25)', () => {
@@ -87,6 +107,18 @@ describe('normalizeDateArg (today = 2026-08-25)', () => {
   it('returns null for nonsense', () => {
     expect(normalizeDateArg('بكرة الصبح', TODAY)).toBeNull();
     expect(normalizeDateArg('', TODAY)).toBeNull();
+  });
+
+  it('rejects impossible calendar dates instead of slicing them into PG (2026-12-12)', () => {
+    expect(normalizeDateArg('2026-02-31', TODAY)).toBeNull();
+    expect(normalizeDateArg('2026-13-01', TODAY)).toBeNull();
+    expect(normalizeDateArg('31-2', TODAY)).toBeNull(); // Feb 31 (day-month form)
+    expect(normalizeDateArg('2026-02-29', TODAY)).toBeNull(); // 2026 not a leap year
+    expect(normalizeDateArg('2024-02-29', TODAY)).toBe('2024-02-29'); // leap year OK
+  });
+
+  it('accepts single-digit ISO fields and normalizes padding', () => {
+    expect(normalizeDateArg('2026-8-5', TODAY)).toBe('2026-08-05');
   });
 });
 
@@ -204,5 +236,53 @@ describe('sanitizeToolArgs', () => {
 
   it('handles null/undefined input safely', () => {
     expect(sanitizeToolArgs(null as unknown as Record<string, unknown>).args).toEqual({});
+  });
+
+  it('deep-walks nested payloads (not only `lines`) and boolean-family keys (2026-12-12)', () => {
+    const { args, changed } = sanitizeToolArgs({
+      data: { totalAmount: '١٢,٥٠٠', dueDate: '5-3' },
+      lines: [{ quantity: '٣', unitPrice: '1,250.50' }],
+      isActive: 'false',
+      hasBOM: 'نعم',
+      components: [{ quantity: '2', costPrice: '(300)' }],
+    });
+    const data = args.data as Record<string, unknown>;
+    expect(data.totalAmount).toBe(12500);
+    expect(data.dueDate).toBe(`${new Date().getFullYear()}-03-05`);
+    const lines = args.lines as Array<Record<string, unknown>>;
+    expect(lines[0].quantity).toBe(3);
+    expect(lines[0].unitPrice).toBe(1250.5);
+    // The Boolean('false') === true trap, killed at the gate:
+    expect(args.isActive).toBe(false);
+    expect(args.hasBOM).toBe(true);
+    const comps = args.components as Array<Record<string, unknown>>;
+    expect(comps[0].costPrice).toBe(-300);
+    expect(changed.sort()).toEqual(['components', 'data', 'hasBOM', 'isActive', 'lines']);
+  });
+
+  it('null-words become absence, code-like keys get Latin digits, text is trimmed', () => {
+    const { args } = sanitizeToolArgs({
+      phone: ' ٧٧٧١٢٣٤٥٦ ',
+      invoiceNumber: 'INV-١٢٣',
+      reference: '-',
+      paymentType: 'none',
+      notes: '  ملاحظة  ',
+    });
+    expect(args.phone).toBe('777123456');
+    expect(args.invoiceNumber).toBe('INV-123');
+    expect(args.reference).toBeNull();
+    expect(args.paymentType).toBe('none'); // enum-family keys are exempt
+    expect(args.notes).toBe('ملاحظة');
+  });
+
+  it('family patterns cover new keys (…Amount/…Date) without mangling free text', () => {
+    const { args } = sanitizeToolArgs({
+      shippingAmount: '250',
+      expectedDeliveryDate: '15-8',
+      description: '12-8 release',
+    });
+    expect((args as Record<string, unknown>).shippingAmount).toBe(250);
+    expect((args as Record<string, unknown>).expectedDeliveryDate).toBe(`${new Date().getFullYear()}-08-15`);
+    expect(args.description).toBe('12-8 release');
   });
 });

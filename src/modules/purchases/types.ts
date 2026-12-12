@@ -50,6 +50,8 @@ export interface PurchaseInvoice {
   updatedAt?: string;
   createdBy?: string;
   updatedBy?: string;
+  /** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+  docVersion?: number;
   lines: PurchaseInvoiceLine[];
 }
 
@@ -97,6 +99,8 @@ createdAt?: string;
 updatedAt?: string;
 createdBy?: string;
 updatedBy?: string;
+/** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+docVersion?: number;
 lines?: PurchaseOrderLine[];
 }
 
@@ -146,6 +150,8 @@ createdAt?: string;
 updatedAt?: string;
 createdBy?: string;
 updatedBy?: string;
+/** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+docVersion?: number;
 lines: PurchaseReturnLine[];
 }
 

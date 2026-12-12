@@ -125,6 +125,13 @@ function mapSupplier(row: Record<string, unknown>): Supplier {
   };
 }
 
+// Mirror of sales/api.ts: the DB rejects duplicate document numbers (0005
+// uniques); on a 23505 the caller re-allocates a fresh number and retries
+// instead of surfacing a raw constraint error to a second concurrent user.
+const isDuplicateKeyError = (err: string | undefined): boolean =>
+  !!err && /23505|duplicate key|unique constraint/i.test(err);
+const OCC_CONFLICT_MESSAGE_P = 'Document was modified by another user — reload the form';
+
 function mapInvoice(row: Record<string, unknown>): PurchaseInvoice {
   return {
     id: String(row.id),
@@ -153,6 +160,7 @@ function mapInvoice(row: Record<string, unknown>): PurchaseInvoice {
     notes: row.notes ? String(row.notes) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -204,6 +212,7 @@ function mapOrder(row: Record<string, unknown>): PurchaseOrder {
     notes: row.notes ? String(row.notes) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -253,6 +262,7 @@ function mapReturn(row: Record<string, unknown>): PurchaseReturn {
     reason: row.reason ? String(row.reason) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -868,13 +878,29 @@ export const purchasesApi = {
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.totalAmount * exchangeRate);
       const baseCurrencyPaid = data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * exchangeRate);
       if (isElectronPg()) {
-        const result = await invokePurchasesRpc('createInvoice', {
+        let result = await invokePurchasesRpc('createInvoice', {
           ...data,
           currencyCode,
           exchangeRate,
           baseCurrencyAmount,
           baseCurrencyPaid,
         });
+        // Sales parity: retry with a freshly allocated number on a unique
+        // conflict (two users creating invoices in the same second).
+        let attempts = 0;
+        while (!result.success && attempts < 4 && isDuplicateKeyError(result.error)) {
+          const num = await getNextDocumentNumber(data.companyId, 'purchase_invoice');
+          if (!num.success || !num.number) break;
+          data.invoiceNumber = num.number;
+          result = await invokePurchasesRpc('createInvoice', {
+            ...data,
+            currencyCode,
+            exchangeRate,
+            baseCurrencyAmount,
+            baseCurrencyPaid,
+          });
+          attempts++;
+        }
         return result.success
           ? { success: true, id: firstId(result.rows) }
           : { success: false, error: result.error };
@@ -918,7 +944,19 @@ export const purchasesApi = {
         sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) SELECT v.invoice_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.currency_code,v.exchange_rate,v.base_currency_line_total,v.unit_id,v.unit_factor,v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) ON true)`;
       }
       sql += ' SELECT id FROM inv';
-      const result = await adapter.query(sql, params);
+      let result = await adapter.query(sql, params);
+      // Sales parity: re-allocate + retry on a unique-number conflict.
+      // Invoice number is $3 in params; the idempotency arbiter (when a key
+      // is present) still wins first via ON CONFLICT DO NOTHING above.
+      let attempts = 0;
+      while (!result.success && isDuplicateKeyError(result.error) && attempts < 4) {
+        const num = await getNextDocumentNumber(data.companyId, 'purchase_invoice');
+        if (!num.success || !num.number) break;
+        data.invoiceNumber = num.number;
+        (params as unknown[])[2] = num.number;
+        result = await adapter.query(sql, params);
+        attempts++;
+      }
       if (result.success && result.rows?.[0]) {
         return { success: true, id: result.rows[0].id as string };
       }
@@ -944,7 +982,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateInvoice(id: string, companyId: string, data: Partial<PurchaseInvoice>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateInvoice(id: string, companyId: string, data: Partial<PurchaseInvoice> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1000,11 +1038,23 @@ export const purchasesApi = {
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC (2026-12-12 audit — purchases had none): bump doc_version
+      // and, when the editor supplied the version it loaded, land the write
+      // only if it is still current. One statement = no TOCTOU window;
+      // RETURNING distinguishes landed / conflict / gone.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Invoice not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1461,7 +1511,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateOrder(id: string, companyId: string, data: Partial<PurchaseOrder>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateOrder(id: string, companyId: string, data: Partial<PurchaseOrder> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1484,11 +1534,20 @@ export const purchasesApi = {
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC — same single-statement pattern as updateInvoice above.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Order not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1757,7 +1816,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateReturn(id: string, companyId: string, data: Partial<PurchaseReturn>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateReturn(id: string, companyId: string, data: Partial<PurchaseReturn> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1802,11 +1861,20 @@ export const purchasesApi = {
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC — same single-statement pattern as updateInvoice above.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Return not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }

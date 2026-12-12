@@ -21,6 +21,8 @@
  * call self-corrects instead of executing with dropped/garbage args.
  */
 
+import { parseFlexibleNumber, toLatinDigits } from './argNormalizers';
+
 type SchemaRecord = Record<string, unknown>;
 
 function asRecord(v: unknown): SchemaRecord | null {
@@ -38,7 +40,10 @@ function typeIssue(field: string, expected: string, value: unknown): string | nu
       if (typeof value === 'number') {
         return Number.isFinite(value) ? null : `الحقل "${field}" يجب أن يكون رقماً (وُصل ${String(value)})`;
       }
-      if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value.replace(/,/g, '')))) return null;
+      // Same parser the sanitizer uses: Arabic-Indic digits, decimal commas
+      // and parentheses negatives are numbers (Number('١٢٠٠') is NaN and used
+      // to false-reject perfectly good model output here).
+      if (typeof value === 'string' && parseFlexibleNumber(value) !== undefined) return null;
       return `الحقل "${field}" يجب أن يكون رقماً لا ${Array.isArray(value) ? 'مصفوفة' : typeof value}`;
     }
     case 'array':
@@ -98,7 +103,10 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
   if (issues.length >= 6) return;
 
   if (Array.isArray(prop.enum) && prop.enum.length > 0) {
-    const ok = prop.enum.some((e) => e === value || String(e) === String(value));
+    // Digit/space/case-insensitive compare: "١٥٪"... currency codes and
+    // status words arrive with Arabic digits or stray casing from models.
+    const norm = (x: unknown): string => toLatinDigits(String(x)).trim().toLowerCase();
+    const ok = prop.enum.some((e) => e === value || norm(e) === norm(value));
     if (!ok) {
       const allowed = prop.enum.slice(0, 8).map((e) => String(e)).join('، ');
       issues.push(`الحقل "${path}" يجب أن يكون أحد: ${allowed}`);
@@ -112,6 +120,35 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
       issues.push(issue);
       return;
     }
+  }
+
+  // Declared bounds (only enforced when the schema states them — tools that
+  // declare minimum/maximum/length limits get them at the gate instead of
+  // deep inside an API with a worse error).
+  const numValue = typeof value === 'number' ? value : parseFlexibleNumber(value);
+  if (typeof prop.minimum === 'number' && numValue !== undefined && numValue < prop.minimum) {
+    issues.push(`الحقل "${path}" يجب أن يكون ${prop.minimum} على الأقل (وُصل ${numValue})`);
+    return;
+  }
+  if (typeof prop.maximum === 'number' && numValue !== undefined && numValue > prop.maximum) {
+    issues.push(`الحقل "${path}" يجب أن يكون ${prop.maximum} على الأكثر (وُصل ${numValue})`);
+    return;
+  }
+  if (typeof prop.maxLength === 'number' && typeof value === 'string' && value.length > prop.maxLength) {
+    issues.push(`الحقل "${path}" طويل جداً (الحد الأقصى ${prop.maxLength} حرف)`);
+    return;
+  }
+  if (typeof prop.minLength === 'number' && typeof value === 'string' && value.trim() !== '' && value.length < prop.minLength) {
+    issues.push(`الحقل "${path}" قصير جداً (الحد الأدنى ${prop.minLength} حرف)`);
+    return;
+  }
+  if (typeof prop.maxItems === 'number' && Array.isArray(value) && value.length > prop.maxItems) {
+    issues.push(`الحقل "${path}" يحتوي عناصر أكثر من الحد (${prop.maxItems})`);
+    return;
+  }
+  if (typeof prop.minItems === 'number' && Array.isArray(value) && value.length < prop.minItems) {
+    issues.push(`الحقل "${path}" يحتاج ${prop.minItems} عناصر على الأقل`);
+    return;
   }
 
   if (depth >= 2) return;

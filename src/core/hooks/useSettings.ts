@@ -18,10 +18,12 @@ export function useDocumentSequences(companyId: string) {
     load();
   }, [companyId]);
 
-  const update = useCallback(async (id: string, data: Partial<DocumentSequence>) => {
+  const update = useCallback(async (id: string, data: Partial<DocumentSequence> & { expectedVersion?: number }) => {
     const result = await settingsApi.updateDocumentSequence(id, data, companyId);
     if (result.success) {
-      setSequences(prev => prev.map(s => s.id === id ? { ...s, ...data } : s));
+      // The server bumps `version` on every save (0017) — mirror it locally
+      // so the next save in this session guards against the fresh version.
+      setSequences(prev => prev.map(s => s.id === id ? { ...s, ...data, version: (s.version ?? 1) + 1 } : s));
     }
     return result;
   }, [companyId]);

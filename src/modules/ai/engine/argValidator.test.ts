@@ -31,6 +31,31 @@ describe('validateToolArgs (Phase-1 schema gate)', () => {
     expect(validateToolArgs(schema, { customerId: 'c1', amount: '500' })).toEqual([]);
   });
 
+  it('accepts Arabic-Indic digit numbers (same parser as the sanitizer, 2026-12-12)', () => {
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: '١٢٠٠' })).toEqual([]);
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: '12,5' })).toEqual([]);
+  });
+
+  it('enum compare tolerates digits/case/space noise', () => {
+    expect(validateToolArgs(schema, { customerId: 'c1', amount: 1, paymentType: ' CASH ' })).toEqual([]);
+  });
+
+  it('flags declared bounds (minimum/maximum/maxLength/maxItems)', () => {
+    const bounded = {
+      type: 'object',
+      properties: {
+        qty: { type: 'number', minimum: 1, maximum: 100 },
+        name: { type: 'string', maxLength: 3 },
+        tags: { type: 'array', maxItems: 2 },
+      },
+    };
+    expect(validateToolArgs(bounded, { qty: 0 }).join(' ')).toContain('qty');
+    expect(validateToolArgs(bounded, { qty: 101 }).join(' ')).toContain('qty');
+    expect(validateToolArgs(bounded, { qty: 50, name: 'abcd' }).join(' ')).toContain('name');
+    expect(validateToolArgs(bounded, { qty: 50, tags: [1, 2, 3] }).join(' ')).toContain('tags');
+    expect(validateToolArgs(bounded, { qty: 50, name: 'abc', tags: [1] })).toEqual([]);
+  });
+
   it('flags missing required fields', () => {
     const issues = validateToolArgs(schema, { lines: [] });
     expect(issues.join(' ')).toContain('customerId');

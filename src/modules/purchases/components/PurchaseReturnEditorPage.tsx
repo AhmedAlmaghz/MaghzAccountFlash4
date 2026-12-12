@@ -57,6 +57,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
   const [loading, setLoading] = useState(Boolean(id));
   const [status, setStatus] = useState<string>('draft');
   const [docNumber, setDocNumber] = useState('');
+  const [docVersion, setDocVersion] = useState(1);
 
   const backPath = '/purchases/returns';
   const draft = useMemo(() => ({ customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines }), [customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines]);
@@ -107,6 +108,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         setNotes(inv.notes ?? '');
         setStatus(inv.status ?? 'draft');
         setDocNumber(inv.returnNumber ?? '');
+        setDocVersion((inv as { docVersion?: number }).docVersion ?? 1);
         setLines(
           (inv.lines ?? []).map((l) => ({
             productId: l.productId ?? '',
@@ -160,6 +162,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
       // nothing (no request, no error the user can act on).
       companyId,
       returnNumber: docNumber,
+        expectedVersion: isEdit ? docVersion : undefined,
         supplierId: customerId || undefined,
         date,
         dueDate: dueDate || undefined,
@@ -204,7 +207,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         addToast('error', (result?.error as string) || t('common.error'));
       }
     },
-    [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber]
+    [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
   );
 
   const title = isEdit ? t('purchases.return.edit') : t('purchases.return.new');
