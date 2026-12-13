@@ -59,7 +59,19 @@ describe('AI provider defaults parity (electron/aiHandler.js ↔ browserBridge.t
     expect(browserBridge).not.toMatch(/JSON\.stringify\(m\.attachments\) : null/);
   });
 
-  it('both layers enforce the same provider host allow-list', () => {
+  // FREE CHOICE (2026-12-13): no host allow-list anywhere — both layers
+  // share only the transport rule (https, or http to local/private hosts)
+  // via the identically-named isLocalHttpHost helper. The former
+  // DEFAULT_PROVIDER_HOSTS gate blocked legitimate providers with
+  // "مزود الذكاء الاصطناعي غير مسموح به" and was removed on directive.
+  it('both layers share the free-endpoint transport rule (no host allow-list)', () => {
+    for (const src of [electronHandler, browserBridge]) {
+      expect(src).toContain('function isLocalHttpHost');
+      expect(src).not.toContain('DEFAULT_PROVIDER_HOSTS');
+      expect(src).not.toContain('غير مسموح به');
+      expect(src).toContain("parsed.protocol !== 'https:'");
+    }
+    // The known-provider hosts still resolve as presets in providers.ts.
     for (const host of [
       'api.openai.com',
       'api.anthropic.com',
@@ -71,8 +83,8 @@ describe('AI provider defaults parity (electron/aiHandler.js ↔ browserBridge.t
       'api.x.ai',
       'generativelanguage.googleapis.com',
     ]) {
-      expect(electronHandler).toContain(`'${host}'`);
-      expect(browserBridge).toContain(`'${host}'`);
+      expect(electronHandler).toContain(`'${host}':`);
+      expect(browserBridge).toContain(`'${host}':`);
     }
   });
 });

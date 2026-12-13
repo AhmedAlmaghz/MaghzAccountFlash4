@@ -16,8 +16,10 @@
  * provider itself is the only authority, proven by the test-connection
  * ping. The former regex/never-existed enforcement is gone on purpose:
  * catalogs rename models monthly and a stale gate only blocked users.
- * The SSRF host allow-list in the transports stays (key-exfiltration
- * guard); self-hosted endpoints join it via AI_ALLOWED_HOSTS.
+ * There is NO host allow-list (removed 2026-12-13 after it blocked
+ * legitimate providers): any https endpoint — plus http to loopback/
+ * private/LAN hosts — is reachable; the key goes only to the endpoint
+ * the user configured.
  *
  * The `DEFAULT_BASE_URL` / `DEFAULT_MODEL` consts stay declared in
  * electron/aiHandler.js and browserBridge.ts (pinned by

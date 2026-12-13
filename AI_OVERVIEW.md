@@ -1190,6 +1190,21 @@ linked from the settings UI for both primary and fallback routes.
   + browserBridge + aiGuards + AiSettingsPage suites green, vite build,
   check:gates.
 
+## 5ah. Phase-34 host allow-list abolished (2026-12-13)
+
+Phase-33 deliberately kept the SSRF host allow-list; users then hit
+"مزود الذكاء الاصطناعي غير مسموح به" for legitimate endpoints, and the
+product directive is unambiguous: provider choice is unrestricted.
+The allow-list (both transports' DEFAULT_PROVIDER_HOSTS sets and the
+AI_ALLOWED_HOSTS env) is REMOVED. Both normalizeBaseUrl implementations
+now share one transport rule, pinned by providerDefaults.test.ts:
+valid URL, https everywhere except http to loopback/private/LAN hosts
+(isLocalHttpHost — localhost, 127/8, 10/8, 172.16/12, 192.168/16,
+*.local) so Ollama/LM Studio on a LAN IP work. The API key goes only to
+the endpoint the user configured, like every other AI client. The
+providers/providerDefaults suites pin the NEGATIVE (no allow-list
+tokens in either transport) so the gate cannot silently return.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

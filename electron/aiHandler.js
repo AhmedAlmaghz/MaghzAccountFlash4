@@ -72,29 +72,26 @@ const PRESET_MODEL_BY_HOST = {
 
 const ENC_PREFIX = 'enc:v1:';
 
-// Do not let a renderer turn the AI proxy into an SSRF primitive or exfiltrate
-// its API key to an arbitrary endpoint. Self-hosted providers can be enabled
-// explicitly through AI_ALLOWED_HOSTS (comma-separated).
-const DEFAULT_PROVIDER_HOSTS = new Set([
-  'api.openai.com',
-  'api.anthropic.com',
-  'openrouter.ai',
-  'api.groq.com',
-  'api.deepseek.com',
-  'api.mistral.ai',
-  'api.together.xyz',
-  'api.x.ai',
-  'generativelanguage.googleapis.com',
-  'api.typesafe.ai',
-  'localhost',
-  '127.0.0.1',
-  '::1',
-]);
-const configuredProviderHosts = (process.env.AI_ALLOWED_HOSTS || '')
-  .split(',')
-  .map((host) => host.trim().toLowerCase())
-  .filter(Boolean);
-for (const host of configuredProviderHosts) DEFAULT_PROVIDER_HOSTS.add(host);
+// Provider endpoints are FREE choice (product directive 2026-12-13): any
+// host the user configured is reachable — the former host allow-list (and
+// its env knob) was removed after it blocked legitimate providers. The API
+// key goes only to the endpoint the user set, like every other AI client.
+// The remaining transport rule lives in normalizeBaseUrl: https everywhere,
+// except plain http to loopback/private/LAN hosts (local model servers).
+function isLocalHttpHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
+  if (host.endsWith('.local')) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 127) return true;                        // 127.0.0.0/8 loopback
+  if (a === 10) return true;                         // 10.0.0.0/8 private
+  if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12 private
+  if (a === 192 && b === 168) return true;           // 192.168.0.0/16 private
+  return false;
+}
 
 // In-memory cache of decrypted API keys, isolated per company.
 // Entries carry a timestamp and expire after 15 minutes: a key rotated
@@ -296,13 +293,8 @@ function normalizeBaseUrl(url) {
   } catch {
     throw new Error('عنوان مزود الذكاء الاصطناعي غير صالح');
   }
-  const localProvider = DEFAULT_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())
-    && ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(localProvider && parsed.protocol === 'http:')) {
-    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS');
-  }
-  if (!DEFAULT_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error('مزود الذكاء الاصطناعي غير مسموح به');
+  if (parsed.protocol !== 'https:' && !(isLocalHttpHost(parsed.hostname) && parsed.protocol === 'http:')) {
+    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS (أو HTTP فقط لمزود محلي أو على شبكتك المحلية)');
   }
   return parsed.toString().replace(/\/+$/, '');
 }

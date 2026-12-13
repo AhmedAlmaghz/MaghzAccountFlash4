@@ -234,22 +234,25 @@ const PRESET_MODEL_BY_HOST: Record<string, string> = {
 // ./providerPolicy.js (Phase-2 shared core — single source for both
 // transports; streaming stays below the 120s renderer watchdog).
 
-// Same allow-list as aiHandler.js — prevents SSRF / key exfiltration.
-const DEFAULT_PROVIDER_HOSTS = new Set([
-  'api.openai.com',
-  'api.anthropic.com',
-  'openrouter.ai',
-  'api.groq.com',
-  'api.deepseek.com',
-  'api.mistral.ai',
-  'api.together.xyz',
-  'api.x.ai',
-  'generativelanguage.googleapis.com',
-  'api.typesafe.ai',
-  'localhost',
-  '127.0.0.1',
-  '::1',
-]);
+// Same transport rule as aiHandler.js (parity pinned by
+// providerDefaults.test.ts): provider endpoints are FREE choice — no host
+// allow-list (the former gate was removed 2026-12-13 on product directive
+// after it blocked legitimate providers). https everywhere, except plain
+// http to loopback/private/LAN hosts (local model servers).
+function isLocalHttpHost(hostname: string): boolean {
+  const host = String(hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
+  if (host.endsWith('.local')) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 127) return true;                        // 127.0.0.0/8 loopback
+  if (a === 10) return true;                         // 10.0.0.0/8 private
+  if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12 private
+  if (a === 192 && b === 168) return true;           // 192.168.0.0/16 private
+  return false;
+}
 
 function normalizeBaseUrl(url: string): string {
   const normalized = (url || DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -259,13 +262,8 @@ function normalizeBaseUrl(url: string): string {
   } catch {
     throw new Error('عنوان مزود الذكاء الاصطناعي غير صالح');
   }
-  const host = parsed.hostname.toLowerCase();
-  const localProvider = DEFAULT_PROVIDER_HOSTS.has(host) && ['localhost', '127.0.0.1', '::1'].includes(host);
-  if (parsed.protocol !== 'https:' && !(localProvider && parsed.protocol === 'http:')) {
-    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS');
-  }
-  if (!DEFAULT_PROVIDER_HOSTS.has(host)) {
-    throw new Error('مزود الذكاء الاصطناعي غير مسموح به');
+  if (parsed.protocol !== 'https:' && !(isLocalHttpHost(parsed.hostname) && parsed.protocol === 'http:')) {
+    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS (أو HTTP فقط لمزود محلي أو على شبكتك المحلية)');
   }
   return parsed.toString().replace(/\/+$/, '');
 }

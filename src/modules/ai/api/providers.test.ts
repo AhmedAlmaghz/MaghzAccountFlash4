@@ -40,15 +40,24 @@ describe('provider registry (B1)', () => {
     }
   });
 
-  it('every non-custom host is inside the SSRF allow-list (both transports)', () => {
+  // FREE CHOICE (2026-12-13): transports must NOT carry a host allow-list —
+  // the user may point at any provider endpoint. Pinned negatively so the
+  // gate cannot silently come back.
+  it('transports carry no host allow-list (free endpoint choice)', () => {
     const root = resolve(__dirname, '../../../..');
     const bridge = readFileSync(resolve(root, 'src/modules/ai/api/browserBridge.ts'), 'utf-8');
     const main = readFileSync(resolve(root, 'electron/aiHandler.js'), 'utf-8');
+    for (const src of [bridge, main]) {
+      expect(src).not.toContain('DEFAULT_PROVIDER_HOSTS');
+      expect(src).not.toContain('AI_ALLOWED_HOSTS');
+      expect(src).not.toContain('غير مسموح به');
+      expect(src).toContain('function isLocalHttpHost');
+    }
+    // Preset hosts remain the default-model resolution keys in both maps.
     for (const p of PROVIDER_PRESETS) {
       for (const host of p.hosts) {
-        if (['localhost', '127.0.0.1', '::1'].includes(host)) continue;
-        expect(bridge).toContain(`'${host}'`);
-        expect(main).toContain(`'${host}'`);
+        expect(bridge).toContain(`'${host}':`);
+        expect(main).toContain(`'${host}':`);
       }
     }
   });
