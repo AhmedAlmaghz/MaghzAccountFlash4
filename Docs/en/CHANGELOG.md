@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.48.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.49.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.48.0"
+version: "0.49.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,19 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.48.0`
+- **Current version:** `v0.49.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.49.0 — Scheduled automatic backups + one-click Google Drive linking
+
+<sub>2026-12-13</sub>
+
+- **Full backup scheduling:** daily at a chosen time, weekly on a chosen day, or every N hours — to this device (OPFS) and Google Drive together, with retention pruning and optional encryption under an app-managed key generated once and revealed to the user a single time. The scheduler runs while the app is open, catches up slots missed while it was closed, and records failures in the page instead of interrupting work. Legacy daily settings migrate automatically.
+- **Google Drive done professionally:** on desktop, the official installed-app OAuth flow (PKCE + loopback through the system browser) — one "Sign in with Google" click links the account, tokens live in the OS-keychain vault and renew silently so scheduled backups run unattended. Scope is `drive.file` only, with resumable chunked uploads for large envelopes. On web, silent renewal and the linked account's email. The OAuth client ID is a one-time admin setup (`GOOGLE_DRIVE_CLIENT_ID` at build time or the advanced per-company field) — end users only sign in.
+- **Rebuilt backup page:** status with next-run preview, last schedule error surfacing, and automatic unlocking of scheduled encrypted backups on restore (same device).
 
 ## v0.48.0 — Multi-user hardening: atomic year-reset numbering, completed optimistic concurrency, precise AI inputs
 

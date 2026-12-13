@@ -6,7 +6,7 @@ slug: "ar/08-sales/03-quotations"
 group: "المبيعات"
 language: "ar"
 created: 2026-09-12
-version: "0.48.0"
+version: "0.49.0"
 author: "Ahmed Almaghz"
 ---
 
