@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.49.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.50.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.49.0"
+version: "0.50.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,19 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.49.0`
+- **Current version:** `v0.50.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.50.0 — Complete freedom to choose any AI provider and model
+
+<sub>2026-12-13</sub>
+
+- **Five new providers:** Claude (Anthropic), DeepSeek, Mistral, Together and xAI join Gemini, OpenAI, OpenRouter, Groq, Ollama and Custom — all over the unified transport, each with a verified-live direct API-key creation page linked next to the key fields (primary and fallback), resolved from the current base-URL host.
+- **Model restrictions abolished entirely:** no more per-provider name regexes, blocklists or "never existed" ghost gates on any path — save and test accept whatever model name the user types, and the provider itself (via the real test-connection ping) is the only validator. Switching providers no longer touches the model field, and fetching the live model catalog only offers suggestions without ever overwriting the user's choice.
+- Quick presets are now optional shortcuts that merely prefill the base URL — URL, model and key are fully free-form (the SSRF host allow-list against key exfiltration remains, extended to the new providers; self-hosted hosts join via `AI_ALLOWED_HOSTS`).
 
 ## v0.49.0 — Scheduled automatic backups + one-click Google Drive linking
 

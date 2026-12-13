@@ -6,7 +6,7 @@ slug: "en/02-getting-started/02-first-run-wizard"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "0.49.0"
+version: "0.50.0"
 author: "Ahmed Almaghz"
 ---
 
