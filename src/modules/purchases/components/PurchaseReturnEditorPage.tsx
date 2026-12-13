@@ -120,6 +120,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
             unitName: l.unitName,
             quantity: l.quantity ?? 1,
             unitPrice: l.unitPrice ?? 0,
+            priceManual: true,
           }))
         );
       } else {
@@ -285,6 +286,10 @@ export const PurchaseReturnEditorPage: React.FC = () => {
           lines={lines}
           onChange={setLines}
           priceType="cost"
+          partyId={customerId}
+          partyKind="supplier"
+          currencyCode={currencyCode}
+          exchangeRate={exchangeRate}
         />
       </Card>
 

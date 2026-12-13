@@ -21,6 +21,7 @@ import { posApi } from '../api';
 import { usePosStore, computeCartTotals } from '../store';
 import { useActivePosShift, useShiftSummary } from '../hooks/usePosShifts';
 import { printPosReceipt } from '../receipt';
+import { getLastPartyPrice } from '@/core/pricing/lastPartyPrice';
 import type { PosProduct } from '../types';
 
 /**
@@ -165,7 +166,26 @@ export const PosTerminalPage: React.FC = () => {
       vatPercent: vatRate,
       stockQty: p.stockQty,
     });
-  }, [cart, vatRate]);
+    // Party-aware pricing without slowing the tap: if this customer has
+    // bought this product before, swap the card default for their last
+    // transacted price — unless the cashier already touched the line.
+    const partyId = usePosStore.getState().customerId;
+    if (partyId && companyId) {
+      void getLastPartyPrice({
+        companyId,
+        kind: 'customer',
+        partyId,
+        productId: p.id,
+      }).then((last) => {
+        if (!last) return;
+        const state = usePosStore.getState();
+        const line = state.lines.find((l) => l.productId === p.id);
+        if (line && line.unitPrice === p.salePrice) {
+          state.setUnitPrice(p.id, last.unitPrice);
+        }
+      }).catch(() => undefined);
+    }
+  }, [cart, vatRate, companyId]);
 
   const handleScanOrEnter = useCallback(async (code: string) => {
     const cleaned = code.trim();

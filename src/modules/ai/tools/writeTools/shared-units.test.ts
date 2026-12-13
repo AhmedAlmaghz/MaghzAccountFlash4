@@ -4,11 +4,17 @@ vi.mock('@/modules/inventory/api', () => ({
   inventoryApi: {
     getProductUnits: vi.fn(),
     ensureBaseProductUnit: vi.fn(),
+    getProducts: vi.fn(),
   },
 }));
 
+vi.mock('@/core/pricing/lastPartyPrice', () => ({
+  getLastPartyPrice: vi.fn(),
+}));
+
 import { inventoryApi } from '@/modules/inventory/api';
-import { parseLines, resolveLineUnits, summarizeDocLines } from './shared';
+import { getLastPartyPrice } from '@/core/pricing/lastPartyPrice';
+import { parseLines, resolveLineUnits, applyPartyLastPrices, summarizeDocLines } from './shared';
 
 const COMPANY_ID = '00000000-0000-0000-0000-000000000001';
 const PRODUCT_ID = '00000000-0000-0000-0000-000000000002';
@@ -153,11 +159,16 @@ describe('parseLines — unit fields + zero price guard (U3)', () => {
     expect('error' in both).toBe(true);
   });
 
-  it('rejects unitPrice <= 0 (zero used to pass and book a free line)', () => {
+  // Superseded 2026-12-14: a missing/zero price is no longer a parse
+  // error — applyPartyLastPrices fills it (party history → catalog →
+  // card default) and fails honestly only when NO source exists.
+  it('accepts a missing/zero price for downstream auto-fill', () => {
     const zero = parseLines([{ productId: 'p1', quantity: 1, unitPrice: 0 }]);
-    expect('error' in zero).toBe(true);
-    if (!('error' in zero)) return;
-    expect(zero.error).toMatch(/سعر الوحدة مطلوب/);
+    expect('error' in zero).toBe(false);
+    const missing = parseLines([{ productId: 'p1', quantity: 1 }]);
+    expect('error' in missing).toBe(false);
+    const negative = parseLines([{ productId: 'p1', quantity: 1, unitPrice: -3 }]);
+    expect('error' in negative).toBe(true);
   });
 });
 
@@ -178,5 +189,60 @@ describe('summarizeDocLines — unit visibility (U4)', () => {
     ]);
     expect(s).not.toContain('الوحدات');
     expect(s).toContain('1 أصناف');
+  });
+});
+
+describe('applyPartyLastPrices — auto-fill chain (2026-12-14)', () => {
+  const baseLine = { productId: PRODUCT_ID, quantity: 2, unitPrice: 0, unitId: 'pu-carton', unitFactor: 12, baseQuantity: 24, discountPercent: 0, vatPercent: 0, catalogPrice: 12000 };
+
+  it('prefers the party last price and notes its source', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue({
+      unitPrice: 11500, date: '2026-12-01', docNumber: 'INV-9', source: 'last-sale', unitConverted: false,
+    } as never);
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [baseLine], 'cust-1');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(11500);
+    expect(res[0].lastPartyPrice?.docNumber).toBe('INV-9');
+    expect(res[0].priceNote).toContain('آخر فاتورة بيع');
+    expect(getLastPartyPrice).toHaveBeenCalledWith(expect.objectContaining({ kind: 'customer', partyId: 'cust-1' }));
+  });
+
+  it('falls back to the chosen unit catalog price when no history', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue(null);
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [baseLine], 'cust-new');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(12000);
+    expect(res[0].priceNote).toBeUndefined();
+  });
+
+  it('falls back to the product card default when the unit has no price', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue(null);
+    vi.mocked(inventoryApi.getProducts).mockResolvedValue({
+      success: true,
+      data: [{ id: PRODUCT_ID, salePrice: 1050, costPrice: 800 }],
+    } as never);
+    const res = await applyPartyLastPrices(COMPANY_ID, 'purchase', [{ ...baseLine, catalogPrice: undefined }], 'sup-1');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(800); // purchase → costPrice card default
+  });
+
+  it('never touches an explicitly stated price', async () => {
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [{ ...baseLine, unitPrice: 777 }], 'cust-1');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(777);
+    expect(getLastPartyPrice).not.toHaveBeenCalled();
+  });
+
+  it('fails honestly when no price source exists anywhere', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue(null);
+    vi.mocked(inventoryApi.getProducts).mockResolvedValue({ success: true, data: [] } as never);
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [{ ...baseLine, catalogPrice: undefined }], 'cust-new');
+    expect('error' in res).toBe(true);
+    if (!('error' in res)) return;
+    expect(res.error).toMatch(/لا يوجد سعر متاح/);
   });
 });

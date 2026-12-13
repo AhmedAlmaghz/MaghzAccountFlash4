@@ -130,6 +130,7 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
             unitName: l.unitName,
             quantity: l.quantity,
             unitPrice: l.unitPrice,
+            priceManual: true,
           }))
         );
       } else {
@@ -339,6 +340,10 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
           lines={lines}
           onChange={setLines}
           priceType="cost"
+          partyId={customerId}
+          partyKind="supplier"
+          currencyCode={currencyCode}
+          exchangeRate={exchangeRate}
         />
       </Card>
 

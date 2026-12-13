@@ -10,6 +10,7 @@ import {
   computeHeaderDiscount,
   parseLines,
   resolveLineUnits,
+  applyPartyLastPrices,
   resolveInvoiceId,
   LINES_SCHEMA,
 } from './shared';
@@ -128,8 +129,13 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'purchase_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      // Unspecified prices auto-fill: this supplier's last charged price,
+      // then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'purchase', resolved, supplierId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // Phase A-1 (0007): per-line discount/VAT removed — the invoice head
       // carries discountAmount/vatAmount below.
       const lines = resolved.map((l) => ({ ...l, lineTotal: round2(l.quantity * l.unitPrice) }));
@@ -168,7 +174,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
-      const mismatchNotesPur = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesPur = resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         invoiceId: res.id,
@@ -214,10 +220,10 @@ export const purchasesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة التقديري (سعر التكلفة)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر شراء من هذا المورد ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -231,8 +237,11 @@ export const purchasesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل في lines' };
       const parsedOrder = parseLines(rawLines);
       if ('error' in parsedOrder) return { error: parsedOrder.error };
-      const resolvedOrder = await resolveLineUnits(ctx.companyId, 'purchase', parsedOrder);
+      let resolvedOrder = await resolveLineUnits(ctx.companyId, 'purchase', parsedOrder);
       if ('error' in resolvedOrder) return { error: resolvedOrder.error };
+      const pricedOrder = await applyPartyLastPrices(ctx.companyId, 'purchase', resolvedOrder, supplierId);
+      if ('error' in pricedOrder) return { error: pricedOrder.error };
+      resolvedOrder = pricedOrder;
       const lines = resolvedOrder.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -261,7 +270,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الأمر' };
-      const mismatchNotesOrd = resolvedOrder.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesOrd = resolvedOrder.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return { created: true, orderId: res.id, orderNumber: docNumber.number, totalAmount, ...(mismatchNotesOrd.length > 0 ? { priceMismatchNotes: mismatchNotesOrd } : {}) };
     },
   },
@@ -288,10 +297,10 @@ export const purchasesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية المرتجعة بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة (سعر التكلفة)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر شراء من هذا المورد ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -305,8 +314,11 @@ export const purchasesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل' };
       const parsedRet = parseLines(rawLines);
       if ('error' in parsedRet) return { error: parsedRet.error };
-      const resolvedRet = await resolveLineUnits(ctx.companyId, 'purchase', parsedRet);
+      let resolvedRet = await resolveLineUnits(ctx.companyId, 'purchase', parsedRet);
       if ('error' in resolvedRet) return { error: resolvedRet.error };
+      const pricedRet = await applyPartyLastPrices(ctx.companyId, 'purchase', resolvedRet, supplierId);
+      if ('error' in pricedRet) return { error: pricedRet.error };
+      resolvedRet = pricedRet;
       const lines = resolvedRet.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -341,7 +353,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء المردود' };
-      const mismatchNotesRetP = resolvedRet.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesRetP = resolvedRet.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         returnId: res.id,

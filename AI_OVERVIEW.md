@@ -1205,6 +1205,24 @@ the endpoint the user configured, like every other AI client. The
 providers/providerDefaults suites pin the NEGATIVE (no allow-list
 tokens in either transport) so the gate cannot silently return.
 
+## 5ai. Phase-35 party-aware automatic pricing (2026-12-14)
+
+Selecting a product on a sale/purchase document now auto-fills the unit
+price from THIS party's last transacted price for that product
+(`src/core/pricing/lastPartyPrice.ts` — posted documents only, same-unit
+rows preferred, cross-unit/currency conversion through base amounts),
+falling back to the product card default on first-ever transaction.
+Surfaces: DocumentItemsGrid (partyId/partyKind/currency props; price
+re-resolves on product/unit/party change; manual edits and prices
+loaded from saved documents — priceManual — are never overwritten;
+last-price source shown under the line), POS add-to-cart (non-blocking
+patch, only while the price is still the untouched card default), and
+the AI write tools (unitPrice became optional in LINES_SCHEMA +
+parseLines; applyPartyLastPrices fills last-party → unit catalog →
+card default with card/execution parity via summarizeDocLinesAsync).
+Explicit user/model prices are never touched; a line with no price
+source at all fails honestly instead of booking zero.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

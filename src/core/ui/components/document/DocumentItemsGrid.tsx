@@ -1,10 +1,11 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { ProductSelect, ProductUnitSelect } from '@/core/ui/components/smart';
 import { Input } from '../Input';
 import { Button } from '../Button';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import type { Product, ProductUnit } from '@/modules/inventory/types';
+import { getLastPartyPrice, type PartyKind } from '@/core/pricing/lastPartyPrice';
 
 export interface DocumentLine {
   productId: string;
@@ -16,6 +17,10 @@ export interface DocumentLine {
   unitName?: string;
   quantity: number;
   unitPrice: number;
+  /** User typed this price (or it was loaded from a saved document) — never auto-overwritten. */
+  priceManual?: boolean;
+  /** Date (YYYY-MM-DD) of the party's last transaction this price came from. */
+  lastPriceDate?: string;
 }
 
 export interface DocumentItemsGridProps {
@@ -25,6 +30,17 @@ export interface DocumentItemsGridProps {
   priceType?: 'sale' | 'cost';
   showUnit?: boolean;
   disabled?: boolean;
+  /**
+   * Party-aware pricing (2026-12-14): when set, picking a product (or
+   * changing the party/unit) auto-fills the unit price from this party's
+   * last transacted price for the product, falling back to the product
+   * card default on first-ever transaction. Manually edited prices and
+   * prices loaded from saved documents are never overwritten.
+   */
+  partyId?: string;
+  partyKind?: PartyKind;
+  currencyCode?: string;
+  exchangeRate?: number;
 }
 
 export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
@@ -34,6 +50,10 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
   priceType = 'sale',
   showUnit = true,
   disabled = false,
+  partyId,
+  partyKind,
+  currencyCode,
+  exchangeRate,
 }) => {
   const { t } = useTranslation();
 
@@ -45,6 +65,109 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
     },
     [disabled, lines, onChange]
   );
+
+  // Ref mirror for async price resolution: patches must land on the LATEST
+  // lines, not the closure captured when the fetch started.
+  const linesRef = useRef(lines);
+  useEffect(() => {
+    linesRef.current = lines;
+  });
+
+  const patchLineLatest = useCallback(
+    (index: number, patch: Partial<DocumentLine>) => {
+      if (disabled) return;
+      const cur = linesRef.current;
+      if (!cur[index]) return;
+      onChange(cur.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+    },
+    [disabled, onChange]
+  );
+
+  /**
+   * Resolve this party's last transacted price for a line and apply it
+   * (unless the user edited the price meanwhile). When there is no
+   * history, `fallbackPrice` (product card default) applies instead.
+   */
+  const resolveLinePrice = useCallback(
+    async (index: number, productId: string, unitId: string | undefined, unitFactor: number | undefined, fallbackPrice?: number) => {
+      if (!partyKind || !partyId || !productId) return;
+      const last = await getLastPartyPrice({
+        companyId,
+        kind: partyKind,
+        partyId,
+        productId,
+        unitId: unitId ?? null,
+        unitFactor,
+        currencyCode: currencyCode ?? null,
+        exchangeRate,
+      });
+      const cur = linesRef.current[index];
+      if (!cur || cur.productId !== productId || cur.priceManual) return;
+      if (last) {
+        patchLineLatest(index, { unitPrice: last.unitPrice, lastPriceDate: last.date ?? undefined });
+      } else if (fallbackPrice !== undefined) {
+        patchLineLatest(index, { unitPrice: fallbackPrice, lastPriceDate: undefined });
+      }
+    },
+    [partyKind, partyId, companyId, currencyCode, exchangeRate, patchLineLatest]
+  );
+
+  // Party switched → reprice untouched lines for the new party (last
+  // transacted price, else the product card default). Lines loaded from
+  // a saved document carry priceManual and are never touched; the effect
+  // skips its first run so merely mounting an editor reprices nothing.
+  const prevPartyRef = useRef(partyId);
+  useEffect(() => {
+    if (prevPartyRef.current === partyId) return;
+    prevPartyRef.current = partyId;
+    if (!partyId || !partyKind || disabled) return;
+    let cancelled = false;
+    void (async () => {
+      let defaults = new Map<string, Product>();
+      const loadDefaults = async () => {
+        if (defaults.size > 0) return;
+        try {
+          const { inventoryApi } = await import('@/modules/inventory/api');
+          const res = await inventoryApi.getProducts(companyId);
+          if (res.success && res.data) defaults = new Map(res.data.map((p) => [p.id, p]));
+        } catch {
+          // defaults stay empty — lines keep their current price then
+        }
+      };
+      const snapshot = linesRef.current;
+      for (let i = 0; i < snapshot.length; i++) {
+        const line = snapshot[i];
+        if (!line?.productId || line.priceManual) continue;
+        const last = await getLastPartyPrice({
+          companyId,
+          kind: partyKind,
+          partyId,
+          productId: line.productId,
+          unitId: line.unitId ?? null,
+          unitFactor: line.unitFactor,
+          currencyCode: currencyCode ?? null,
+          exchangeRate,
+        }).catch(() => null);
+        if (cancelled) return;
+        const cur = linesRef.current[i];
+        if (!cur || cur.productId !== line.productId || cur.priceManual) continue;
+        if (last) {
+          patchLineLatest(i, { unitPrice: last.unitPrice, lastPriceDate: last.date ?? undefined });
+        } else {
+          await loadDefaults();
+          const prod = defaults.get(line.productId);
+          if (prod) {
+            patchLineLatest(i, {
+              unitPrice: priceType === 'sale' ? prod.salePrice ?? 0 : prod.costPrice ?? 0,
+              lastPriceDate: undefined,
+            });
+          }
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [partyId]);
 
   const removeLine = useCallback(
     (index: number) => {
@@ -71,19 +194,28 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
   const handleProductChange = useCallback(
     (index: number, product: Product | null) => {
       if (!product) {
-        updateLine(index, { productId: '', productName: '' });
+        updateLine(index, { productId: '', productName: '', priceManual: false, lastPriceDate: undefined });
         return;
       }
       const current = lines[index];
-      const price = current.unitPrice > 0 ? current.unitPrice : priceType === 'sale' ? product.salePrice ?? 0 : product.costPrice ?? 0;
+      const cardDefault = priceType === 'sale' ? product.salePrice ?? 0 : product.costPrice ?? 0;
+      const isNewProduct = product.id !== current.productId;
+      // New product → fresh price resolution (party last price → card
+      // default). Same product re-picked → keep whatever price state it had.
+      const price = isNewProduct ? cardDefault : current.unitPrice > 0 ? current.unitPrice : cardDefault;
       updateLine(index, {
         productId: product.id,
         productName: product.nameAr,
         productCode: product.code,
         unitPrice: price,
+        priceManual: isNewProduct ? false : current.priceManual,
+        lastPriceDate: isNewProduct ? undefined : current.lastPriceDate,
       });
+      if (isNewProduct) {
+        void resolveLinePrice(index, product.id, current.unitId, current.unitFactor, cardDefault);
+      }
     },
-    [lines, priceType, updateLine]
+    [lines, priceType, updateLine, resolveLinePrice]
   );
 
   const handleUnitsLoad = useCallback(
@@ -181,7 +313,14 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
                     companyId={companyId}
                     productId={line.productId || ''}
                     value={line.unitId}
-                    onChange={(u) => updateLine(index, { unitId: u?.id, unitFactor: u?.factor ?? 1, unitName: u?.unitName ?? u?.unitCode, baseQuantity: u ? u.factor * line.quantity : line.baseQuantity })}
+                    onChange={(u) => {
+                      updateLine(index, { unitId: u?.id, unitFactor: u?.factor ?? 1, unitName: u?.unitName ?? u?.unitCode, baseQuantity: u ? u.factor * line.quantity : line.baseQuantity });
+                      // Unit switched: an auto-filled price must convert to
+                      // the new unit (manual prices stay exactly as typed).
+                      if (!line.priceManual && line.productId) {
+                        void resolveLinePrice(index, line.productId, u?.id, u?.factor ?? 1, undefined);
+                      }
+                    }}
                     onUnitsLoad={(units) => handleUnitsLoad(index, units)}
                     placeholder={t('common.unit')}
                   />
@@ -213,7 +352,7 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
                   step="any"
                   inputMode="decimal"
                   value={String(line.unitPrice)}
-                  onChange={(e) => updateLine(index, { unitPrice: Number(e.target.value) || 0 })}
+                  onChange={(e) => updateLine(index, { unitPrice: Number(e.target.value) || 0, priceManual: true, lastPriceDate: undefined })}
                   onKeyDown={(e) => onRowKeyDown(index, e)}
                   size="lg"
                   className="text-end text-base font-semibold tabular-nums"
@@ -238,6 +377,15 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
               {showUnit && line.unitFactor && line.unitFactor !== 1 && (
                 <div className="md:col-span-full text-xs text-zinc-400 px-1">
                   ≈ {(line.quantity * (line.unitFactor || 1)).toFixed(2)} {t('common.baseUnit')}
+                </div>
+              )}
+
+              {line.lastPriceDate && !line.priceManual && (
+                <div className="md:col-span-full text-xs text-primary-600 dark:text-primary-400 px-1">
+                  {t(partyKind === 'supplier' ? 'common.lastPurchasePriceHint' : 'common.lastSalePriceHint', {
+                    price: line.unitPrice.toFixed(2),
+                    date: line.lastPriceDate,
+                  })}
                 </div>
               )}
             </div>

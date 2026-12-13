@@ -7,7 +7,7 @@ import { purchasesApi } from '@/modules/purchases/api';
 import { crmApi } from '@/modules/crm/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { getNextDocumentNumber } from '@/core/api';
-import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, summarizeDocLinesAsync, LINES_SCHEMA } from './writeTools/shared';
+import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, applyPartyLastPrices, summarizeDocLinesAsync, LINES_SCHEMA } from './writeTools/shared';
 import { guardedQuery } from './reportCommon';
 
 // ─── Helpers (mirror writeTools.ts) ───────────────────────────────────────
@@ -95,8 +95,11 @@ export const wizardTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'sales_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // P2 fix: the old code priced lines with the RAW parsed discount and
       // full vatRate even when the company DISABLED invoice discount/VAT
       // display (invoice.showDiscount/showVat) — the wizard silently recorded
@@ -183,7 +186,7 @@ export const wizardTools: ToolDefinition[] = [
           ? { discountSkipped: true, discountNote: 'الخصم معطل في إعدادات الشركة (invoice.showDiscount) — سُجلت الفاتورة بدون خصم' }
           : {}),
         ...(resolved.some((l) => l.priceMismatchNote)
-          ? { priceMismatchNotes: resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote) }
+          ? { priceMismatchNotes: resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n)) }
           : {}),
         note: paymentType === 'cash'
           ? 'فاتورة نقدية مرحّلة — المبلغ مُقيَّد على الخزنة ولا يوجد دين على العميل'
@@ -239,8 +242,11 @@ export const wizardTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'purchase_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      const priced = await applyPartyLastPrices(ctx.companyId, 'purchase', resolved, supplierId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // P2 fix (mirrors the sales twin above): zero disabled tax components
       // BEFORE totals when the company disabled invoice discount/VAT display.
       const lines = resolved.map((l) => {
@@ -319,7 +325,7 @@ export const wizardTools: ToolDefinition[] = [
           ? { discountSkipped: true, discountNote: 'الخصم معطل في إعدادات الشركة (invoice.showDiscount) — سُجلت الفاتورة بدون خصم' }
           : {}),
         ...(resolved.some((l) => l.priceMismatchNote)
-          ? { priceMismatchNotes: resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote) }
+          ? { priceMismatchNotes: resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n)) }
           : {}),
         note: paymentType === 'cash'
           ? 'فاتورة مشتريات نقدية مرحّلة — المبلغ مُخصم من الخزنة ولا توجد ذمة للمورد'

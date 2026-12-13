@@ -4661,6 +4661,8 @@
     "addLine": "إضافة سطر",
     "noLines": "لا توجد بنود",
     "baseUnit": "الوحدة الأساسية",
+    "lastSalePriceHint": "آخر سعر بيع لهذا العميل: {{price}} بتاريخ {{date}}",
+    "lastPurchasePriceHint": "آخر سعر شراء من هذا المورد: {{price}} بتاريخ {{date}}",
     "unsavedChanges": "تغييرات غير محفوظة",
     "unsavedChangesDesc": "لديك تغييرات غير محفوظة. مغادرة بدون حفظ؟",
     "leave": "مغادرة",

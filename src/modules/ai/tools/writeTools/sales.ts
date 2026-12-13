@@ -10,6 +10,7 @@ import {
   computeHeaderDiscount,
   parseLines,
   resolveLineUnits,
+  applyPartyLastPrices,
   resolveInvoiceId,
   LINES_SCHEMA,
 } from './shared';
@@ -137,8 +138,13 @@ export const salesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'sales_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      // Unspecified prices auto-fill: this customer's last transacted
+      // price, then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // Phase A-1 (0007): per-line discount/VAT columns were DROPPED from
       // sales_invoice_lines — both values live on the invoice head now.
       // resolveLineUnits still returns them as 0 for the shared ResolvedLine
@@ -189,7 +195,7 @@ export const salesWriteTools: ToolDefinition[] = [
         ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
-      const mismatchNotes = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotes = resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         invoiceId: res.id,
@@ -269,8 +275,13 @@ export const salesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'quotation');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم العرض' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      // Unspecified prices auto-fill: this customer's last transacted
+      // price, then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       const lines = resolved.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -323,10 +334,10 @@ export const salesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية المرتجعة بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة (سعر البيع)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر بيع لهذا العميل ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -340,8 +351,11 @@ export const salesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل في lines' };
       const parsedReturn = parseLines(rawLines);
       if ('error' in parsedReturn) return { error: parsedReturn.error };
-      const resolvedReturn = await resolveLineUnits(ctx.companyId, 'sale', parsedReturn);
+      let resolvedReturn = await resolveLineUnits(ctx.companyId, 'sale', parsedReturn);
       if ('error' in resolvedReturn) return { error: resolvedReturn.error };
+      const pricedReturn = await applyPartyLastPrices(ctx.companyId, 'sale', resolvedReturn, customerId);
+      if ('error' in pricedReturn) return { error: pricedReturn.error };
+      resolvedReturn = pricedReturn;
       const lines = resolvedReturn.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -379,7 +393,7 @@ export const salesWriteTools: ToolDefinition[] = [
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء المردود' };
-      const mismatchNotesRet = resolvedReturn.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesRet = resolvedReturn.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         returnId: res.id,

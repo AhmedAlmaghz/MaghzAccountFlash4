@@ -4661,6 +4661,8 @@
     "addLine": "Add line",
     "noLines": "No lines",
     "baseUnit": "Base unit",
+    "lastSalePriceHint": "Last sale price for this customer: {{price}} on {{date}}",
+    "lastPurchasePriceHint": "Last purchase price from this supplier: {{price}} on {{date}}",
     "unsavedChanges": "Unsaved changes",
     "unsavedChangesDesc": "You have unsaved changes. Leave without saving?",
     "leave": "Leave",

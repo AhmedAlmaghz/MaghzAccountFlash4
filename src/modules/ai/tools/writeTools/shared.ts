@@ -173,7 +173,19 @@ export async function summarizeDocLinesAsync(
     ),
   ]);
 
-  const totalLines = Array.isArray(resolved) ? resolved : parsed;
+  // Card/execution parity: fill unspecified prices from the party's last
+  // transacted price (then catalog/card defaults) exactly as execution
+  // will — the approval card must show the real totals.
+  const resolvedPriced = Array.isArray(resolved)
+    ? await applyPartyLastPrices(
+        companyId,
+        mode,
+        resolved,
+        mode === 'sale' ? str(args.customerId) : str(args.supplierId),
+        { currencyCode: opts.currencyCode ?? null, exchangeRate: opts.exchangeRate ?? num(args.exchangeRate) },
+      ).catch(() => resolved)
+    : resolved;
+  const totalLines = Array.isArray(resolvedPriced) ? resolvedPriced : parsed;
   const subtotal = round2(totalLines.reduce((s, l) => s + (num(l?.quantity) || 0) * (num(l?.unitPrice) || 0), 0));
   const { headerDisc, discountSkipped } = computeHeaderDiscount(subtotal, args, tax.showDiscount);
   const netSubtotal = round2(subtotal - headerDisc);
@@ -185,16 +197,17 @@ export async function summarizeDocLinesAsync(
 
   const unitBits: string[] = [];
   const notes: string[] = [];
-  if (Array.isArray(resolved)) {
-    for (const r of resolved) {
+  if (Array.isArray(resolvedPriced)) {
+    for (const r of resolvedPriced) {
       const un = r.unitName || r.unitId;
       if (un) unitBits.push(`${num(r.quantity) || 0} × ${String(un)}`);
       if (r.unitFactor && r.unitFactor !== 1) unitBits.push(`×${r.unitFactor}→${round2(r.baseQuantity)}`);
       if (r.priceMismatchNote) notes.push(r.priceMismatchNote);
+      if (r.priceNote) notes.push(r.priceNote);
       if (unitBits.length >= 3) break;
     }
   } else {
-    notes.push(resolved.error);
+    notes.push((resolvedPriced as { error: string }).error);
   }
   const unitNote = unitBits.length > 0 ? ` — الوحدات: ${unitBits.join('، ')}` : '';
   if (tax.vatUnset) notes.push('الضريبة غير معروفة — سيُطلب التأكيد');
@@ -362,7 +375,9 @@ export function parseLines(raw: unknown): RawLine[] | { error: string } {
     if (!productId) return { error: 'كل صنف يحتاج productId — استخدم search.products لإيجاد المنتج' };
     if (quantity <= 0) return { error: 'الكمية يجب أن تكون أكبر من صفر' };
     if (unitPrice < 0) return { error: 'السعر لا يمكن أن يكون سالباً' };
-    if (unitPrice <= 0) return { error: 'سعر الوحدة مطلوب لكل صنف (لا يمكن أن يكون صفراً) — احصل عليه من search.products أو search.product_units' };
+    // unitPrice 0/missing = unspecified: applyPartyLastPrices fills it from
+    // the party's last transacted price, then the product/unit catalog
+    // default — the model only sends prices the USER actually stated.
     if (unitId && unitName) return { error: 'مرر unitId أو unitName فقط — لا كليهما' };
     // Phase A-1: per-line discount/VAT removed from invoice lines (0007) —
     // discount/VAT live on the invoice head (discountPercent/vatAmount).
@@ -373,17 +388,17 @@ export function parseLines(raw: unknown): RawLine[] | { error: string } {
 
 export const LINES_SCHEMA = {
   type: 'array',
-  description: 'أصناف الفاتورة. احصل على productId وسعر البيع من search.products',
+  description: 'أصناف الفاتورة. احصل على productId من search.products. سعر الوحدة اختياري: أرسله فقط إذا ذكره المستخدم صراحة — عند تركه يُجلب تلقائياً آخر سعر لهذا العميل/المورد، ثم سعر الصنف الافتراضي من كرت الصنف',
   items: {
     type: 'object',
     properties: {
       productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
       quantity: { type: 'number', description: 'الكمية بالوحدة المختارة' },
-      unitPrice: { type: 'number', description: 'سعر الوحدة المختارة (سعر البيع/الشراء من search.products أو search.product_units)' },
+      unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط. اختياري — عند تركه يُستخدم آخر سعر فعلي لهذا العميل/المورد مع هذا الصنف، ثم سعر كرت الصنف الافتراضي' },
       unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري؛ عند تركه تُستخدم الوحدة الافتراضية للمنتج. استخدمه عندما يذكر المستخدم كرتون/درزن/شدة أو أي وحدة غير الأساسية' },
       unitName: { type: 'string', description: 'اسم الوحدة نصاً (كرتون، درزن، شدة…) — بديل لـ unitId؛ يُطابق مع وحدات المنتج ويرفض عند الغموض' },
     },
-    required: ['productId', 'quantity', 'unitPrice'],
+    required: ['productId', 'quantity'],
   },
 };
 
@@ -405,6 +420,12 @@ export interface ResolvedLine extends RawLine {
    * invoice charges N×base price).
    */
   priceMismatchNote?: string;
+  /** Catalog price of the CHOSEN unit (salePrice/purchasePrice) — fallback source. */
+  catalogPrice?: number;
+  /** Set when unitPrice was auto-filled from this party's last transaction. */
+  lastPartyPrice?: { date: string | null; docNumber: string | null };
+  /** Human note describing an auto-filled price (surfaced in results). */
+  priceNote?: string;
 }
 
 /**
@@ -490,9 +511,11 @@ export async function resolveLineUnits(
     // classic silent-corruption case. Flag material mismatches so the card
     // and the result disclose them instead of booking 12× the intended stock.
     let priceMismatchNote: string | undefined;
+    let catalogPriceValue: number | undefined;
     if (chosen) {
       const catalogPrice = mode === 'sale' ? chosen.salePrice : chosen.purchasePrice;
       const expected = Number(catalogPrice) || 0;
+      if (expected > 0) catalogPriceValue = expected;
       if (expected > 0 && l.unitPrice > 0) {
         const ratio = l.unitPrice / expected;
         if (ratio < 0.5 || ratio > 2) {
@@ -511,6 +534,98 @@ export async function resolveLineUnits(
       vatPercent: 0,
       ...(chosen?.unitName ? { unitName: chosen.unitName } : {}),
       ...(priceMismatchNote ? { priceMismatchNote } : {}),
+      ...(catalogPriceValue ? { catalogPrice: catalogPriceValue } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Fill UNSPECIFIED line prices (unitPrice <= 0 — the user/model never
+ * stated one) from server truth, in order:
+ *   1. this party's last transacted price for the product
+ *      (getLastPartyPrice — posted documents only, unit/currency
+ *      converted), noted on the line for the confirmation/result;
+ *   2. the chosen unit's catalog price (salePrice/purchasePrice);
+ *   3. the product card default (salePrice/costPrice).
+ * Explicit prices are NEVER touched. A line that still has no price
+ * fails honestly instead of booking a zero-price document.
+ */
+export async function applyPartyLastPrices(
+  companyId: string,
+  mode: 'sale' | 'purchase',
+  lines: ResolvedLine[],
+  partyId: string | null | undefined,
+  opts?: { currencyCode?: string | null; exchangeRate?: number },
+): Promise<ResolvedLine[] | { error: string }> {
+  const { getLastPartyPrice } = await import('@/core/pricing/lastPartyPrice');
+  let productDefaults: Map<string, number> | null = null;
+  const loadProductDefaults = async (): Promise<Map<string, number>> => {
+    if (productDefaults) return productDefaults;
+    productDefaults = new Map();
+    try {
+      const { inventoryApi } = await import('@/modules/inventory/api');
+      const res = await inventoryApi.getProducts(companyId);
+      if (res.success && res.data) {
+        for (const p of res.data) {
+          const v = mode === 'sale' ? Number(p.salePrice) || 0 : Number(p.costPrice) || 0;
+          if (v > 0) productDefaults.set(p.id, v);
+        }
+      }
+    } catch {
+      // stays empty — lines without any source fail honestly below
+    }
+    return productDefaults;
+  };
+
+  const out: ResolvedLine[] = [];
+  for (const l of lines) {
+    if (l.unitPrice > 0) {
+      out.push(l);
+      continue;
+    }
+    let filled: number | undefined;
+    let lastInfo: ResolvedLine['lastPartyPrice'];
+    if (partyId) {
+      const last = await getLastPartyPrice({
+        companyId,
+        kind: mode === 'sale' ? 'customer' : 'supplier',
+        partyId,
+        productId: l.productId,
+        unitId: l.unitId ?? null,
+        unitFactor: l.unitFactor,
+        currencyCode: opts?.currencyCode ?? null,
+        exchangeRate: opts?.exchangeRate,
+      });
+      if (last) {
+        filled = last.unitPrice;
+        lastInfo = { date: last.date, docNumber: last.docNumber };
+      }
+    }
+    if (!filled && l.catalogPrice && l.catalogPrice > 0) filled = l.catalogPrice;
+    if (!filled) {
+      const defaults = await loadProductDefaults();
+      filled = defaults.get(l.productId);
+    }
+    if (!filled || filled <= 0) {
+      return {
+        error:
+          `لا يوجد سعر متاح للصنف ${l.unitName || l.productId} — لا سعر من المستخدم ولا آخر سعر لهذا الطرف ولا سعر افتراضي في كرت الصنف. ` +
+          'مرّر unitPrice صراحة أو عيّن سعر البيع/الشراء في كرت الصنف',
+      };
+    }
+    out.push({
+      ...l,
+      unitPrice: filled,
+      ...(lastInfo ? { lastPartyPrice: lastInfo } : {}),
+      ...(lastInfo
+        ? {
+            priceNote:
+              mode === 'sale'
+                ? `سعر آخر فاتورة بيع لهذا العميل: ${filled}${lastInfo.date ? ` (${lastInfo.date})` : ''}`
+                : `سعر آخر فاتورة شراء من هذا المورد: ${filled}${lastInfo.date ? ` (${lastInfo.date})` : ''}`,
+          }
+        : {}),
     });
   }
   return out;
