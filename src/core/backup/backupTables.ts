@@ -87,6 +87,10 @@ export const DELETE_ORDER: PlannedTable[] = [
   C('ai_chat_messages'),
   C('ai_chat_sessions'),
   C('ai_job_items'),
+  // Dependency edges (0015) reference batches — delete before them. This
+  // table was missing from the plan entirely (found 2026-12-13 by the
+  // plan-integrity test): restores silently lost batch DAG edges.
+  C('ai_job_item_deps'),
   C('ai_job_batches'),
   // Durable AI usage ledger (0014): FK to companies/users (CASCADE) and an
   // optional session ref (SET NULL) — delete with the AI operations.
@@ -191,6 +195,7 @@ const INSERT_TABLES = [
   'ai_chat_sessions',
   'ai_chat_messages',
   'ai_job_batches',
+  'ai_job_item_deps',
   'ai_job_items',
   'ai_usage_log',
   'audit_logs',
@@ -267,6 +272,11 @@ export const USER_REF_COLUMNS: Record<string, string[]> = {
   activities: ['assigned_to', 'created_by', 'updated_by'],
   ai_chat_sessions: ['user_id'],
   ai_job_batches: ['user_id'],
+  // 0014 usage ledger — user_id is NOT NULL FK; without this entry a
+  // restore into a database whose users differ dies on
+  // ai_usage_log_user_id_fkey (reported 2026-12-13). Audit-verified
+  // 2026-12-13: this was the ONLY users-FK column missing from the map.
+  ai_usage_log: ['user_id'],
   attendance: ['created_by', 'updated_by'],
   audit_logs: ['user_id'],
   boms: ['created_by', 'updated_by'],

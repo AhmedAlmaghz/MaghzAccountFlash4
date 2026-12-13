@@ -200,6 +200,28 @@ describe('SQL composers (whitelisted identifiers, parameterized values)', () => 
     expect(insert!.params).not.toContain('deleted-user');
   });
 
+  // Regression (2026-12-13): restoring a backup whose ai_usage_log rows
+  // referenced a user absent from the target died with
+  // `ai_usage_log_user_id_fkey` — user_id was the one users-FK column
+  // missing from USER_REF_COLUMNS.
+  it('re-attributes ai_usage_log.user_id like every other user reference', () => {
+    const tables = {
+      ai_usage_log: [
+        { id: 'log1', company_id: 'co1', user_id: 'known-user', total_tokens: 10 },
+        { id: 'log2', company_id: 'co1', user_id: 'ghost-from-backup', total_tokens: 20 },
+      ],
+    };
+    const { statements } = composeRestoreBatch('co1', tables, {
+      knownUserIds: new Set(['known-user']),
+      fallbackUserId: 'restorer',
+    });
+    const insert = statements.find((s) => /INSERT INTO ai_usage_log\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.params).toContain('known-user');
+    expect(insert!.params).toContain('restorer');
+    expect(insert!.params).not.toContain('ghost-from-backup');
+  });
+
   it('wipes every planned table even when absent from the payload (old backups)', () => {
     // A pre-POS backup lacks pos_payments/pos_shifts — restore must still
     // delete them so stale RESTRICT-referenced rows cannot block the DELETE
