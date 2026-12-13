@@ -517,11 +517,18 @@
       "presets": {
         "gemini": "Gemini",
         "openai": "OpenAI",
+        "anthropic": "Claude",
         "openrouter": "OpenRouter",
         "groq": "Groq",
+        "deepseek": "DeepSeek",
+        "mistral": "Mistral",
+        "together": "Together",
+        "xai": "xAI",
         "ollama": "Ollama (محلي)",
         "custom": "مخصص"
       },
+      "quickPresetsHint": "مزودات سريعة اختيارية — تملأ رابط المزود فقط. عدّل أي حقل بحرية: الرابط والنموذج والمفتاح لك كاملاً، بلا أي قائمة مقيدة.",
+      "getApiKey": "إنشاء مفتاح API من المزود",
       "noKey": "بلا مفتاح",
       "jevTitle": "تسريع JEV — قرارات فائقة السرعة",
       "jevSubtitle": "نموذج System One يتخذ قرارات مكتوبة في 70–500ms بثقة معايرة — يكمّل المزود الأساسي",

@@ -62,8 +62,13 @@ describe('AI provider defaults parity (electron/aiHandler.js ↔ browserBridge.t
   it('both layers enforce the same provider host allow-list', () => {
     for (const host of [
       'api.openai.com',
+      'api.anthropic.com',
       'openrouter.ai',
       'api.groq.com',
+      'api.deepseek.com',
+      'api.mistral.ai',
+      'api.together.xyz',
+      'api.x.ai',
       'generativelanguage.googleapis.com',
     ]) {
       expect(electronHandler).toContain(`'${host}'`);

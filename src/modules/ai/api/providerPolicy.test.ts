@@ -11,7 +11,6 @@ import {
   isReasoningModel,
   buildChatCompletionBody,
   resolveDefaultModel,
-  ghostModelFamily,
   extractModelIds,
 } from './providerPolicy.js';
 
@@ -128,14 +127,6 @@ describe('providerPolicy (shared core)', () => {
     expect(resolveDefaultModel({ model: 'custom-x', baseUrl: 'https://api.openai.com/v1', presetDefaults: presets, globalDefault: 'gemini-3.5-flash-lite' })).toBe('custom-x');
     expect(resolveDefaultModel({ model: '', baseUrl: 'https://api.openai.com/v1', presetDefaults: presets, globalDefault: 'gemini-3.5-flash-lite' })).toBe('gpt-4o-mini');
     expect(resolveDefaultModel({ model: null, baseUrl: 'https://unknown.example/v1', presetDefaults: presets, globalDefault: 'gemini-3.5-flash-lite' })).toBe('gemini-3.5-flash-lite');
-  });
-
-  it('ghostModelFamily flags never-existed families only', () => {
-    expect(ghostModelFamily('gemini-2.0-flash')).toBe('gemini-2.*');
-    expect(ghostModelFamily('google/gemini-1.5-pro')).toBe('gemini-1.*');
-    expect(ghostModelFamily('gemini-3.5-flash-lite')).toBeNull();
-    expect(ghostModelFamily('gpt-4o-mini')).toBeNull();
-    expect(ghostModelFamily('')).toBeNull();
   });
 
   it('transientStatusMessage: shared Arabic mapping by status (Phase-27)', () => {

@@ -1165,6 +1165,31 @@ flaky timeout on first run, green on retry) · pgliteSmoke + remoteSchema
 (0017 applies on a fresh DB) · sequences live test · typedRpc/sqlNumbering/
 schemaDrift/editorPayloadParity · `check:gates` · `vite build`.
 
+## 5ag. Phase-33 free provider/model choice (2026-12-13)
+
+Product directive: the user picks ANY provider and ANY model — no
+client-side restriction. Presets (now Gemini, OpenAI, Anthropic via its
+OpenAI-compatibility endpoint, OpenRouter, Groq, DeepSeek, Mistral,
+Together, xAI, Ollama, Custom) are optional shortcuts that only prefill
+the base URL; verified-live `apiKeyUrl` pages (checked 2026-12-13) are
+linked from the settings UI for both primary and fallback routes.
+
+- **Model gate abolished:** `validateModelForProvider` always passes;
+  the B1 regex patterns, the NEVER_EXISTED blocklist, and the shared
+  `ghostModelFamily` core function are removed from both transports
+  (save-config + test-connection). The provider's own ping is the only
+  validator. Live `/models` catalogs remain as datalist SUGGESTIONS —
+  fetching them never overwrites the user's model text, and switching
+  presets never touches the model field.
+- **Hosts:** api.anthropic.com / api.deepseek.com / api.mistral.ai /
+  api.x.ai added to BOTH SSRF allow-lists and PRESET_MODEL_BY_HOST maps
+  (providerDefaults gate pins parity); together.xyz was already present.
+  Custom/self-hosted hosts still join via AI_ALLOWED_HOSTS (key-
+  exfiltration guard retained deliberately).
+- Verified: tsc/eslint 0, providers + providerDefaults + providerPolicy
+  + browserBridge + aiGuards + AiSettingsPage suites green, vite build,
+  check:gates.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

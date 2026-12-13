@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff, RefreshCw } from 'lucide-react';
+import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff, RefreshCw, ExternalLink } from 'lucide-react';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useAppStore } from '@/core/store';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
 import { aiApi } from '../api';
-import { PROVIDER_PRESETS } from '../api/providers';
+import { PROVIDER_PRESETS, providerLinkForBaseUrl } from '../api/providers';
 import type { AiPublicConfig } from '../types';
 import { getJevConfig, setJevSetting, JEV_DEFAULT_MODEL, JEV_SETTINGS_KEYS } from '../jev/jevConfig';
 import { getJevMetricsSummary, getLastJevRoute, getLastJevError, getLastJevTransport, isJevProxyAvailable, isElectronShell, subscribeJevMetrics } from '../jev/jevMetrics';
@@ -115,19 +115,14 @@ export default function AiSettingsPage() {
   // not only after save. Subscription is module-local (in-memory metrics).
   useEffect(() => subscribeJevMetrics(() => setJevMetricsTick((x) => x + 1)), []);
 
+  // Quick presets are OPTIONAL shortcuts (2026-12-13): clicking one only
+  // prefills the base URL. The model field is NEVER touched — the user is
+  // free to type any model name, any base URL, any provider.
   const handleProviderChange = useCallback((id: string) => {
     setProvider(id);
     const preset = PROVIDERS.find((p) => p.id === id);
     if (preset && preset.baseUrl) {
       setBaseUrl(preset.baseUrl);
-    }
-    // Phase-25: switching provider MUST also switch the model — the old
-    // handler left the previous provider's model in the field, so an
-    // OpenAI pick kept the Gemini name (browser rejected on save, desktop
-    // silently 404'd at first chat). The preset default is a real catalog
-    // model; the user can still override afterwards.
-    if (preset && preset.defaultModel) {
-      setModel(preset.defaultModel);
     }
   }, []);
 
@@ -136,9 +131,6 @@ export default function AiSettingsPage() {
     const preset = PROVIDERS.find((p) => p.id === id);
     if (preset && preset.baseUrl) {
       setFbBaseUrl(preset.baseUrl);
-    }
-    if (preset && preset.defaultModel) {
-      setFbModel(preset.defaultModel);
     }
   }, []);
 
@@ -223,9 +215,9 @@ export default function AiSettingsPage() {
         setModelCatalog(res.data);
         if (res.data.length === 0) {
           setCatalogError(t('ai.settings.modelsEmpty'));
-        } else if (!model || !res.data.includes(model)) {
-          setModel(res.data[0]);
         }
+        // Free choice: the catalog only feeds datalist SUGGESTIONS — the
+        // model text is never overwritten (2026-12-13).
       } else {
         setCatalogError(res.error || t('ai.settings.modelsFailed'));
       }
@@ -234,7 +226,7 @@ export default function AiSettingsPage() {
     } finally {
       setCatalogLoading(false);
     }
-  }, [company?.id, baseUrl, apiKey, model, t]);
+  }, [company?.id, baseUrl, apiKey, t]);
 
   const handleTest = useCallback(async () => {
     if (!company?.id) return;
@@ -434,6 +426,11 @@ export default function AiSettingsPage() {
     );
   }
 
+  // Direct "create API key" pages, resolved from whatever host the user
+  // actually pointed at (preset chips are optional; free URLs work too).
+  const primaryKeyLink = providerLinkForBaseUrl(baseUrl);
+  const fbKeyLink = providerLinkForBaseUrl(fbBaseUrl);
+
   return (
     <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-6">
       {/* Header */}
@@ -451,17 +448,18 @@ export default function AiSettingsPage() {
         </div>
       </div>
 
-      {/* Provider Presets */}
+      {/* Quick provider presets — OPTIONAL shortcuts that only prefill the
+          base URL. Every field below stays fully editable/free-form. */}
       <Card>
         <CardTitle>{t('ai.settings.provider')}</CardTitle>
-        <CardDescription>{t('ai.settings.subtitle')}</CardDescription>
-        <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <CardDescription>{t('ai.settings.quickPresetsHint')}</CardDescription>
+        <div className="mt-4 flex flex-wrap gap-2">
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
               onClick={() => handleProviderChange(p.id)}
               className={cn(
-                'px-3 py-2.5 min-h-10 text-xs font-semibold rounded-xl border transition-all active:scale-95',
+                'px-3 py-1.5 min-h-9 text-xs font-semibold rounded-full border transition-all active:scale-95',
                 provider === p.id
                   ? 'bg-primary-50 dark:bg-primary-950/50 border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300 shadow-card'
                   : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:border-primary-200 dark:hover:border-primary-800'
@@ -545,6 +543,17 @@ export default function AiSettingsPage() {
                   ? t('ai.settings.apiKeyEnv')
                   : t('ai.settings.apiKeySet', { key: config.maskedKey || '****' })}
               </p>
+            )}
+            {primaryKeyLink && (
+              <a
+                href={primaryKeyLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
+              >
+                <ExternalLink size={12} />
+                {t('ai.settings.getApiKey')}
+              </a>
             )}
           </div>
 
@@ -814,13 +823,13 @@ export default function AiSettingsPage() {
       <Card>
         <CardTitle>{t('ai.settings.fallbackTitle')}</CardTitle>
         <CardDescription>{t('ai.settings.fallbackSubtitle')}</CardDescription>
-        <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <div className="mt-4 flex flex-wrap gap-2">
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
               onClick={() => handleFbProviderChange(p.id)}
               className={cn(
-                'px-3 py-2.5 min-h-10 text-xs font-semibold rounded-xl border transition-all active:scale-95',
+                'px-3 py-1.5 min-h-9 text-xs font-semibold rounded-full border transition-all active:scale-95',
                 fbProvider === p.id
                   ? 'bg-primary-50 dark:bg-primary-950/50 border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300 shadow-card'
                   : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:border-primary-200 dark:hover:border-primary-800'
@@ -854,6 +863,17 @@ export default function AiSettingsPage() {
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               {t('ai.settings.apiKeySet', { key: config.maskedFallbackKey || '****' })}
             </p>
+          )}
+          {fbKeyLink && (
+            <a
+              href={fbKeyLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
+            >
+              <ExternalLink size={12} />
+              {t('ai.settings.getApiKey')}
+            </a>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3 mt-6 pt-4 border-t border-zinc-200/70 dark:border-zinc-800">

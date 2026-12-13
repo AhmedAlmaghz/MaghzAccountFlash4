@@ -108,20 +108,10 @@ export function resolveDefaultModel({ model, baseUrl, presetDefaults, globalDefa
   return byHost || globalDefault || '';
 }
 
-/**
- * Model-name ghost guard (Phase-25): families that NEVER existed look
- * plausible (gemini-2.* / gemini-1.*). Mirrors providers.ts NEVER_EXISTED
- * so the desktop save/test paths can reject them too — previously they
- * validated NOTHING and the typo surfaced only as a provider 404.
- * Returns the ghost family name or null.
- */
-export function ghostModelFamily(model) {
-  const m = String(model || '').trim();
-  if (!m) return null;
-  if (/gemini-2\./i.test(m)) return 'gemini-2.*';
-  if (/gemini-1\./i.test(m)) return 'gemini-1.*';
-  return null;
-}
+// NOTE (2026-12-13): the Phase-25 ghostModelFamily name gate was REMOVED —
+// model choice is fully free-form now; the provider's own test ping is the
+// only validator. (extractModelIds below stays: it powers the optional
+// live-catalog datalist suggestions, never a restriction.)
 
 /**
  * Normalize a provider's GET /models payload into a flat id list

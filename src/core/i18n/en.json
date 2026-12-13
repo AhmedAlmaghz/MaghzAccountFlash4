@@ -517,11 +517,18 @@
       "presets": {
         "gemini": "Gemini",
         "openai": "OpenAI",
+        "anthropic": "Claude",
         "openrouter": "OpenRouter",
         "groq": "Groq",
+        "deepseek": "DeepSeek",
+        "mistral": "Mistral",
+        "together": "Together",
+        "xai": "xAI",
         "ollama": "Ollama (local)",
         "custom": "Custom"
       },
+      "quickPresetsHint": "Optional quick providers — they only prefill the base URL. Edit every field freely: URL, model and key are entirely yours, no restrictive lists.",
+      "getApiKey": "Create an API key at the provider",
       "noKey": "No key",
       "jevTitle": "JEV Boost — ultra-fast decisions",
       "jevSubtitle": "System One model: typed decisions in 70–500ms with calibrated confidence — complements your primary provider",

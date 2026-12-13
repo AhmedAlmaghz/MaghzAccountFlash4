@@ -3,10 +3,21 @@
  *
  * Both transports (Electron main + PGlite browser bridge) speak the
  * OpenAI-compatible `/chat/completions` dialect, so "multi-provider" here
- * means: one preset table (hosts, default models, model-name rules) shared
- * by the settings UI, the save/test validation, and the CI gates — instead
- * of three copies that drift (the page had its own PROVIDERS list, the
- * bridge its host set, the main process its own copy).
+ * means: one preset table (hosts, suggested default models, direct
+ * API-key creation links) shared by the settings UI, the save/test flow,
+ * and the CI gates — instead of three copies that drift (the page had
+ * its own PROVIDERS list, the bridge its host set, the main process its
+ * own copy).
+ *
+ * FREE CHOICE (2026-12-13): presets are convenience shortcuts ONLY. They
+ * prefill the base URL; the model field is pure free text (datalist
+ * suggestions come from the provider's own live /models catalog, never a
+ * hardcoded list) and NOTHING validates the model name client-side — the
+ * provider itself is the only authority, proven by the test-connection
+ * ping. The former regex/never-existed enforcement is gone on purpose:
+ * catalogs rename models monthly and a stale gate only blocked users.
+ * The SSRF host allow-list in the transports stays (key-exfiltration
+ * guard); self-hosted endpoints join it via AI_ALLOWED_HOSTS.
  *
  * The `DEFAULT_BASE_URL` / `DEFAULT_MODEL` consts stay declared in
  * electron/aiHandler.js and browserBridge.ts (pinned by
@@ -19,18 +30,13 @@ export interface ProviderPreset {
   id: string;
   /** Canonical base URL (no trailing slash). */
   baseUrl: string;
-  /** Default model — must be a REAL catalog model for hosted providers. */
+  /** Suggested model — placeholder/suggestion only, never enforced. */
   defaultModel: string;
-  /**
-   * Model-name rule. `pattern` validates hosted catalog names;
-   * `freeform: true` (ollama/custom) accepts any non-empty name since the
-   * model list lives on the user's own server.
-   */
-  pattern?: RegExp;
-  freeform?: boolean;
+  /** Direct page where an API key is created (verified live 2026-12-13). */
+  apiKeyUrl?: string;
   /** Hostnames that identify this provider (subset of the SSRF allow-list). */
   hosts: string[];
-  /** Short hint shown when validation fails (Arabic / English). */
+  /** Short free-form hint about naming (display only, never a gate). */
   hintAr: string;
   hintEn: string;
 }
@@ -40,7 +46,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     defaultModel: 'gemini-3.5-flash-lite',
-    pattern: /^gemini-\d+\.\d+-[a-z-]+$/,
+    apiKeyUrl: 'https://aistudio.google.com/app/apikey',
     hosts: ['generativelanguage.googleapis.com'],
     hintAr: 'أسماء نماذج Gemini مثل gemini-3.7-flash أو gemini-3.5-flash-lite أو gemini-3.1-pro',
     hintEn: 'Gemini model names look like gemini-3.5-flash-lite, gemini-3.7-flash or gemini-3.1-pro',
@@ -49,16 +55,27 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     defaultModel: 'gpt-4o-mini',
-    pattern: /^(gpt-[\w.-]+|o\d+[\w.-]*|chatgpt-[\w.-]+)$/,
+    apiKeyUrl: 'https://platform.openai.com/api-keys',
     hosts: ['api.openai.com'],
     hintAr: 'أسماء نماذج OpenAI مثل gpt-4o-mini أو gpt-4o أو o3-mini',
     hintEn: 'OpenAI model names look like gpt-4o-mini, gpt-4o or o3-mini',
   },
   {
+    id: 'anthropic',
+    // Anthropic's OpenAI-SDK compatibility endpoint (same /chat/completions
+    // dialect + Bearer auth the transports already speak).
+    baseUrl: 'https://api.anthropic.com/v1',
+    defaultModel: 'claude-sonnet-4-5',
+    apiKeyUrl: 'https://console.anthropic.com/settings/keys',
+    hosts: ['api.anthropic.com'],
+    hintAr: 'أسماء نماذج Claude مثل claude-sonnet-4-5 (عبر طبقة توافق OpenAI)',
+    hintEn: 'Claude model names like claude-sonnet-4-5 (via the OpenAI compatibility endpoint)',
+  },
+  {
     id: 'openrouter',
     baseUrl: 'https://openrouter.ai/api/v1',
     defaultModel: 'google/gemini-3.8-flash',
-    pattern: /^[\w-]+\/[\w:.-]+$/,
+    apiKeyUrl: 'https://openrouter.ai/settings/keys',
     hosts: ['openrouter.ai'],
     hintAr: 'أسماء OpenRouter بصيغة vendor/model مثل google/gemini-3.8-flash',
     hintEn: 'OpenRouter names use vendor/model form, e.g. google/gemini-3.8-flash',
@@ -67,18 +84,52 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'groq',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'llama-3.3-70b-versatile',
-    // Bare names (llama-3.3-70b-versatile, qwen-qwq-32b) AND vendor/model
-    // form (qwen/qwen3-32b, moonshotai/kimi-k2-instruct) — Groq hosts both.
-    pattern: /^(?:[\w-]+\/)?[\w.:-]+$/,
+    apiKeyUrl: 'https://console.groq.com/keys',
     hosts: ['api.groq.com'],
     hintAr: 'أسماء نماذج Groq مثل llama-3.3-70b-versatile أو بصيغة vendor/model مثل qwen/qwen3-32b',
     hintEn: 'Groq names like llama-3.3-70b-versatile or vendor/model form like qwen/qwen3-32b',
   },
   {
+    id: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    apiKeyUrl: 'https://platform.deepseek.com/api_keys',
+    hosts: ['api.deepseek.com'],
+    hintAr: 'نماذج DeepSeek مثل deepseek-chat أو deepseek-reasoner',
+    hintEn: 'DeepSeek models like deepseek-chat or deepseek-reasoner',
+  },
+  {
+    id: 'mistral',
+    baseUrl: 'https://api.mistral.ai/v1',
+    defaultModel: 'mistral-medium-latest',
+    apiKeyUrl: 'https://console.mistral.ai/api-keys',
+    hosts: ['api.mistral.ai'],
+    hintAr: 'نماذج Mistral مثل mistral-medium-latest أو codestral-latest',
+    hintEn: 'Mistral models like mistral-medium-latest or codestral-latest',
+  },
+  {
+    id: 'together',
+    baseUrl: 'https://api.together.xyz/v1',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    apiKeyUrl: 'https://api.together.ai/settings/api-keys',
+    hosts: ['api.together.xyz'],
+    hintAr: 'أسماء Together بصيغة vendor/model مثل meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    hintEn: 'Together names use vendor/model form, e.g. meta-llama/Llama-3.3-70B-Instruct-Turbo',
+  },
+  {
+    id: 'xai',
+    baseUrl: 'https://api.x.ai/v1',
+    defaultModel: 'grok-4',
+    apiKeyUrl: 'https://console.x.ai/team/default/api-keys',
+    hosts: ['api.x.ai'],
+    hintAr: 'نماذج xAI مثل grok-4',
+    hintEn: 'xAI models like grok-4',
+  },
+  {
     id: 'ollama',
     baseUrl: 'http://localhost:11434/v1',
     defaultModel: 'llama3.1',
-    freeform: true,
+    apiKeyUrl: 'https://ollama.com/download',
     hosts: ['localhost', '127.0.0.1', '::1'],
     hintAr: 'أي اسم نموذج مسحوب محلياً (تحقق بـ ollama list)',
     hintEn: 'Any locally pulled model name (check with ollama list)',
@@ -92,7 +143,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'custom',
     baseUrl: '',
     defaultModel: '',
-    freeform: true,
     hosts: [],
     hintAr: 'أي اسم يقبله الخادم المخصص',
     hintEn: 'Any name your custom server accepts',
@@ -123,44 +173,30 @@ export interface ModelValidation {
 }
 
 /**
- * Fail-fast model validation: catch a typo'd or catalog-fake model name at
- * save/test time with a helpful hint, instead of a cryptic provider 404 at
- * first chat. Empty model = "use the provider default" (always valid).
+ * Model validation: FREE CHOICE. Any non-empty name is accepted as-is —
+ * the user picks the provider and model, we never second-guess the name
+ * client-side. (This replaced the B1 regex + never-existed gates on
+ * 2026-12-13: catalogs rename monthly, local/custom servers accept
+ * arbitrary names, and the only honest validator is the provider itself
+ * via the test-connection ping.) Empty = "use the provider default".
+ * Kept as an exported seam so transports/UI share one call site.
  */
-/**
- * Model families that never existed in their provider's catalog but look
- * plausible. Rejected with a dedicated message even if the family pattern
- * would otherwise accept them.
- */
-const NEVER_EXISTED: Array<{ test: RegExp; name: string }> = [
-  { test: /gemini-2\./i, name: 'gemini-2.*' },
-  { test: /gemini-1\./i, name: 'gemini-1.*' },
-];
-
 export function validateModelForProvider(
-  providerId: string | null | undefined,
-  model: string | null | undefined,
+  _providerId: string | null | undefined,
+  _model: string | null | undefined,
 ): ModelValidation {
-  const name = (model || '').trim();
-  if (!name) return { ok: true };
-  const preset = getProviderPreset(providerId);
-  const ghost = NEVER_EXISTED.find((g) => g.test.test(name));
-  if (ghost) {
-    return {
-      ok: false,
-      errorAr: `النموذج "${name}" غير موجود في كتالوج ${preset.id} — ‏${ghost.name}‏ اسم وهمي لم يصدر أبداً وسيرد المزود 404 عند أول محادثة`,
-      hintAr: preset.hintAr,
-    };
-  }
-  if (preset.freeform) {
-    return { ok: true };
-  }
-  if (preset.pattern && preset.pattern.test(name)) return { ok: true };
-  return {
-    ok: false,
-    errorAr: `اسم النموذج "${name}" لا يطابق صيغة نماذج ${preset.id} — سيرد المزود 404 عند أول محادثة`,
-    hintAr: preset.hintAr,
-  };
+  return { ok: true };
+}
+
+/** Direct API-key creation page for whatever host a base URL points at. */
+export function providerLinkForBaseUrl(baseUrl: string | null | undefined): string | null {
+  const preset = getProviderPreset(resolveProviderId(baseUrl));
+  return preset.apiKeyUrl ?? null;
+}
+
+/** Preset (with its key link) identified from a base URL, for UI hints. */
+export function providerPresetForBaseUrl(baseUrl: string | null | undefined): ProviderPreset {
+  return getProviderPreset(resolveProviderId(baseUrl));
 }
 
 // ─── Failover (B3) ───────────────────────────────────────────────────

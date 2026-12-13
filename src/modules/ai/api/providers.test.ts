@@ -7,6 +7,7 @@ import {
   getProviderPreset,
   isTransientProviderError,
   isTransientProviderStatus,
+  providerLinkForBaseUrl,
   resolveProviderId,
   validateModelForProvider,
 } from './providers';
@@ -39,22 +40,42 @@ describe('provider registry (B1)', () => {
     }
   });
 
-  it('every non-custom host is inside the SSRF allow-list', () => {
+  it('every non-custom host is inside the SSRF allow-list (both transports)', () => {
     const root = resolve(__dirname, '../../../..');
     const bridge = readFileSync(resolve(root, 'src/modules/ai/api/browserBridge.ts'), 'utf-8');
+    const main = readFileSync(resolve(root, 'electron/aiHandler.js'), 'utf-8');
     for (const p of PROVIDER_PRESETS) {
       for (const host of p.hosts) {
         if (['localhost', '127.0.0.1', '::1'].includes(host)) continue;
         expect(bridge).toContain(`'${host}'`);
+        expect(main).toContain(`'${host}'`);
       }
     }
+  });
+
+  it('every hosted preset carries a direct https API-key creation link', () => {
+    for (const p of PROVIDER_PRESETS) {
+      if (p.id === 'custom') continue;
+      expect(p.apiKeyUrl, `${p.id} apiKeyUrl`).toMatch(/^https:\/\//);
+    }
+    expect(providerLinkForBaseUrl('https://api.deepseek.com/v1')).toBe('https://platform.deepseek.com/api_keys');
+    expect(providerLinkForBaseUrl('https://api.anthropic.com/v1')).toBe('https://console.anthropic.com/settings/keys');
+    expect(providerLinkForBaseUrl('https://generativelanguage.googleapis.com/v1beta/openai')).toBe(
+      'https://aistudio.google.com/app/apikey',
+    );
+    expect(providerLinkForBaseUrl('')).toBeNull();
   });
 
   it('resolves providers by base-url host', () => {
     expect(resolveProviderId('https://generativelanguage.googleapis.com/v1beta/openai/')).toBe('gemini');
     expect(resolveProviderId('https://api.openai.com/v1')).toBe('openai');
+    expect(resolveProviderId('https://api.anthropic.com/v1')).toBe('anthropic');
     expect(resolveProviderId('https://openrouter.ai/api/v1')).toBe('openrouter');
     expect(resolveProviderId('https://api.groq.com/openai/v1')).toBe('groq');
+    expect(resolveProviderId('https://api.deepseek.com/v1')).toBe('deepseek');
+    expect(resolveProviderId('https://api.mistral.ai/v1')).toBe('mistral');
+    expect(resolveProviderId('https://api.together.xyz/v1')).toBe('together');
+    expect(resolveProviderId('https://api.x.ai/v1')).toBe('xai');
     expect(resolveProviderId('http://localhost:11434/v1')).toBe('ollama');
     expect(resolveProviderId('https://llm.example.com/v1')).toBe('custom');
     expect(resolveProviderId('')).toBe('custom');
@@ -68,38 +89,30 @@ describe('provider registry (B1)', () => {
     }
   });
 
-  it('accepts real catalog names and rejects the blocklisted families', () => {
-    expect(validateModelForProvider('gemini', 'gemini-3.5-flash-lite').ok).toBe(true);
-    expect(validateModelForProvider('gemini', 'gemini-3.7-flash').ok).toBe(true);
-    expect(validateModelForProvider('gemini', 'gemini-3.1-pro').ok).toBe(true);
-    // Whole 2.* and 1.* families never existed — dedicated 404 message.
-    for (const dead of ['gemini-2.0-flash', 'gemini-2.5-pro', 'gemini-1.5-pro', 'gemini-1.0-ultra']) {
-      const ghost = validateModelForProvider('gemini', dead);
-      expect(ghost.ok).toBe(false);
-      expect(ghost.errorAr).toContain('404');
+  // FREE CHOICE (2026-12-13): no client-side model gate anywhere — every
+  // name is accepted as-is for every provider; the provider's own ping is
+  // the only validator. Formerly-rejected shapes stay accepted forever.
+  it('accepts ANY model name for ANY provider (free choice, no gate)', () => {
+    const names = [
+      'gemini-3.5-flash-lite',
+      'gemini-2.0-flash', // formerly "never existed" — now the user's call
+      'gemini-1.5-pro',
+      'gpt-4o-mini',
+      'claude-sonnet-4-5',
+      'deepseek-reasoner',
+      'qwen/qwen3-32b',
+      'moonshotai/kimi-k2-instruct',
+      'qwen2.5:14b',
+      'not a model!!',
+      'anything-at-all',
+    ];
+    for (const p of PROVIDER_PRESETS) {
+      for (const name of names) {
+        expect(validateModelForProvider(p.id, name).ok, `${p.id}:${name}`).toBe(true);
+      }
     }
-    expect(validateModelForProvider('openai', 'gpt-4o-mini').ok).toBe(true);
-    expect(validateModelForProvider('openai', 'gemini-3.5-flash-lite').ok).toBe(false);
-    expect(validateModelForProvider('openrouter', 'google/gemini-3.8-flash').ok).toBe(true);
-    expect(validateModelForProvider('openrouter', 'google/gemini-2.0-flash-001').ok).toBe(false);
-    expect(validateModelForProvider('openrouter', 'gpt-4o-mini').ok).toBe(false);
-  });
-
-  it('groq accepts bare names AND vendor/model form (real catalog shapes)', () => {
-    // Regression: qwen/qwen3-32b is a real Groq-hosted model — the old
-    // bare-name-only pattern rejected it with a false 404 warning.
-    expect(validateModelForProvider('groq', 'llama-3.3-70b-versatile').ok).toBe(true);
-    expect(validateModelForProvider('groq', 'qwen-qwq-32b').ok).toBe(true);
-    expect(validateModelForProvider('groq', 'qwen/qwen3-32b').ok).toBe(true);
-    expect(validateModelForProvider('groq', 'qwen/qwen3.8-27b').ok).toBe(true);
-    expect(validateModelForProvider('groq', 'moonshotai/kimi-k2-instruct').ok).toBe(true);
-    expect(validateModelForProvider('groq', 'not a model!!').ok).toBe(false);
-  });
-
-  it('ollama/custom accept any non-empty name (server-side catalog)', () => {
-    expect(validateModelForProvider('ollama', 'qwen2.5:14b').ok).toBe(true);
-    expect(validateModelForProvider('custom', 'anything-at-all').ok).toBe(true);
     expect(validateModelForProvider('unknown-id', 'whatever').ok).toBe(true);
+    expect(validateModelForProvider(null, 'whatever').ok).toBe(true);
   });
 });
 

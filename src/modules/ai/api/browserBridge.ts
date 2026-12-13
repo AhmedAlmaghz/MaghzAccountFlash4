@@ -5,8 +5,6 @@ import { decryptApiKey, encryptApiKey, isEncryptedEnvelope } from './keyVault';
 import {
   buildFailoverPlan,
   isTransientProviderError,
-  resolveProviderId,
-  validateModelForProvider,
 } from './providers';
 import {
   REQUEST_TIMEOUT_MS,
@@ -221,8 +219,13 @@ const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const PRESET_MODEL_BY_HOST: Record<string, string> = {
   'generativelanguage.googleapis.com': 'gemini-3.5-flash-lite',
   'api.openai.com': 'gpt-4o-mini',
+  'api.anthropic.com': 'claude-sonnet-4-5',
   'openrouter.ai': 'google/gemini-3.8-flash',
   'api.groq.com': 'llama-3.3-70b-versatile',
+  'api.deepseek.com': 'deepseek-chat',
+  'api.mistral.ai': 'mistral-medium-latest',
+  'api.together.xyz': 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+  'api.x.ai': 'grok-4',
   'localhost': 'llama3.1',
   '127.0.0.1': 'llama3.1',
   '::1': 'llama3.1',
@@ -234,9 +237,13 @@ const PRESET_MODEL_BY_HOST: Record<string, string> = {
 // Same allow-list as aiHandler.js — prevents SSRF / key exfiltration.
 const DEFAULT_PROVIDER_HOSTS = new Set([
   'api.openai.com',
+  'api.anthropic.com',
   'openrouter.ai',
   'api.groq.com',
+  'api.deepseek.com',
+  'api.mistral.ai',
   'api.together.xyz',
+  'api.x.ai',
   'generativelanguage.googleapis.com',
   'api.typesafe.ai',
   'localhost',
@@ -942,22 +949,9 @@ export const browserAiBridge = {
       if (!companyId) return { success: false, error: 'companyId is required' };
       const authErr = bridgeAuthError({ companyId }, ['ai.settings', 'settings.edit']);
       if (authErr) return { success: false, error: authErr };
-      // Fail fast on catalog-fake model names (B1): a typo'd model 404s at
-      // first chat with a cryptic provider error — catch it here with a hint.
-      if (payload.model !== undefined) {
-        let providerId = payload.provider;
-        if (!providerId) {
-          if (payload.baseUrl) {
-            providerId = resolveProviderId(payload.baseUrl);
-          } else {
-            const current = await readAiSettingsFast(companyId).catch(() => null);
-            const storedBase = current?.[BASE_URL_SETTING];
-            providerId = current?.[PROVIDER_SETTING] ?? (storedBase ? resolveProviderId(storedBase) : 'gemini');
-          }
-        }
-        const check = validateModelForProvider(providerId, payload.model);
-        if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
-      }
+      // Model names are FREE text (2026-12-13): no client-side gate — the
+      // provider's own test ping is the only validator. (The B1 regex /
+      // never-existed enforcement was removed by product decision.)
       // Phase-26 validate-first (mirror of desktop): budget + key shape are
       // checked BEFORE any write — the old order persisted provider/baseUrl/
       // model and then errored, corrupting a previously-good config.
@@ -1007,18 +1001,6 @@ export const browserAiBridge = {
         await upsertAiSetting(companyId, FALLBACK_BASE_URL_SETTING, String(payload.fallbackBaseUrl));
       }
       if (payload.fallbackModel !== undefined) {
-        let providerId = payload.fallbackProvider;
-        if (!providerId) {
-          if (payload.fallbackBaseUrl) {
-            providerId = resolveProviderId(payload.fallbackBaseUrl);
-          } else {
-            const current = await readAiSettingsFast(companyId).catch(() => null);
-            const storedBase = current?.[FALLBACK_BASE_URL_SETTING];
-            providerId = current?.[FALLBACK_PROVIDER_SETTING] ?? (storedBase ? resolveProviderId(storedBase) : 'custom');
-          }
-        }
-        const check = validateModelForProvider(providerId, payload.fallbackModel);
-        if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
         await upsertAiSetting(companyId, FALLBACK_MODEL_SETTING, String(payload.fallbackModel));
       }
       if (payload.revokeFallbackKey) await deleteAiSetting(companyId, FALLBACK_KEY_SETTING);
@@ -1085,9 +1067,7 @@ export const browserAiBridge = {
         presetDefaults: PRESET_MODEL_BY_HOST,
         globalDefault: DEFAULT_MODEL,
       });
-      const providerId = payload.baseUrl ? resolveProviderId(payload.baseUrl) : (settings[PROVIDER_SETTING] || resolveProviderId(baseUrl));
-      const check = validateModelForProvider(providerId, model);
-      if (!check.ok) return { success: false, error: `${check.errorAr} — ${check.hintAr}` };
+      // Free model choice: the ping below asks the real provider.
       const stored = await readApiKey(payload.companyId, settings);
       const apiKey = (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ? payload.apiKey.trim() : stored.key;
       if (!apiKey) return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };

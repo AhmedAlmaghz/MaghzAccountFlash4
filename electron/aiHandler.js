@@ -11,7 +11,6 @@ import {
   buildFailoverPlan as buildFailoverPlanMain,
   buildChatCompletionBody as buildChatCompletionBodyMain,
   resolveDefaultModel as resolveDefaultModelMain,
-  ghostModelFamily as ghostModelFamilyMain,
   extractModelIds as extractModelIdsMain,
   transientStatusMessage as transientStatusMessageMain,
 } from '../api/_lib/providerPolicy.js';
@@ -57,8 +56,13 @@ const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const PRESET_MODEL_BY_HOST = {
   'generativelanguage.googleapis.com': 'gemini-3.5-flash-lite',
   'api.openai.com': 'gpt-4o-mini',
+  'api.anthropic.com': 'claude-sonnet-4-5',
   'openrouter.ai': 'google/gemini-3.8-flash',
   'api.groq.com': 'llama-3.3-70b-versatile',
+  'api.deepseek.com': 'deepseek-chat',
+  'api.mistral.ai': 'mistral-medium-latest',
+  'api.together.xyz': 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+  'api.x.ai': 'grok-4',
   'localhost': 'llama3.1',
   '127.0.0.1': 'llama3.1',
   '::1': 'llama3.1',
@@ -73,9 +77,13 @@ const ENC_PREFIX = 'enc:v1:';
 // explicitly through AI_ALLOWED_HOSTS (comma-separated).
 const DEFAULT_PROVIDER_HOSTS = new Set([
   'api.openai.com',
+  'api.anthropic.com',
   'openrouter.ai',
   'api.groq.com',
+  'api.deepseek.com',
+  'api.mistral.ai',
   'api.together.xyz',
+  'api.x.ai',
   'generativelanguage.googleapis.com',
   'api.typesafe.ai',
   'localhost',
@@ -861,16 +869,12 @@ export function registerAiHandlers() {
       const companyId = auth.session.user.companyId;
       const { provider, baseUrl, model, apiKey, enabled, tokenBudget, revokeKey } = payload;
 
-      // Phase-25 VALIDATE-FIRST (both transports): a ghost model name or an
-      // invalid token budget must reject BEFORE anything is written — the
-      // old ordering persisted provider/baseUrl/model/etc. and then errored,
-      // corrupting a previously-good config behind an error toast.
-      const ghostModel = ghostModelFamilyMain(typeof model === 'string' ? model : '');
-      const ghostFallback = ghostModelFamilyMain(typeof payload.fallbackModel === 'string' ? payload.fallbackModel : '');
-      if (ghostModel || ghostFallback) {
-        const bad = ghostModel ? model : payload.fallbackModel;
-        return { success: false, error: `النموذج "${bad}" غير موجود — ‏${ghostModel || ghostFallback}‏ اسم وهمي لم يصدر أبداً وسيرد المزود 404 عند أول محادثة` };
-      }
+      // Phase-25 VALIDATE-FIRST (both transports): an invalid token budget
+      // must reject BEFORE anything is written — the old ordering persisted
+      // provider/baseUrl/model/etc. and then errored, corrupting a
+      // previously-good config behind an error toast. Model names are FREE
+      // text (2026-12-13): no client-side gate — the provider's own
+      // test-connection ping is the only validator.
       if (tokenBudget !== undefined && tokenBudget !== null) {
         const n = Number(tokenBudget);
         if (!Number.isFinite(n) || n < 0) {
@@ -986,10 +990,8 @@ export function registerAiHandlers() {
       }
       const companyId = auth.session.user.companyId;
       const { baseUrl, model, apiKey } = payload;
-      const ghostTest = ghostModelFamilyMain(typeof model === 'string' ? model : '');
-      if (ghostTest) {
-        return { success: false, error: `النموذج "${model}" غير موجود — ‏${ghostTest}‏ اسم وهمي لم يصدر أبداً وسيرد المزود 404 عند أول محادثة` };
-      }
+      // Free model choice: no client-side name gate — the ping below asks
+      // the real provider, which answers honestly for unknown models.
       const key = apiKey || (await resolveApiKey(companyId));
       if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
 
