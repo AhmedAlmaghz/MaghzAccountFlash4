@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.50.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.50.1 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.50.0"
+version: "0.50.1"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,18 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.50.0`
+- **Current version:** `v0.50.1`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.50.1 — Backup restore repaired; AI provider host allow-list abolished
+
+<sub>2026-12-13</sub>
+
+- **Backup restore works again:** the `ai_usage_log_user_id_fkey` failure on restore came from the usage ledger's `user_id` missing from the user-reference remap — dangling ids are now re-attributed to the restoring user like every other reference (an automated audit of all migrations confirmed it was the only missing column). `ai_job_item_deps` (batch DAG edges, migration 0015) also joins the backup plan after being absent since its creation — restores no longer silently lose batch dependency edges.
+- **The AI provider host allow-list is gone for good:** the "provider not allowed" rejection that blocked legitimate endpoints is removed from both transports — any base URL the user types now connects directly (https, with http only for loopback/private/LAN model servers). Gates pin the absence so the list cannot silently return.
 
 ## v0.50.0 — Complete freedom to choose any AI provider and model
 
