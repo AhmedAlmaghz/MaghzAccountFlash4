@@ -89,6 +89,18 @@ contextBridge.exposeInMainWorld('electronDB', {
   backupCompany: () => ipcRenderer.invoke('db:backup-company', { sessionToken }),
   restoreCompany: (payload) => ipcRenderer.invoke('db:restore-company', { ...(payload || {}), sessionToken }),
 
+  // Google Drive backup target — OAuth tokens never enter the renderer;
+  // the main process owns the loopback PKCE flow and the encrypted vault.
+  googleDrive: {
+    status: (payload) => ipcRenderer.invoke('drive:status', { ...(payload || {}), sessionToken }),
+    connect: (payload) => ipcRenderer.invoke('drive:connect', { ...(payload || {}), sessionToken }),
+    disconnect: () => ipcRenderer.invoke('drive:disconnect', { sessionToken }),
+    listBackups: () => ipcRenderer.invoke('drive:list', { sessionToken }),
+    uploadBackup: (payload) => ipcRenderer.invoke('drive:upload', { ...(payload || {}), sessionToken }),
+    downloadBackup: (payload) => ipcRenderer.invoke('drive:download', { ...(payload || {}), sessionToken }),
+    deleteBackup: (payload) => ipcRenderer.invoke('drive:delete', { ...(payload || {}), sessionToken }),
+  },
+
   // Saved remote connections (universal DATABASE_URL vault). Secrets stay
   // encrypted in the main process — only metadata crosses this bridge.
   connections: {

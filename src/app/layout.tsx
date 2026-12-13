@@ -918,13 +918,22 @@ export const AppLayout = () => {
     if (!isMobile && drawerOpen) setDrawerOpen(false);
   }, [isMobile, drawerOpen]);
 
-  // Silent daily auto-backup (OPFS) — fire-and-forget, never blocks UI.
+  // Scheduled automatic backups — silent scheduler loop: immediate due
+  // check (catches slots missed while closed), then a 1-minute tick plus
+  // a check whenever the window becomes visible. Fire-and-forget.
   const activeCompanyName = useAppStore((s) => s.activeCompany?.name);
   useEffect(() => {
     if (!isAuthenticated || !activeCompanyId) return;
-    void import('@/core/backup/backupService').then(({ maybeAutoBackup }) =>
-      maybeAutoBackup(activeCompanyId, activeCompanyName || 'company'),
-    );
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void import('@/core/backup/backupService').then(({ startBackupScheduler }) => {
+      if (cancelled) return;
+      stop = startBackupScheduler({ companyId: activeCompanyId, companyName: activeCompanyName || 'company' });
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
   }, [isAuthenticated, activeCompanyId, activeCompanyName]);
 
   return (

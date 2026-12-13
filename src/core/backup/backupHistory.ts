@@ -22,6 +22,10 @@ export interface BackupHistoryEntry {
   createdAt: string;
   kind: BackupKind;
   encrypted: boolean;
+  /** Encrypted with the app-managed scheduled key (auto-restore can unlock). */
+  scheduledKey?: boolean;
+  /** Partial-failure note (e.g. Drive unreachable) for scheduled runs. */
+  error?: string;
   tables: number;
   rows: number;
   destinations: BackupDestinations;

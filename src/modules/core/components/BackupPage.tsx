@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  CalendarClock,
   Check,
   Clock,
+  Copy,
   Database,
   Download,
   FileArchive,
@@ -27,12 +29,23 @@ import { BACKUP_FILE_EXTENSION, buildBackupFileName } from '@/core/backup/backup
 import {
   applyRestore,
   downloadEnvelopeText,
+  ensureScheduledPassphrase,
   filePickersSupported,
   getBackupSetting,
+  getLastScheduleError,
+  getScheduledPassphrase,
+  loadBackupSchedule,
   pickBackupText,
   readBackupRows,
+  saveBackupSchedule,
   setBackupSetting,
 } from '@/core/backup/backupService';
+import {
+  DEFAULT_BACKUP_SCHEDULE,
+  nextScheduledRun,
+  normalizeSchedule,
+  type BackupSchedule,
+} from '@/core/backup/backupScheduler';
 import {
   loadHistory,
   newHistoryId,
@@ -47,7 +60,17 @@ import {
   readFromOpfs,
   type OpfsFileInfo,
 } from '@/core/backup/opfsStore';
-import { DriveClient, type DriveFile } from '@/core/backup/googleDrive';
+import { createDriveTransport, type DriveFile, type DriveStatus } from '@/core/backup/driveTransport';
+
+/** Google "G" mark (official 4-color paths) for the sign-in button. */
+const GoogleG: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
+    <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 30.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z" />
+    <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+    <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-6.2 0-11.4-4.2-13.3-9.9l-6.4 4.9C7.7 39.6 15.3 44 24 44z" />
+    <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37.3 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z" />
+  </svg>
+);
 
 type Busy = 'idle' | 'backing-up' | 'restoring' | 'drive' | 'opfs';
 type Destination = 'local' | 'drive';
@@ -80,14 +103,16 @@ export const BackupPage: React.FC = () => {
   const [history, setHistory] = useState<BackupHistoryEntry[]>([]);
   const [opfsFiles, setOpfsFiles] = useState<OpfsFileInfo[]>([]);
   const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
-  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
   const [clientId, setClientId] = useState('');
   const [destination, setDestination] = useState<Destination>('local');
   const [encrypt, setEncrypt] = useState(false);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [autoEnabled, setAutoEnabled] = useState(false);
-  const [lastAutoAt, setLastAutoAt] = useState<string | null>(null);
+  const [schedule, setSchedule] = useState<BackupSchedule>(DEFAULT_BACKUP_SCHEDULE);
+  const [scheduleSaving, setScheduleSaving] = useState(false);
+  const [lastScheduleError, setLastScheduleError] = useState<string | null>(null);
+  const [schedKeyReveal, setSchedKeyReveal] = useState<string | null>(null);
   const [restoreText, setRestoreText] = useState<{ name: string; text: string } | null>(null);
   const [restorePassword, setRestorePassword] = useState('');
   const [restoreSummary, setRestoreSummary] = useState<{
@@ -106,12 +131,14 @@ export const BackupPage: React.FC = () => {
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<BackupHistoryEntry | null>(null);
   const [opfsPickerOpen, setOpfsPickerOpen] = useState(false);
-  // One client per client-id (memoized): the OAuth token lives on the
-  // instance in memory only and survives unrelated re-renders.
-  const driveClient = useMemo(
-    () => (clientId.trim() ? new DriveClient(clientId.trim()) : null),
+  // One transport per client-id (memoized): on web the OAuth token lives on
+  // the instance in memory; on Electron the transport is a thin IPC shim
+  // and the token never enters the renderer at all.
+  const driveTransport = useMemo(
+    () => createDriveTransport(clientId),
     [clientId],
   );
+  const driveConnected = !!driveStatus?.connected;
 
   const refreshHistory = useCallback(() => {
     if (companyId) setHistory(loadHistory(companyId));
@@ -126,14 +153,16 @@ export const BackupPage: React.FC = () => {
   }, []);
 
   const refreshDrive = useCallback(async () => {
-    if (driveClient?.connected) {
-      try {
-        setDriveFiles(await driveClient.listBackups());
-      } catch {
-        // listing failure must not nuke the last known list
+    try {
+      const status = await driveTransport.status();
+      setDriveStatus(status);
+      if (status.connected) {
+        setDriveFiles(await driveTransport.listBackups());
       }
+    } catch {
+      // status/list failure must not nuke the last known state
     }
-  }, [driveClient]);
+  }, [driveTransport]);
 
   useEffect(() => {
     refreshHistory();
@@ -142,12 +171,26 @@ export const BackupPage: React.FC = () => {
     void getBackupSetting(companyId, 'backup.googleClientId').then((v) => {
       if (v) setClientId(v);
     });
-    void getBackupSetting(companyId, 'backup.autoEnabled').then((v) => setAutoEnabled(v === 'true'));
-    void getBackupSetting(companyId, 'backup.lastAutoAt').then((v) =>
-      setLastAutoAt(v ? new Date(Number(v)).toISOString() : null),
-    );
+    void loadBackupSchedule(companyId).then(setSchedule).catch(() => undefined);
+    void getLastScheduleError(companyId).then((e) => setLastScheduleError(e?.error ?? null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyId]);
+
+  useEffect(() => {
+    void driveTransport
+      .status()
+      .then(async (status) => {
+        setDriveStatus(status);
+        if (status.connected) {
+          try {
+            setDriveFiles(await driveTransport.listBackups());
+          } catch {
+            // keep the connected state; the list catches up on refresh
+          }
+        }
+      })
+      .catch(() => setDriveStatus(null));
+  }, [driveTransport]);
 
   const flash = (kind: 'success' | 'error', text: string) => {
     setNotice({ kind, text });
@@ -184,7 +227,7 @@ export const BackupPage: React.FC = () => {
       addToast('error', t('settings.backup.passwordMismatch'));
       return;
     }
-    if (destination === 'drive' && !driveClient?.connected) {
+    if (destination === 'drive' && !driveConnected) {
       addToast('error', t('settings.backup.driveNotConnected'));
       return;
     }
@@ -201,9 +244,9 @@ export const BackupPage: React.FC = () => {
       const size = new Blob([envelope]).size;
       const destinations: BackupHistoryEntry['destinations'] = {};
 
-      if (destination === 'drive' && driveClient) {
+      if (destination === 'drive') {
         setBusy('drive');
-        const { id } = await driveClient.uploadBackup(name, envelope);
+        const { id } = await driveTransport.uploadBackup(name, envelope);
         destinations.driveFileId = id;
         await refreshDrive();
       } else {
@@ -259,6 +302,22 @@ export const BackupPage: React.FC = () => {
         decoded = await decodeBackup(text);
       } else if (pwd) {
         decoded = await decodeBackup(text, pwd); // throws WRONG_PASSWORD on mismatch
+      } else {
+        // Scheduled backups are encrypted with the app-managed key stored
+        // (device-vault encrypted) for this company — unlock silently when
+        // this file is one of ours, so restore stays a two-click flow.
+        const entry = loadHistory(companyId).find((h) => h.name === name && h.scheduledKey);
+        if (entry) {
+          const stored = await getScheduledPassphrase(companyId).catch(() => null);
+          if (stored) {
+            try {
+              decoded = await decodeBackup(text, stored);
+              setRestorePassword(stored);
+            } catch {
+              decoded = null; // key rotated/lost — fall back to asking the user
+            }
+          }
+        }
       }
       setRestoreText({ name, text });
       setAllowCompanyMismatch(false);
@@ -299,10 +358,9 @@ export const BackupPage: React.FC = () => {
   };
 
   const handleRestoreDrive = async (file: DriveFile) => {
-    if (!driveClient) return;
     setBusy('drive');
     try {
-      const text = await driveClient.downloadBackup(file.id);
+      const text = await driveTransport.downloadBackup(file.id);
       await inspectRestoreText(file.name, text);
     } catch (err) {
       addToast('error', err instanceof Error ? err.message : t('settings.backup.errorToast'));
@@ -355,7 +413,7 @@ export const BackupPage: React.FC = () => {
     if (!companyId) return;
     try {
       await setBackupSetting(companyId, 'backup.googleClientId', clientId.trim());
-      setDriveConnected(false);
+      setDriveStatus(null);
       setDriveFiles([]);
       addToast('success', t('settings.backup.clientIdSaved'));
     } catch (err) {
@@ -364,15 +422,11 @@ export const BackupPage: React.FC = () => {
   };
 
   const handleDriveConnect = async () => {
-    if (!driveClient) {
-      addToast('error', t('settings.backup.clientIdRequired'));
-      return;
-    }
     setBusy('drive');
     try {
-      await driveClient.connect();
-      setDriveConnected(true);
-      setDriveFiles(await driveClient.listBackups());
+      const status = await driveTransport.connect();
+      setDriveStatus(status);
+      setDriveFiles(await driveTransport.listBackups());
       addToast('success', t('settings.backup.connected'));
     } catch (err) {
       addToast('error', err instanceof Error ? err.message : t('settings.backup.errorToast'));
@@ -381,16 +435,19 @@ export const BackupPage: React.FC = () => {
     }
   };
 
-  const handleDriveDisconnect = () => {
-    driveClient?.disconnect();
-    setDriveConnected(false);
+  const handleDriveDisconnect = async () => {
+    try {
+      await driveTransport.disconnect();
+    } catch {
+      // local state is already dropped below — disconnect is best-effort
+    }
+    setDriveStatus({ connected: false, email: null, configured: driveStatus?.configured ?? false });
     setDriveFiles([]);
   };
 
   const handleDriveDelete = async (file: DriveFile) => {
-    if (!driveClient) return;
     try {
-      await driveClient.deleteBackup(file.id);
+      await driveTransport.deleteBackup(file.id);
       setDriveFiles((list) => list.filter((f) => f.id !== file.id));
       addToast('success', t('settings.backup.driveDeleted'));
     } catch (err) {
@@ -398,16 +455,27 @@ export const BackupPage: React.FC = () => {
     }
   };
 
-  // ----------------------------------------------------------------- auto
-  const handleAutoToggle = async () => {
+  // ------------------------------------------------------------- schedule
+  const handleSaveSchedule = async () => {
     if (!companyId) return;
-    const next = !autoEnabled;
+    setScheduleSaving(true);
     try {
-      await setBackupSetting(companyId, 'backup.autoEnabled', String(next));
-      setAutoEnabled(next);
-      addToast('success', t(next ? 'settings.backup.autoEnabledToast' : 'settings.backup.autoDisabledToast'));
+      const normalized = normalizeSchedule(schedule);
+      let revealedKey: string | null = null;
+      if (normalized.encrypt) {
+        const ensured = await ensureScheduledPassphrase(companyId);
+        if (ensured.isNew) revealedKey = ensured.passphrase;
+      }
+      const saved = await saveBackupSchedule(companyId, normalized);
+      setSchedule(saved);
+      setLastScheduleError(null);
+      if (revealedKey) setSchedKeyReveal(revealedKey);
+      addToast('success', t('settings.backup.scheduleSaved'));
+      await audit('update', companyId, `Backup schedule ${saved.frequency} -> ${saved.destinations.join(',')}`);
     } catch (err) {
       addToast('error', err instanceof Error ? err.message : t('settings.backup.errorToast'));
+    } finally {
+      setScheduleSaving(false);
     }
   };
 
@@ -422,9 +490,9 @@ export const BackupPage: React.FC = () => {
         }
         await refreshOpfs();
       }
-      if (entry.destinations.driveFileId && driveClient?.connected) {
+      if (entry.destinations.driveFileId && driveConnected) {
         try {
-          await driveClient.deleteBackup(entry.destinations.driveFileId);
+          await driveTransport.deleteBackup(entry.destinations.driveFileId);
           await refreshDrive();
         } catch {
           // keep metadata deletion going
@@ -510,8 +578,14 @@ export const BackupPage: React.FC = () => {
             </span>
             <div className="min-w-0">
               <p className="form-label">{t('settings.backup.autoBackup')}</p>
-              <p className="text-sm font-semibold">
-                {autoEnabled ? t('settings.backup.typeAuto') : t('settings.backup.typeManual')}
+              <p className="text-sm font-semibold truncate">
+                {schedule.enabled
+                  ? t('settings.backup.nextRun', {
+                      date: nextScheduledRun(schedule)
+                        ? formatDateTime(nextScheduledRun(schedule)!.toISOString())
+                        : '—',
+                    })
+                  : t('settings.backup.noSchedule')}
               </p>
             </div>
           </div>
@@ -563,6 +637,13 @@ export const BackupPage: React.FC = () => {
               </span>
             </button>
           </div>
+
+          {destination === 'drive' && !driveConnected && (
+            <p className="text-xs text-amber-600 dark:text-amber-400 mb-4 flex items-center gap-1.5">
+              <AlertTriangle size={14} className="shrink-0" />
+              {t('settings.backup.driveNotConnected')}
+            </p>
+          )}
 
           <label className="flex items-center justify-between rounded-xl border border-slate-200 dark:border-slate-700 p-3 mb-4 cursor-pointer">
             <span className="flex items-center gap-2 text-sm font-medium">
@@ -703,32 +784,220 @@ export const BackupPage: React.FC = () => {
         </div>
       </Card>
 
-      {/* Auto backup (OPFS) */}
+      {/* Scheduled automatic backups */}
       <Card>
         <div className="p-6">
           <div className="flex items-center justify-between gap-3 mb-1">
-            <h3 className="text-lg font-semibold">{t('settings.backup.autoTitle')}</h3>
+            <h3 className="text-lg font-semibold flex items-center gap-2">
+              <CalendarClock size={20} className="text-primary-600 dark:text-primary-400" />
+              {t('settings.backup.scheduleTitle')}
+            </h3>
             <label className="flex items-center gap-2 text-sm cursor-pointer">
               <input
                 type="checkbox"
-                checked={autoEnabled}
-                onChange={handleAutoToggle}
+                checked={schedule.enabled}
+                onChange={(e) => setSchedule((s) => ({ ...s, enabled: e.target.checked }))}
                 className="w-5 h-5 accent-primary-600"
-                aria-label={t('settings.backup.autoBackup')}
+                aria-label={t('settings.backup.scheduleEnable')}
               />
-              <span className="text-slate-500 dark:text-slate-400">
-                {autoEnabled ? t('settings.backup.typeAuto') : t('settings.backup.typeManual')}
-              </span>
+              <span className="text-slate-500 dark:text-slate-400">{t('settings.backup.scheduleEnable')}</span>
             </label>
           </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">
-            {opfsSupported() ? t('settings.backup.autoDesc') : t('settings.backup.autoUnsupported')}
-          </p>
-          {lastAutoAt && (
-            <p className="text-xs text-slate-400 mb-3">
-              {t('settings.backup.lastAutoRun', { date: formatDateTime(lastAutoAt) })}
-            </p>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">{t('settings.backup.scheduleDesc')}</p>
+
+          {lastScheduleError && (
+            <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 p-3 mb-4 flex items-start gap-2 text-sm text-amber-800 dark:text-amber-200">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              <span>{t('settings.backup.lastScheduleError', { error: lastScheduleError })}</span>
+            </div>
           )}
+
+          <div className={schedule.enabled ? 'space-y-4' : 'space-y-4 opacity-50 pointer-events-none'}>
+            <div>
+              <p className="form-label mb-2">{t('settings.backup.scheduleFrequency')}</p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    ['daily', 'settings.backup.freqDaily'],
+                    ['weekly', 'settings.backup.freqWeekly'],
+                    ['every-hours', 'settings.backup.freqInterval'],
+                  ] as const
+                ).map(([value, labelKey]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={schedule.frequency === value}
+                    onClick={() => setSchedule((s) => ({ ...s, frequency: value }))}
+                    className={`rounded-xl border-2 p-2.5 text-sm font-semibold transition-all ${
+                      schedule.frequency === value
+                        ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-slate-300'
+                    }`}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {schedule.frequency === 'weekly' && (
+                <div>
+                  <label className="form-label block mb-1">{t('settings.backup.scheduleWeekday')}</label>
+                  <select
+                    value={schedule.weekday}
+                    onChange={(e) => setSchedule((s) => ({ ...s, weekday: Number(e.target.value) }))}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  >
+                    {[0, 1, 2, 3, 4, 5, 6].map((d) => (
+                      <option key={d} value={d}>
+                        {t(`settings.backup.weekday${d}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {schedule.frequency !== 'every-hours' && (
+                <div>
+                  <label className="form-label block mb-1">{t('settings.backup.scheduleTime')}</label>
+                  <input
+                    type="time"
+                    value={schedule.timeOfDay}
+                    onChange={(e) => setSchedule((s) => ({ ...s, timeOfDay: e.target.value }))}
+                    dir="ltr"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  />
+                </div>
+              )}
+              {schedule.frequency === 'every-hours' && (
+                <div>
+                  <label className="form-label block mb-1">{t('settings.backup.scheduleIntervalHours')}</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={schedule.intervalHours}
+                    onChange={(e) => setSchedule((s) => ({ ...s, intervalHours: Number(e.target.value) }))}
+                    dir="ltr"
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
+                  />
+                </div>
+              )}
+              <div>
+                <label className="form-label block mb-1">{t('settings.backup.scheduleRetention')}</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={schedule.retention}
+                  onChange={(e) => setSchedule((s) => ({ ...s, retention: Number(e.target.value) }))}
+                  dir="ltr"
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">{t('settings.backup.retentionHint')}</p>
+              </div>
+            </div>
+
+            <div>
+              <p className="form-label mb-2">{t('settings.backup.scheduleDestinations')}</p>
+              <div className="flex flex-wrap gap-2">
+                <label
+                  className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-sm cursor-pointer transition-all ${
+                    schedule.destinations.includes('opfs')
+                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
+                      : 'border-slate-200 dark:border-slate-700'
+                  } ${opfsSupported() ? '' : 'opacity-50'}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={schedule.destinations.includes('opfs')}
+                    disabled={!opfsSupported()}
+                    onChange={(e) =>
+                      setSchedule((s) => ({
+                        ...s,
+                        destinations: e.target.checked
+                          ? [...new Set([...s.destinations, 'opfs' as const])]
+                          : s.destinations.filter((d) => d !== 'opfs'),
+                      }))
+                    }
+                    className="w-4 h-4 accent-primary-600"
+                  />
+                  <HardDrive size={16} className="text-primary-600 dark:text-primary-400" />
+                  {t('settings.backup.destDevice')}
+                </label>
+                <label
+                  className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-sm cursor-pointer transition-all ${
+                    schedule.destinations.includes('drive')
+                      ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
+                      : 'border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={schedule.destinations.includes('drive')}
+                    onChange={(e) =>
+                      setSchedule((s) => ({
+                        ...s,
+                        destinations: e.target.checked
+                          ? [...new Set([...s.destinations, 'drive' as const])]
+                          : s.destinations.filter((d) => d !== 'drive'),
+                      }))
+                    }
+                    className="w-4 h-4 accent-primary-600"
+                  />
+                  <Cloud size={16} className="text-sky-600 dark:text-sky-400" />
+                  Google Drive
+                  {!driveConnected && (
+                    <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                      ({t('settings.backup.driveNotConnected')})
+                    </span>
+                  )}
+                </label>
+              </div>
+              {!opfsSupported() && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-2">
+                  {t('settings.backup.autoUnsupported')}
+                </p>
+              )}
+            </div>
+
+            <label className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3 cursor-pointer">
+              <span>
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <KeyRound size={16} className="text-gold-600 dark:text-gold-400" />
+                  {t('settings.backup.scheduleEncrypt')}
+                </span>
+                <span className="block text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {t('settings.backup.scheduleEncryptDesc')}
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={schedule.encrypt}
+                onChange={(e) => setSchedule((s) => ({ ...s, encrypt: e.target.checked }))}
+                className="w-5 h-5 accent-primary-600 mt-0.5 shrink-0"
+                aria-label={t('settings.backup.scheduleEncrypt')}
+              />
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs text-slate-400">
+                {schedule.enabled && nextScheduledRun(schedule)
+                  ? t('settings.backup.nextRun', {
+                      date: formatDateTime(nextScheduledRun(schedule)!.toISOString()),
+                    })
+                  : t('settings.backup.noSchedule')}
+                {schedule.lastRunAt
+                  ? ` · ${t('settings.backup.lastAutoRun', { date: formatDateTime(new Date(schedule.lastRunAt).toISOString()) })}`
+                  : ''}
+              </p>
+              <Can action="edit" module="settings">
+                <Button variant="primary" size="sm" onClick={handleSaveSchedule} isLoading={scheduleSaving}>
+                  {t('settings.backup.scheduleSave')}
+                </Button>
+              </Can>
+            </div>
+          </div>
           {opfsFiles.length > 0 ? (
             <div className="space-y-2">
               {opfsFiles.map((f) => (
@@ -791,40 +1060,75 @@ export const BackupPage: React.FC = () => {
               )}
               {t('settings.backup.driveTitle')}
             </h3>
-            {driveConnected ? (
+            {driveConnected && (
+              <span className="flex items-center gap-2 text-sm text-emerald-600 dark:text-emerald-400 min-w-0">
+                <Check size={16} className="shrink-0" />
+                <span className="truncate" dir="ltr">
+                  {driveStatus?.email
+                    ? t('settings.backup.driveConnectedAs', { email: driveStatus.email })
+                    : t('settings.backup.connected')}
+                </span>
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">{t('settings.backup.driveDesc')}</p>
+
+          {driveConnected ? (
+            <div className="flex flex-wrap items-center gap-2 mb-4">
               <Button size="sm" variant="secondary" onClick={handleDriveDisconnect}>
                 {t('settings.backup.disconnect')}
               </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="primary"
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
                 onClick={handleDriveConnect}
-                isLoading={busy === 'drive'}
-                disabled={!clientId.trim() || busy !== 'idle'}
+                disabled={!driveStatus?.configured || busy !== 'idle'}
+                className="flex items-center gap-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-4 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 shadow-sm hover:shadow transition-all disabled:opacity-50 disabled:cursor-not-allowed mb-3"
               >
-                {t('settings.backup.connect')}
-              </Button>
-            )}
-          </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mb-3">{t('settings.backup.driveDesc')}</p>
-          <div className="flex flex-col sm:flex-row gap-2 mb-4">
-            <div className="flex-1">
-              <Input
-                label={t('settings.backup.clientId')}
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                dir="ltr"
-                placeholder="xxxx.apps.googleusercontent.com"
-              />
+                <GoogleG />
+                {busy === 'drive'
+                  ? t('settings.backup.driveSigningIn')
+                  : t('settings.backup.driveSignIn')}
+              </button>
+              <p className="text-xs text-slate-400 mb-3">{t('settings.backup.driveSignInDesc')}</p>
+              {driveStatus && !driveStatus.configured && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mb-3 flex items-start gap-1.5">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  {t('settings.backup.driveNotConfigured')}
+                </p>
+              )}
+            </>
+          )}
+
+          <details className="group mb-4">
+            <summary className="text-xs font-medium text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+              {t('settings.backup.driveAdminSetup')} · {t('settings.backup.driveAdvanced')}
+            </summary>
+            <div className="mt-3 space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/40 p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {t('settings.backup.driveAdminSetupDesc')}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex-1">
+                  <Input
+                    label={t('settings.backup.clientId')}
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    dir="ltr"
+                    placeholder="xxxx.apps.googleusercontent.com"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button variant="secondary" onClick={handleSaveClientId} disabled={!companyId}>
+                    {t('settings.common.save')}
+                  </Button>
+                </div>
+              </div>
+              <p className="text-xs text-slate-400">{t('settings.backup.clientIdDesc')}</p>
             </div>
-            <div className="flex items-end">
-              <Button variant="secondary" onClick={handleSaveClientId} disabled={!companyId}>
-                {t('settings.common.save')}
-              </Button>
-            </div>
-          </div>
-          <p className="text-xs text-slate-400 mb-3">{t('settings.backup.clientIdDesc')}</p>
+          </details>
           {driveConnected && (
             <div className="space-y-2">
               {driveFiles.length === 0 && <p className="text-xs text-slate-400">{t('settings.backup.driveEmpty')}</p>}
@@ -851,8 +1155,8 @@ export const BackupPage: React.FC = () => {
                       variant="ghost"
                       title={t('settings.backup.driveActionDownload')}
                       onClick={() =>
-                        driveClient
-                          ?.downloadBackup(f.id)
+                        driveTransport
+                          .downloadBackup(f.id)
                           .then((text) => downloadEnvelopeText(f.name.endsWith(BACKUP_FILE_EXTENSION) ? f.name : `${f.name}${BACKUP_FILE_EXTENSION}`, text))
                           .catch((err) => addToast('error', err instanceof Error ? err.message : t('settings.backup.errorToast')))
                       }
@@ -969,6 +1273,38 @@ export const BackupPage: React.FC = () => {
             ))}
           </div>
         )}
+      </Modal>
+
+      {/* One-time reveal of the generated scheduled-backup key */}
+      <Modal
+        isOpen={schedKeyReveal !== null}
+        onClose={() => setSchedKeyReveal(null)}
+        title={t('settings.backup.schedKeyTitle')}
+        size="md"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-slate-500 dark:text-slate-400">{t('settings.backup.schedKeyDesc')}</p>
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 p-3">
+            <code className="flex-1 text-sm font-mono break-all select-all" dir="ltr">
+              {schedKeyReveal}
+            </code>
+            <Button
+              size="sm"
+              variant="secondary"
+              leftIcon={<Copy size={14} />}
+              onClick={() => {
+                if (schedKeyReveal) void navigator.clipboard?.writeText(schedKeyReveal).catch(() => undefined);
+              }}
+            >
+              {t('settings.backup.copyKey')}
+            </Button>
+          </div>
+          <div className="flex justify-end">
+            <Button variant="primary" onClick={() => setSchedKeyReveal(null)}>
+              {t('settings.backup.keySavedAck')}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );
