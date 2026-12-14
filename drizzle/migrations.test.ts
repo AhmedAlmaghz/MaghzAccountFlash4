@@ -51,6 +51,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0018_soft_delete_documents.sql',
       '0019_analytics_views.sql',
       '0020_analytics_aggregates.sql',
+      '0021_journal_source_link.sql',
     ]);
   });
 
@@ -747,5 +748,31 @@ describe('0020 analytics aggregates + saved queries (Phase 2)', () => {
     expect(an).toMatch(/pgTable\('saved_analytics_queries'/);
     expect(an).toMatch(/spec: jsonb\('spec'\)\.notNull\(\)/);
     expect(an).toMatch(/viewName: varchar\('view_name', \{ length: 100 \}\)\.notNull\(\)/);
+  });
+});
+
+describe('0021 journal source link (Phase 5)', () => {
+  const m0021 = readFileSync(join(MIGRATIONS_DIR, '0021_journal_source_link.sql'), 'utf-8');
+
+  it('adds typed source columns + index and backfills all six document kinds idempotently', () => {
+    expect(m0021).toMatch(/ADD COLUMN IF NOT EXISTS source_type varchar\(40\)/);
+    expect(m0021).toMatch(/ADD COLUMN IF NOT EXISTS source_id uuid/);
+    expect(m0021).toMatch(/idx_transactions_source/);
+    for (const t of ['sales_invoice', 'purchase_invoice', 'sales_return', 'purchase_return', 'receipt_voucher', 'payment_voucher']) {
+      expect(m0021, t).toContain(`source_type = '${t}'`);
+    }
+    expect(m0021).toMatch(/t\.source_id IS NULL/);
+  });
+
+  it('invoice views link source-first with reference fallback', () => {
+    expect(m0021).toMatch(/t\.source_id = i\.id AND t\.source_type IN \('sales_invoice','sales_invoice_cogs'\)/);
+    expect(m0021).toMatch(/t\.source_id = i\.id AND t\.source_type = 'purchase_invoice'/);
+    expect(m0021).toMatch(/t\.source_id IS NULL AND t\.reference IN/);
+  });
+
+  it('transactions Drizzle schema carries the source link columns', () => {
+    const acc = readFileSync(join(process.cwd(), 'src/core/database/schema/accounting.ts'), 'utf8');
+    expect(acc).toMatch(/sourceType: varchar\('source_type', \{ length: 40 \}\)/);
+    expect(acc).toMatch(/sourceId: uuid\('source_id'\)/);
   });
 });

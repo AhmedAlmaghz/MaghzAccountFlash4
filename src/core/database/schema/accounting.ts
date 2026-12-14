@@ -33,6 +33,10 @@ export const transactions = pgTable('transactions', {
   description: text('description'),
   totalAmount: numeric('total_amount', { precision: 18, scale: 4 }).notNull().default('0'),
   status: varchar('status', { length: 20 }).notNull().default('draft'), // draft, posted, cancelled
+  // Typed source-document link (migration 0021): replaces the textual
+  // reference match for analytics joins; NULL for manual journals.
+  sourceType: varchar('source_type', { length: 40 }),
+  sourceId: uuid('source_id'),
   createdBy: uuid('created_by'),
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),

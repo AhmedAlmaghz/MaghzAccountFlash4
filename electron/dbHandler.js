@@ -1896,12 +1896,28 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const accountResult = await execQuery(pool, accountSql, [companyId, accountIds]);
       if ((accountResult.rows || []).length !== accountIds.length) return { success: false, error: 'Journal account not found in company' };
 
+      // Typed source link (0021): only when the type is known AND the row
+      // exists in this company — a stale/foreign id stamps NULL, never fails.
+      const SOURCE_TABLES = {
+        sales_invoice: 'sales_invoices', sales_invoice_cogs: 'sales_invoices',
+        purchase_invoice: 'purchase_invoices', sales_return: 'sales_returns',
+        purchase_return: 'purchase_returns', receipt_voucher: 'receipt_vouchers',
+        payment_voucher: 'payment_vouchers',
+      };
+      let sourceType = typeof data.sourceType === 'string' ? data.sourceType : null;
+      let sourceId = typeof data.sourceId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.sourceId) ? data.sourceId : null;
+      if (!sourceType || !sourceId || !SOURCE_TABLES[sourceType]) { sourceType = null; sourceId = null; }
+      else {
+        const srcTable = SOURCE_TABLES[sourceType];
+        const found = await execQuery(pool, `SELECT 1 FROM ${srcTable} WHERE id = $1::uuid AND company_id = $2::uuid`, [sourceId, companyId]);
+        if (!found.rows || found.rows.length === 0) { sourceType = null; sourceId = null; }
+      }
       const params = [
         companyId, data.date, data.reference ?? null, data.description ?? null,
-        Number(data.totalAmount || 0), status,
-      ];
+        Number(data.totalAmount || 0), status, sourceType, sourceId,
+      ]; // $7/$8 = source link (0021)
       const entryValues = [];
-      let i = 7;
+      let i = 9;
       for (const entry of entries) {
         entryValues.push(`((SELECT id FROM new_tx), $${i}, $${i + 1}, $${i + 2}, $${i + 3}, $${i + 4})`);
         params.push(entry.accountId, Number(entry.debit || 0), Number(entry.credit || 0), entry.memo ?? null, companyId);
@@ -1909,8 +1925,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       }
       const sql = `
         WITH new_tx AS (
-          INSERT INTO transactions (company_id, date, reference, description, total_amount, status)
-          VALUES ($1, $2::timestamptz, $3, $4, $5, $6)
+          INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+          VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8)
           RETURNING id
         )
         INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)

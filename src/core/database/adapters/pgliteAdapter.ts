@@ -120,6 +120,7 @@ import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_an
 import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.sql?raw';
 import schemaAnalyticsViews from '@root/drizzle/0019_analytics_views.sql?raw';
 import schemaAnalyticsAggregates from '@root/drizzle/0020_analytics_aggregates.sql?raw';
+import schemaJournalSourceLink from '@root/drizzle/0021_journal_source_link.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -159,6 +160,8 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0019_analytics_views', sql: schemaAnalyticsViews },
   // 0020: analytics aggregates/ledgers/aging/VAT + saved_analytics_queries table.
   { name: '0020_analytics_aggregates', sql: schemaAnalyticsAggregates },
+  // 0021: typed journal -> source-document link + backfill + source-first views.
+  { name: '0021_journal_source_link', sql: schemaJournalSourceLink },
 ];
 
 /**
@@ -1432,8 +1435,9 @@ export const pgliteAdapter: DbAdapter = {
     const params: unknown[] = [
       data.companyId, data.date, data.reference, data.description,
       data.totalAmount, data.status || 'posted',
+      data.sourceType ?? null, data.sourceId ?? null,
     ];
-    let paramIdx = 7;
+    let paramIdx = 9;
 
     for (const entry of entries) {
       entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4})`);
@@ -1443,8 +1447,8 @@ export const pgliteAdapter: DbAdapter = {
 
     const sql = `
       WITH new_tx AS (
-        INSERT INTO transactions (company_id, date, reference, description, total_amount, status)
-        VALUES ($1, $2::timestamptz, $3, $4, $5, $6)
+        INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+        VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8)
         RETURNING id
       )
       INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)

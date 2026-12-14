@@ -48,7 +48,7 @@ export interface ElectronDB extends PreloadDB {
     getSalesReturnForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchaseInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchaseReturnForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    createTransaction(payload: { data: { companyId: string; date: string; reference?: string; description?: string; totalAmount: number; status?: string; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    createTransaction(payload: { data: { companyId: string; date: string; reference?: string; description?: string; totalAmount: number; status?: string; sourceType?: string | null; sourceId?: string | null; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Fiscal-close checklist reads (session company in the main process).
     closeChecklistCore(payload: { startDate: string; endDate: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     closeChecklistAssets(payload: { endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -754,6 +754,8 @@ export const electronPgAdapter: DbAdapter = {
         description: data.description,
         totalAmount: data.totalAmount,
         status: data.status,
+        sourceType: data.sourceType ?? null,
+        sourceId: data.sourceId ?? null,
         entries: data.entries || [],
       },
     });

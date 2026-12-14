@@ -413,6 +413,8 @@ export const DISCOVERED_VIEW_COLUMNS: Record<string, Array<{ name: string; dataT
     { name: 'created_by_name', dataType: 'character varying' },
     { name: 'created_by', dataType: 'uuid' },
     { name: 'created_at', dataType: 'timestamp with time zone' },
+    { name: 'source_type', dataType: 'character varying' },
+    { name: 'source_id', dataType: 'uuid' },
   ],
   'v_leads_full': [
     { name: 'id', dataType: 'uuid' },
@@ -1462,6 +1464,8 @@ export const DISCOVERED_VIEW_COLUMNS: Record<string, Array<{ name: string; dataT
     { name: 'line_count', dataType: 'integer' },
     { name: 'total_debit', dataType: 'numeric' },
     { name: 'total_credit', dataType: 'numeric' },
+    { name: 'source_type', dataType: 'character varying' },
+    { name: 'source_id', dataType: 'uuid' },
   ],
   'v_units_full': [
     { name: 'id', dataType: 'uuid' },
