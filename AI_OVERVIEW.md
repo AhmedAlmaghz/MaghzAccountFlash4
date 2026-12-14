@@ -1255,6 +1255,57 @@ seeds) found and closed:
 - **UX**: UsersPage role dropdowns are DB-driven (custom roles are
   finally assignable); RolesPage permission labels follow UI language.
 
+## 5ak. Phase-37 shared reference data + cross-device key UX (2026-12-14)
+
+Reported: a brand-new user saw NO customers/suppliers in document
+pickers, and the AI agent demanded provider setup even for admins
+after moving browser→desktop. Root causes + fixes:
+- **Reference reads died on cross-module JOINs:** sales.getCustomers
+  (and the supplier twins) compute balances across accounting/POS
+  tables; assertSqlAuthorized demanded EVERY joined module's view
+  permission, so a sales_rep (no accounting.view) got Permission
+  denied — and the hooks swallowed it into a silent empty list.
+  registerRpc gained `anyOf` + `skipTablePermissions`: fixed
+  main-composed reference reads are authorized once at the endpoint
+  (any sales/purchase/POS/report working right), while SQL-safety and
+  tenant checks still run. Hooks now toast load failures instead of
+  showing empty pickers.
+- **Role rename/delete guards:** renaming or deleting a role with
+  assigned users is refused (users.role linkage is by name; a rename
+  silently zeroed their permissions).
+- **Cross-device AI keys:** provider/model settings live in the DB
+  (shared), but the key envelope is device-bound by design — a
+  browser-saved key reads back as foreign on desktop. The settings
+  page only showed the foreign-envelope warning inside the browser-
+  only block (invisible on desktop, where the move lands); it now
+  renders in both modes, and the chat blocked-state distinguishes
+  "foreign key — paste once on this device" from "no key at all".
+  Env-var keys (AI_API_KEY) remain the zero-paste path.
+
+## 5al. Phase-38 last-price repairs (2026-12-14)
+
+Reported live: party last-price autofill (Phase-35) "did not work" in
+sales, purchases or AI. Live-schema integration test isolated the
+breaks (query itself was sound): (1) posted-only history — invoices
+saved as drafts (the default) never counted, so first-run flows always
+fell back to card defaults; tiered resolution added (posted first,
+drafts second, cancelled never). (2) Electron raw-channel per-table
+gates rejected the cross-module JOIN for roles without unrelated view
+rights (silent null) — pricing now rides endpoint-gated typed RPCs
+(sales/purchases.getLastPartyPrice, anyOf like the customer/supplier
+catalogs, skipTablePermissions on the fixed main-composed SQL, wired
+through preload/adapter types/e2e shim per the surface gate).
+(3) Grid resolved prices before the line's unit was known (factor-1
+conversion on multi-unit products) — resolution now fires when the
+default unit lands (handleUnitsLoad) and on unit/party changes; a
+product switch clears the stale unit. (4) AI: models copy the catalog
+default into unitPrice, which read as "explicit" — applyPartyLastPrices
+now treats catalog-equal prices as unspecified and overrides them
+with the party's last price (noted on the approval card/result);
+genuinely stated prices are still never touched. Integration test
+(lastPartyPrice.integration.test.ts) runs the real query on migrated
+PGlite: posted sale resolves, draft-only purchase resolves via tier 2.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

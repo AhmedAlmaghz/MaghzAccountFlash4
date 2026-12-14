@@ -26,6 +26,7 @@ import { Button, Input, Card } from '@/core/ui/components';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { getDbAdapter } from '@/core/database/adapters';
 import { useRelayStatus } from '@/core/database/useRelayStatus';
+import { meetsPasswordPolicy } from '@/modules/auth/api';
 
 const getSteps = (t: (key: string) => string) => [
   { id: 0, title: t('onboarding.welcome'), description: t('onboarding.welcomeDesc') },
@@ -920,6 +921,14 @@ function SeedStep({ onNext, onBack }: { onNext: () => void; onBack: () => void }
     if (!adminPassword) {
       setSeedStatus('error');
       setSeedMessage(t('onboarding.adminPasswordRequired'));
+      return;
+    }
+    // Same canonical policy as every other password surface (12+ chars,
+    // letter + digit): a weak choice is rejected HERE with guidance
+    // instead of being silently replaced by a generated password at seed.
+    if (!meetsPasswordPolicy(adminPassword)) {
+      setSeedStatus('error');
+      setSeedMessage(t('onboarding.adminPasswordWeak'));
       return;
     }
 

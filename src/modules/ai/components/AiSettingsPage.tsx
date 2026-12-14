@@ -625,13 +625,6 @@ export default function AiSettingsPage() {
                   ⚠️ {t('ai.settings.browserLegacyKeyNote')}
                 </p>
               )}
-              {/* Phase-25: key encrypted by the OTHER transport's vault —
-                  unreadable here; re-entering it overwrites the row. */}
-              {config?.keyStorage === 'foreign-envelope' && (
-                <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 leading-relaxed">
-                  ⚠️ {t('ai.settings.foreignEnvelopeNote')}
-                </p>
-              )}
               {/* Desktop-only kill-switch for shared machines (browser only —
                   meaningless in Electron, where traffic never leaves the app) */}
               <label
@@ -662,6 +655,15 @@ export default function AiSettingsPage() {
                 </span>
               </label>
             </>
+          )}
+          {/* Key encrypted by the OTHER transport's vault — unreadable here
+              (browser→desktop moves hit this on DESKTOP too, where the
+              browser-only warnings above never render). Show in both modes;
+              re-entering the key overwrites the row in this format. */}
+          {config?.keyStorage === 'foreign-envelope' && (
+            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 leading-relaxed">
+              ⚠️ {t('ai.settings.foreignEnvelopeNote')}
+            </p>
           )}
           {/* Key revocation (two-click confirm) — works in BOTH modes whenever
               a company key is stored (browser vault row / Electron safeStorage

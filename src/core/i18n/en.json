@@ -149,8 +149,9 @@
     "pgNotAvailable": "PostgreSQL service is not available. Make sure Electron is running.",
     "adminUsername": "Admin username",
     "adminPassword": "Admin password",
-    "adminPasswordHint": "This password is used to sign in as the system admin after setup.",
+    "adminPasswordHint": "This password is used to sign in as the system admin after setup. It must be at least 12 characters including a letter and a number.",
     "adminPasswordRequired": "Please enter an admin password before continuing.",
+    "adminPasswordWeak": "Admin password is weak: at least 12 characters including a letter and a number.",
     "generatedPasswordNotice": "A generated admin password was created (use it to sign in):",
     "resetConfirmLabel": "I understand this will permanently erase all data",
     "resetConfirmRequired": "Please confirm the permanent reset before continuing.",
@@ -391,6 +392,8 @@
     "notConfiguredNoCompanyDesc": "Select a company in settings, then reopen the assistant.",
     "notConfiguredNoKey": "No API key configured",
     "notConfiguredNoKeyDesc": "Enter the API key in AI settings and save — legacy unencrypted keys are now accepted automatically.",
+    "notConfiguredForeignKey": "Key saved on another device",
+    "notConfiguredForeignKeyDesc": "Provider and model settings are saved and shared in the database, but the API key is encrypted for another browser/device and cannot be read here. Paste the key once in AI settings on this device and the assistant works immediately.",
     "notConfiguredDisabled": "Assistant is disabled",
     "notConfiguredDisabledDesc": "The assistant is disabled for this company — enable it in AI settings.",
     "goToSettings": "Open AI Settings",
@@ -774,8 +777,11 @@
       "filterRole": "Filter by role",
       "isActive": "Active",
       "passwordPlaceholder": "Enter a strong password",
-      "passwordPolicy": "At least 8 characters, including a letter and a number",
-      "passwordTooShort": "Password must be at least 8 characters",
+      "passwordPolicy": "At least 12 characters, including a letter and a number",
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number",
+      "pwCheckLength": "At least 12 characters",
+      "pwCheckLetter": "Contains a letter",
+      "pwCheckDigit": "Contains a digit",
       "updated": "User updated successfully",
       "usernameInvalid": "Username must contain only letters, numbers, and underscores"
     },
@@ -4150,7 +4156,7 @@
       "saveError": "Failed to save user",
       "cannotDeleteSelf": "You cannot delete your own account",
       "deleteError": "Failed to delete user",
-      "passwordTooShort": "Password must be at least 6 characters",
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number",
       "passwordInsecure": "This password is insecure",
       "passwordWeak": "Password must contain a letter and a number",
       "passwordReset": "Password reset successfully"
@@ -4983,7 +4989,7 @@
       "passwordRequired": "Password is required"
     },
     "passwordTooShort": {
-      "passwordTooShort": "Password must be at least 6 characters"
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number"
     },
     "passwordReset": {
       "passwordReset": "Password reset successfully"

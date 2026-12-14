@@ -200,8 +200,9 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
       const current = lines[index];
       const cardDefault = priceType === 'sale' ? product.salePrice ?? 0 : product.costPrice ?? 0;
       const isNewProduct = product.id !== current.productId;
-      // New product → fresh price resolution (party last price → card
-      // default). Same product re-picked → keep whatever price state it had.
+      // New product → fresh price (card default now; party last price
+      // resolves as soon as the unit is known — see handleUnitsLoad).
+      // Same product re-picked → keep whatever price state it had.
       const price = isNewProduct ? cardDefault : current.unitPrice > 0 ? current.unitPrice : cardDefault;
       updateLine(index, {
         productId: product.id,
@@ -210,12 +211,13 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
         unitPrice: price,
         priceManual: isNewProduct ? false : current.priceManual,
         lastPriceDate: isNewProduct ? undefined : current.lastPriceDate,
+        // A switched product invalidates the previous product's unit —
+        // clearing it lets the unit select load the new default (whose
+        // arrival triggers last-price resolution with the right factor).
+        ...(isNewProduct ? { unitId: undefined, unitName: undefined } : {}),
       });
-      if (isNewProduct) {
-        void resolveLinePrice(index, product.id, current.unitId, current.unitFactor, cardDefault);
-      }
     },
-    [lines, priceType, updateLine, resolveLinePrice]
+    [lines, priceType, updateLine]
   );
 
   const handleUnitsLoad = useCallback(
@@ -231,8 +233,14 @@ export const DocumentItemsGrid: React.FC<DocumentItemsGridProps> = ({
         unitName: def.unitName ?? def.unitCode,
         baseQuantity: (def.factor || 1) * (line.quantity || 1),
       });
+      // NOW the line's unit/factor are known — resolve the party's last
+      // price against them (resolving at product-pick time converted
+      // with factor 1 and produced wrong prices on multi-unit products).
+      if (!line.priceManual && line.productId) {
+        void resolveLinePrice(index, line.productId, def.id, def.factor || 1, undefined);
+      }
     },
-    [disabled, lines, priceType, updateLine]
+    [disabled, lines, priceType, updateLine, resolveLinePrice]
   );
 
   // Keyboard flow: Enter inside a line moves to the NEXT line's product

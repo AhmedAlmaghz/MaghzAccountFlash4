@@ -580,7 +580,17 @@ export async function applyPartyLastPrices(
 
   const out: ResolvedLine[] = [];
   for (const l of lines) {
-    if (l.unitPrice > 0) {
+    // Unspecified = no price, OR a price exactly equal to the chosen
+    // unit's catalog default. Models habitually copy the catalog default
+    // from search results even when the USER never stated a price —
+    // treating that copy as "stated" made last-party pricing dead in AI
+    // flows (reported 2026-12-14). A catalog-equal price is overridden
+    // by the party's last price WITH a note on the confirmation card, so
+    // the human approves the substitution explicitly. Genuinely stated
+    // prices (≈ never exactly the catalog default) are never touched.
+    const catalogEqual = l.catalogPrice !== undefined && l.unitPrice === l.catalogPrice;
+    const unspecified = l.unitPrice <= 0 || catalogEqual;
+    if (!unspecified) {
       out.push(l);
       continue;
     }
@@ -601,6 +611,11 @@ export async function applyPartyLastPrices(
         filled = last.unitPrice;
         lastInfo = { date: last.date, docNumber: last.docNumber };
       }
+    }
+    if (filled === undefined && l.unitPrice > 0) {
+      // Catalog-equal but no party history: keep the stated price as-is.
+      out.push(l);
+      continue;
     }
     if (!filled && l.catalogPrice && l.catalogPrice > 0) filled = l.catalogPrice;
     if (!filled) {

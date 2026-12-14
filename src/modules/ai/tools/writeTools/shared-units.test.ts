@@ -229,6 +229,28 @@ describe('applyPartyLastPrices — auto-fill chain (2026-12-14)', () => {
     expect(res[0].unitPrice).toBe(800); // purchase → costPrice card default
   });
 
+  it('overrides a catalog-default copy with the party last price (model habit)', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue({
+      unitPrice: 11500, date: '2026-12-01', docNumber: 'INV-9', source: 'last-sale', unitConverted: false,
+    } as never);
+    // Model copied the carton catalog price (12000) from search results —
+    // the user never stated it, so party history wins (noted on the card).
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [{ ...baseLine, unitPrice: 12000 }], 'cust-1');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(11500);
+    expect(res[0].priceNote).toContain('آخر فاتورة بيع');
+  });
+
+  it('keeps a catalog-equal price untouched when no party history exists', async () => {
+    vi.mocked(getLastPartyPrice).mockResolvedValue(null);
+    const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [{ ...baseLine, unitPrice: 12000 }], 'cust-new');
+    expect('error' in res).toBe(false);
+    if ('error' in res) return;
+    expect(res[0].unitPrice).toBe(12000);
+    expect(res[0].priceNote).toBeUndefined();
+  });
+
   it('never touches an explicitly stated price', async () => {
     const res = await applyPartyLastPrices(COMPANY_ID, 'sale', [{ ...baseLine, unitPrice: 777 }], 'cust-1');
     expect('error' in res).toBe(false);

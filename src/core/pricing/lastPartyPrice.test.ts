@@ -69,6 +69,15 @@ describe('pickLastPriceRow', () => {
     expect(pickLastPriceRow(rows, null)?.unitPrice).toBe(100);
     expect(pickLastPriceRow([], 'pc')).toBeNull();
   });
+
+  it('tier fallback: posted beats newer draft; draft-only history still resolves drafts', () => {
+    const rows = [
+      row({ unitPrice: 300, isDraft: true, date: '2026-12-10' }),
+      row({ unitPrice: 250, isDraft: false, date: '2026-11-01' }),
+    ];
+    expect(pickLastPriceRow(rows, null)?.unitPrice).toBe(250);
+    expect(pickLastPriceRow([rows[0]], null)?.unitPrice).toBe(300);
+  });
 });
 
 function mockAdapter(rows: unknown[]) {
@@ -100,7 +109,8 @@ describe('getLastPartyPrice (posted documents only)', () => {
     expect(res?.unitConverted).toBe(true);
     const [sql, params] = query.mock.calls[0] as [string, unknown[]];
     expect(sql).toContain('FROM sales_invoice_lines');
-    expect(sql).toContain("status IN ('posted', 'paid', 'partially_paid')");
+    expect(sql).toContain("i.status <> 'cancelled'");
+    expect(sql).toContain("CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END");
     expect(params).toEqual(['co1', 'cust1', 'p1']);
   });
 

@@ -5,6 +5,7 @@ import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useAuthStore } from '../store';
 import { authApi } from '../api';
+import { PasswordPolicyHint } from './PasswordPolicyHint';
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -104,7 +105,10 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen
           <span>{t('auth.changePassword.policyHint')}</span>
         </div>
         {field('current', t('auth.changePassword.currentPassword'), current, setCurrent)}
-        {field('next', t('auth.changePassword.newPassword'), next, setNext)}
+        <div>
+          {field('next', t('auth.changePassword.newPassword'), next, setNext)}
+          <PasswordPolicyHint password={next} />
+        </div>
         {field('confirm', t('auth.changePassword.confirmPassword'), confirm, setConfirm)}
         <div className="flex justify-end gap-2 pt-1">
           <Button variant="secondary" onClick={handleClose} disabled={saving}>

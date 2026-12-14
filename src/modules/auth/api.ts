@@ -181,6 +181,34 @@ function safeJsonParse(value: string): Record<string, unknown> | undefined {
   }
 }
 
+/**
+ * Canonical password policy — THE single definition every surface mirrors:
+ * 12+ characters, at least one letter (Latin or Arabic), at least one
+ * digit (ASCII, Arabic-Indic ٠-٩ or Persian ۰-۹ — Arabic keyboards produce
+ * the latter, and rejecting them was a reported dead-end). Electron's
+ * validateNewPassword (dbHandler.js) implements the identical rule; the
+ * server always re-enforces it.
+ */
+export interface PasswordPolicyChecks {
+  length: boolean;
+  letter: boolean;
+  digit: boolean;
+}
+
+export function passwordPolicyChecks(password: string): PasswordPolicyChecks {
+  const pw = typeof password === 'string' ? password : '';
+  return {
+    length: pw.length >= 12,
+    letter: /[A-Za-z\u0600-\u06FF]/.test(pw),
+    digit: /[\d\u0660-\u0669\u06F0-\u06F9]/.test(pw),
+  };
+}
+
+export function meetsPasswordPolicy(password: string): boolean {
+  const c = passwordPolicyChecks(password);
+  return c.length && c.letter && c.digit;
+}
+
 export const authApi = {
   async login(credentials: LoginCredentials): Promise<{ success: boolean; user?: User; permissions?: Permission[]; error?: string }> {
     try {
@@ -527,12 +555,7 @@ export const authApi = {
    * re-enforces it — this only gives instant form feedback.
    */
   meetsPasswordPolicy(password: string): boolean {
-    return (
-      typeof password === 'string' &&
-      password.length >= 12 &&
-      /[A-Za-z\u0600-\u06FF]/.test(password) &&
-      /\d/.test(password)
-    );
+    return meetsPasswordPolicy(password);
   },
 
   /**

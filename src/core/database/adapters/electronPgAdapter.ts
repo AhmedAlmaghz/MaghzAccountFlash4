@@ -205,6 +205,7 @@ export interface ElectronDB extends PreloadDB {
     getCustomers(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomersPaginated(payload: { page: number; pageSize: number; isActive?: boolean | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomerById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLastPartyPrice(payload: { customerId: string; productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createCustomer(payload: { code: string; name: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; creditLimit?: number; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateCustomer(payload: { id: string; code?: string; name?: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; creditLimit?: number; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteCustomer(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -245,6 +246,7 @@ export interface ElectronDB extends PreloadDB {
     getSuppliers(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSuppliersPaginated(payload: { page: number; pageSize: number; isActive?: boolean | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSupplierById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLastPartyPrice(payload: { supplierId: string; productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSupplierStatement(payload: { supplierId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getApAging(payload: { supplierId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getApAgingTotal(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

@@ -145,18 +145,11 @@ export const UsersPage: React.FC = () => {
       addToast('error', t('settings.users.passwordRequired'));
       return;
     }
-    if (newPassword.length < 6) {
+    // Canonical policy (authApi.meetsPasswordPolicy): 12+ chars with a
+    // letter and a digit — the old 6-char local rule let this page accept
+    // passwords the server then rejected with a generic error.
+    if (!authApi.meetsPasswordPolicy(newPassword)) {
       addToast('error', t('settings.users.passwordTooShort'));
-      return;
-    }
-    if (newPassword === '123456') {
-      addToast('error', t('settings.users.passwordInsecure'));
-      return;
-    }
-    const hasLetter = /[A-Za-z\u0600-\u06FF]/.test(newPassword);
-    const hasNumber = /[0-9]/.test(newPassword);
-    if (!hasLetter || !hasNumber) {
-      addToast('error', t('settings.users.passwordWeak'));
       return;
     }
     setIsSaving(true);

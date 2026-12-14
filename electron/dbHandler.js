@@ -53,11 +53,14 @@ function ensureSessionSweeper() {
   return sessionSweepTimer;
 }
 
+// Canonical password policy — identical to passwordPolicyChecks in
+// src/modules/auth/api.ts: 12+ chars, a letter (Latin/Arabic), a digit
+// (ASCII or Arabic-Indic/Persian — Arabic keyboards emit the latter).
 function validateNewPassword(password) {
   return typeof password === 'string'
     && password.length >= 12
     && /[A-Za-z\u0600-\u06FF]/.test(password)
-    && /\d/.test(password);
+    && /[\d\u0660-\u0669\u06F0-\u06F9]/.test(password);
 }
 
 // Authoritative session creation: inserts into `sessions` table (000003_sessions
@@ -965,6 +968,7 @@ function assertSqlAuthorized(session, sql, params, {
   readOnlyTables = [],
   allowFinancialUpdate = false,
   rawSql = false,
+  skipTablePermissions = false,
 } = {}) {
   const normalized = String(sql || '').toLowerCase();
   if (!normalized.trim() || /;|--|\/\*|\*\//.test(normalized)) throw new Error('SQL operation not permitted');
@@ -1007,6 +1011,12 @@ function assertSqlAuthorized(session, sql, params, {
     const rule = SQL_MODULE_TABLE_RULES.find((r) => r.tables.includes(name));
     if (!rule) throw new Error('SQL operation not permitted');
     const readOnly = !locks && !writeTargets.has(name) && (readOnlyTables.includes(name) || write);
+    // skipTablePermissions: fixed main-composed REFERENCE reads (customer/
+    // supplier catalogs with computed balances JOINing other modules'
+    // tables) are authorized once at the endpoint (registerRpc anyOf);
+    // demanding every joined module's view permission there made shared
+    // reference data vanish for sales reps (no accounting.view).
+    if (skipTablePermissions) continue;
     if (write && !readOnly) {
       if (rule.writeAny && !hasDelete) continue;
       const required = hasDelete
@@ -1527,7 +1537,7 @@ export function registerDatabaseHandlers() {
   // cross-company checks, and SQL-pattern guards apply automatically.
   const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-const registerRpc = (name, { compose, paramCount, validate, mapResult, permission }) => {
+const registerRpc = (name, { compose, paramCount, validate, mapResult, permission, anyOf, skipTablePermissions }) => {
     ipcMain.handle(`db:rpc:${name}`, async (event, payload = {}) => {
       const request = payload && typeof payload === 'object' ? payload : {};
       const session = getSession(event.sender.id, request.sessionToken);
@@ -1536,6 +1546,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         return { success: false, error: 'Cross-company access denied' };
       }
       if (permission && !hasPermission(session, permission)) return { success: false, error: 'Permission denied' };
+      if (anyOf && anyOf.length && !hasAnyPermission(session, anyOf)) return { success: false, error: 'Permission denied' };
       try {
         if (validate) await validate(request, session);
         const { sql, params } = compose(request, session);
@@ -1551,7 +1562,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           return { success: false, error: `Expected ${paramCount} parameter(s), got ${Array.isArray(params) ? params.length : 'non-array'}` };
         }
         if (!isSqlAllowed(sql)) return { success: false, error: 'SQL operation not permitted' };
-        assertSqlAuthorized(session, sql, params);
+        assertSqlAuthorized(session, sql, params, { skipTablePermissions: !!skipTablePermissions });
         const result = await execQueryWithSelfHeal(pool, sql, params);
         // mapResult: post-process the rows for business-rule failures that
         // SQL alone can't express as errors (e.g. delete-guard references).
@@ -6438,7 +6449,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // use guarded CTEs so rows only change when the business rules allow it.
 
   // sales.getCustomers — computed balance so list/KPIs always match the statement
+  // Reference data: visible to everyone who works with sales/POS documents
+  // (the balance JOINs span accounting/POS tables — endpoint gate replaces
+  // per-table demands so a sales rep isn't locked out of the picker).
   registerRpc('sales.getCustomers', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
@@ -6457,6 +6473,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // sales.getCustomersPaginated — computed balance so list/KPIs always match the statement
   registerRpc('sales.getCustomersPaginated', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => {
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
@@ -6484,6 +6502,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // sales.getCustomerById — computed balance
   registerRpc('sales.getCustomerById', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
@@ -6501,6 +6521,30 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     validate: (p) => {
       if (!p.id) throw new Error('id required');
     },
+  });
+
+  // sales.getLastPartyPrice — this customer's last transacted price for a
+  // product (posted tier first, drafts second; see lastPartyPrice.ts).
+  // Endpoint-gated reference read: any working sales/POS right may price.
+  registerRpc('sales.getLastPartyPrice', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'sales.edit', 'sales.post', 'pos.view', 'pos.own', 'pos.create', 'pos.post', 'reports.view'],
+    skipTablePermissions: true,
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.customerId || !p.productId) throw new Error('customerId and productId required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT l.unit_price, l.unit_factor, l.unit_id, l.currency_code, l.exchange_rate,
+                   i.date::text AS doc_date, i.invoice_number AS doc_number,
+                   (i.status = 'draft') AS is_draft
+            FROM sales_invoice_lines l
+            JOIN sales_invoices i ON i.id = l.invoice_id
+            WHERE i.company_id = $1::uuid AND i.customer_id = $2::uuid AND l.product_id = $3::uuid
+              AND i.status <> 'cancelled'
+            ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
+            LIMIT 20`,
+      params: [session.user.companyId, String(p.customerId), String(p.productId)],
+    }),
   });
 
   // sales.createCustomer
@@ -7389,6 +7433,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // posted payments - posted returns), so list cards, supplier cards and the
   // statement can never disagree.
   registerRpc('purchases.getSuppliers', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
@@ -7403,6 +7449,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('purchases.getSuppliersPaginated', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => {
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
@@ -7428,7 +7476,32 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 5,
   });
 
+  // purchases.getLastPartyPrice — this supplier's last charged price for a
+  // product (posted tier first, drafts second; mirror of the sales twin).
+  registerRpc('purchases.getLastPartyPrice', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.supplierId || !p.productId) throw new Error('supplierId and productId required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT l.unit_price, l.unit_factor, l.unit_id, l.currency_code, l.exchange_rate,
+                   i.date::text AS doc_date, i.invoice_number AS doc_number,
+                   (i.status = 'draft') AS is_draft
+            FROM purchase_invoice_lines l
+            JOIN purchase_invoices i ON i.id = l.invoice_id
+            WHERE i.company_id = $1::uuid AND i.supplier_id = $2::uuid AND l.product_id = $3::uuid
+              AND i.status <> 'cancelled'
+            ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
+            LIMIT 20`,
+      params: [session.user.companyId, String(p.supplierId), String(p.productId)],
+    }),
+  });
+
   registerRpc('purchases.getSupplierById', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
@@ -9222,6 +9295,14 @@ export function registerAuthHandlers() {
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot modify system role' };
+      // Renaming a role breaks the users.role linkage (login resolves
+      // permissions BY NAME) — refuse while users carry it; reassign first.
+      if (data?.name && String(data.name).trim() !== current.rows[0].name) {
+        const assigned = await pool.query('SELECT COUNT(*)::int AS n FROM users WHERE company_id = $1 AND role = $2', [session.user.companyId, current.rows[0].name]);
+        if (assigned.rows[0]?.n > 0) {
+          return { success: false, error: 'Cannot rename a role with assigned users — reassign them first' };
+        }
+      }
       const perms = data.permissions !== undefined && Array.isArray(data.permissions)
         ? JSON.stringify(data.permissions)
         : undefined;
@@ -9247,6 +9328,12 @@ export function registerAuthHandlers() {
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot delete system role' };
+      // Deleting a role users still carry leaves them with a dangling role
+      // name and empty permissions — refuse until they are reassigned.
+      const assigned = await pool.query('SELECT COUNT(*)::int AS n FROM users WHERE company_id = $1 AND role = $2', [session.user.companyId, current.rows[0].name]);
+      if (assigned.rows[0]?.n > 0) {
+        return { success: false, error: 'Cannot delete a role with assigned users — reassign them first' };
+      }
       const affected = await pool.query('SELECT id FROM users WHERE company_id = $1::uuid AND role = $2', [session.user.companyId, current.rows[0].name]);
       await pool.query('DELETE FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       for (const row of affected.rows || []) await revokeUserSessions(row.id);
@@ -9380,7 +9467,7 @@ export async function seedInitialData(adminPassword, company) {
     const companyId = companyResult.rows[0].id;
 
     // 2. Seed admin user — use the operator-provided password, never a default.
-    const adminPw = typeof adminPassword === 'string' && adminPassword.length >= 8
+    const adminPw = validateNewPassword(adminPassword)
       ? adminPassword
       : (crypto_randPassword());
     effectiveAdminPassword = adminPw;
