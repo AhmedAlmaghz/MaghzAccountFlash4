@@ -1,9 +1,10 @@
 ﻿import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CreditCard, Plus, CheckSquare, Hash, Wallet, Landmark, FileText, Receipt, Paperclip, Undo2 } from 'lucide-react';
+import { CreditCard, Plus, CheckSquare, Hash, Wallet, Landmark, FileText, Receipt, Paperclip, Undo2, RotateCcw } from 'lucide-react';
 import { printDocument } from '@/core/utils/printDocument';
 import { Card, Button, DynamicTable, Badge, PageHeader, FilterBar } from '@/core/ui/components';
-import { ConfirmDialog, StatusBadge, ActionButtons, TruncatedText } from '@/core/ui/components';
+import { DeleteWithReasonDialog, StatusBadge, ActionButtons, TruncatedText } from '@/core/ui/components';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -30,9 +31,10 @@ export const PaymentVouchersPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [methodFilter, setMethodFilter] = useState<string>('');
+  const [showDeleted, setShowDeleted] = useState(false);
   const voucherFilters = useMemo(
-    () => ({ status: statusFilter || undefined, search: search || undefined, paymentMethod: methodFilter || undefined }),
-    [statusFilter, search, methodFilter],
+    () => ({ status: statusFilter || undefined, search: search || undefined, paymentMethod: methodFilter || undefined, includeDeleted: showDeleted }),
+    [statusFilter, search, methodFilter, showDeleted],
   );
   const { vouchers, total, page, pageSize, isLoading, goToPage, changePageSize, update, remove, reload } =
       usePaymentVouchersPaginated(activeCompany?.id || '', voucherFilters);
@@ -56,6 +58,7 @@ export const PaymentVouchersPage: React.FC = () => {
 
   const [postingId, setPostingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<PaymentVoucher | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<PaymentVoucher | null>(null);
 
   const handlePrint = useCallback(
     (voucher: PaymentVoucher) => {
@@ -299,8 +302,8 @@ export const PaymentVouchersPage: React.FC = () => {
             <ActionButtons
               size="sm"
               onView={() => {}}
-              onEdit={() => handleEdit(row)}
-              onDelete={() => setConfirmDelete(row)}
+              onEdit={isSoftDeleted(row) ? undefined : () => handleEdit(row)}
+              onDelete={isSoftDeleted(row) ? undefined : () => setConfirmDelete(row)}
               onPreview={() => handlePrint(row)}
               onPrint={() => handlePrint(row)}
               showView={false}
@@ -310,7 +313,14 @@ export const PaymentVouchersPage: React.FC = () => {
                 disabledEdit={row.status === 'posted' || row.status === 'reversed'}
                 disabledDelete={row.status === 'posted' || row.status === 'reversed'}
               />
-              {row.status === 'posted' && (
+              {isSoftDeleted(row) && (
+                <Can action="delete" module="accounting">
+                  <Button size="sm" variant="ghost" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(row)} className="h-7 text-xs px-2">
+                    <RotateCcw size={13} />
+                  </Button>
+                </Can>
+              )}
+              {row.status === 'posted' && !isSoftDeleted(row) && (
                 <Can action="post" module="accounting">
                   <Button
                     size="sm"
@@ -324,7 +334,7 @@ export const PaymentVouchersPage: React.FC = () => {
                   </Button>
                 </Can>
               )}
-            {row.status === 'draft' && (
+            {row.status === 'draft' && !isSoftDeleted(row) && (
               <Button size="sm" variant="secondary" leftIcon={<CheckSquare size={13} />} onClick={() => handlePost(row)} disabled={postingId === row.id} className="h-7 text-xs px-2">
                 {postingId === row.id ? t('accounting.posting') : t('accounting.post')}
               </Button>
@@ -367,6 +377,12 @@ export const PaymentVouchersPage: React.FC = () => {
         onFilterChange={(key) => setStatusFilter(key)}
         actions={
           <>
+            <Can action="delete" module="accounting">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+                {t('softDelete.showDeleted')}
+              </label>
+            </Can>
             <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-800">
               {[
                 { v: '', l: t('common.all') },
@@ -475,7 +491,7 @@ export const PaymentVouchersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} serverPaginated />
+            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} serverPaginated rowClassName={(row) => softDeletedRowClassName(row as PaymentVoucher)} />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>
@@ -483,20 +499,27 @@ export const PaymentVouchersPage: React.FC = () => {
         )}
       </Card>
 
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={async () => {
+      <DeleteWithReasonDialog
+        isOpen={!!confirmDelete || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setConfirmDelete(null); setRestoreTarget(null); }}
+        onConfirm={async (reason) => {
+          if (restoreTarget) {
+            const res = await restoreSoftDeletedDocument(activeCompany?.id || '', 'payment_voucher', restoreTarget.id, reason, { userId: user?.id, username: user?.username });
+            if (res.success) { addToast('success', t('softDelete.restored')); await reload(); }
+            else addToast('error', res.error || t('common.error'));
+            setRestoreTarget(null);
+            return;
+          }
           if (confirmDelete) {
-            const result = await remove(confirmDelete.id);
+            const result = await remove(confirmDelete.id, reason);
             if (result?.success) addToast('success', t('accounting.paymentVoucher.deleted'));
             else addToast('error', result?.error || t('common.error'));
             setConfirmDelete(null);
           }
         }}
-        title={t('delete')}
-        message={`${t('accounting.deletePaymentVoucherConfirm')} "${confirmDelete?.voucherNumber}"طں`}
-        variant="danger"
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('delete')}
+        message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.voucherNumber}"؟` : `${t('accounting.deletePaymentVoucherConfirm')} "${confirmDelete?.voucherNumber}"طں`}
       />
 
       <ReverseDialog

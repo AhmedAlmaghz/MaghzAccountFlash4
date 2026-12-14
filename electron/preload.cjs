@@ -396,6 +396,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     findAccountByCode: (payload) => ipcRenderer.invoke('db:rpc:core.findAccountByCode', { ...payload, sessionToken }),
     setSetting: (payload) => ipcRenderer.invoke('db:rpc:core.setSetting', { ...payload, sessionToken }),
     deleteSetting: (payload) => ipcRenderer.invoke('db:rpc:core.deleteSetting', { ...payload, sessionToken }),
+    listDeletedDocuments: (payload = {}) => ipcRenderer.invoke('db:rpc:core.listDeletedDocuments', { ...payload, sessionToken }),
+    restoreDocument: (payload) => ipcRenderer.invoke('db:rpc:core.restoreDocument', { ...payload, sessionToken }),
     getDefaultAccountId: (payload) => ipcRenderer.invoke('db:rpc:core.getDefaultAccountId', { ...payload, sessionToken }),
     getDocumentSequences: (payload) => ipcRenderer.invoke('db:rpc:core.getDocumentSequences', { ...payload, sessionToken }),
     updateDocumentSequence: (payload) => ipcRenderer.invoke('db:rpc:core.updateDocumentSequence', { ...payload, sessionToken }),

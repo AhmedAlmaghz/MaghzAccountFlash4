@@ -35,7 +35,7 @@ export const ManufacturingVariancePage: React.FC = () => {
               woc.planned_quantity, COALESCE(woc.actual_quantity, 0) AS actual_quantity,
               COALESCE(woc.unit_cost, 0) AS planned_unit_cost, COALESCE(woc.actual_unit_cost, 0) AS actual_unit_cost
          FROM work_order_consumptions woc
-         JOIN work_orders wo ON wo.id = woc.work_order_id AND wo.company_id = $1
+         JOIN work_orders wo ON wo.id = woc.work_order_id AND wo.company_id = $1 AND wo.deleted_at IS NULL
          JOIN products p ON p.id = woc.material_id AND p.company_id = $1
         WHERE ($2::varchar IS NULL OR wo.status = $2::varchar)
         ORDER BY wo.created_at`,

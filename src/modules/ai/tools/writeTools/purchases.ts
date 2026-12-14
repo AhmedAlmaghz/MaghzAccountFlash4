@@ -514,14 +514,17 @@ export const purchasesWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         invoiceId: { type: 'string', description: 'معرف فاتورة المشتريات (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['invoiceId'],
+      required: ['invoiceId', 'reason'],
     },
     summarizeArgs: (a) => `حذف فاتورة مشتريات ${a.invoiceId}`,
     execute: async (args, ctx) => {
       const invoiceId = str(args.invoiceId);
       if (!invoiceId) return { error: 'invoiceId مطلوب' };
-      const res = await purchasesApi.deleteInvoice(invoiceId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await purchasesApi.deleteInvoice(invoiceId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف الفاتورة' };
       return { deleted: true, invoiceId };
     },
@@ -634,14 +637,17 @@ export const purchasesWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         returnId: { type: 'string', description: 'معرف مردود المشتريات (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['returnId'],
+      required: ['returnId', 'reason'],
     },
     summarizeArgs: (a) => `حذف مردود مشتريات ${a.returnId}`,
     execute: async (args, ctx) => {
       const returnId = str(args.returnId);
       if (!returnId) return { error: 'returnId مطلوب' };
-      const res = await purchasesApi.deleteReturn(returnId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await purchasesApi.deleteReturn(returnId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف المردود' };
       return { deleted: true, returnId };
     },

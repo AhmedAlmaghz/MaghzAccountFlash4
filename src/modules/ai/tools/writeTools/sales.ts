@@ -542,14 +542,17 @@ export const salesWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         invoiceId: { type: 'string', description: 'معرف الفاتورة (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['invoiceId'],
+      required: ['invoiceId', 'reason'],
     },
     summarizeArgs: (a) => `حذف فاتورة مبيعات: ${a.invoiceId}`,
     execute: async (args, ctx) => {
       const invoiceId = str(args.invoiceId);
       if (!invoiceId) return { error: 'invoiceId مطلوب — استخدم sales.get_invoices أولاً' };
-      const res = await salesApi.deleteInvoice(invoiceId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await salesApi.deleteInvoice(invoiceId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف الفاتورة' };
       return { deleted: true, invoiceId };
     },
@@ -660,14 +663,17 @@ export const salesWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         returnId: { type: 'string', description: 'معرف المردود (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['returnId'],
+      required: ['returnId', 'reason'],
     },
     summarizeArgs: (a) => `حذف مردود مبيعات: ${a.returnId}`,
     execute: async (args, ctx) => {
       const returnId = str(args.returnId);
       if (!returnId) return { error: 'returnId مطلوب — استخدم sales.get_returns أولاً' };
-      const res = await salesApi.deleteReturn(returnId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await salesApi.deleteReturn(returnId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف المردود' };
       return { deleted: true, returnId };
     },

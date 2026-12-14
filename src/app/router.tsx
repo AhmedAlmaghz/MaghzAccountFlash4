@@ -55,6 +55,7 @@ const LoginPage = React.lazy(() => import('@/modules/auth/components/LoginPage')
 const UsersPage = React.lazy(() => import('@/modules/auth/components/UsersPage'));
 const RolesPage = React.lazy(() => import('@/modules/auth/components/RolesPage'));
 const AuditLogPage = React.lazy(() => import('@/modules/auth/components/AuditLogPage'));
+const DeletedDocumentsPage = React.lazy(() => import('@/modules/settings/components/DeletedDocumentsPage'));
 
 // Accounting sub-pages
 const ChartOfAccounts = React.lazy(() => import('@/modules/accounting/components/ChartOfAccounts'));
@@ -370,6 +371,7 @@ export const AppRouter: React.FC = () => {
             </Route>
             <Route element={<PermissionRoute permission="settings.audit_log" />}>
               <Route path="/audit-logs" element={withSuspense(AuditLogPage)} />
+              <Route path="/deleted-documents" element={withSuspense(DeletedDocumentsPage)} />
             </Route>
 
             {/* Settings with nested routes */}

@@ -114,6 +114,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
     emptyMessage,
     className,
     onRowClick,
+    rowClassName,
     tableKey,
     toolbarStart,
     toolbarEnd,
@@ -326,7 +327,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
               const actionsCol = visibleColumns.find((c) => c.mobile === 'actions');
               const metaCols = visibleColumns.filter((c) => c.mobile !== 'hidden' && c !== titleCol && c !== statusCol && c !== actionsCol);
               return (
-                <div key={keyExtractor(row, rowIndex)} onClick={() => onRowClick?.(row)} className={cn('bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 shadow-card', onRowClick && 'cursor-pointer')}>
+                <div key={keyExtractor(row, rowIndex)} onClick={() => onRowClick?.(row)} className={cn('bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 shadow-card', onRowClick && 'cursor-pointer', rowClassName?.(row))}>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1 text-sm font-semibold text-zinc-900 dark:text-zinc-50 truncate">{titleCol ? renderCell(row, titleCol, rowIndex) : '-'}</div>
                     {statusCol && <div className="shrink-0">{renderCell(row, statusCol, rowIndex)}</div>}
@@ -396,7 +397,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
               processed.map((row, rowIndex) => (
                 <tr key={keyExtractor(row, rowIndex)} onClick={() => onRowClick?.(row)} className={cn('border-b border-zinc-200 dark:border-zinc-800 transition-colors hover:bg-primary-50/50 dark:hover:bg-primary-950/30', onRowClick && 'cursor-pointer')}>
                   {visibleColumns.map((col) => (
-                    <td key={col.key} className={cn('px-4 py-3.5 text-sm text-zinc-700 dark:text-zinc-200 whitespace-nowrap', alignClass[col.align || 'left'])}>
+                    <td key={col.key} className={cn('px-4 py-3.5 text-sm text-zinc-700 dark:text-zinc-200 whitespace-nowrap', alignClass[col.align || 'left'], rowClassName?.(row))}>
                       {renderCell(row, col, rowIndex)}
                     </td>
                   ))}

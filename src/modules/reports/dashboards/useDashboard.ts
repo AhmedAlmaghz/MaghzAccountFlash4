@@ -174,16 +174,16 @@ export function invalidateDashboardCache(companyId?: string): void {
 const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS due_date,
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
                          FROM sales_invoices
-                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
                           FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
                         UNION ALL
                         SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
-                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
+                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
                         UNION ALL
                         SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
-                          FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
+                          FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
 
 const AR_AGGREGATE_SQL = `SELECT id, name, phone, balance
                             FROM customers
@@ -201,20 +201,20 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
       `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue
          FROM sales_invoices
         WHERE company_id = $1 AND date >= $2 AND date <= $3
-          AND status != 'cancelled'`,
+          AND status != 'cancelled' AND deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
     adapter.query<{ expenses: string | number }>(
       `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS expenses
          FROM purchase_invoices
         WHERE company_id = $1 AND date >= $2 AND date <= $3
-          AND status != 'cancelled'`,
+          AND status != 'cancelled' AND deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
     adapter.query<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM sales_invoices
-        WHERE company_id = $1 AND date >= $2 AND date <= $3`,
+        WHERE company_id = $1 AND date >= $2 AND date <= $3 AND deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
   ]);
@@ -233,7 +233,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
       `SELECT COUNT(*)::int AS cnt
          FROM sales_invoices
         WHERE company_id = $1
-          AND status NOT IN ('paid', 'cancelled')
+          AND status NOT IN ('paid', 'cancelled') AND deleted_at IS NULL
           AND due_date < CURRENT_DATE
           AND paid_amount < total_amount`,
       [companyId],
@@ -292,10 +292,10 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
          FROM months
          LEFT JOIN sales_invoices si ON si.company_id = $1
                AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month'
-               AND si.status != 'cancelled'
+               AND si.status != 'cancelled' AND si.deleted_at IS NULL
           LEFT JOIN purchase_invoices pi ON pi.company_id = $1
                AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month'
-               AND pi.status != 'cancelled'
+               AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
         GROUP BY months.m
         ORDER BY months.m`,
       [companyId, fromStr, toStr],
@@ -316,8 +316,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
               COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
               COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
          FROM days
-         LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled'
-         LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled'
+         LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
+         LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
         GROUP BY days.d
         ORDER BY days.d`,
       [companyId, fromStr, toStr],
@@ -339,7 +339,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
        JOIN sales_invoices si ON sil.invoice_id = si.id
       WHERE p.company_id = $1
         AND si.date >= $2 AND si.date <= $3
-        AND si.status != 'cancelled'
+        AND si.status != 'cancelled' AND si.deleted_at IS NULL
       GROUP BY p.id, p.name_ar
       ORDER BY value DESC
       LIMIT 5`,
@@ -396,7 +396,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
               COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
          FROM months
          LEFT JOIN journal_entries je ON je.company_id = $1
-              AND date_trunc('month', je.created_at) = months.m
+              AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
          LEFT JOIN accounts a ON je.account_id = a.id
                AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
           WHERE je.id IS NULL OR a.id IS NOT NULL
@@ -417,7 +417,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
                COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
           FROM days
           LEFT JOIN journal_entries je ON je.company_id = $1
-               AND je.created_at::date = days.d
+               AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
           LEFT JOIN accounts a ON je.account_id = a.id
                AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
         GROUP BY days.d
@@ -442,8 +442,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
             COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS sales,
             COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
        FROM days
-       LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled'
-       LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled'
+       LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
+       LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
       GROUP BY days.d
       ORDER BY days.d`,
     [companyId, trendFromStr, toStr],

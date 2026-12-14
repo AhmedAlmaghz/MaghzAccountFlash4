@@ -203,6 +203,8 @@ export const CustomReportBuilder: React.FC = () => {
       // Build WHERE with parameterized values (no string interpolation of values).
       const params: unknown[] = [activeCompany.id];
       const where: string[] = ['company_id = $1'];
+      // Soft delete (0018): invoice tables hide deleted rows from custom reports.
+      if (allowedTable.name === 'sales_invoices' || allowedTable.name === 'purchase_invoices') where.push('deleted_at IS NULL');
       let idx = 2;
       for (const f of filters) {
         if (!safeColumns.has(f.column)) continue; // ignore unknown/injected column names

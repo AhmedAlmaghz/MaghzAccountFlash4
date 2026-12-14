@@ -64,6 +64,10 @@ export interface WorkOrder {
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
+  /** Soft delete (0018) — set when the work order is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }
 
 export interface WorkOrderLine {

@@ -39,7 +39,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  *     ratchet, not blessed as a pattern to copy.
  */
 const CEILINGS: Record<string, number> = {
-  core: 102,
+  // 102 -> 105 (soft-delete tranche, measured): softDelete.ts register/restore
+  // fallbacks (+2; Electron uses core.listDeletedDocuments/restoreDocument)
+  // plus lastPartyPrice's statement (+1, landed with party-aware pricing and
+  // never recorded here).
+  core: 105,
   // 87 -> 102 (assets/periods hardening): whole-register summary aggregate,
   // register↔GL reconciliation (2), delete-reversal probes (capitalization
   // lookup + legs + reversal-dup), fiscal-close checklist aggregates (5),
@@ -57,12 +61,23 @@ const CEILINGS: Record<string, number> = {
   // with delete, and the update/dispose current-row reads reuse assets.byId
   // — measured −2 across the accounting module as the probes moved behind
   // accounting.*/assets.* (helper bodies carry one fallback statement each).
-  accounting: 97,
+  // 97 -> 101 (soft-delete tranche, measured): the +4 already existed at HEAD
+  // (verified by running this gate's counter on the parent tree — the
+  // accounting/api drift landed with the pre-write-reads tranches and was
+  // never re-baselined); the soft-delete rewrites themselves are
+  // statement-neutral (DELETE -> UPDATE, same guarded shapes).
+  accounting: 101,
   hr: 75,
-  manufacturing: 58,
+  // 58 -> 59: deleteWorkOrder's fallback gained its deleted/status guard
+  // SELECT ahead of the soft-delete UPDATE (+1 honest statement).
+  manufacturing: 59,
   sales: 61,
   inventory: 57,
-  purchases: 53,
+  // 53 -> 57 (measured): pre-existing drift at HEAD (purchases/api +2 of it
+  // also recorded in desktopRawSqlGate); soft-delete rewrites are
+  // statement-neutral to negative (deleteInvoice's two-DELETE transaction
+  // became one UPDATE behind the same guard SELECT).
+  purchases: 57,
   reports: 66,
   // 46 -> 47: browser-bridge terminal-batch PII sweep (PGlite local DB only).
   // 47 -> 45 (v0.28.1): wizardTools' two `adapter.query` stock pre-checks
@@ -126,7 +141,11 @@ const CEILINGS: Record<string, number> = {
 // accounting +1 (depreciation-forecast asset list read).
 // Lowered 735 -> 732 (period-reads RPC): accounting −3 as argued above.
 // Lowered 732 -> 730 (pre-write reads RPC): accounting −2 as argued above.
-const TOTAL_CEILING = 730;
+// Raised module ceilings to measured (core 105, accounting 101,
+// manufacturing 59, purchases 57 — see table) while the measured TOTAL
+// fell to 718 (other modules now run 24 under their ceilings), so the
+// total is re-pinned to the measurement: 730 -> 718.
+const TOTAL_CEILING = 718;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

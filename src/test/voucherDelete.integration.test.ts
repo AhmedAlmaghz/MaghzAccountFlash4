@@ -6,7 +6,8 @@ import { runPgliteMigrations, pgliteAdapter } from '@/core/database/adapters/pgl
 import { webcrypto } from 'node:crypto';
 
 /**
- * Real-database proof for the two guarded voucher deletes and the two partial
+ * Real-database proof for the two guarded voucher soft-deletes (0018: the row
+ * is flagged with deleted_at/by/reason, never physically removed) and the two partial
  * updates (tranche 9b). PGlite.
  *
  * The unit tests mock the adapter, so they prove routing and payload shape but
@@ -121,20 +122,31 @@ async function seedVoucher(table: 'receipt_vouchers' | 'payment_vouchers', n: nu
 const count = async (table: string, id: string): Promise<number> =>
   Number((await query(`SELECT count(*)::int AS c FROM ${table} WHERE id = $1::uuid`, [id])).rows![0].c);
 
+/** The soft-delete flag on a kept row (0018): timestamp, reason, actor. */
+const deletedFlag = async (table: string, id: string) => {
+  const r = await query(`SELECT deleted_at::text AS deleted_at, deleted_reason, deleted_by::text AS deleted_by FROM ${table} WHERE id = $1::uuid`, [id]);
+  return r.rows![0] as { deleted_at: string | null; deleted_reason: string | null; deleted_by: string | null };
+};
+
 describe.each(['receipt_vouchers', 'payment_vouchers'] as const)('%s delete guard on a real engine', (table) => {
   const channelName = table === 'receipt_vouchers' ? 'accounting.deleteReceiptVoucher' : 'accounting.deletePaymentVoucher';
   let n = 0;
 
-  it('deletes a draft voucher with nothing applied', async () => {
+  it('soft-deletes a draft voucher with nothing applied (row kept, flagged)', async () => {
     const id = await seedVoucher(table, ++n, 'draft');
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok, res.error).toBe(true);
-    expect(await count(table, id)).toBe(0);
+    // Soft delete (0018): the row survives for audit — flagged, not removed.
+    expect(await count(table, id)).toBe(1);
+    const flag = await deletedFlag(table, id);
+    expect(flag.deleted_at).not.toBeNull();
+    expect(flag.deleted_reason).toBe('سبب تجريبي للاختبار');
+    expect(flag.deleted_by).toBe(session.user.id);
   });
 
   it('refuses a posted voucher and keeps the row', async () => {
     const id = await seedVoucher(table, ++n, 'posted');
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok).toBe(false);
     expect(res.error).toContain('posted voucher');
     expect(await count(table, id)).toBe(1);
@@ -142,7 +154,7 @@ describe.each(['receipt_vouchers', 'payment_vouchers'] as const)('%s delete guar
 
   it('refuses a reversed voucher — it is terminal', async () => {
     const id = await seedVoucher(table, ++n, 'reversed');
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok).toBe(false);
     expect(res.error).toContain('reversed voucher');
     expect(await count(table, id)).toBe(1);
@@ -150,36 +162,37 @@ describe.each(['receipt_vouchers', 'payment_vouchers'] as const)('%s delete guar
 
   it('refuses a voucher with applied payments', async () => {
     const id = await seedVoucher(table, ++n, 'draft', 250);
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok).toBe(false);
     expect(res.error).toContain('applied payments');
     expect(await count(table, id)).toBe(1);
   });
 
   it('reports a missing voucher instead of succeeding', async () => {
-    const res = await run(channelName, { id: '00000000-0000-0000-0000-0000000000ff' }, session);
+    const res = await run(channelName, { id: '00000000-0000-0000-0000-0000000000ff', reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok).toBe(false);
     expect(res.error).toBe('Voucher not found');
   });
 
   it('never reaches another company', async () => {
     const id = await seedVoucher(table, ++n, 'draft', 0, otherCompany);
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok).toBe(false);
     expect(res.error).toBe('Voucher not found');
     expect(await count(table, id)).toBe(1);
   });
 
-  it('a NULL status still deletes, as the JavaScript comparison did', async () => {
+  it('a NULL status still soft-deletes, as the JavaScript comparison did', async () => {
     // The renderer compared `String(v.status) === 'posted'`, so a NULL status was
     // neither posted nor reversed and the delete proceeded. `NOT IN` would have
     // returned NULL and quietly started refusing those deletes — a behaviour
     // change nobody asked for.
     const id = await seedVoucher(table, ++n, 'draft');
     await query(`UPDATE ${table} SET status = NULL WHERE id = $1::uuid`, [id]);
-    const res = await run(channelName, { id }, session);
+    const res = await run(channelName, { id, reason: 'سبب تجريبي للاختبار' }, session);
     expect(res.ok, 'a NULL status changed behaviour under the guard: ' + res.error).toBe(true);
-    expect(await count(table, id)).toBe(0);
+    expect(await count(table, id)).toBe(1);
+    expect((await deletedFlag(table, id)).deleted_at).not.toBeNull();
   });
 
   it('rejects a malformed id before the statement runs', async () => {

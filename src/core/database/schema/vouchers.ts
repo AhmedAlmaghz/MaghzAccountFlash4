@@ -27,6 +27,10 @@ export const receiptVouchers = pgTable('receipt_vouchers', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018) — see transactions above.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   // P0-9 idempotency key.
   idempotencyKey: varchar('idempotency_key', { length: 200 }),
 });
@@ -58,6 +62,10 @@ export const paymentVouchers = pgTable('payment_vouchers', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018) — see receipt_vouchers above.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   // P0-9 idempotency key.
   idempotencyKey: varchar('idempotency_key', { length: 200 }),
 });

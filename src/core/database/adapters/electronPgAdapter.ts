@@ -28,20 +28,20 @@ export interface ElectronDB extends PreloadDB {
     // One channel, fixed slots. The company is the session's, so a caller
     // cannot read another tenant's ledger; the two date slots may be null.
     getLedger(payload: { accountId: string; companyId: string; startDate?: string | null; endDate?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getTransactions(payload: { companyId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getTransactions(payload: { companyId: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     postTransaction(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getAccountById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getTransactionById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getReceiptVouchers(payload: { ownedByUserId?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getPaymentVouchers(payload: { ownedByUserId?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getTransactionsPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getReceiptVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getPaymentVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReceiptVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPaymentVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getTransactionsPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReceiptVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPaymentVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Guarded deletes (tranche 9b). The four refusal reasons are decided inside
     // the main process from one statement; the payload carries an id and nothing
     // else, so the caller cannot talk the guard into deleting a posted voucher.
-    deleteReceiptVoucher(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    deletePaymentVoucher(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteReceiptVoucher(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deletePaymentVoucher(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Posting pre-flight reads (Phase 0 tranche 8a). Read-only, and the only
     // part of postingService that moves before the compensation gap is settled.
     getSalesInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -149,7 +149,7 @@ export interface ElectronDB extends PreloadDB {
     getWorkOrderById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createWorkOrder(payload: { orderNumber: string; productId: string; bomId?: string | null; quantity: number; status?: string; plannedStartDate?: string | null; plannedEndDate?: string | null; totalCost?: number | null; notes?: string | null; lines?: { materialId: string; plannedQuantity: number; unitCost?: number | null }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateWorkOrder(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
-    deleteWorkOrder(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteWorkOrder(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     batchUpdateConsumptions(payload: { consumptions: { id: string; actualQuantity: number; actualUnitCost: number; unitCost?: number }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateConsumption(payload: { id: string; actualQuantity?: number; actualUnitCost?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getManufacturingKpis(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -218,7 +218,7 @@ export interface ElectronDB extends PreloadDB {
     getInvoiceById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createInvoice(payload: { invoiceNumber: string; customerId: string; date?: string | null; dueDate?: string | null; subtotal?: number; discountAmount?: number; vatAmount?: number; totalAmount: number; paidAmount?: number; currencyCode?: string; exchangeRate?: number; baseCurrencyAmount?: number; baseCurrencyPaid?: number; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; discountPercent?: number; vatPercent?: number; lineTotal?: number; currencyCode?: string | null; exchangeRate?: number | null; baseCurrencyLineTotal?: number | null }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateInvoice(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
-    deleteInvoice(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteInvoice(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getQuotations(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getQuotationsPaginated(payload: { page: number; pageSize: number; status?: string | null; customerId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getQuotationById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -238,7 +238,7 @@ export interface ElectronDB extends PreloadDB {
     getReturnById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createReturn(payload: { returnNumber: string; customerId: string; invoiceId?: string | null; date?: string | null; subtotal?: number; vatAmount?: number; totalAmount: number; reason?: string | null; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; lineTotal?: number }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateReturn(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
-    deleteReturn(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteReturn(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   // Purchases typed RPC (AP mirror of the sales surface). Supplier ledger
   // reads (balance / statement / aging) are composed main-side.
@@ -266,7 +266,7 @@ export interface ElectronDB extends PreloadDB {
     deleteSupplier(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createInvoice(payload: { invoiceNumber: string; supplierId: string; purchaseOrderId?: string | null; date?: string | null; dueDate?: string | null; subtotal?: number; discountAmount?: number; vatAmount?: number; totalAmount: number; paidAmount?: number; currencyCode?: string; exchangeRate?: number; baseCurrencyAmount?: number; baseCurrencyPaid?: number; status?: string; paymentType?: string; cashBoxId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; discountPercent?: number; vatPercent?: number; lineTotal?: number; currencyCode?: string | null; exchangeRate?: number | null; baseCurrencyLineTotal?: number | null }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateInvoice(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
-    deleteInvoice(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteInvoice(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   // POS typed RPC (module 13). Session-derived companyId + cashier userId.
   // checkout itself stays renderer-composed (journal machinery) and ships
@@ -341,6 +341,9 @@ export interface ElectronDB extends PreloadDB {
     findAccountByCode(payload: { code: string; namePatterns?: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     setSetting(payload: { key: string; value?: string | null; category?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteSetting(payload: { key: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Soft-delete register + restore (0018). Session-derived company in main.
+    listDeletedDocuments(payload?: { documentType?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    restoreDocument(payload: { documentType: string; id: string; reason: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Document sequences (Phase 0 tranche 5). The numbering path is the most
     // load-bearing raw SQL left: every invoice/voucher/receipt runs through it,
     // and the main process owns the table + number-column maps so no identifier
@@ -715,7 +718,7 @@ export const electronPgAdapter: DbAdapter = {
   async getTransactions(companyId) {
     // Typed RPC returns transactions with entries already embedded via
     // json_agg, so the renderer no longer needs a second round-trip.
-    const result = await getRPC().getTransactions({ companyId });
+    const result = await getRPC().getTransactions({ companyId, includeDeleted: false });
     if (!result.success) return { success: false, error: result.error };
     const transactions = (normalizeResult<Record<string, unknown>>(result).rows || []) as Record<string, unknown>[];
     if (transactions.length === 0) return { success: true, data: [] };

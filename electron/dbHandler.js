@@ -1591,7 +1591,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
               FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-              WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted'), 0) AS running_balance
+              WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
             FROM accounts a
            WHERE a.company_id = $1::uuid
              AND ($2::uuid IS NULL OR a.created_by = $2::uuid OR a.created_by IS NULL)
@@ -1660,7 +1660,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               JOIN transactions t ON je.transaction_id = t.id
               WHERE je.account_id = $1::uuid
                 AND t.company_id = $2::uuid
-                AND t.status = 'posted'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND ($3::date IS NULL OR t.date >= $3::date)
                 AND ($4::date IS NULL OR t.date <= $4::date)
             ),
@@ -1670,7 +1670,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               JOIN transactions t ON je.transaction_id = t.id
               WHERE je.account_id = $1::uuid
                 AND t.company_id = $2::uuid
-                AND t.status = 'posted'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND $3::date IS NOT NULL
                 AND t.date < $3::date
             )
@@ -1725,20 +1725,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // partialUpdateAllowlistGate is extended to compare the two wordings so the
   // copy cannot drift.
   registerRpc('accounting.deleteReceiptVoucher', {
-    paramCount: 2,
+    paramCount: 4,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
     },
     compose: (p, session) => ({
       sql: `WITH v AS (
-              SELECT status, amount_applied FROM receipt_vouchers
+              SELECT status, amount_applied, deleted_at FROM receipt_vouchers
                WHERE id = $1::uuid AND company_id = $2::uuid
             ), del AS (
-              DELETE FROM receipt_vouchers r
-               WHERE r.id = $1::uuid AND r.company_id = $2::uuid
+              UPDATE receipt_vouchers r
+                 SET deleted_at = NOW(), deleted_by = $4::uuid, deleted_reason = $3,
+                     updated_by = $4::uuid, updated_at = NOW()
+               WHERE r.id = $1::uuid AND r.company_id = $2::uuid AND r.deleted_at IS NULL
                  AND EXISTS (
                    SELECT 1 FROM v
-                    WHERE v.status IS DISTINCT FROM 'posted'
+                    WHERE v.deleted_at IS NULL
+                      AND v.status IS DISTINCT FROM 'posted'
                       AND v.status IS DISTINCT FROM 'reversed'
                       AND COALESCE(v.amount_applied, 0) = 0
                  )
@@ -1747,13 +1751,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             SELECT (SELECT count(*) FROM v)::int AS found,
                    COALESCE((SELECT status FROM v), '') AS status,
                    COALESCE((SELECT amount_applied FROM v), 0) AS applied,
+                   COALESCE((SELECT deleted_at::text FROM v), '') AS deleted_at,
                    (SELECT count(*) FROM del)::int AS deleted`,
-      params: [String(p.id), session.user.companyId],
+      params: [String(p.id), session.user.companyId, String(p.reason).trim(), session.user.id],
     }),
     mapResult: (rows) => {
       const r = rows && rows[0];
       if (r && Number(r.deleted) === 0) {
         if (Number(r.found) === 0) throw new Error('Voucher not found');
+        if (r.deleted_at) throw new Error('This voucher is already deleted');
         const status = String(r.status || '');
         if (status === 'posted') {
           throw new Error('Cannot delete a posted voucher — reverse it with a reversal voucher instead.');
@@ -1770,20 +1776,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.deletePaymentVoucher', {
-    paramCount: 2,
+    paramCount: 4,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
     },
     compose: (p, session) => ({
       sql: `WITH v AS (
-              SELECT status, amount_applied FROM payment_vouchers
+              SELECT status, amount_applied, deleted_at FROM payment_vouchers
                WHERE id = $1::uuid AND company_id = $2::uuid
             ), del AS (
-              DELETE FROM payment_vouchers r
-               WHERE r.id = $1::uuid AND r.company_id = $2::uuid
+              UPDATE payment_vouchers r
+                 SET deleted_at = NOW(), deleted_by = $4::uuid, deleted_reason = $3,
+                     updated_by = $4::uuid, updated_at = NOW()
+               WHERE r.id = $1::uuid AND r.company_id = $2::uuid AND r.deleted_at IS NULL
                  AND EXISTS (
                    SELECT 1 FROM v
-                    WHERE v.status IS DISTINCT FROM 'posted'
+                    WHERE v.deleted_at IS NULL
+                      AND v.status IS DISTINCT FROM 'posted'
                       AND v.status IS DISTINCT FROM 'reversed'
                       AND COALESCE(v.amount_applied, 0) = 0
                  )
@@ -1792,13 +1802,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             SELECT (SELECT count(*) FROM v)::int AS found,
                    COALESCE((SELECT status FROM v), '') AS status,
                    COALESCE((SELECT amount_applied FROM v), 0) AS applied,
+                   COALESCE((SELECT deleted_at::text FROM v), '') AS deleted_at,
                    (SELECT count(*) FROM del)::int AS deleted`,
-      params: [String(p.id), session.user.companyId],
+      params: [String(p.id), session.user.companyId, String(p.reason).trim(), session.user.id],
     }),
     mapResult: (rows) => {
       const r = rows && rows[0];
       if (r && Number(r.deleted) === 0) {
         if (Number(r.found) === 0) throw new Error('Voucher not found');
+        if (r.deleted_at) throw new Error('This voucher is already deleted');
         const status = String(r.status || '');
         if (status === 'posted') {
           throw new Error('Cannot delete a posted voucher — reverse it with a reversal voucher instead.');
@@ -1817,7 +1829,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {
-    paramCount: 1,
+    paramCount: 2,
     compose: (p, session) => ({
       sql: `SELECT t.*, COALESCE(json_agg(json_build_object(
               'id', je.id, 'transaction_id', je.transaction_id,
@@ -1827,10 +1839,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             FROM transactions t
             LEFT JOIN journal_entries je ON je.transaction_id = t.id
             LEFT JOIN accounts a ON a.id = je.account_id
-            WHERE t.company_id = $1
+            WHERE t.company_id = $1 AND ($2::boolean IS TRUE OR t.deleted_at IS NULL)
             GROUP BY t.id
             ORDER BY t.date DESC`,
-      params: [session.user.companyId],
+      params: [session.user.companyId, p.includeDeleted === true],
     }),
   });
 
@@ -2929,6 +2941,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         params.push(String(p.ownedByUserId));
         tail = ` AND (rv.created_by = $${params.length}::uuid OR rv.created_by IS NULL)`;
       }
+      params.push(p.includeDeleted === true);
+      tail += ` AND ($${params.length}::boolean IS TRUE OR rv.deleted_at IS NULL)`;
       return {
         sql: `SELECT rv.*, c.name as customer_name
                 FROM receipt_vouchers rv
@@ -2949,6 +2963,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         params.push(String(p.ownedByUserId));
         tail = ` AND (pv.created_by = $${params.length}::uuid OR pv.created_by IS NULL)`;
       }
+      params.push(p.includeDeleted === true);
+      tail += ` AND ($${params.length}::boolean IS TRUE OR pv.deleted_at IS NULL)`;
       return {
         sql: `SELECT pv.*, c.name as supplier_name, a.name_ar as expense_account_name
                 FROM payment_vouchers pv
@@ -2976,7 +2992,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // a string-splitting template would hide the table and the ORDER BY.
 
   registerRpc('accounting.getTransactionsPaginated', {
-    paramCount: 5,
+    paramCount: 6,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
@@ -2986,22 +3002,22 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                      FROM (SELECT COUNT(*)::int AS total_count FROM transactions t
                             WHERE t.company_id = $1::uuid
                               AND ($2::text IS NULL OR t.status = $2)
-                              AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL)) c
+                              AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT t.* FROM transactions t
                           WHERE t.company_id = $1::uuid
                             AND ($2::text IS NULL OR t.status = $2)
-                            AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL)
+                            AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL)
                           ORDER BY t.date DESC LIMIT $4 OFFSET $5
                        ) _p
                      ) pg ON true`;
-      return { sql, params: [session.user.companyId, status, createdBy, limit, offset] };
+      return { sql, params: [session.user.companyId, status, createdBy, limit, offset, p.includeDeleted === true] };
     },
   });
 
   registerRpc('accounting.getReceiptVouchersPaginated', {
-    paramCount: 6,
+    paramCount: 7,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
@@ -3020,7 +3036,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                             WHERE rv.company_id = $1::uuid
                               AND ($2::text IS NULL OR rv.status = $2)
                               AND ($3::text IS NULL OR rv.payment_method = $3)
-                              AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c2.name ILIKE $4 OR rv.reference ILIKE $4)) c
+                              AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c2.name ILIKE $4 OR rv.reference ILIKE $4) AND ($7::boolean IS TRUE OR rv.deleted_at IS NULL)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT rv.*, c.name as customer_name
@@ -3029,16 +3045,16 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE rv.company_id = $1::uuid
                             AND ($2::text IS NULL OR rv.status = $2)
                             AND ($3::text IS NULL OR rv.payment_method = $3)
-                            AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR rv.reference ILIKE $4)
+                            AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR rv.reference ILIKE $4) AND ($7::boolean IS TRUE OR rv.deleted_at IS NULL)
                           ORDER BY rv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
-      return { sql, params: [session.user.companyId, status, method, search, limit, offset] };
+      return { sql, params: [session.user.companyId, status, method, search, limit, offset, p.includeDeleted === true] };
     },
   });
 
   registerRpc('accounting.getPaymentVouchersPaginated', {
-    paramCount: 6,
+    paramCount: 7,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
@@ -3054,7 +3070,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                             WHERE pv.company_id = $1::uuid
                               AND ($2::text IS NULL OR pv.status = $2)
                               AND ($3::text IS NULL OR pv.payment_method = $3)
-                              AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR s2.name ILIKE $4 OR pv.reference ILIKE $4)) c
+                              AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR s2.name ILIKE $4 OR pv.reference ILIKE $4) AND ($7::boolean IS TRUE OR pv.deleted_at IS NULL)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT pv.*, c.name as supplier_name, a.name_ar as expense_account_name
@@ -3064,11 +3080,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE pv.company_id = $1::uuid
                             AND ($2::text IS NULL OR pv.status = $2)
                             AND ($3::text IS NULL OR pv.payment_method = $3)
-                            AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR pv.reference ILIKE $4)
+                            AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR pv.reference ILIKE $4) AND ($7::boolean IS TRUE OR pv.deleted_at IS NULL)
                           ORDER BY pv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
-      return { sql, params: [session.user.companyId, status, method, search, limit, offset] };
+      return { sql, params: [session.user.companyId, status, method, search, limit, offset, p.includeDeleted === true] };
     },
   });
 
@@ -3716,7 +3732,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
               WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
-                AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
+                AND t.status = 'posted' AND t.deleted_at IS NULL AND t.date >= $4::date AND t.date <= $5::date
               AND t.reference NOT LIKE 'VATSET-%'
                GROUP BY je.account_id`,
       params: [
@@ -3792,7 +3808,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
               FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-             WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
+             WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted' AND t.deleted_at IS NULL
              GROUP BY je.account_id`,
       params: [
         session.user.companyId,
@@ -3935,10 +3951,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT
               COALESCE((SELECT SUM(je.debit - je.credit)
                           FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-                         WHERE je.company_id = $1::uuid AND t.status = 'posted'
+                         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
                            AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')), 0) AS diff,
               (SELECT COUNT(*)::int FROM transactions
-                WHERE company_id = $1::uuid AND status = 'draft'
+                WHERE company_id = $1::uuid AND status = 'draft' AND deleted_at IS NULL
                   AND date >= $2::date AND date < ($3::date + INTERVAL '1 day')) AS draft_count,
               (SELECT COUNT(*)::int FROM accounting_periods
                 WHERE company_id = $1::uuid AND year = $4 AND period_type <> 'annual' AND status <> 'closed') AS sub_count,
@@ -4021,7 +4037,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
          FROM accounts a
          JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
-         JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
+         JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL
                               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
                               AND t.reference NOT LIKE 'CLS-%'
         WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
@@ -4106,7 +4122,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
               FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-             WHERE je.company_id = $1::uuid AND t.status = 'posted'
+             WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
                AND (t.reference = $2 OR t.reference LIKE $3)
              GROUP BY je.account_id`,
       params: [session.user.companyId, String(p.reference || ''), `${String(p.reference || '')}-%`],
@@ -4443,6 +4459,92 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         p.category ?? null,
       ],
     }),
+  });
+
+  // core.listDeletedDocuments — the soft-delete register (0018): every
+  // flagged document of the session company across the 8 document tables,
+  // newest deletion first. Review/control surface: gated like the audit log
+  // (settings.audit_log / settings.edit). Document type is an allowlist
+  // filter over literal UNION legs — no identifier ever comes from the wire.
+  registerRpc('core.listDeletedDocuments', {
+    anyOf: ['settings.audit_log', 'settings.edit'],
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT 'transaction'::text AS document_type, id::text AS id, COALESCE(reference, '') AS document_number, date::text AS document_date, total_amount::numeric AS amount, status::text AS status, deleted_at::text AS deleted_at, deleted_by::text AS deleted_by, deleted_reason, created_by::text AS created_by
+              FROM transactions WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'transaction')
+             UNION ALL
+             SELECT 'receipt_voucher', id::text, voucher_number, date::text, amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM receipt_vouchers WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'receipt_voucher')
+             UNION ALL
+             SELECT 'payment_voucher', id::text, voucher_number, date::text, amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM payment_vouchers WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'payment_voucher')
+             UNION ALL
+             SELECT 'sales_invoice', id::text, invoice_number, date::text, total_amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM sales_invoices WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'sales_invoice')
+             UNION ALL
+             SELECT 'purchase_invoice', id::text, invoice_number, date::text, total_amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM purchase_invoices WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'purchase_invoice')
+             UNION ALL
+             SELECT 'sales_return', id::text, return_number, date::text, total_amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM sales_returns WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'sales_return')
+             UNION ALL
+             SELECT 'purchase_return', id::text, return_number, date::text, total_amount::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM purchase_returns WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'purchase_return')
+             UNION ALL
+             SELECT 'work_order', id::text, order_number, COALESCE(actual_start_date, planned_start_date, created_at::date)::text, total_cost::numeric, status::text, deleted_at::text, deleted_by::text, deleted_reason, created_by::text
+              FROM work_orders WHERE company_id = $1::uuid AND deleted_at IS NOT NULL AND ($2::text IS NULL OR $2 = 'work_order')
+             ORDER BY deleted_at DESC LIMIT 500`,
+      params: [session.user.companyId, typeof p.documentType === 'string' && p.documentType ? String(p.documentType) : null],
+    }),
+  });
+
+  // core.restoreDocument — clears the soft-delete flags (0018). The document
+  // type allowlist and its delete permission live INSIDE the channel (the
+  // gate extracts the literal); the table name comes from this fixed map in
+  // the main process, never from the payload. Restoring user is session.
+  registerRpc('core.restoreDocument', {
+    paramCount: 3,
+    validate: (p, session) => {
+      const PERMS = {
+        transaction: 'accounting.delete',
+        receipt_voucher: 'accounting.delete',
+        payment_voucher: 'accounting.delete',
+        sales_invoice: 'sales.delete',
+        purchase_invoice: 'purchases.delete',
+        sales_return: 'sales.delete',
+        purchase_return: 'purchases.delete',
+        work_order: 'manufacturing.delete',
+      };
+      const perm = PERMS[String(p.documentType || '')];
+      if (!perm) throw new Error('Unknown document type');
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Restore reason is required');
+      if (!hasPermission(session, perm)) throw new Error('Permission denied');
+    },
+    compose: (p, session) => {
+      const TABLES = {
+        transaction: 'transactions',
+        receipt_voucher: 'receipt_vouchers',
+        payment_voucher: 'payment_vouchers',
+        sales_invoice: 'sales_invoices',
+        purchase_invoice: 'purchase_invoices',
+        sales_return: 'sales_returns',
+        purchase_return: 'purchase_returns',
+        work_order: 'work_orders',
+      };
+      const table = TABLES[String(p.documentType)];
+      return {
+        sql: `UPDATE ${table} SET deleted_at = NULL, deleted_by = NULL, deleted_reason = NULL, updated_by = $3::uuid, updated_at = NOW()
+               WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NOT NULL
+              RETURNING id`,
+        params: [String(p.id), session.user.companyId, session.user.id],
+      };
+    },
+    mapResult: (rows) => {
+      const r = rows && rows[0];
+      if (!r || !r.id) throw new Error('Document not found or not deleted');
+      return rows;
+    },
   });
 
   // ── crm (Phase 4 slice 7) ────────────────────────────────────────────────
@@ -5185,22 +5287,22 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // manufacturing.getWorkOrders
   registerRpc('manufacturing.getWorkOrders', {
-    paramCount: 2,
+    paramCount: 3,
     compose: (p, session) => ({
       sql: `SELECT w.*, p.name_ar AS product_name, e.full_name AS supervisor_name
               FROM work_orders w
               LEFT JOIN products p ON w.product_id = p.id
               LEFT JOIN employees e ON w.supervisor_id = e.id
              WHERE w.company_id = $1
-               AND ($2::uuid IS NULL OR (w.created_by = $2 OR w.created_by IS NULL))
+               AND ($2::uuid IS NULL OR (w.created_by = $2 OR w.created_by IS NULL)) AND ($3::boolean IS TRUE OR w.deleted_at IS NULL)
              ORDER BY w.order_number DESC`,
-      params: [session.user.companyId, UUID_FILTER(p.ownedByUserId)],
+      params: [session.user.companyId, UUID_FILTER(p.ownedByUserId), p.includeDeleted === true],
     }),
   });
 
   // manufacturing.getWorkOrdersPaginated
   registerRpc('manufacturing.getWorkOrdersPaginated', {
-    paramCount: 4,
+    paramCount: 5,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
@@ -5211,7 +5313,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 LEFT JOIN products p ON w.product_id = p.id
                 LEFT JOIN employees e ON w.supervisor_id = e.id
                          WHERE w.company_id = $1
-                 AND ($2::text IS NULL OR w.status = $2)) c
+                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
                       SELECT w.*, p.name_ar AS product_name, e.full_name AS supervisor_name
@@ -5219,12 +5321,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 LEFT JOIN products p ON w.product_id = p.id
                 LEFT JOIN employees e ON w.supervisor_id = e.id
                        WHERE w.company_id = $1
-                 AND ($2::text IS NULL OR w.status = $2)
+                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL)
                       ORDER BY w.order_number DESC
                       LIMIT $3 OFFSET $4
                     ) _p
                   ) pg ON true`,
-        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset],
+        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, p.includeDeleted === true],
       };
     },
   });
@@ -5306,13 +5408,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // manufacturing.deleteWorkOrder — consumptions cascade from work_orders
+  // manufacturing.deleteWorkOrder — soft delete (0018): only orders that
+  // never touched the floor (planned) or were already cancelled can be
+  // deleted; in_progress orders issued materials and completed orders
+  // received stock + posted GL, so they are corrected via cancel/reversal,
+  // never deleted. Consumptions stay attached for the audit review.
   registerRpc('manufacturing.deleteWorkOrder', {
     permission: 'manufacturing.delete',
-    paramCount: 2,
+    paramCount: 4,
+    validate: (p) => {
+      if (!p.id) throw new Error('id required');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
+    },
     compose: (p, session) => ({
-      sql: 'DELETE FROM work_orders WHERE id = $1::uuid AND company_id = $2::uuid',
-      params: [String(p.id), session.user.companyId],
+      sql: `UPDATE work_orders SET deleted_at = NOW(), deleted_by = $4::uuid, deleted_reason = $3, updated_by = $4::uuid, updated_at = NOW()
+             WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+               AND status IN ('planned', 'cancelled')
+             RETURNING id`,
+      params: [String(p.id), session.user.companyId, String(p.reason).trim(), session.user.id],
     }),
   });
 
@@ -5380,7 +5493,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                    COUNT(*) FILTER (WHERE status = 'in_progress' OR status = 'planned')::int AS active,
                    COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
                    COALESCE(SUM(total_cost) FILTER (WHERE status = 'completed'), 0) AS total_cost
-              FROM work_orders WHERE company_id = $1::uuid`,
+              FROM work_orders WHERE company_id = $1::uuid AND deleted_at IS NULL`,
       params: [session.user.companyId],
     }),
   });
@@ -6458,10 +6571,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
                  - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled'),0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0)
                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                  - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
                 ) AS computed_balance
@@ -6487,7 +6600,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                        WHERE c.company_id = $1::uuid AND ($2::boolean IS NULL OR c.is_active = $2) AND ($3::text IS NULL OR c.name ILIKE $3 OR c.phone ILIKE $3 OR c.code ILIKE $3)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
-                    SELECT c.*, (COALESCE(c.opening_balance,0) + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0) + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled'),0) - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0) ) AS computed_balance
+                    SELECT c.*, (COALESCE(c.opening_balance,0) + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0) + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0) - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0) ) AS computed_balance
                       FROM customers c
                      WHERE c.company_id = $1::uuid AND ($2::boolean IS NULL OR c.is_active = $2) AND ($3::text IS NULL OR c.name ILIKE $3 OR c.phone ILIKE $3 OR c.code ILIKE $3)
                     ORDER BY c.name ASC
@@ -6507,10 +6620,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
                  - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled'),0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0)
                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                  - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
                 ) AS computed_balance
@@ -6540,7 +6653,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             FROM sales_invoice_lines l
             JOIN sales_invoices i ON i.id = l.invoice_id
             WHERE i.company_id = $1::uuid AND i.customer_id = $2::uuid AND l.product_id = $3::uuid
-              AND i.status <> 'cancelled'
+              AND i.status <> 'cancelled' AND i.deleted_at IS NULL
             ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
             LIMIT 20`,
       params: [session.user.companyId, String(p.customerId), String(p.productId)],
@@ -6610,7 +6723,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getCustomerStatement — opening + invoices - receipts - returns
   registerRpc('sales.getCustomerStatement', {
     compose: (p, session) => ({
-      sql: `WITH entries AS (SELECT COALESCE(c.opening_date, DATE '1900-01-01') AS date, 'رصيد افتتاحي'::varchar AS document_type, 'OPENING'::varchar AS document_number, CASE WHEN c.opening_balance >= 0 THEN c.opening_balance ELSE 0 END AS debit, CASE WHEN c.opening_balance < 0 THEN -c.opening_balance ELSE 0 END AS credit, NULL::text AS notes, 0 AS sort_type FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid AND c.opening_balance <> 0 UNION ALL SELECT date, 'فاتورة'::varchar as document_type, invoice_number as document_number, total_amount as debit, 0::numeric as credit, notes, 1 as sort_type FROM sales_invoices WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND COALESCE(payment_type, 'credit') <> 'cash' UNION ALL SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number, 0::numeric as debit, pp.amount as credit, NULL::text as notes, 4 as sort_type FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = $2 AND pp.method = 'cash' AND i.customer_id = $1::uuid AND i.company_id = $2::uuid UNION ALL SELECT date, 'مردود'::varchar as document_type, return_number as document_number, 0::numeric as debit, total_amount as credit, reason as notes, 2 as sort_type FROM sales_returns WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' UNION ALL SELECT date, 'سند قبض'::varchar as document_type, voucher_number as document_number, 0::numeric as debit, amount as credit, notes, 3 as sort_type FROM receipt_vouchers WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted') SELECT date, document_type, document_number, debit, credit, SUM(debit - credit) OVER (ORDER BY date, sort_type, document_number) as balance, notes FROM entries ORDER BY date, sort_type, document_number`,
+      sql: `WITH entries AS (SELECT COALESCE(c.opening_date, DATE '1900-01-01') AS date, 'رصيد افتتاحي'::varchar AS document_type, 'OPENING'::varchar AS document_number, CASE WHEN c.opening_balance >= 0 THEN c.opening_balance ELSE 0 END AS debit, CASE WHEN c.opening_balance < 0 THEN -c.opening_balance ELSE 0 END AS credit, NULL::text AS notes, 0 AS sort_type FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid AND c.opening_balance <> 0 UNION ALL SELECT date, 'فاتورة'::varchar as document_type, invoice_number as document_number, total_amount as debit, 0::numeric as credit, notes, 1 as sort_type FROM sales_invoices WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash' UNION ALL SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number, 0::numeric as debit, pp.amount as credit, NULL::text as notes, 4 as sort_type FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = $2 AND pp.method = 'cash' AND i.customer_id = $1::uuid AND i.company_id = $2::uuid UNION ALL SELECT date, 'مردود'::varchar as document_type, return_number as document_number, 0::numeric as debit, total_amount as credit, reason as notes, 2 as sort_type FROM sales_returns WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' UNION ALL SELECT date, 'سند قبض'::varchar as document_type, voucher_number as document_number, 0::numeric as debit, amount as credit, notes, 3 as sort_type FROM receipt_vouchers WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted') SELECT date, document_type, document_number, debit, credit, SUM(debit - credit) OVER (ORDER BY date, sort_type, document_number) as balance, notes FROM entries ORDER BY date, sort_type, document_number`,
       params: [String(p.customerId), session.user.companyId],
     }),
     paramCount: 2,
@@ -6631,10 +6744,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getInvoices
   registerRpc('sales.getInvoices', {
     compose: (p, session) => ({
-      sql: `SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.email as customer_email, c.address as customer_address, c.tax_number as customer_tax_number, c.balance as customer_balance, c.is_active as customer_is_active FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id WHERE i.company_id = $1 ORDER BY i.date DESC`,
-      params: [session.user.companyId],
+      sql: `SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.email as customer_email, c.address as customer_address, c.tax_number as customer_tax_number, c.balance as customer_balance, c.is_active as customer_is_active FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id WHERE i.company_id = $1 AND ($2::boolean IS TRUE OR i.deleted_at IS NULL) ORDER BY i.date DESC`,
+      params: [session.user.companyId, p.includeDeleted === true],
     }),
-    paramCount: 1,
+    paramCount: 2,
   });
 
   // sales.getOutstandingInvoicesForCustomer
@@ -6671,20 +6784,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')) c
+                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%') AND ($8::boolean IS TRUE OR i.deleted_at IS NULL)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, c.name as customer_name
                       FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%') AND ($8::boolean IS TRUE OR i.deleted_at IS NULL)
                     ORDER BY i.date DESC
                     LIMIT $6 OFFSET $7
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), UUID_FILTER(p.createdBy), typeof p.invoiceNumber === 'string' && p.invoiceNumber ? p.invoiceNumber : null, pageSize, offset],
+        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), UUID_FILTER(p.createdBy), typeof p.invoiceNumber === 'string' && p.invoiceNumber ? p.invoiceNumber : null, pageSize, offset, p.includeDeleted === true],
       };
     },
-    paramCount: 7,
+    paramCount: 8,
   });
 
   // sales.getInvoiceById
@@ -6903,19 +7016,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
-  // sales.deleteInvoice (guarded CTE: draft + unpaid only)
+  // sales.deleteInvoice (guarded CTE: draft + unpaid only; soft delete 0018)
   registerRpc('sales.deleteInvoice', {
     permission: 'sales.delete',
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, paid_amount, created_by FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT id::text FROM del)`,
-        params: [String(p.id), session.user.companyId, ownerId],
+        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
-    paramCount: 3,
+    paramCount: 5,
     validate: (p) => {
       if (!p.id) throw new Error('id required');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
     },
   });
 
@@ -7203,10 +7317,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getReturns
   registerRpc('sales.getReturns', {
     compose: (p, session) => ({
-      sql: `SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id WHERE r.company_id = $1 ORDER BY r.date DESC`,
-      params: [session.user.companyId],
+      sql: `SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id WHERE r.company_id = $1 AND ($2::boolean IS TRUE OR r.deleted_at IS NULL) ORDER BY r.date DESC`,
+      params: [session.user.companyId, p.includeDeleted === true],
     }),
-    paramCount: 1,
+    paramCount: 2,
   });
 
   // sales.getReturnsPaginated
@@ -7219,20 +7333,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3)) c
+                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref
                       FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset],
+        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset, p.includeDeleted === true],
       };
     },
-    paramCount: 5,
+    paramCount: 6,
   });
 
   // sales.getReturnById
@@ -7388,19 +7502,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
-  // sales.deleteReturn (guarded CTE: draft only)
+  // sales.deleteReturn (guarded CTE: draft only; soft delete 0018)
   registerRpc('sales.deleteReturn', {
     permission: 'sales.delete',
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, created_by FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT id::text FROM del)`,
-        params: [String(p.id), session.user.companyId, ownerId],
+        sql: `WITH check_row AS (SELECT status, created_by, deleted_at FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_returns SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
-    paramCount: 3,
+    paramCount: 5,
     validate: (p) => {
       if (!p.id) throw new Error('id required');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
     },
   });
 
@@ -7438,7 +7553,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
                - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
               ) AS computed_balance
@@ -7463,7 +7578,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                        WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
-                    SELECT s.*, (COALESCE(s.opening_balance,0) + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0) ) AS computed_balance
+                    SELECT s.*, (COALESCE(s.opening_balance,0) + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0) ) AS computed_balance
                       FROM suppliers s
                      WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)
                     ORDER BY s.name
@@ -7492,7 +7607,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             FROM purchase_invoice_lines l
             JOIN purchase_invoices i ON i.id = l.invoice_id
             WHERE i.company_id = $1::uuid AND i.supplier_id = $2::uuid AND l.product_id = $3::uuid
-              AND i.status <> 'cancelled'
+              AND i.status <> 'cancelled' AND i.deleted_at IS NULL
             ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
             LIMIT 20`,
       params: [session.user.companyId, String(p.supplierId), String(p.productId)],
@@ -7505,7 +7620,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
                - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
               ) AS computed_balance
@@ -7536,7 +7651,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         SELECT id, date, 'invoice' AS type, invoice_number AS doc_number, 'فاتورة مشتريات' AS description,
                0::numeric AS debit, total_amount AS credit, 1 AS sort_type
         FROM purchase_invoices
-        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status != 'cancelled' AND COALESCE(payment_type, 'credit') <> 'cash'
+        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status != 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
         UNION ALL
         SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
                total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
@@ -7626,11 +7741,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT i.*, s.name as supplier_name, s.id as supplier_id
             FROM purchase_invoices i
             LEFT JOIN suppliers s ON i.supplier_id = s.id
-            WHERE i.company_id = $1::uuid
+            WHERE i.company_id = $1::uuid AND ($2::boolean IS TRUE OR i.deleted_at IS NULL)
             ORDER BY i.date DESC`,
-      params: [session.user.companyId],
+      params: [session.user.companyId, p.includeDeleted === true],
     }),
-    paramCount: 1,
+    paramCount: 2,
   });
 
   // Outstanding AP per supplier — the payment-allocation picker.
@@ -7671,20 +7786,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                        WHERE i.company_id = $1::uuid
                 AND ($2::text IS NULL OR i.status = $2)
                 AND ($3::uuid IS NULL OR i.supplier_id = $3)
-                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')) c
+                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%') AND ($7::boolean IS TRUE OR i.deleted_at IS NULL)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_invoices i LEFT JOIN suppliers s ON i.supplier_id = s.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%') AND ($7::boolean IS TRUE OR i.deleted_at IS NULL)
                     ORDER BY i.date DESC
                     LIMIT $5 OFFSET $6
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, status, supplierId, invoiceNumber, pageSize, offset],
+        params: [session.user.companyId, status, supplierId, invoiceNumber, pageSize, offset, p.includeDeleted === true],
       };
     },
-    paramCount: 6,
+    paramCount: 7,
   });
 
   registerRpc('purchases.getInvoiceById', {
@@ -7768,11 +7883,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT r.*, s.name as supplier_name, s.id as supplier_id
             FROM purchase_returns r
             LEFT JOIN suppliers s ON r.supplier_id = s.id
-            WHERE r.company_id = $1::uuid
+            WHERE r.company_id = $1::uuid AND ($2::boolean IS TRUE OR r.deleted_at IS NULL)
             ORDER BY r.date DESC`,
-      params: [session.user.companyId],
+      params: [session.user.companyId, p.includeDeleted === true],
     }),
-    paramCount: 1,
+    paramCount: 2,
   });
 
   registerRpc('purchases.getReturnsPaginated', {
@@ -7789,20 +7904,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN suppliers s ON r.supplier_id = s.id
                        WHERE r.company_id = $1::uuid
                 AND ($2::text IS NULL OR r.status = $2)
-                AND ($3::uuid IS NULL OR r.supplier_id = $3)) c
+                AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_returns r LEFT JOIN suppliers s ON r.supplier_id = s.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, status, supplierId, pageSize, offset],
+        params: [session.user.companyId, status, supplierId, pageSize, offset, p.includeDeleted === true],
       };
     },
-    paramCount: 5,
+    paramCount: 6,
   });
 
   registerRpc('purchases.getReturnById', {
@@ -7829,7 +7944,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT
               (SELECT COUNT(*)::int FROM purchase_orders WHERE company_id = $1::uuid) AS total_orders,
               (SELECT COUNT(*)::int FROM purchase_orders WHERE company_id = $1::uuid AND status IN ('draft', 'confirmed')) AS pending_orders,
-              (SELECT COALESCE(SUM(total_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status != 'cancelled') AS total_invoices_value,
+              (SELECT COALESCE(SUM(total_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status != 'cancelled' AND deleted_at IS NULL) AS total_invoices_value,
               (SELECT COALESCE(SUM(total_amount - paid_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid')) AS ap_outstanding`,
       params: [session.user.companyId],
     }),
@@ -8079,19 +8194,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   // purchases.deleteInvoice (guarded CTE: draft + unpaid only — AP mirror of
-  // sales.deleteInvoice).
+  // sales.deleteInvoice; soft delete 0018).
   registerRpc('purchases.deleteInvoice', {
     permission: 'purchases.delete',
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'purchases') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, paid_amount, created_by FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT id::text FROM del)`,
-        params: [String(p.id), session.user.companyId, ownerId],
+        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE purchase_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
-    paramCount: 3,
+    paramCount: 5,
     validate: (p) => {
       if (!p.id) throw new Error('id required');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
     },
   });
 
@@ -8256,7 +8372,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 SELECT si.shift_id, COUNT(*) AS invoices_count, SUM(si.subtotal + si.vat_amount) AS gross_total,
                        SUM(si.discount_amount) AS discount_amount, SUM(si.vat_amount) AS vat_amount, SUM(si.total_amount) AS net_total
                   FROM sales_invoices si
-                 WHERE si.company_id = $1::uuid AND si.shift_id = $2::uuid AND si.is_pos = true AND si.status <> 'cancelled'
+                 WHERE si.company_id = $1::uuid AND si.shift_id = $2::uuid AND si.is_pos = true AND si.status <> 'cancelled' AND si.deleted_at IS NULL AND i.deleted_at IS NULL
                  GROUP BY si.shift_id
               ) inv ON inv.shift_id = ps.id
               LEFT JOIN (
@@ -8282,7 +8398,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT si.id, si.invoice_number, si.total_amount, si.paid_amount, si.created_at, u.full_name AS cashier_name
               FROM sales_invoices si
               LEFT JOIN users u ON u.id = si.created_by
-             WHERE si.company_id = $1::uuid AND si.shift_id = $2::uuid AND si.is_pos = true AND si.status <> 'cancelled'
+             WHERE si.company_id = $1::uuid AND si.shift_id = $2::uuid AND si.is_pos = true AND si.status <> 'cancelled' AND si.deleted_at IS NULL AND i.deleted_at IS NULL
              ORDER BY si.created_at DESC`,
       params: [session.user.companyId, String(p.id)],
     }),

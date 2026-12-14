@@ -1068,18 +1068,22 @@ describe('manufacturingApi', () => {
   });
 
   describe('deleteWorkOrder', () => {
-    it('deletes work order scoped to company', async () => {
+    it('soft-deletes work order scoped to company (never a physical DELETE)', async () => {
       const adapter = makeMockAdapter(async (sql, params) => {
-        if (sql.includes('DELETE FROM work_orders')) {
-          expect(sql).toContain('AND company_id = $2');
+        if (sql.startsWith('SELECT')) {
+          return { success: true, rows: [{ status: 'planned', deleted_at: null }] };
+        }
+        if (sql.includes('UPDATE work_orders')) {
+          expect(sql).toContain('deleted_at = NOW()');
+          expect(sql).toContain('company_id = $2');
           expect(params[1]).toBe(COMPANY_ID);
-          return { success: true, rows: [] };
+          return { success: true, rows: [{ id: WO_ID }] };
         }
         return { success: true, rows: [] };
       });
       vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-      const res = await manufacturingApi.deleteWorkOrder(WO_ID, COMPANY_ID);
+      const res = await manufacturingApi.deleteWorkOrder(WO_ID, COMPANY_ID, 'سبب تجريبي');
       expect(res.success).toBe(true);
     });
   });
@@ -1145,16 +1149,20 @@ describe('manufacturingApi', () => {
       expect(batch[1].params).toEqual([WO_ID, COMPANY_ID]);
     });
 
-    it('deleteWorkOrder deletes the parent only (consumptions cascade)', async () => {
+    it('deleteWorkOrder soft-deletes the parent only (consumptions stay for audit)', async () => {
       const seen: string[] = [];
-      const adapter = makeMockAdapter(async (sql) => { seen.push(sql); return { success: true, rows: [] }; });
+      const adapter = makeMockAdapter(async (sql) => {
+        seen.push(sql);
+        if (sql.startsWith('SELECT')) return { success: true, rows: [{ status: 'planned', deleted_at: null }] };
+        return { success: true, rows: [{ id: WO_ID }] };
+      });
       vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
-      const res = await manufacturingApi.deleteWorkOrder(WO_ID, COMPANY_ID);
+      const res = await manufacturingApi.deleteWorkOrder(WO_ID, COMPANY_ID, 'سبب تجريبي');
       expect(res.success).toBe(true);
-      // The removed child DELETE destroyed the material plan even when the
-      // work order itself survived the delete.
-      expect(seen.filter((s) => /DELETE FROM/.test(s))).toHaveLength(1);
-      expect(seen[0]).toMatch(/DELETE FROM work_orders/);
+      // Soft delete (0018): no physical DELETE at all — the flagged parent
+      // row and its consumption plan survive for audit/review.
+      expect(seen.filter((s) => /DELETE FROM/.test(s))).toHaveLength(0);
+      expect(seen.some((s) => /UPDATE work_orders[\s\S]*?SET deleted_at = NOW\(\)/.test(s))).toBe(true);
     });
 
     it('deleteBom deletes the parent only (materials cascade)', async () => {

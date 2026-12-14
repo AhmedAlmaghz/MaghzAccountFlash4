@@ -83,16 +83,16 @@ describe('inventory partial updates travel as the changed keys only', () => {
   });
 });
 
-describe('the guarded voucher deletes travel as an id only', () => {
+describe('the guarded voucher deletes travel as id + reason only', () => {
   it.each([
     ['deleteReceiptVoucher', 'deleteReceiptVoucher'],
     ['deletePaymentVoucher', 'deletePaymentVoucher'],
-  ] as const)('%s sends the id and nothing else', async (method, channelMethod) => {
-    const res = await accountingApi[method](ID, COMPANY);
+  ] as const)('%s sends the id and the deletion reason', async (method, channelMethod) => {
+    const res = await accountingApi[method](ID, COMPANY, 'سبب تجريبي');
 
     expect(acc[channelMethod]).toHaveBeenCalledTimes(1);
     const payload = acc[channelMethod].mock.calls[0][0] as Record<string, unknown>;
-    expect(Object.keys(payload)).toEqual(['id']);
+    expect(Object.keys(payload)).toEqual(['id', 'reason']);
     expect(payload.id).toBe(ID);
     expect(query, 'the guard must live in the channel, not in renderer SQL').not.toHaveBeenCalled();
     expect(res.success).toBe(true);
@@ -100,7 +100,7 @@ describe('the guarded voucher deletes travel as an id only', () => {
 
   it('passes the channel refusal through instead of replacing it', async () => {
     acc.deleteReceiptVoucher.mockResolvedValueOnce({ success: false, error: 'Cannot delete a posted voucher' });
-    const res = await accountingApi.deleteReceiptVoucher(ID, COMPANY);
+    const res = await accountingApi.deleteReceiptVoucher(ID, COMPANY, 'سبب تجريبي');
     // The four reasons are the channel's to decide; the renderer's job is to
     // relay them verbatim rather than swallow them into a generic failure.
     expect(res).toEqual({ success: false, error: 'Cannot delete a posted voucher' });
@@ -108,13 +108,13 @@ describe('the guarded voucher deletes travel as an id only', () => {
 
   it('reports a missing accounting surface', async () => {
     setWindow({ inventory: inv });
-    const res = await accountingApi.deletePaymentVoucher(ID, COMPANY);
+    const res = await accountingApi.deletePaymentVoucher(ID, COMPANY, 'سبب تجريبي');
     expect(res).toEqual({ success: false, error: 'RPC unavailable' });
     expect(query).not.toHaveBeenCalled();
   });
 
   it('never carries the company across the bridge, so a caller cannot aim at another tenant', async () => {
-    await accountingApi.deleteReceiptVoucher(ID, COMPANY);
+    await accountingApi.deleteReceiptVoucher(ID, COMPANY, 'سبب تجريبي');
     const payload = acc.deleteReceiptVoucher.mock.calls[0][0] as Record<string, unknown>;
     expect(payload).not.toHaveProperty('companyId');
     expect(payload).not.toHaveProperty('company_id');

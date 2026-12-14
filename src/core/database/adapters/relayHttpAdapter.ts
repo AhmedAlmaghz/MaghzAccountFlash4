@@ -118,7 +118,7 @@ export const relayHttpAdapter: DbAdapter = {
            SELECT je.account_id AS account_id, SUM(je.debit - je.credit) AS running_balance
              FROM journal_entries je
              JOIN transactions t ON je.transaction_id = t.id
-            WHERE je.company_id = $1 AND t.company_id = $1 AND t.status = 'posted'
+            WHERE je.company_id = $1 AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL
             GROUP BY je.account_id
          ) b ON b.account_id = a.id
         WHERE a.company_id = $1 ORDER BY a.code`,
@@ -142,7 +142,7 @@ export const relayHttpAdapter: DbAdapter = {
     // Guard-shaped sibling of the Neon implementation: the legs query pins
     // both the denormalized leg company and the joined account company to
     // the session company (missing-account legs survive via the null arm).
-    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 ORDER BY date DESC', [companyId]);
+    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 AND deleted_at IS NULL ORDER BY date DESC', [companyId]);
     if (!txResult.success) return { success: false, error: txResult.error };
     const transactions = (txResult.rows || []) as Record<string, unknown>[];
     if (transactions.length === 0) return { success: true, data: [] };

@@ -5,6 +5,7 @@ import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createBomS
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
 import { safeUserId } from '@/core/utils/userIdValidator';
+import { validateDeleteReason } from '@/core/utils/softDelete';
 import { toDateString } from '@/core/utils/mapPgRow';
 import type { BOM, BOMLine, WorkOrder, WorkOrderLine, ProductionCost } from './types';
 
@@ -94,6 +95,10 @@ function mapWorkOrderRow(r: Record<string, unknown>): WorkOrder {
     createdBy: r.created_by ? String(r.created_by) : undefined,
     updatedBy: r.updated_by ? String(r.updated_by) : undefined,
     updatedAt: r.updated_at ? String(r.updated_at) : undefined,
+    // Soft delete (0018).
+    deletedAt: r.deleted_at ? String(r.deleted_at) : null,
+    deletedBy: r.deleted_by ? String(r.deleted_by) : null,
+    deletedReason: r.deleted_reason ? String(r.deleted_reason) : null,
   };
 }
 
@@ -454,7 +459,7 @@ export const manufacturingApi = {
   },
 
   // ─── Work Orders ──────────────────────────────────────────────────────────
-  async getWorkOrders(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: WorkOrder[]; error?: string }> {
+  async getWorkOrders(companyId: string, ownedByUserId?: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: WorkOrder[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
@@ -463,7 +468,7 @@ export const manufacturingApi = {
         if (!uidValidation.success) return { success: false, error: uidValidation.error };
       }
       if (isElectronPg()) {
-        const result = await invokeMfgRpc('getWorkOrders', { ownedByUserId: ownedByUserId || null });
+        const result = await invokeMfgRpc('getWorkOrders', { ownedByUserId: ownedByUserId || null, includeDeleted: opts?.includeDeleted === true });
         return result.success
           ? { success: true, data: (result.rows || []).map((r) => mapWorkOrderRow(r)) }
           : { success: false, error: result.error };
@@ -475,6 +480,7 @@ export const manufacturingApi = {
         sql += ' AND (w.created_by = $2 OR w.created_by IS NULL)';
         params.push(ownedByUserId);
       }
+      if (!opts?.includeDeleted) sql += ' AND w.deleted_at IS NULL';
       sql += ' ORDER BY w.order_number DESC';
       const result = await adapter.query(sql, params);
       if (result.success) {
@@ -774,20 +780,49 @@ export const manufacturingApi = {
     }
   },
 
-  async deleteWorkOrder(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteWorkOrder(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
-        const result = await invokeMfgRpc('deleteWorkOrder', { id });
-        return { success: result.success, error: result.error };
+        const result = await invokeMfgRpc('deleteWorkOrder', { id, reason: String(reason).trim() });
+        if (!result.success) return { success: false, error: result.error };
+        if (!result.rows || result.rows.length === 0) {
+          return { success: false, error: 'لا يمكن حذف أمر الإنتاج في حالته الحالية (يُحذف المخطط أو الملغي فقط) أو أنه غير موجود' };
+        }
+        return { success: true };
       }
       const adapter = await getDbAdapter();
-      // work_order_consumptions.work_order_id carries ON DELETE CASCADE — the
-      // parent delete is sufficient, and the removed child delete used to wipe
-      // the material plan even when the work order itself survived.
-      const result = await adapter.query('DELETE FROM work_orders WHERE id = $1 AND company_id = $2', [id, companyId]);
-      return { success: result.success, error: result.error };
+      // Soft delete (0018): only orders that never touched the floor
+      // (planned) or were already cancelled can be deleted; consumptions
+      // stay attached to the flagged row for audit/review.
+      const check = await adapter.query(
+        'SELECT status, deleted_at FROM work_orders WHERE id = $1 AND company_id = $2',
+        [id, companyId]
+      );
+      if (!check.success || !check.rows?.[0]) {
+        return { success: false, error: 'Work order not found' };
+      }
+      const wo = check.rows[0] as Record<string, unknown>;
+      if (wo.deleted_at) {
+        return { success: false, error: 'This work order is already deleted' };
+      }
+      if (!['planned', 'cancelled'].includes(String(wo.status))) {
+        return { success: false, error: 'لا يمكن حذف أمر إنتاج قيد التنفيذ أو مكتمل — ألغِ الأمر أولاً' };
+      }
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE work_orders
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL AND status IN ('planned', 'cancelled')
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
+      );
+      if (!result.success) return { success: false, error: result.error };
+      if (!result.rows || result.rows.length === 0) return { success: false, error: 'Work order not found' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -885,7 +920,7 @@ export const manufacturingApi = {
 
       // Guard: only planned orders can start (idempotency by state machine).
       const woRes = await adapter.query(
-        `SELECT w.status, w.output_warehouse_id, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid LIMIT 1`,
+        `SELECT w.status, w.output_warehouse_id, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
         [id, companyId]
       );
       if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
@@ -1064,7 +1099,7 @@ export const manufacturingApi = {
                 COALESCE(b.output_quantity, 1) AS bom_output_quantity
            FROM work_orders w
             LEFT JOIN boms b ON b.id = w.bom_id
-          WHERE w.id = $1::uuid AND w.company_id = $2::uuid LIMIT 1`,
+          WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
         [id, companyId]
       );
       if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
@@ -1426,7 +1461,7 @@ export const manufacturingApi = {
 
       const adapter = await getDbAdapter();
       const woRes = await adapter.query(
-        `SELECT w.status, w.wip_materials_cost, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid LIMIT 1`,
+        `SELECT w.status, w.wip_materials_cost, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
         [id, companyId]
       );
       if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
@@ -1602,7 +1637,7 @@ export const manufacturingApi = {
         // Separate statement ⇒ its own numbering: always $1 / $2.
         const tx: Array<{ sql: string; params?: unknown[] }> = [
           {
-            sql: `UPDATE work_orders SET status = $1, actual_start_date = NULL, actual_end_date = NULL, wip_materials_cost = 0, updated_at = NOW()${_userId ? ', updated_by = $2' : ''} WHERE id = $${_userId ? 3 : 2} AND company_id = $${_userId ? 4 : 3}`,
+            sql: `UPDATE work_orders SET status = $1, actual_start_date = NULL, actual_end_date = NULL, wip_materials_cost = 0, updated_at = NOW()${_userId ? ', updated_by = $2' : ''} WHERE id = $${_userId ? 3 : 2} AND company_id = $${_userId ? 4 : 3} AND deleted_at IS NULL`,
             params: _userId ? [status, _userId, id, companyId] : [status, id, companyId],
           },
           {
@@ -1782,7 +1817,7 @@ export const manufacturingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string }
+    filters?: { status?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<WorkOrder>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1793,6 +1828,7 @@ export const manufacturingApi = {
           page: p,
           pageSize: ps,
           status: filters?.status || null,
+          includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1803,6 +1839,8 @@ export const manufacturingApi = {
 
       const conditions: string[] = ['w.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted work orders unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('w.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`w.status = $${params.length}`);

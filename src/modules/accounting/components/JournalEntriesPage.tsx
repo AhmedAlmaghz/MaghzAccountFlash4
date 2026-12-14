@@ -1,8 +1,9 @@
 ﻿import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { BookOpen, Plus, Send, Undo2 } from 'lucide-react';
+import { BookOpen, Plus, Send, Undo2, RotateCcw } from 'lucide-react';
 import { Card, Button, Modal, PageHeader } from '@/core/ui/components';
-import { ConfirmDialog, StatusBadge, ActionButtons, DynamicTable } from '@/core/ui/components';
+import { DeleteWithReasonDialog, StatusBadge, ActionButtons, DynamicTable } from '@/core/ui/components';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { Pagination } from '@/core/ui/components/Pagination';
 import { useTransactionsPaginated } from '../hooks/useAccounting';
 import { accountingApi } from '../api';
@@ -26,7 +27,8 @@ export const JournalEntriesPage: React.FC = () => {
   const addToast = useToastStore((s) => s.addToast);
   const activeCompany = useAppStore(state => state.activeCompany);
   const [statusFilter, setStatusFilter] = useState<string>('');
-  const txFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const txFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
   const { transactions, total, page, pageSize, isLoading, goToPage, changePageSize, post, remove, reload } = useTransactionsPaginated(activeCompany?.id || '', txFilters);
   const currentUser = useAuthStore((s) => s.user);
   const { settings } = useSettings(activeCompany?.id || '');
@@ -37,6 +39,7 @@ export const JournalEntriesPage: React.FC = () => {
   const [isDetailOpen, setIsDetailOpen] = useState(false);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Transaction | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<Transaction | null>(null);
   const [reverseTx, setReverseTx] = useState<Transaction | null>(null);
 
   const handleEdit = (tx: Transaction) => {
@@ -130,8 +133,8 @@ export const JournalEntriesPage: React.FC = () => {
           }
           setIsDetailOpen(true);
         }}
-        onEdit={() => handleEdit(row)}
-        onDelete={() => setConfirmDelete(row)}
+        onEdit={isSoftDeleted(row) ? undefined : () => handleEdit(row)}
+        onDelete={isSoftDeleted(row) ? undefined : () => setConfirmDelete(row)}
         onPreview={() => handlePrint(row)}
         onPrint={() => handlePrint(row)}
         showPreview
@@ -140,7 +143,20 @@ export const JournalEntriesPage: React.FC = () => {
         disabledEdit={row.status === 'posted'}
         disabledDelete={row.status === 'posted'}
       />
-      {row.status === 'posted' && (
+      {isSoftDeleted(row) && (
+        <Can action="delete" module="accounting">
+          <Button
+            variant="ghost"
+            size="sm"
+            title={t('softDelete.restore')}
+            aria-label={t('softDelete.restore')}
+            onClick={() => setRestoreTarget(row)}
+          >
+            <RotateCcw size={14} />
+          </Button>
+        </Can>
+      )}
+      {row.status === 'posted' && !isSoftDeleted(row) && (
         <Can action="post" module="accounting">
           <Button
             variant="ghost"
@@ -166,6 +182,17 @@ export const JournalEntriesPage: React.FC = () => {
         subtitle={t('accounting.journalEntriesSubtitle')}
         actions={
           <>
+            <Can action="delete" module="accounting">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showDeleted}
+                  onChange={e => setShowDeleted(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 accent-rose-600"
+                />
+                {t('softDelete.showDeleted')}
+              </label>
+            </Can>
             <select
               className="input text-sm"
               value={statusFilter}
@@ -192,6 +219,7 @@ export const JournalEntriesPage: React.FC = () => {
           keyExtractor={(row, i) => row.id || String(i)}
           isLoading={isLoading}
           emptyMessage={t('accounting.noData')}
+          rowClassName={(row) => softDeletedRowClassName(row)}
         />
         <Pagination
           page={page}
@@ -259,12 +287,24 @@ export const JournalEntriesPage: React.FC = () => {
         )}
       </Modal>
 
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={async () => {
+      <DeleteWithReasonDialog
+        isOpen={!!confirmDelete || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setConfirmDelete(null); setRestoreTarget(null); }}
+        onConfirm={async (reason) => {
+          if (restoreTarget) {
+            const res = await restoreSoftDeletedDocument(activeCompany?.id || '', 'transaction', restoreTarget.id, reason, { userId: currentUser?.id, username: currentUser?.username });
+            if (res.success) {
+              addToast('success', t('softDelete.restored'));
+              await reload();
+            } else {
+              addToast('error', res.error || t('common.error'));
+            }
+            setRestoreTarget(null);
+            return;
+          }
           if (confirmDelete) {
-            const result = await remove(confirmDelete.id);
+            const result = await remove(confirmDelete.id, reason);
             if (result.success) {
               addToast('success', t('accounting.transaction.deleted'));
             } else {
@@ -273,9 +313,10 @@ export const JournalEntriesPage: React.FC = () => {
             setConfirmDelete(null);
           }
         }}
-        title={t('delete')}
-        message={`${t('accounting.deleteConfirm')} "${confirmDelete?.reference || confirmDelete?.id}"?`}
-        variant="danger"
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('delete')}
+        message={restoreTarget
+          ? `${t('softDelete.restoreTitle')} "${restoreTarget.reference || restoreTarget.id}"?`
+          : `${t('accounting.deleteConfirm')} "${confirmDelete?.reference || confirmDelete?.id}"?`}
       />
 
       <ReverseDialog

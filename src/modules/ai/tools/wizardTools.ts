@@ -157,7 +157,7 @@ export const wizardTools: ToolDefinition[] = [
       if (!postRes.success) {
         // Rollback: delete the draft invoice (P2: verified — an unchecked
         // delete that fails leaves an orphan draft the model thinks is gone).
-        const rb = await salesApi.deleteInvoice(invoiceId, ctx.companyId);
+        const rb = await salesApi.deleteInvoice(invoiceId, ctx.companyId, 'تراجع تلقائي: فشل ترحيل الفاتورة بعد إنشائها', ctx.userId);
         return {
           error: `تم إنشاء الفاتورة لكن فشل الترحيل: ${postRes.error}.` +
             (rb.success ? ' تم التراجع عن الإنشاء.' : ` تعذّر حذف المسودة تلقائياً — راجع الفاتورة ${docNumber.number} يدوياً.`),
@@ -299,7 +299,7 @@ export const wizardTools: ToolDefinition[] = [
       // Step 2: Post the invoice
       const postRes = await purchasesApi.postInvoice(invoiceId, ctx.companyId);
       if (!postRes.success) {
-        const rb = await purchasesApi.deleteInvoice(invoiceId, ctx.companyId);
+        const rb = await purchasesApi.deleteInvoice(invoiceId, ctx.companyId, 'تراجع تلقائي: فشل ترحيل الفاتورة بعد إنشائها', ctx.userId);
         return {
           error: `تم إنشاء الفاتورة لكن فشل الترحيل: ${postRes.error}.` +
             (rb.success ? ' تم التراجع عن الإنشاء.' : ` تعذّر حذف المسودة تلقائياً — راجع الفاتورة ${docNumber.number} يدوياً.`),
@@ -814,7 +814,7 @@ export const wizardTools: ToolDefinition[] = [
         // posts immediately today, so a posted entry can NOT be deleted
         // (draft-only guard) — check the result and report honestly instead
         // of asserting a rollback that never happened.
-        const rb = await accountingApi.deleteTransaction(transactionId, ctx.companyId);
+        const rb = await accountingApi.deleteTransaction(transactionId, ctx.companyId, 'تراجع تلقائي: فشلت خطوات الإنشاء اللاحقة', ctx.userId);
         return {
           error: `تم إنشاء القيد لكن فشل الترحيل: ${postRes.error}.` +
             (rb.success

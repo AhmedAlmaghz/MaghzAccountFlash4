@@ -55,7 +55,7 @@ export const JournalEntryDetailedReport: React.FC = () => {
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
            JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid
+          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.deleted_at IS NULL
             AND ($2::date IS NULL OR t.date >= $2::date)
             AND ($3::date IS NULL OR t.date <= $3::date)
           ORDER BY t.date DESC, je.transaction_id, je.id`,

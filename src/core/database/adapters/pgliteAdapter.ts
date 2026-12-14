@@ -117,6 +117,7 @@ import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
 import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
 import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
 import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
+import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -149,6 +150,8 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   // 0017: year-aware numbering (period_year + config OCC version) and the
   // four code uniques 0005 missed (products/employees/adjustments/transfers).
   { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
+  // 0018: soft-delete columns (deleted_at/by/reason) on the 8 document tables.
+  { name: '0018_soft_delete_documents', sql: schemaSoftDeleteDocuments },
 ];
 
 /**
@@ -1289,7 +1292,7 @@ export const pgliteAdapter: DbAdapter = {
     const result = await this.query(
       `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
          FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-         WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted'), 0) AS running_balance
+         WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
        FROM accounts a WHERE a.company_id = $1 ORDER BY a.code`,
       [companyId],
     );
@@ -1334,7 +1337,7 @@ export const pgliteAdapter: DbAdapter = {
          JOIN transactions t ON je.transaction_id = t.id
          WHERE je.account_id = $1::uuid
            AND t.company_id = $2::uuid
-           AND t.status = 'posted'
+           AND t.status = 'posted' AND t.deleted_at IS NULL
            AND ($3::date IS NULL OR t.date >= $3::date)
            AND ($4::date IS NULL OR t.date <= $4::date)
        ),
@@ -1344,7 +1347,7 @@ export const pgliteAdapter: DbAdapter = {
          JOIN transactions t ON je.transaction_id = t.id
          WHERE je.account_id = $1::uuid
            AND t.company_id = $2::uuid
-           AND t.status = 'posted'
+           AND t.status = 'posted' AND t.deleted_at IS NULL
            AND $3::date IS NOT NULL
            AND t.date < $3::date
        )
@@ -1370,7 +1373,7 @@ export const pgliteAdapter: DbAdapter = {
   },
 
   async getTransactions(companyId: string) {
-    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 ORDER BY date DESC', [companyId]);
+    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 AND deleted_at IS NULL ORDER BY date DESC', [companyId]);
     if (!txResult.success) return { success: false, error: txResult.error };
 
     const transactions = (txResult.rows || []) as Record<string, unknown>[];

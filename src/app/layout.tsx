@@ -264,6 +264,7 @@ const menuItems: MenuItem[] = [
       { labelKey: 'sidebar.settings.users', path: '/settings/users', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.roles', path: '/roles', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.auditLogs', path: '/audit-logs', group: 'system' as SettingsGroupId },
+      { labelKey: 'softDelete.deletedDocuments', path: '/deleted-documents', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.database', path: '/settings/database', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.backup', path: '/settings/backup', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.reset', path: '/settings/reset', group: 'system' as SettingsGroupId },

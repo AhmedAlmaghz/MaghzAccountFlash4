@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { manufacturingApi } from '../api';
 import { usePaginatedList } from '@/core/hooks/usePaginatedList';
+import { useAuthStore } from '@/modules/auth/store';
 import type { BOM, WorkOrder, WorkOrderLine, WorkOrderVariance } from '../types';
 
 // Global refresh signal for manufacturing — any write bumps the counter so
@@ -102,8 +103,8 @@ export function useWorkOrders(companyId: string) {
     return res;
   }, [refresh, companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const res = await manufacturingApi.deleteWorkOrder(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const res = await manufacturingApi.deleteWorkOrder(id, companyId, reason, useAuthStore.getState().user?.id);
     if (res.success) { bumpManufacturingVersion(); await refresh(); }
     return res;
   }, [refresh, companyId]);
@@ -193,13 +194,14 @@ export function useBomsPaginated(companyId: string, filters?: BomsFilters) {
 
 export interface WorkOrdersFilters {
   status?: string;
+  includeDeleted?: boolean;
 }
 
 export function useWorkOrdersPaginated(companyId: string, filters?: WorkOrdersFilters) {
   const version = useManufacturingVersion();
   const { reload: reloadList, ...list } = usePaginatedList<WorkOrder>(
     (page, pageSize) => manufacturingApi.getWorkOrdersPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, version]
+    [companyId, filters?.status, filters?.includeDeleted, version]
   );
 
   const create = useCallback(async (data: Omit<WorkOrder, 'id'> & { lines: { materialId: string; plannedQuantity: number; unitCost: number }[] }) => {
@@ -214,8 +216,8 @@ export function useWorkOrdersPaginated(companyId: string, filters?: WorkOrdersFi
     return res;
   }, [companyId, reloadList]);
 
-  const remove = useCallback(async (id: string) => {
-    const res = await manufacturingApi.deleteWorkOrder(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const res = await manufacturingApi.deleteWorkOrder(id, companyId, reason, useAuthStore.getState().user?.id);
     if (res.success) { bumpManufacturingVersion(); await reloadList(); }
     return res;
   }, [companyId, reloadList]);
@@ -226,5 +228,5 @@ export function useWorkOrdersPaginated(companyId: string, filters?: WorkOrdersFi
     return res;
   }, [companyId, reloadList]);
 
-  return { ...list, create, update, remove, changeStatus };
+  return { ...list, create, update, remove, changeStatus, reload: reloadList };
 }

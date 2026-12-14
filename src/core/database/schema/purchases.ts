@@ -57,6 +57,10 @@ export const purchaseInvoices = pgTable('purchase_invoices', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018): deleted_at IS NULL is the default visibility filter.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   docVersion: integer('doc_version').notNull().default(1),
 });
 
@@ -139,6 +143,10 @@ export const purchaseReturns = pgTable('purchase_returns', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018) — see purchase_invoices above.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   docVersion: integer('doc_version').notNull().default(1),
 });
 

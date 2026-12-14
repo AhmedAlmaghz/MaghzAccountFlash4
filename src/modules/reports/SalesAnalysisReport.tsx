@@ -108,7 +108,7 @@ export const SalesAnalysisReport: React.FC = () => {
              LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id
              LEFT JOIN products p ON p.id = l.product_id
             WHERE i.company_id = $1
-              AND i.status != 'cancelled'
+              AND i.status != 'cancelled' AND i.deleted_at IS NULL
               AND ($2::date IS NULL OR i.date >= $2::date)
               AND ($3::date IS NULL OR i.date <= $3::date)
             ORDER BY i.date DESC, i.id DESC, l.id ASC`,

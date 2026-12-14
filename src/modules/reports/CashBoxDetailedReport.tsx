@@ -64,7 +64,7 @@ export const CashBoxDetailedReport: React.FC = () => {
                     SUM(je.debit - je.credit) AS gl_balance, COUNT(*)::int AS movement_count
                FROM journal_entries je
                JOIN transactions tr ON tr.id = je.transaction_id
-              WHERE je.company_id = $1::uuid AND tr.status = 'posted'
+              WHERE je.company_id = $1::uuid AND tr.status = 'posted' AND tr.deleted_at IS NULL
               GROUP BY je.account_id
            ) je ON je.account_id = cb.account_id
           WHERE cb.company_id = $1::uuid

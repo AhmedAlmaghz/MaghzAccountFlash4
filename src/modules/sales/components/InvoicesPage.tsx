@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileText, Plus, CheckSquare, Printer, Download, Wallet, CheckCircle2, Clock,
-ShoppingCart, Undo2 } from 'lucide-react';
+ShoppingCart, Undo2, RotateCcw } from 'lucide-react';
 import { Card, Button, DynamicTable, Modal, Pagination, Can, PageHeader, StatsGrid, FilterBar, TruncatedText } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { DeleteWithReasonDialog } from '@/core/ui/components/DeleteWithReasonDialog';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { EmptyState } from '@/core/ui/components/EmptyState';
@@ -42,6 +44,9 @@ export const InvoicesPage: React.FC = () => {
   const { showToggle: showOwnerToggle, isOwnOnly, toggleOwnOnly } = useOwnerFilter([], 'sales');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SalesInvoice | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<SalesInvoice | null>(null);
   const {
     invoices,
     total,
@@ -56,7 +61,8 @@ export const InvoicesPage: React.FC = () => {
   } = useInvoicesPaginated(activeCompany?.id || '', useMemo(() => ({
     createdBy: isOwnOnly ? currentUser?.id : undefined,
     status: statusFilter || undefined,
-  }), [isOwnOnly, currentUser?.id, statusFilter]));
+    includeDeleted: showDeleted,
+  }), [isOwnOnly, currentUser?.id, statusFilter, showDeleted]));
   const { settings } = useSettings(activeCompany?.id || '');
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
   const { getUserName } = useUserMap();
@@ -97,24 +103,8 @@ export const InvoicesPage: React.FC = () => {
   }, [navigate]);
 
   const handleDelete = (invoice: SalesInvoice) => {
-    if (invoice.status !== 'draft') return;
-    setConfirmConfig({
-      title: t('sales.invoice.deleteTitle'),
-      message: `${t('sales.invoice.deleteConfirm')} ${invoice.invoiceNumber}؟`,
-      variant: 'danger',
-      confirmText: t('delete'),
-      onConfirm: async () => {
-        setConfirmOpen(false);
-        const res = await remove(invoice.id);
-        if (res.success && activeCompany?.id) {
-          await logAudit({ userId: currentUser?.id || 'system', action: 'delete', tableName: 'sales_invoices', recordId: invoice.id, companyId: activeCompany.id });
-          addToast('success', t('sales.invoice.deleted'));
-        } else {
-          addToast('error', res.error || t('common.error'));
-        }
-      },
-    });
-    setConfirmOpen(true);
+    if (invoice.status !== 'draft' || isSoftDeleted(invoice)) return;
+    setDeleteTarget(invoice);
   };
 
   const handlePost = async (invoice: SalesInvoice) => {
@@ -358,15 +348,22 @@ export const InvoicesPage: React.FC = () => {
             }
             setViewing(row); setDetailOpen(true);
           }}
-          onEdit={row.status === 'draft' ? () => handleEditRow(row) : undefined}
-          onDelete={row.status === 'draft' ? () => handleDelete(row) : undefined}
+          onEdit={row.status === 'draft' && !isSoftDeleted(row) ? () => handleEditRow(row) : undefined}
+          onDelete={row.status === 'draft' && !isSoftDeleted(row) ? () => handleDelete(row) : undefined}
           onPrint={() => handlePrint(row)}
           showView
-          showEdit={row.status === 'draft'}
-          showDelete={row.status === 'draft'}
+          showEdit={row.status === 'draft' && !isSoftDeleted(row)}
+          showDelete={row.status === 'draft' && !isSoftDeleted(row)}
           showPrint
         />
-          {row.status === 'draft' && (
+          {isSoftDeleted(row) && (
+            <Can action="delete" module="sales">
+              <Button size="sm" variant="ghost" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(row)}>
+                <RotateCcw size={14} />
+              </Button>
+            </Can>
+          )}
+          {row.status === 'draft' && !isSoftDeleted(row) && (
             <Button
               size="sm"
               variant="secondary"
@@ -377,7 +374,7 @@ export const InvoicesPage: React.FC = () => {
               {postingId === row.id ? (t('loading')) : (t('sales.invoice.post'))}
             </Button>
           )}
-          {['posted', 'partially_paid', 'paid'].includes(row.status) && (
+          {['posted', 'partially_paid', 'paid'].includes(row.status) && !isSoftDeleted(row) && (
             <Can action="post" module="sales">
               <Button
                 size="sm"
@@ -395,10 +392,10 @@ export const InvoicesPage: React.FC = () => {
   ];
 
   const stats = useMemo(() => {
-    const active = invoices.filter(i => i.status !== 'cancelled');
+    const active = invoices.filter(i => i.status !== 'cancelled' && !isSoftDeleted(i));
     const total = active.reduce((s, i) => s + i.totalAmount, 0);
     const paid = active.reduce((s, i) => s + i.paidAmount, 0);
-    const draftCount = invoices.filter(i => i.status === 'draft').length;
+    const draftCount = invoices.filter(i => i.status === 'draft' && !isSoftDeleted(i)).length;
     const postedCount = active.length - draftCount;
     return { total, paid, draftCount, postedCount };
   }, [invoices]);
@@ -456,6 +453,12 @@ export const InvoicesPage: React.FC = () => {
             onFilterChange={(key) => setStatusFilter(key)}
             actions={
               <>
+                <Can action="delete" module="sales">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                    <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+                    {t('softDelete.showDeleted')}
+                  </label>
+                </Can>
                 <Button size="sm" variant="ghost" onClick={handleExportExcel} className="gap-1.5">
                   <Download size={14} className="text-emerald-600" /> <span className="hidden sm:inline text-xs">{t('common.excel')}</span>
                 </Button>
@@ -505,7 +508,7 @@ export const InvoicesPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} serverPaginated />
+            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} serverPaginated rowClassName={(row) => softDeletedRowClassName(row)} />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>
@@ -616,6 +619,33 @@ export const InvoicesPage: React.FC = () => {
         variant={confirmConfig?.variant || 'warning'}
           confirmText={confirmConfig?.confirmText || (t('confirm.confirmText'))}
           cancelText={t('cancel')}
+        />
+
+        <DeleteWithReasonDialog
+          isOpen={!!deleteTarget || !!restoreTarget}
+          mode={restoreTarget ? 'restore' : 'delete'}
+          onClose={() => { setDeleteTarget(null); setRestoreTarget(null); }}
+          onConfirm={async (reason) => {
+            if (restoreTarget) {
+              const res = await restoreSoftDeletedDocument(activeCompany?.id || '', 'sales_invoice', restoreTarget.id, reason, { userId: currentUser?.id, username: currentUser?.username });
+              if (res.success) { addToast('success', t('softDelete.restored')); await reload(); }
+              else addToast('error', res.error || t('common.error'));
+              setRestoreTarget(null);
+              return;
+            }
+            if (deleteTarget) {
+              const res = await remove(deleteTarget.id, reason);
+              if (res.success && activeCompany?.id) {
+                await logAudit({ userId: currentUser?.id || 'system', username: currentUser?.username, action: 'delete', tableName: 'sales_invoices', recordId: deleteTarget.id, recordLabel: deleteTarget.invoiceNumber, newValues: { deletedReason: reason }, companyId: activeCompany.id });
+                addToast('success', t('sales.invoice.deleted'));
+              } else {
+                addToast('error', res.error || t('common.error'));
+              }
+              setDeleteTarget(null);
+            }
+          }}
+          title={restoreTarget ? t('softDelete.restoreTitle') : t('sales.invoice.deleteTitle')}
+          message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.invoiceNumber}"؟` : `${t('sales.invoice.deleteConfirm')} ${deleteTarget?.invoiceNumber}؟`}
         />
 
         <ReverseDialog

@@ -48,6 +48,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0015_ai_batch_queue_v2.sql',
       '0016_ai_batch_post_intent.sql',
       '0017_numbering_year_reset_and_uniques.sql',
+      '0018_soft_delete_documents.sql',
     ]);
   });
 
@@ -526,6 +527,19 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
     const m0016 = readFileSync(join(MIGRATIONS_DIR, '0016_ai_batch_post_intent.sql'), 'utf-8');
     expect(m0016).toMatch(/ADD COLUMN IF NOT EXISTS post_requested boolean/);
     expect(m0016).not.toMatch(/post_requested boolean NOT NULL/);
+  });
+
+  it('0018 adds soft-delete columns + reason CHECKs + partial indexes to the 8 document tables', () => {
+    const m0018 = readFileSync(join(MIGRATIONS_DIR, '0018_soft_delete_documents.sql'), 'utf-8');
+    for (const t of ['transactions', 'receipt_vouchers', 'payment_vouchers', 'sales_invoices', 'purchase_invoices', 'sales_returns', 'purchase_returns', 'work_orders']) {
+      expect(m0018).toMatch(new RegExp(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS deleted_at timestamp with time zone`));
+      expect(m0018).toMatch(new RegExp(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS deleted_by uuid`));
+      expect(m0018).toMatch(new RegExp(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS deleted_reason text`));
+      expect(m0018).toMatch(new RegExp(`ADD CONSTRAINT ${t}_deleted_reason_chk`));
+      expect(m0018).toMatch(new RegExp(`CREATE INDEX IF NOT EXISTS idx_${t}_deleted .* WHERE deleted_at IS NOT NULL`));
+    }
+    // No physical deletes in the soft-delete migration.
+    expect(m0018).not.toMatch(/^\s*DELETE FROM/m);
   });
 
   it('0015 adds draft status, expected_count, request_hash, sealed_at', () => {

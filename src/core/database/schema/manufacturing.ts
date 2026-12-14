@@ -60,6 +60,10 @@ export const workOrders = pgTable('work_orders', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018): deleted_at IS NULL is the default visibility filter.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
 });
 
 // ─── Work Order Consumptions ──────────────────────────────────────────────────

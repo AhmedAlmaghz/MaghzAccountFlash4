@@ -253,7 +253,7 @@ export const neonHttpAdapter: DbAdapter = {
     const result = await this.query(
       `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
          FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-         WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted'), 0) AS running_balance
+         WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
        FROM accounts a WHERE a.company_id = $1 ORDER BY a.code`,
       [companyId],
     );
@@ -273,7 +273,7 @@ export const neonHttpAdapter: DbAdapter = {
   },
 
   async getTransactions(companyId: string) {
-    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 ORDER BY date DESC', [companyId]);
+    const txResult = await this.query('SELECT * FROM transactions WHERE company_id = $1 AND deleted_at IS NULL ORDER BY date DESC', [companyId]);
     if (!txResult.success) return { success: false, error: txResult.error };
     const transactions = (txResult.rows || []) as Record<string, unknown>[];
     if (transactions.length === 0) return { success: true, data: [] };

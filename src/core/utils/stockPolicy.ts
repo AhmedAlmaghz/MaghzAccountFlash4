@@ -246,7 +246,7 @@ export async function getCashBoxGlBalance(
     const res = await adapter.query(
       `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS balance
          FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-        WHERE je.company_id = $1::uuid AND je.account_id = $2::uuid AND t.status = 'posted'`,
+        WHERE je.company_id = $1::uuid AND je.account_id = $2::uuid AND t.status = 'posted' AND t.deleted_at IS NULL`,
       [companyId, accountId]
     );
     if (!res.success) return null;

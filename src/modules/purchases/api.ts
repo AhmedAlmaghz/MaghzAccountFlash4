@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { safeUserId, resolveExistingUserId } from '@/core/utils/userIdValidator';
+import { validateDeleteReason } from '@/core/utils/softDelete';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createSupplierSchema, createPurchaseInvoiceSchema, createPurchaseOrderSchema, createPurchaseReturnSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
@@ -161,6 +162,10 @@ function mapInvoice(row: Record<string, unknown>): PurchaseInvoice {
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
+    // Soft delete (0018).
+    deletedAt: row.deleted_at ? String(row.deleted_at) : row.deletedAt ? String(row.deletedAt) : null,
+    deletedBy: row.deleted_by ? String(row.deleted_by) : row.deletedBy ? String(row.deletedBy) : null,
+    deletedReason: row.deleted_reason ? String(row.deleted_reason) : row.deletedReason ? String(row.deletedReason) : null,
     lines: [],
   };
 }
@@ -263,6 +268,10 @@ function mapReturn(row: Record<string, unknown>): PurchaseReturn {
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
+    // Soft delete (0018).
+    deletedAt: row.deleted_at ? String(row.deleted_at) : row.deletedAt ? String(row.deletedAt) : null,
+    deletedBy: row.deleted_by ? String(row.deleted_by) : row.deletedBy ? String(row.deletedBy) : null,
+    deletedReason: row.deleted_reason ? String(row.deleted_reason) : row.deletedReason ? String(row.deletedReason) : null,
     lines: [],
   };
 }
@@ -304,7 +313,7 @@ export const purchasesApi = {
       const result = await adapter.query(
         `SELECT s.*,
                 (COALESCE(s.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                  - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
                 ) AS computed_balance
@@ -375,7 +384,7 @@ export const purchasesApi = {
       const dataResult = await adapter.query(
         `SELECT s.*,
                 (COALESCE(s.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                  - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
                 ) AS computed_balance
@@ -412,7 +421,7 @@ export const purchasesApi = {
       const result = await adapter.query(
         `SELECT s.*,
                 (COALESCE(s.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                  - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
                 ) AS computed_balance
@@ -587,7 +596,7 @@ export const purchasesApi = {
           SELECT id, date, 'invoice' AS type, invoice_number AS doc_number, 'فاتورة مشتريات' AS description,
                  0::numeric AS debit, total_amount AS credit, 1 AS sort_type
           FROM purchase_invoices
-          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status != 'cancelled' AND COALESCE(payment_type, 'credit') <> 'cash'
+          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status != 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
           UNION ALL
           SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
                  total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
@@ -693,12 +702,12 @@ export const purchasesApi = {
   },
 
   // ─── Purchase Invoices ────────────────────────────────────────────────────
-  async getInvoices(companyId: string): Promise<{ success: boolean; data?: PurchaseInvoice[]; error?: string }> {
+  async getInvoices(companyId: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: PurchaseInvoice[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
-        const result = await invokePurchasesRpc('getInvoices', { companyId });
+        const result = await invokePurchasesRpc('getInvoices', { companyId, includeDeleted: opts?.includeDeleted === true });
         return result.success
           ? { success: true, data: (result.rows || []).map((r) => mapInvoice(r)) }
           : { success: false, error: result.error };
@@ -708,7 +717,7 @@ export const purchasesApi = {
         `SELECT i.*, s.name as supplier_name, s.id as supplier_id
         FROM purchase_invoices i
         LEFT JOIN suppliers s ON i.supplier_id = s.id
-        WHERE i.company_id = $1
+        WHERE i.company_id = $1${opts?.includeDeleted ? '' : ' AND i.deleted_at IS NULL'}
         ORDER BY i.date DESC`,
         [companyId]
       );
@@ -757,7 +766,7 @@ export const purchasesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; supplierId?: string; invoiceNumber?: string }
+    filters?: { status?: string; supplierId?: string; invoiceNumber?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<PurchaseInvoice>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -771,6 +780,7 @@ export const purchasesApi = {
           status: filters?.status || null,
           supplierId: filters?.supplierId || null,
           invoiceNumber: filters?.invoiceNumber || null,
+          includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -780,6 +790,8 @@ export const purchasesApi = {
 
       const conditions: string[] = ['i.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted invoices unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('i.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`i.status = $${params.length}`);
@@ -1060,45 +1072,62 @@ export const purchasesApi = {
     }
   },
 
-  async deleteInvoice(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteInvoice(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
-        const result = await invokePurchasesRpc('deleteInvoice', { id });
+        const result = await invokePurchasesRpc('deleteInvoice', { id, reason: String(reason).trim() });
         if (!result.success) return { success: false, error: result.error };
         const row = result.rows?.[0];
         if (!row) return { success: false, error: 'Invoice not found' };
-        if (String(row.status) !== 'draft') {
-          return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
-        }
-        if (Number(row.paid_amount) > 0) {
-          return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
+        if (!row.id) {
+          if (row.deleted_at) return { success: false, error: 'This invoice is already deleted' };
+          if (String(row.status) !== 'draft') {
+            return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
+          }
+          if (Number(row.paid_amount) > 0) {
+            return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
+          }
+          return { success: false, error: 'Invoice not found' };
         }
         return { success: true };
       }
       const adapter = await getDbAdapter();
       // Phase 0 fix: parity with sales.deleteInvoice — deleting a posted or
       // paid invoice would orphan its JE + stock moves + supplier balance.
+      // Soft delete (0018) keeps the same draft+unpaid guard; lines stay
+      // attached to the flagged header for audit/review.
       const check = await adapter.query(
-        'SELECT status, paid_amount FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT status, paid_amount, deleted_at FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Invoice not found' };
       }
       const inv = check.rows[0] as Record<string, unknown>;
+      if (inv.deleted_at) {
+        return { success: false, error: 'This invoice is already deleted' };
+      }
       if (String(inv.status) !== 'draft') {
         return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
       }
       if (Number(inv.paid_amount) > 0) {
         return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
       }
-      const result = await adapter.transaction([
-        { sql: 'DELETE FROM purchase_invoice_lines WHERE invoice_id = $1 AND $2 = (SELECT company_id FROM purchase_invoices WHERE id = $1)', params: [id, companyId] },
-        { sql: 'DELETE FROM purchase_invoices WHERE id = $1 AND company_id = $2', params: [id, companyId] },
-      ]);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE purchase_invoices
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
+      );
+      if (!result.success) return { success: false, error: result.error };
+      if (!result.rows || result.rows.length === 0) return { success: false, error: 'Invoice not found' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1110,7 +1139,7 @@ export const purchasesApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3',
+        'SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL',
         [id, companyId, 'draft']
       );
       if (!check.success || !check.rows?.[0]) {
@@ -1324,7 +1353,7 @@ export const purchasesApi = {
           params: [id, companyId, recvWh],
         },
         {
-          sql: `UPDATE purchase_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+          sql: `UPDATE purchase_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
           params: [id, companyId, await resolveExistingUserId(adapter, _userId, companyId)],
         },
       ];
@@ -1656,12 +1685,12 @@ export const purchasesApi = {
   },
 
   // ─── Purchase Returns ─────────────────────────────────────────────────────
-  async getReturns(companyId: string): Promise<{ success: boolean; data?: PurchaseReturn[]; error?: string }> {
+  async getReturns(companyId: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: PurchaseReturn[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
-        const result = await invokePurchasesRpc('getReturns', { companyId });
+        const result = await invokePurchasesRpc('getReturns', { companyId, includeDeleted: opts?.includeDeleted === true });
         return result.success
           ? { success: true, data: (result.rows || []).map((r) => mapReturn(r)) }
           : { success: false, error: result.error };
@@ -1671,7 +1700,7 @@ export const purchasesApi = {
         `SELECT r.*, s.name as supplier_name, s.id as supplier_id
         FROM purchase_returns r
         LEFT JOIN suppliers s ON r.supplier_id = s.id
-        WHERE r.company_id = $1
+        WHERE r.company_id = $1${opts?.includeDeleted ? '' : ' AND r.deleted_at IS NULL'}
         ORDER BY r.date DESC`,
         [companyId]
       );
@@ -1688,7 +1717,7 @@ export const purchasesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; supplierId?: string }
+    filters?: { status?: string; supplierId?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<PurchaseReturn>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1701,6 +1730,7 @@ export const purchasesApi = {
           pageSize: ps,
           status: filters?.status || null,
           supplierId: filters?.supplierId || null,
+          includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1710,6 +1740,8 @@ export const purchasesApi = {
 
       const conditions: string[] = ['r.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted returns unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('r.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`r.status = $${params.length}`);
@@ -1880,29 +1912,41 @@ export const purchasesApi = {
     }
   },
 
-  async deleteReturn(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteReturn(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       const adapter = await getDbAdapter();
       // Phase 0 fix: parity with sales.deleteReturn — a posted return
       // already moved stock + JE + supplier balance; it is reversed,
       // never deleted.
       const check = await adapter.query(
-        'SELECT status FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT status, deleted_at FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Return not found' };
       }
-      if (String((check.rows[0] as Record<string, unknown>).status) !== 'draft') {
+      const retRow = check.rows[0] as Record<string, unknown>;
+      if (retRow.deleted_at) {
+        return { success: false, error: 'This return is already deleted' };
+      }
+      if (String(retRow.status) !== 'draft') {
         return { success: false, error: 'Cannot delete posted return. Cancel it first.' };
       }
-      const result = await adapter.transaction([
-        { sql: 'DELETE FROM purchase_return_lines WHERE return_id = $1 AND $2 = (SELECT company_id FROM purchase_returns WHERE id = $1)', params: [id, companyId] },
-        { sql: 'DELETE FROM purchase_returns WHERE id = $1 AND company_id = $2', params: [id, companyId] },
-      ]);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE purchase_returns
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
+      );
+      if (!result.success) return { success: false, error: result.error };
+      if (!result.rows || result.rows.length === 0) return { success: false, error: 'Return not found' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1914,7 +1958,7 @@ export const purchasesApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3',
+        'SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL',
         [id, companyId, 'draft']
       );
       if (!check.success || !check.rows?.[0]) {
@@ -2044,7 +2088,7 @@ export const purchasesApi = {
         // FIFO layer consumption rides the same atomic batch.
         ...pretConsume,
         {
-          sql: `UPDATE purchase_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+          sql: `UPDATE purchase_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
           params: [id, companyId, resolvedUserId],
         },
       ];
@@ -2103,7 +2147,7 @@ export const purchasesApi = {
           [companyId],
         ),
         adapter.query<{ total: string | number }>(
-          `SELECT COALESCE(SUM(total_amount), 0) AS total FROM purchase_invoices WHERE company_id = $1 AND status != 'cancelled'`,
+          `SELECT COALESCE(SUM(total_amount), 0) AS total FROM purchase_invoices WHERE company_id = $1 AND status != 'cancelled' AND deleted_at IS NULL`,
           [companyId],
         ),
         adapter.query<{ total: string | number }>(

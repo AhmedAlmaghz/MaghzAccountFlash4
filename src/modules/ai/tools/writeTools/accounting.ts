@@ -857,14 +857,17 @@ export const accountingWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         transactionId: { type: 'string', description: 'معرف القيد (إلزامي)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['transactionId'],
+      required: ['transactionId', 'reason'],
     },
     summarizeArgs: (a) => `حذف قيد ${String((a as Record<string, unknown>).transactionId || '').slice(0, 8)}`,
     execute: async (args, ctx) => {
       const transactionId = str(args.transactionId);
       if (!transactionId) return { error: 'معرف القيد مطلوب' };
-      const res = await accountingApi.deleteTransaction(transactionId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await accountingApi.deleteTransaction(transactionId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف القيد' };
       return { deleted: true, transactionId };
     },
@@ -919,14 +922,17 @@ export const accountingWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         voucherId: { type: 'string', description: 'معرف سند القبض (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['voucherId'],
+      required: ['voucherId', 'reason'],
     },
     summarizeArgs: (a) => `حذف سند قبض ${a.voucherId}`,
     execute: async (args, ctx) => {
       const voucherId = str(args.voucherId);
       if (!voucherId) return { error: 'voucherId مطلوب' };
-      const res = await accountingApi.deleteReceiptVoucher(voucherId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await accountingApi.deleteReceiptVoucher(voucherId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف سند القبض' };
       return { deleted: true, voucherId };
     },
@@ -980,14 +986,17 @@ export const accountingWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         voucherId: { type: 'string', description: 'معرف سند الصرف (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['voucherId'],
+      required: ['voucherId', 'reason'],
     },
     summarizeArgs: (a) => `حذف سند صرف ${a.voucherId}`,
     execute: async (args, ctx) => {
       const voucherId = str(args.voucherId);
       if (!voucherId) return { error: 'voucherId مطلوب' };
-      const res = await accountingApi.deletePaymentVoucher(voucherId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await accountingApi.deletePaymentVoucher(voucherId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف سند الصرف' };
       return { deleted: true, voucherId };
     },

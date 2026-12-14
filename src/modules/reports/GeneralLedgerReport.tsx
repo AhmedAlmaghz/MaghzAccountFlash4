@@ -62,7 +62,7 @@ export const GeneralLedgerReport: React.FC = () => {
              JOIN accounts a ON a.id = je.account_id
             WHERE je.company_id = $1::uuid
               AND t.company_id = $1::uuid
-              AND t.status = 'posted'
+              AND t.status = 'posted' AND t.deleted_at IS NULL
               AND ($3::date IS NULL OR t.date <= $3::date)
          )
          SELECT id, account_code, account_name_ar, account_name_en, account_type, date, reference, description, debit, credit,

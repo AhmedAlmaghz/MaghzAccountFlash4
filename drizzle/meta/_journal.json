@@ -127,6 +127,13 @@
       "when": 1797000000000,
       "tag": "0017_numbering_year_reset_and_uniques",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797100000000,
+      "tag": "0018_soft_delete_documents",
+      "breakpoints": true
     }
   ]
 }

@@ -71,7 +71,7 @@ function defaultToDate(): string {
 }
 
 /** P&L only counts POSTED sales (not drafts/cancelled). */
-const POSTED_SALES = "status IN ('posted', 'partially_paid', 'paid')";
+const POSTED_SALES = "status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL";
 /** Net revenue (base currency) excluding output VAT — VAT is not revenue. */
 const NET_REVENUE_BASE = 'COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)';
 /** Exclude the COGS expense account from operating expenses (COGS added separately). */
@@ -185,7 +185,7 @@ export const ProfitAnalysisReport: React.FC = () => {
              FROM sales_invoice_lines sil
              JOIN sales_invoices si ON si.id = sil.invoice_id
             WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid')`,
+              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
           [companyId, fromD, toD],
         );
         const cogsRow = (cogsResult.rows?.[0] || {}) as Record<string, unknown>;
@@ -196,7 +196,7 @@ export const ProfitAnalysisReport: React.FC = () => {
              FROM sales_invoice_lines sil
              JOIN sales_invoices si ON si.id = sil.invoice_id
             WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid')
+              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
             GROUP BY si.currency_code`,
           [companyId, fromD, toD],
         );
@@ -224,7 +224,7 @@ export const ProfitAnalysisReport: React.FC = () => {
              JOIN accounts a ON a.id = je.account_id
             WHERE a.company_id = $1
               AND a.type = 'expense'
-              AND t.status = 'posted'
+              AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2
               AND t.date <= $3
               ${NOT_COGS_ACCOUNT}
@@ -270,7 +270,7 @@ export const ProfitAnalysisReport: React.FC = () => {
             WHERE p.company_id = $1
               AND si.date >= $2
               AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid')
+              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
             GROUP BY p.id, p.name_ar
             HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
             ORDER BY revenue DESC
@@ -301,7 +301,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                     COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue
                FROM sales_invoices
               WHERE company_id = $1 AND date >= $2 AND date <= $3
-                AND status IN ('posted','partially_paid','paid')
+                AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
               GROUP BY 1
            ),
            cogs AS (
@@ -310,7 +310,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                FROM sales_invoice_lines sil
                JOIN sales_invoices si ON si.id = sil.invoice_id
               WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-                AND si.status IN ('posted','partially_paid','paid')
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
               GROUP BY 1
            ),
            exp AS (
@@ -321,7 +321,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                JOIN accounts a ON a.id = je.account_id
               WHERE a.company_id = $1
                 AND a.type = 'expense'
-                AND t.status = 'posted'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND t.date >= $2
                 AND t.date <= $3
                 ${NOT_COGS_ACCOUNT}
