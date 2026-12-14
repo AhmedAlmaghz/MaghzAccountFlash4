@@ -20,6 +20,7 @@ const ReportsPage = React.lazy(() => import('@/modules/reports/ReportsHubPage'))
 
 // Analytical reports
 const SalesAnalysisReport = React.lazy(() => import('@/modules/reports/SalesAnalysisReport'));
+const AnalyticsExplorerPage = React.lazy(() => import('@/modules/reports/AnalyticsExplorerPage'));
 const SalesDetailedReport = React.lazy(() => import('@/modules/reports/SalesDetailedReport'));
 const PurchaseDetailedReport = React.lazy(() => import('@/modules/reports/PurchaseDetailedReport'));
 const InventoryDetailedReport = React.lazy(() => import('@/modules/reports/InventoryDetailedReport'));
@@ -347,6 +348,7 @@ export const AppRouter: React.FC = () => {
               <Route path="/reports/supplier-statement" element={withSuspense(SupplierStatementReport)} />
               <Route path="/reports/profit-analysis" element={withSuspense(ProfitAnalysisReport)} />
               <Route path="/reports/custom-builder" element={withSuspense(CustomReportBuilder)} />
+              <Route path="/reports/analytics-explorer" element={withSuspense(AnalyticsExplorerPage)} />
               <Route path="/reports/lead-conversion" element={withSuspense(LeadConversionReport)} />
               <Route path="/reports/opportunity-pipeline" element={withSuspense(OpportunityPipelineReport)} />
               <Route path="/reports/trial-balance" element={withSuspense(TrialBalanceReportPage)} />

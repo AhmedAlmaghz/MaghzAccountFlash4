@@ -118,6 +118,9 @@ import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
 import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
 import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
 import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.sql?raw';
+import schemaAnalyticsViews from '@root/drizzle/0019_analytics_views.sql?raw';
+import schemaAnalyticsAggregates from '@root/drizzle/0020_analytics_aggregates.sql?raw';
+import schemaJournalSourceLink from '@root/drizzle/0021_journal_source_link.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -152,6 +155,13 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
   // 0018: soft-delete columns (deleted_at/by/reason) on the 8 document tables.
   { name: '0018_soft_delete_documents', sql: schemaSoftDeleteDocuments },
+  // 0019: analytics detail views (v_*) + supporting indexes — read contract
+  // for reports explorer + AI analytics tools (see docs_dev audit §8).
+  { name: '0019_analytics_views', sql: schemaAnalyticsViews },
+  // 0020: analytics aggregates/ledgers/aging/VAT + saved_analytics_queries table.
+  { name: '0020_analytics_aggregates', sql: schemaAnalyticsAggregates },
+  // 0021: typed journal -> source-document link + backfill + source-first views.
+  { name: '0021_journal_source_link', sql: schemaJournalSourceLink },
 ];
 
 /**
@@ -1425,8 +1435,9 @@ export const pgliteAdapter: DbAdapter = {
     const params: unknown[] = [
       data.companyId, data.date, data.reference, data.description,
       data.totalAmount, data.status || 'posted',
+      data.sourceType ?? null, data.sourceId ?? null,
     ];
-    let paramIdx = 7;
+    let paramIdx = 9;
 
     for (const entry of entries) {
       entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4})`);
@@ -1436,8 +1447,8 @@ export const pgliteAdapter: DbAdapter = {
 
     const sql = `
       WITH new_tx AS (
-        INSERT INTO transactions (company_id, date, reference, description, total_amount, status)
-        VALUES ($1, $2::timestamptz, $3, $4, $5, $6)
+        INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+        VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8)
         RETURNING id
       )
       INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)

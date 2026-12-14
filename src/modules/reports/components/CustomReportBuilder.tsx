@@ -9,111 +9,35 @@ import { exportReportExcel, exportReportPdf, exportReportHtml, useReportBranding
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { cn } from '@/core/utils';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
+import { ANALYTICS_CATALOG } from '@/core/analytics';
+import { useAuthStore } from '@/modules/auth/store';
+import type { Permission } from '@/modules/auth/types';
 
 interface TableMeta {
   name: string;
-  label: string;
-  columns: { key: string; label: string; type: 'string' | 'number' | 'date' }[];
+  labelAr: string;
+  labelEn: string;
+  columns: { key: string; labelAr: string; labelEn: string; type: 'string' | 'number' | 'date' }[];
 }
 
-const AVAILABLE_TABLES: TableMeta[] = [
-  {
-    name: 'sales_invoices',
-    label: 'reports.customBuilder.table.salesInvoices',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'invoice_number', label: 'reports.customBuilder.col.invoiceNumber', type: 'string' },
-      { key: 'customer_id', label: 'reports.customBuilder.col.customerId', type: 'string' },
-      { key: 'date', label: 'reports.customBuilder.col.date', type: 'date' },
-      { key: 'due_date', label: 'reports.customBuilder.col.dueDate', type: 'date' },
-      { key: 'subtotal', label: 'reports.customBuilder.col.subtotal', type: 'number' },
-      { key: 'discount_amount', label: 'reports.customBuilder.col.discount', type: 'number' },
-      { key: 'vat_amount', label: 'reports.customBuilder.col.vat', type: 'number' },
-      { key: 'total_amount', label: 'reports.customBuilder.col.totalAmount', type: 'number' },
-      { key: 'paid_amount', label: 'reports.customBuilder.col.paid', type: 'number' },
-      { key: 'currency_code', label: 'reports.customBuilder.col.currency', type: 'string' },
-      { key: 'base_currency_amount', label: 'reports.customBuilder.col.baseAmount', type: 'number' },
-      { key: 'status', label: 'reports.customBuilder.col.status', type: 'string' },
-    ],
-  },
-  {
-    name: 'purchase_invoices',
-    label: 'reports.customBuilder.table.purchaseInvoices',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'invoice_number', label: 'reports.customBuilder.col.invoiceNumber', type: 'string' },
-      { key: 'supplier_id', label: 'reports.customBuilder.col.supplierId', type: 'string' },
-      { key: 'date', label: 'reports.customBuilder.col.date', type: 'date' },
-      { key: 'due_date', label: 'reports.customBuilder.col.dueDate', type: 'date' },
-      { key: 'subtotal', label: 'reports.customBuilder.col.subtotal', type: 'number' },
-      { key: 'discount_amount', label: 'reports.customBuilder.col.discount', type: 'number' },
-      { key: 'vat_amount', label: 'reports.customBuilder.col.vat', type: 'number' },
-      { key: 'total_amount', label: 'reports.customBuilder.col.totalAmount', type: 'number' },
-      { key: 'paid_amount', label: 'reports.customBuilder.col.paid', type: 'number' },
-      { key: 'currency_code', label: 'reports.customBuilder.col.currency', type: 'string' },
-      { key: 'base_currency_amount', label: 'reports.customBuilder.col.baseAmount', type: 'number' },
-      { key: 'status', label: 'reports.customBuilder.col.status', type: 'string' },
-    ],
-  },
-  {
-    name: 'products',
-    label: 'reports.customBuilder.table.products',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
-      { key: 'name_ar', label: 'reports.customBuilder.col.name', type: 'string' },
-      { key: 'name_en', label: 'reports.customBuilder.col.nameEn', type: 'string' },
-      { key: 'sku', label: 'reports.customBuilder.col.sku', type: 'string' },
-      { key: 'barcode', label: 'reports.customBuilder.col.barcode', type: 'string' },
-      { key: 'unit', label: 'reports.customBuilder.col.unit', type: 'string' },
-      { key: 'cost_price', label: 'reports.customBuilder.col.costPrice', type: 'number' },
-      { key: 'sale_price', label: 'reports.customBuilder.col.salePrice', type: 'number' },
-      { key: 'standard_cost', label: 'reports.customBuilder.col.standardCost', type: 'number' },
-      { key: 'is_active', label: 'reports.customBuilder.col.isActive', type: 'string' },
-    ],
-  },
-  {
-    name: 'customers',
-    label: 'reports.customBuilder.table.customers',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
-      { key: 'name', label: 'reports.customBuilder.col.name', type: 'string' },
-      { key: 'phone', label: 'reports.customBuilder.col.phone', type: 'string' },
-      { key: 'balance', label: 'reports.customBuilder.col.balance', type: 'number' },
-    ],
-  },
-  {
-    name: 'suppliers',
-    label: 'reports.customBuilder.table.suppliers',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
-      { key: 'name', label: 'reports.customBuilder.col.name', type: 'string' },
-      { key: 'phone', label: 'reports.customBuilder.col.phone', type: 'string' },
-      { key: 'balance', label: 'reports.customBuilder.col.balance', type: 'number' },
-    ],
-  },
-  {
-    name: 'accounts',
-    label: 'reports.customBuilder.table.accounts',
-    columns: [
-      { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
-      { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
-      { key: 'name_ar', label: 'reports.customBuilder.col.name', type: 'string' },
-      { key: 'name_en', label: 'reports.customBuilder.col.nameEn', type: 'string' },
-      { key: 'type', label: 'reports.customBuilder.col.type', type: 'string' },
-      { key: 'nature', label: 'reports.customBuilder.col.nature', type: 'string' },
-      { key: 'balance', label: 'reports.customBuilder.col.balance', type: 'number' },
-      { key: 'opening_amount', label: 'reports.customBuilder.col.openingAmount', type: 'number' },
-      { key: 'is_active', label: 'reports.customBuilder.col.isActive', type: 'string' },
-    ],
-  },
-];
+// Views from the analytics catalog (Phase 3): curated columns only;
+// the Explorer covers full discovery for every column.
+const AVAILABLE_TABLES: TableMeta[] = ANALYTICS_CATALOG.filter((v) => v.columns.length > 0).map((v) => ({
+  name: v.name,
+  labelAr: v.labelAr,
+  labelEn: v.labelEn,
+  columns: v.columns.map((c) => ({
+    key: c.name,
+    labelAr: c.labelAr,
+    labelEn: c.labelEn,
+    type: (c.type === 'number' ? 'number' : c.type === 'date' ? 'date' : 'string') as TableMeta['columns'][number]['type'],
+  })),
+}));
 
 interface SelectedColumn {
   key: string;
-  label: string;
+  labelAr: string;
+  labelEn: string;
   aggregate?: 'sum' | 'avg' | 'count' | 'none';
 }
 
@@ -132,6 +56,12 @@ export const CustomReportBuilder: React.FC = () => {
   const activeCompany = useAppStore((state) => state.activeCompany);
   const branding = useReportBranding();
   const direction = useAppStore((s) => s.language) === 'en' ? 'ltr' : 'rtl';
+  const lang = useAppStore((s) => s.language);
+  const hasPermission = useAuthStore((s) => s.hasPermission);
+  const L = (ar: string, en: string) => (lang === 'en' ? en : ar);
+  const visibleTables = ANALYTICS_CATALOG.filter(
+    (v) => v.columns.length > 0 && hasPermission(v.permission as Permission),
+  ).map((v) => AVAILABLE_TABLES.find((tb) => tb.name === v.name)!).filter(Boolean);
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
   const [step, setStep] = useState<Step>('table');
   const [selectedTable, setSelectedTable] = useState<TableMeta | null>(null);
@@ -153,7 +83,7 @@ export const CustomReportBuilder: React.FC = () => {
     setSelectedColumns((prev) => {
       const exists = prev.find((c) => c.key === col.key);
       if (exists) return prev.filter((c) => c.key !== col.key);
-      return [...prev, { key: col.key, label: col.label }];
+      return [...prev, { key: col.key, labelAr: col.labelAr, labelEn: col.labelEn }];
     });
   };
 
@@ -195,16 +125,17 @@ export const CustomReportBuilder: React.FC = () => {
 
       const effectiveColumns = selectedColumns.length
         ? selectedColumns.filter((c) => safeColumns.has(c.key))
-        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+        : allowedTable.columns.map((c) => ({ key: c.key, labelAr: c.labelAr, labelEn: c.labelEn, aggregate: 'none' as const }));
       const chosen = effectiveColumns.length
         ? effectiveColumns
-        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+        : allowedTable.columns.map((c) => ({ key: c.key, labelAr: c.labelAr, labelEn: c.labelEn, aggregate: 'none' as const }));
 
       // Build WHERE with parameterized values (no string interpolation of values).
       const params: unknown[] = [activeCompany.id];
       const where: string[] = ['company_id = $1'];
       // Soft delete (0018): invoice tables hide deleted rows from custom reports.
-      if (allowedTable.name === 'sales_invoices' || allowedTable.name === 'purchase_invoices') where.push('deleted_at IS NULL');
+      // Views expose is_deleted instead of deleted_at (Phase 1): hide deleted by default.
+      if (safeColumns.has('is_deleted')) where.push('is_deleted = false');
       let idx = 2;
       for (const f of filters) {
         if (!safeColumns.has(f.column)) continue; // ignore unknown/injected column names
@@ -271,7 +202,7 @@ export const CustomReportBuilder: React.FC = () => {
   const buildSpec = (): ReportSpec => {
     const selected = selectedColumns.length
       ? selectedColumns
-      : (selectedTable?.columns.map((c) => ({ key: c.key, label: c.label })) ?? []);
+      : (selectedTable?.columns.map((c) => ({ key: c.key, labelAr: c.labelAr, labelEn: c.labelEn })) ?? []);
     const columns: ReportColumnDef[] = selected.map((c) => {
       const colDef = selectedTable?.columns.find((tc) => tc.key === c.key);
       const format = colDef?.type === 'date' ? 'date'
@@ -279,7 +210,7 @@ export const CustomReportBuilder: React.FC = () => {
         : undefined;
       return {
         key: c.key,
-        header: t(c.label),
+        header: L(c.labelAr, c.labelEn),
         ...(format ? { format } : {}),
       };
     });
@@ -368,7 +299,7 @@ export const CustomReportBuilder: React.FC = () => {
             <div className="space-y-4">
               <h3 className="font-semibold text-slate-900 dark:text-slate-50">{t('reports.selectTable')}</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {AVAILABLE_TABLES.map((table) => (
+                {visibleTables.map((table) => (
                   <button
                     key={table.name}
                     onClick={() => { setSelectedTable(table); setSelectedColumns([]); setFilters([]); }}
@@ -379,7 +310,7 @@ export const CustomReportBuilder: React.FC = () => {
                         : 'border-slate-200 dark:border-slate-700 hover:border-primary-300 dark:hover:border-primary-700'
                     )}
                   >
-                    <p className="font-medium text-slate-900 dark:text-slate-50">{t(table.label)}</p>
+                    <p className="font-medium text-slate-900 dark:text-slate-50">{L(table.labelAr, table.labelEn)}</p>
                     <p className="text-xs text-slate-500 mt-1">{table.columns.length} {t('reports.selectColumns')}</p>
                   </button>
                 ))}
@@ -404,7 +335,7 @@ export const CustomReportBuilder: React.FC = () => {
                           : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                       )}
                     >
-                      {t(col.label)}
+                      {L(col.labelAr, col.labelEn)}
                     </button>
                   );
                 })}
@@ -415,7 +346,7 @@ export const CustomReportBuilder: React.FC = () => {
                   <div className="space-y-1.5">
                     {selectedColumns.map((c) => (
                       <label key={c.key} className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
-                        <span className="truncate">{t(c.label)}</span>
+                        <span className="truncate">{L(c.labelAr, c.labelEn)}</span>
                         <select
                           value={c.aggregate ?? 'none'}
                           onChange={(e) => setAggregate(c.key, e.target.value as SelectedColumn['aggregate'])}
@@ -452,7 +383,7 @@ export const CustomReportBuilder: React.FC = () => {
                       onChange={(e) => updateFilter(i, 'column', e.target.value)}
                     >
                       {selectedTable.columns.map((c) => (
-                        <option key={c.key} value={c.key}>{t(c.label)}</option>
+                        <option key={c.key} value={c.key}>{L(c.labelAr, c.labelEn)}</option>
                       ))}
                     </select>
                     <select
@@ -526,12 +457,12 @@ export const CustomReportBuilder: React.FC = () => {
                 <div className="overflow-x-auto">
                   <Table
                     data={previewData.slice(0, 100)}
-                    columns={(selectedColumns.length ? selectedColumns : selectedTable!.columns.map((c) => ({ key: c.key, label: c.label }))).map((c, ci) => {
+                    columns={(selectedColumns.length ? selectedColumns : selectedTable!.columns.map((c) => ({ key: c.key, labelAr: c.labelAr, labelEn: c.labelEn }))).map((c, ci) => {
                       const colDef = selectedTable!.columns.find((tc) => tc.key === c.key);
                       const isCurrency = colDef?.type === 'number';
                       return {
                         key: c.key,
-                        header: t(c.label),
+                        header: L(c.labelAr, c.labelEn),
                         align: isCurrency ? 'right' as const : 'left' as const,
                         mobile: (ci === 0 ? 'title' : ci === 1 ? 'subtitle' : 'hidden') as 'title' | 'subtitle' | 'hidden',
                         render: (row: Record<string, unknown>) => {

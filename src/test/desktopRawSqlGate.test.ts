@@ -163,8 +163,19 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * the party-aware pricing release, never recorded), chatEngine -1 (gone).
  * Recorded, not blessed — migrating these reads to typed RPC remains the
  * tracked follow-up.
+ *
+ * Raised 390 -> 394 (analytics views tranche, 2026-12-15): +4 for the new
+ * src/core/analytics/queryEngine.ts (information_schema discovery probe +
+ * count/detail/totals of the shared analytics executor). Every statement is
+ * company-scoped, fully parameterized, and compiled only against the
+ * catalog whitelist; the 66 read-only views it queries are registered in
+ * BOTH server guards (electron/dbHandler.js SQL_MODULE_TABLE_RULES and
+ * api/_lib/relayGuard.js) with writePermissions [] — reads cross the bridge
+ * only through that whitelist. A typed analytics RPC remains the tracked
+ * follow-up; this records the engine honestly, it does not bless new
+ * ad-hoc raw SQL elsewhere.
  */
-const CEILING = 390;
+const CEILING = 394;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -208,6 +219,7 @@ const BASELINE: Record<string, number> = {
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
   'src/core/backup/backupService.ts': 5,
+  'src/core/analytics/queryEngine.ts': 4,
   'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,
   'src/core/api.ts': 4,

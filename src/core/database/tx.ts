@@ -35,6 +35,9 @@ export interface JournalEntryInput {
   date: string;
   totalAmount: number;
   entries: JournalEntryLine[];
+  /** Typed source-document link (0021): e.g. 'sales_invoice' + invoice id. */
+  sourceType?: string | null;
+  sourceId?: string | null;
 }
 
 /**
@@ -49,15 +52,15 @@ export interface JournalEntryInput {
 export function buildJournalEntryStatement(companyId: string, entry: JournalEntryInput): TxStatement {
   const date = toDateString(entry.date) ?? new Date().toISOString().split('T')[0];
   const valueRows = entry.entries.map((_, idx) => {
-    const base = 7 + idx * 4;
+    const base = 9 + idx * 4;
     return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
   }).join(', ');
 
   return {
     sql: `
       WITH new_tx AS (
-        INSERT INTO transactions (company_id, date, reference, description, total_amount, status)
-        VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted')
+        INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+        VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
         RETURNING id
       )
       INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
@@ -70,6 +73,8 @@ export function buildJournalEntryStatement(companyId: string, entry: JournalEntr
       entry.description,
       entry.totalAmount,
       companyId,
+      entry.sourceType ?? null,
+      entry.sourceId ?? null,
       ...entry.entries.flatMap((l) => [l.accountId, l.debit, l.credit, l.memo ?? null]),
     ],
   };

@@ -6,7 +6,7 @@ slug: "en/13-crm/index"
 group: "CRM"
 language: "en"
 created: 2026-09-12
-version: "0.51.4"
+version: "0.52.0"
 author: "Ahmed Almaghz"
 ---
 

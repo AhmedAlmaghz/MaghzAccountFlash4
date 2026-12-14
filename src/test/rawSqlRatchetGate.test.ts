@@ -43,7 +43,7 @@ const CEILINGS: Record<string, number> = {
   // fallbacks (+2; Electron uses core.listDeletedDocuments/restoreDocument)
   // plus lastPartyPrice's statement (+1, landed with party-aware pricing and
   // never recorded here).
-  core: 105,
+  core: 109, // +4 analytics queryEngine (2026-12-15, see TOTAL_CEILING note)
   // 87 -> 102 (assets/periods hardening): whole-register summary aggregate,
   // register↔GL reconciliation (2), delete-reversal probes (capitalization
   // lookup + legs + reversal-dup), fiscal-close checklist aggregates (5),
@@ -145,7 +145,13 @@ const CEILINGS: Record<string, number> = {
 // manufacturing 59, purchases 57 — see table) while the measured TOTAL
 // fell to 718 (other modules now run 24 under their ceilings), so the
 // total is re-pinned to the measurement: 730 -> 718.
-const TOTAL_CEILING = 718;
+// Raised 718 -> 722 (analytics views tranche, 2026-12-15): core +4 for the
+// shared analytics query engine (discovery + count/detail/totals) that the
+// explorer screen, custom builder and AI analytics tools all compile
+// through — whitelist identifiers only, bound parameters, company-scoped,
+// over read-only views registered in both server SQL guards. One engine
+// counted once here beats the same statements hand-written per screen.
+const TOTAL_CEILING = 722;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

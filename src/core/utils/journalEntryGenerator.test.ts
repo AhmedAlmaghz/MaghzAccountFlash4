@@ -317,7 +317,7 @@ describe('journalEntryGenerator', () => {
       // Phase 1: without explicit costing the JE carries revenue + debtor
       // legs only (2 entries x 4 params + 6 header params) — the retired
       // 70%-of-amount estimate is gone.
-      expect(stmts[0].params!.length).toBe(6 + 2 * 4);
+      expect(stmts[0].params!.length).toBe(8 + 2 * 4); // +2 = source_type/source_id (0021)
     });
 
     it('reverses output VAT + original cost when costing is provided (Phase 1)', async () => {
@@ -334,13 +334,14 @@ describe('journalEntryGenerator', () => {
       const stmts = adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params: unknown[] }>;
       expect(stmts.length).toBe(1);
       // 5 legs: Dr returns 1000 + Dr VAT 150 + Cr debtors 1150 + Dr inventory 700 + Cr COGS 700
-      expect(stmts[0].params!.length).toBe(6 + 5 * 4);
+      expect(stmts[0].params!.length).toBe(8 + 5 * 4); // +2 = source_type/source_id (0021)
       const flat = stmts[0].params!;
-      // entries layout: [acc, debit, credit, memo] × 5 starting at index 6
+      // entries layout: [acc, debit, credit, memo] × 5 starting at index 8 (6 header/company + source_type/source_id)
+      expect(flat[6]).toBe('sales_return'); // 0021 source stamp (id unknown in this fixture -> null)
       const legs = [0, 1, 2, 3, 4].map((i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs[0]).toMatchObject({ debit: 1000, credit: 0 });
       expect(legs[1]).toMatchObject({ debit: 150, credit: 0 });
@@ -449,9 +450,9 @@ describe('journalEntryGenerator', () => {
       expect(stmts.length).toBe(1);
       const flat = stmts[0].params!;
       const legs = [0, 1].map((i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs[0]).toMatchObject({ acc: 'acc-inventory', debit: 50, credit: 0 });
       expect(legs[1]).toMatchObject({ acc: 'acc-surplus', debit: 0, credit: 50 });
@@ -474,9 +475,9 @@ describe('journalEntryGenerator', () => {
       const stmts = adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params: unknown[] }>;
       const flat = stmts[0].params!;
       const legs = [0, 1].map((i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs[0]).toMatchObject({ acc: 'acc-short', debit: 30, credit: 0 });
       expect(legs[1]).toMatchObject({ acc: 'acc-inventory', debit: 0, credit: 30 });
@@ -499,8 +500,8 @@ describe('journalEntryGenerator', () => {
       const stmts = adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params: unknown[] }>;
       const flat = stmts[0].params!;
       // 10 units at 5000 each — the old code would have posted 10 riyals
-      expect(Number(flat[6 + 1])).toBe(50000);
-      expect(Number(flat[6 + 4 + 2])).toBe(50000);
+      expect(Number(flat[8 + 1])).toBe(50000);
+      expect(Number(flat[8 + 4 + 2])).toBe(50000);
     });
 
     it('skips zero difference', async () => {
@@ -585,9 +586,9 @@ describe('journalEntryGenerator', () => {
       expect(stmts[1].params).toContain('INV-9-COGS');
       const flat = stmts[1].params!;
       const legs = [0, 1].map((i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs[0]).toMatchObject({ acc: 'acc-cogs', debit: 700, credit: 0 });
       expect(legs[1]).toMatchObject({ acc: 'acc-inventory', debit: 0, credit: 700 });
@@ -613,9 +614,9 @@ describe('journalEntryGenerator', () => {
       const flat = stmts[0].params!;
       const n = (flat.length - 6) / 4;
       const legs = Array.from({ length: n }, (_, i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs.find((l) => l.acc === 'acc-inventory')).toMatchObject({ debit: 1000 });
       expect(legs.find((l) => l.acc === 'acc-ppv')).toMatchObject({ debit: 100 });
@@ -640,9 +641,9 @@ describe('journalEntryGenerator', () => {
       const flat = je.params!;
       const n = (flat.length - 6) / 4;
       const legs = Array.from({ length: n }, (_, i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       // gap = costBasis - subtotal = 900 - 1000 < 0, so Cr PPV 100 (saving).
       // Input VAT reverses to the Phase-3 split account 21302 (acc-vat-in),

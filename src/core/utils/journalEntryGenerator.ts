@@ -36,6 +36,9 @@ export interface AutoJournalEntry {
   date: string;
   totalAmount: number;
   entries: JournalEntryLine[];
+  /** Typed source-document link (0021), stamped when the document id is known. */
+  sourceType?: string | null;
+  sourceId?: string | null;
 }
 
 // Well-known account codes from our chart of accounts
@@ -196,6 +199,8 @@ async function createTransaction(companyId: string, entry: AutoJournalEntry) {
     totalAmount: entry.totalAmount,
     status: 'posted',
     entries: entry.entries,
+    sourceType: entry.sourceType ?? null,
+    sourceId: entry.sourceId ?? null,
   });
 }
 
@@ -209,6 +214,8 @@ async function createTransaction(companyId: string, entry: AutoJournalEntry) {
  */
 
 export interface SalesInvoicePostingInput {
+  /** Source invoice id (0021) — stamped on the journal when known. */
+  id?: string;
   invoiceNumber: string;
   date: string;
   subtotal: number;
@@ -328,6 +335,8 @@ export function buildSalesInvoicePostingStatements(
       date: invoice.date,
       totalAmount: bTotal,
       entries,
+      sourceType: 'sales_invoice',
+      sourceId: invoice.id ?? null,
     }),
   ];
   const cogsTotal = Math.round((Number(cogs?.total) || 0) * 100) / 100;
@@ -338,6 +347,8 @@ export function buildSalesInvoicePostingStatements(
         description: `قيد تلقائي - تكلفة فاتورة مبيعات ${invoice.invoiceNumber}`,
         date: invoice.date,
         totalAmount: cogsTotal,
+        sourceType: 'sales_invoice_cogs',
+        sourceId: invoice.id ?? null,
         entries: [
           { accountId: cogs.cogsAccount, debit: cogsTotal, credit: 0, memo: `تكلفة بضاعة مباعة ${invoice.invoiceNumber}` },
           { accountId: cogs.inventoryAccount, debit: 0, credit: cogsTotal, memo: `انقاص مخزون ${invoice.invoiceNumber}` },
@@ -388,6 +399,8 @@ export function buildPosSalePostingStatements(
         { accountId: ids.sales, debit: 0, credit: discount > 0 ? gross : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
         { accountId: ids.vat, debit: 0, credit: bVat, memo: `ضريبة نقطة بيع ${receiptNumber}` },
       ],
+      sourceType: 'sales_invoice',
+      sourceId: sale.id ?? null,
     }),
   ];
   const cogsAmt = Math.round(((sale.cogsAmount || 0)) * 100) / 100;
@@ -408,6 +421,8 @@ export function buildPosSalePostingStatements(
       date,
       totalAmount: bTotal,
       entries: baseEntries,
+      sourceType: 'sales_invoice',
+      sourceId: sale.id ?? null,
     });
   }
   const cogsTotal = Math.round((Number(cogs?.total) || 0) * 100) / 100;
@@ -418,6 +433,8 @@ export function buildPosSalePostingStatements(
         description: `قيد تلقائي - تكلفة إيصال نقطة بيع ${receiptNumber}`,
         date,
         totalAmount: cogsTotal,
+        sourceType: 'sales_invoice_cogs',
+        sourceId: sale.id ?? null,
         entries: [
           { accountId: cogs.cogsAccount, debit: cogsTotal, credit: 0, memo: `تكلفة بضاعة مباعة ${receiptNumber}` },
           { accountId: cogs.inventoryAccount, debit: 0, credit: cogsTotal, memo: `انقاص مخزون ${receiptNumber}` },
@@ -475,7 +492,7 @@ export interface StandardPurchaseBooking {
 
 export function buildPurchaseInvoicePostingStatements(
   companyId: string,
-  invoice: { invoiceNumber: string; date: string; subtotal: number; vatAmount: number; totalAmount: number; paymentType?: string; cashAccountSubstitute?: string | null; discountAmount?: number; grossSubtotal?: number },
+  invoice: { id?: string; invoiceNumber: string; date: string; subtotal: number; vatAmount: number; totalAmount: number; paymentType?: string; cashAccountSubstitute?: string | null; discountAmount?: number; grossSubtotal?: number },
   ids: { inventory: string; creditors: string; vat: string; discount?: string },
   standard?: StandardPurchaseBooking,
   base?: BaseBooking
@@ -515,6 +532,8 @@ export function buildPurchaseInvoicePostingStatements(
       date: invoice.date,
       totalAmount: bTotalFinal,
       entries,
+      sourceType: 'purchase_invoice',
+      sourceId: invoice.id ?? null,
     }),
   ];
 }
@@ -574,6 +593,8 @@ export async function buildSalesReturnPostingStatements(
       date: ret.date,
       totalAmount: total,
       entries,
+      sourceType: 'sales_return',
+      sourceId: ret.id ?? null,
     }),
   ];
 
@@ -758,7 +779,7 @@ export function buildFxDifferenceStatements(
  */
 export async function buildReceiptVoucherStatements(
   companyId: string,
-  v: { voucherNumber: string; date: string; customerName: string; customerId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
+  v: { id?: string; voucherNumber: string; date: string; customerName: string; customerId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
 ): Promise<{ success: true; statements: TxStatement[] } | { success: false; error: string }> {
   const resolved = await resolvePostingAccounts(companyId, ['default_cash', 'default_debtors']);
   if (!resolved.success) return resolved;
@@ -781,6 +802,8 @@ export async function buildReceiptVoucherStatements(
           { accountId: debitAccount, debit: amount, credit: 0, memo: `قبض من ${v.customerName || v.customerId || 'العميل'}` },
           { accountId: debtorsId, debit: 0, credit: amount, memo: `تسديد دين` },
         ],
+        sourceType: 'receipt_voucher',
+        sourceId: v.id ?? null,
       }),
     ],
   };
@@ -792,7 +815,7 @@ export async function buildReceiptVoucherStatements(
  */
 export async function buildPaymentVoucherStatements(
   companyId: string,
-  v: { voucherNumber: string; date: string; supplierName: string; supplierId?: string; expenseAccountId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
+  v: { id?: string; voucherNumber: string; date: string; supplierName: string; supplierId?: string; expenseAccountId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
 ): Promise<{ success: true; statements: TxStatement[] } | { success: false; error: string }> {
   const resolved = await resolvePostingAccounts(companyId, ['default_cash', 'default_creditors']);
   if (!resolved.success) return resolved;
@@ -814,6 +837,8 @@ export async function buildPaymentVoucherStatements(
           { accountId: debitAccount, debit: amount, credit: 0, memo: `صرف إلى ${v.supplierName || v.supplierId || 'المورد'}` },
           { accountId: creditAccount, debit: 0, credit: amount, memo: `سحب من الخزنة` },
         ],
+        sourceType: 'payment_voucher',
+        sourceId: v.id ?? null,
       }),
     ],
   };
@@ -871,6 +896,8 @@ export async function buildPurchaseReturnPostingStatements(
       date: ret.date,
       totalAmount: total,
       entries,
+      sourceType: 'purchase_return',
+      sourceId: ret.id ?? null,
     }),
   ];
 
@@ -1119,6 +1146,8 @@ export async function postPurchaseReturn(
       date: ret.date,
       totalAmount: ret.amount,
       entries,
+      sourceType: 'purchase_return',
+      sourceId: ret.id ?? null,
     }),
   ];
 

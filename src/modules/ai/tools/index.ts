@@ -14,6 +14,7 @@ import { posTools } from './posTools';
 import { fixedAssetTools } from './fixedAssetTools';
 import { taxTools } from './taxTools';
 import { memoryTools } from './memoryTools';
+import { analyticsTools } from './analyticsTools';
 import { entityTools } from './entityTools';
 import { jevTools } from '../jev/jevTools';
 
@@ -28,7 +29,7 @@ export function ensureToolsRegistered(): void {
   // the Map while the flag stays true, so a later ensure() would be a no-op
   // and the agent would run with ZERO tools.
   if (registered && getAllTools().length > 0) return;
-  registerTools([...readTools, ...searchTools, ...entityTools, ...navigationTools, ...writeTools, ...hrTools, ...wizardTools, ...reportTools, ...detailedReportTools, ...diagnosticTools, ...batchTools, ...directionTools, ...posTools, ...fixedAssetTools, ...taxTools, ...memoryTools, ...jevTools]);
+  registerTools([...readTools, ...searchTools, ...entityTools, ...navigationTools, ...writeTools, ...hrTools, ...wizardTools, ...reportTools, ...detailedReportTools, ...diagnosticTools, ...batchTools, ...directionTools, ...posTools, ...fixedAssetTools, ...taxTools, ...memoryTools, ...analyticsTools, ...jevTools]);
   registered = true;
 }
 
