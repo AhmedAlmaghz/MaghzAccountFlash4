@@ -1,7 +1,7 @@
 ---
 title: "Users, Roles & Permissions"
 sidebarTitle: "Users & Permissions"
-description: "Who enters the system, what they see, and what they can do: 56 permissions in 12 groups and 6 roles, with an audit log for every sensitive action."
+description: "Who enters the system, what they see, and what they can do: 59 permissions in 12 groups and 6 roles, with an audit log for every sensitive action."
 slug: "en/05-users-roles/index"
 group: "Users & Permissions"
 language: "en"
@@ -32,7 +32,7 @@ possible: you review six roles instead of a hundred individual exceptions.
 ```mermaid
 flowchart LR
     U["User"] -->|holds| R["Role"]
-    R -->|holds| P["56 permissions in 12 groups"]
+    R -->|holds| P["59 permissions in 12 groups"]
     P --> M["Operational modules"]
     P --> S["Reports, settings, AI"]
     R -->|isSystem| L["Locked — clone only"]
@@ -80,7 +80,7 @@ Every permission is written `module.action` and shown in a grid grouped by modul
 | `module.create` | Create new documents |
 | `module.edit` | Edit documents |
 | `module.delete` | Delete documents (in practice, drafts) |
-| `module.post` | Posting — available in accounting, sales, POS, and manufacturing; it creates the entry and locks editing |
+| `module.post` | Posting — available in accounting, inventory, sales, POS, purchases, manufacturing, and HR; it creates the entry and locks editing |
 
 ### The twelve groups
 
@@ -88,19 +88,25 @@ Every permission is written `module.action` and shown in a grid grouped by modul
 |---|---:|---|
 | System (`core`) | 2 | `core.view`, `core.edit` |
 | Accounting (`accounting`) | 6 | view, own, create, edit, delete, post |
-| Inventory (`inventory`) | 5 | view, own, create, edit, delete |
+| Inventory (`inventory`) | 6 | view, own, create, edit, delete, post |
 | Sales (`sales`) | 6 | view, own, create, edit, delete, post |
-| POS (`pos`) | 6 | view, own, create, edit, delete, post |
-| Purchases (`purchases`) | 5 | view, own, create, edit, delete |
+| POS (`pos`) | 4 | view, own, create, post |
+| Purchases (`purchases`) | 6 | view, own, create, edit, delete, post |
 | Manufacturing (`manufacturing`) | 6 | view, own, create, edit, delete, post |
-| HR (`hr`) | 5 | view, own, create, edit, delete |
+| HR (`hr`) | 6 | view, own, create, edit, delete, post |
 | CRM (`crm`) | 5 | view, own, create, edit, delete |
 | Reports (`reports`) | 3 | view, export, custom |
-| Settings (`settings`) | 5 | view, edit, users, roles, audit_log |
+| Settings (`settings`) | 7 | view, create, edit, delete, users, roles, audit_log |
 | AI assistant (`ai`) | 2 | use, settings |
 
-**Total: 56 permissions in 12 groups.** The `*` wildcard grants every permission — use it very sparingly and
+**Total: 59 permissions in 12 groups.** The `*` wildcard grants every permission — use it very sparingly and
 review it harder.
+
+<Note>
+**POS has no `edit`/`delete`:** those actions do not exist in the module at all — an invoice is created and
+posted, and a correction is a return rather than an edit. They were removed from the catalogue in `v0.51.1`
+after being displayed with nothing behind them.
+</Note>
 
 ---
 
@@ -132,6 +138,22 @@ review it harder.
 | Reset password | Key icon → new password → confirm |
 | Deactivate / activate | Toggle with confirmation; deactivation blocks sign-in without deleting history |
 | Delete | Delete icon with a red confirmation |
+
+### Password policy
+
+One correct policy everywhere — on the server, in the UI, and in the first-run wizard, with no exceptions:
+
+| Rule | Detail |
+|---|---|
+| **Length** | At least 12 characters |
+| **Mix** | At least one letter and at least one digit — Latin or Arabic alike |
+| **Arabic-Indic digits** | `١٢٣٤٥٦٧٨٩` count as real digits, not symbols |
+| **Validation** | A live checklist under the field shows each rule being satisfied as you type |
+
+<Note>
+The old messages saying "6 characters" or "8 characters" are gone: every layer enforces 12 now, so a
+password accepted on one screen can no longer be rejected on another.
+</Note>
 
 <Warning>
 **You cannot delete yourself, deactivate yourself, or reset your own password here.** The delete, deactivate,

@@ -59,7 +59,7 @@ version: "0.51.2"
 
     <Steps>
       <Step title="افتح الرابط">
-        `https://maghz-account.vercel.app` — يعمل على المتصفحات الحديثة والجوال.
+        `https://MaghzERP-ai.vercel.app` — يعمل على المتصفحات الحديثة والجوال.
       </Step>
       <Step title="اختر قاعدة البيانات">
         <Warning>

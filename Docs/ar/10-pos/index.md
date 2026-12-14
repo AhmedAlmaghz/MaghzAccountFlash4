@@ -22,7 +22,7 @@ author: "Ahmed Almaghz"
 </Info>
 
 - **المسارات:** `/pos` للكاشير، `/pos/shifts` للورديات، `/pos/settings` للإعدادات، `/pos/reports` للتقارير
-- **الصلاحيات:** `pos.view`, `pos.create`, `pos.edit`, `pos.delete`, `pos.post`, `pos.own` — مع `reports.view` و`reports.export` للتقارير
+- **الصلاحيات:** `pos.view`, `pos.create`, `pos.post`, `pos.own` — مع `reports.view` و`reports.export` للتقارير (لا وجود لـ`pos.edit`/`pos.delete`: التصحيح بمرتجع لا بتحرير)
 - **نمط العرض:** شاشة الكاشير تعمل **خارج الهيكل العام** بلا قائمة جانبية ولا ترويسة؛ بقية الصفحات داخل الهيكل
 
 ---
@@ -79,10 +79,8 @@ flowchart LR
 |---|---|
 | `pos.view` | عرض شاشة الكاشير والورديات والتقارير وإعدادات POS |
 | `pos.create` | تنفيذ عملية بيع |
-| `pos.edit` | تعديل بيانات مرتبطة بالوردية |
 | `pos.post` | الدفع والترحيل |
 | `pos.own` | قصر الرؤية على ورديات المستخدم نفسه |
-| `pos.delete` | حذف مستندات الوحدة |
 | `reports.view` / `reports.export` | صفحة التقارير وزر التصدير |
 
 | الدور | الوصول العملي |

@@ -99,10 +99,32 @@ check "Continue despite the different company ID". When you continue, the rows a
 while **keeping your company file** (name, currency, settings) — the company record from the backup is not imported.
 </Warning>
 
+### Scheduled backups
+
+Automatic backup is no longer a single 24-hour switch — it is a schedule you choose:
+
+| Setting | Options |
+|---|---|
+| **Frequency** | Daily at a set time · weekly on a day and time · every N hours |
+| **Destination** | This device and/or Google Drive — both can run at the same time |
+| **Retention** | The oldest backup is deleted automatically once the limit is exceeded |
+| **Encryption** | Optional, with an app key generated once and shown to you only at creation |
+
+<Info>
+**How it actually runs:** the schedule executes inside the app while it is open. If the app was closed at the due time,
+the backup is made up automatically on the next launch. The next backup is shown on the page with its time, and any
+failure in the last attempt is logged and surfaced without interrupting your work.
+</Info>
+
+<Warning>
+**Keep the encryption key somewhere safe and separate.** An encrypted backup cannot be opened without its key, and the
+key is shown only once at creation. Losing it means losing the backup.
+</Warning>
+
 ### Automatic backup (OPFS)
 
-A single switch saves a silent backup every **24 hours** to the browser/app internal storage, with no dialogs, and keeps
-the latest **7** automatic backups before deleting the oldest. Internal backups appear in a list with **restore / download / delete** buttons.
+Alongside the schedule, internal storage (OPFS) remains available as a silent on-device destination, keeping the latest
+**7** automatic backups before deleting the oldest. Internal backups appear in a list with **restore / download / delete** buttons.
 
 <Warning>
 OPFS lives on the same device. An internal backup dies with device failure or clearing browser data — do not treat it as
@@ -113,13 +135,18 @@ an off-device backup.
 
 <Steps>
   <Step title="Enter the Client ID">
-    From Google Cloud Console ← APIs & Services ← Credentials ← OAuth client (Web). Save it first.
+    From Google Cloud Console ← APIs & Services ← Credentials ← OAuth client. On desktop choose the
+    **Desktop app** type; for the web build choose **Web application**. An administrator configures it once
+    (`GOOGLE_DRIVE_CLIENT_ID` or an advanced field) — after that users do nothing but sign in.
   </Step>
-  <Step title="Link the account">
-    Click "Connect" and sign in. The only scope requested is `drive.file`: the app sees only its own files.
+  <Step title="Link the account in one click">
+    Click "Sign in with Google". On desktop the official flow (PKCE + Loopback) runs in the system browser, and the
+    tokens are stored in the encrypted OS vault and renewed silently — so scheduled backups run without you. On the web
+    the linked email is displayed and renewal is silent too.
   </Step>
   <Step title="Manage your backups">
-    Your Drive backups appear in a list with restore / download / delete buttons.
+    Your Drive backups appear in a list with restore / download / delete buttons. The only scope requested is
+    `drive.file`: the app sees only its own files, and uploads are resumable for large files.
   </Step>
 </Steps>
 

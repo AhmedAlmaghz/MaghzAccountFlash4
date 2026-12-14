@@ -229,11 +229,35 @@ compensate, "Maghz" keeps a structured task ledger **outside the window**, injec
 
 | Field | Description |
 |---|---|
-| Provider | Gemini (default), OpenAI, OpenRouter, Groq, local Ollama, or custom |
-| API URL | Filled automatically per provider |
-| Model | The model name at the provider |
-| API key | Entered once and stored in the desktop process — never exposed in the browser and always shown masked |
+| Provider | One of **11 built-in providers** (table below) — fills the URL and default model automatically |
+| API URL | Filled automatically per provider, and stays fully editable |
+| Model | The model name at the provider — **any name your provider accepts** |
+| API key | Primary and backup; entered once and stored in the desktop process — never exposed in the browser and always shown masked |
 | Enable / disable | Activates the assistant for the company |
+
+### Built-in providers
+
+| Provider | Default model | Where to get the key |
+|---|---|---|
+| **Gemini** (default) | `gemini-3.5-flash-lite` | `aistudio.google.com/app/apikey` |
+| **OpenAI** | `gpt-4o-mini` | `platform.openai.com/api-keys` |
+| **Claude (Anthropic)** | `claude-sonnet-4-5` | `console.anthropic.com/settings/keys` |
+| **DeepSeek** | `deepseek-chat` | `platform.deepseek.com/api_keys` |
+| **Mistral** | `mistral-medium-latest` | `console.mistral.ai/api-keys` |
+| **xAI (Grok)** | `grok-4` | `console.x.ai` |
+| **Together** | `meta-llama/Llama-3.3-70B-Instruct-Turbo` | `api.together.ai/settings/api-keys` |
+| **OpenRouter** | `google/gemini-3.8-flash` | `openrouter.ai/settings/keys` |
+| **Groq** | `llama-3.3-70b-versatile` | `console.groq.com/keys` |
+| **Ollama** (local) | `llama3.1` | `ollama.com/download` |
+| **Custom** | — | Any OpenAI-compatible server |
+
+<Note>
+**Full freedom over model and URL:** there is no allow-list of models, no name pattern, and no host blocklist — type any model name your provider accepts, and the only judge is a real "Test connection". Switching providers never touches the model name you typed, and fetching the live model list offers suggestions without replacing your choice.
+</Note>
+
+<Tip>
+Next to the key field a direct link to the provider's key-creation page is shown, inferred automatically from the current API URL — even when you type a custom one.
+</Tip>
 
 <Steps>
   <Step title="Open the settings page">

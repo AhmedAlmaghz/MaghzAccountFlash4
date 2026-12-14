@@ -64,7 +64,7 @@ interface, and database — only the place the engine runs differs.
 
     <Steps>
       <Step title="Open the link">
-        `https://maghz-account.vercel.app` — works in modern browsers and on mobile.
+        `https://MaghzERP-ai.vercel.app` — works in modern browsers and on mobile.
       </Step>
       <Step title="Choose the database">
         <Warning>

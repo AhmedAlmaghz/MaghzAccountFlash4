@@ -73,7 +73,7 @@ flowchart LR
 | Environment | Suggested setup |
 |---|---|
 | High-turnover pharmacy or grocery | Auto-print ✓ · price edit ✗ · discount ✗ · negative stock ✗ |
-| Clothing store | Auto-print ✓ · discount ✓ · price edit ✗ (only a manager holds `pos.edit`) · negative stock ✗ |
+| Clothing store | Auto-print ✓ · discount ✓ · price edit ✗ (manager only, through their operational permissions) · negative stock ✗ |
 | Restaurant or cafeteria | Negative stock ✓ (count later) · discount ✓ |
 
 <Warning>

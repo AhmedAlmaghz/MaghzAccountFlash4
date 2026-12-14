@@ -24,7 +24,7 @@ Permissions are granted **to roles only, never to a user directly**. There is no
 
 ## Permission anatomy
 
-A permission = `module` + a dot + `action`. Six actions recur, plus module-specific ones. The total is **56 permissions** in **12 groups**, and each module holds the actions its document cycle needs.
+A permission = `module` + a dot + `action`. Six actions recur, plus module-specific ones. The total is **59 permissions** in **12 groups**, and each module holds the actions its document cycle needs.
 
 | Action | Meaning | Note |
 |---|---|---|
@@ -41,21 +41,21 @@ A permission = `module` + a dot + `action`. Six actions recur, plus module-speci
 |---|---|---|
 | Core | `core` | 2 |
 | Accounting | `accounting` | 6 |
-| Inventory | `inventory` | 5 |
+| Inventory | `inventory` | 6 |
 | Sales | `sales` | 6 |
-| Point of sale | `pos` | 6 |
-| Purchases | `purchases` | 5 |
+| Point of sale | `pos` | 4 |
+| Purchases | `purchases` | 6 |
 | Manufacturing | `manufacturing` | 6 |
-| Human resources | `hr` | 5 |
+| Human resources | `hr` | 6 |
 | Customer relations | `crm` | 5 |
 | Reports | `reports` | 3 |
-| Settings | `settings` | 5 |
+| Settings | `settings` | 7 |
 | AI assistant | `ai` | 2 |
-| **Total** | **12 groups** | **56** |
+| **Total** | **12 groups** | **59** |
 
-**Why does not every module have `post`?** Because posting applies to documents that generate entries. Accounting, sales, manufacturing, and POS have it; inventory, purchases, HR, and CRM do not, because their documents are posted from other modules or create no entry at all.
+**Which modules have `post`?** Every module where posting a document produces an accounting or stock effect: accounting, inventory, sales, POS, purchases, manufacturing, and HR. CRM documents create neither an entry nor a stock movement, and reports and settings are not document modules at all.
 
-**Module-specific actions beyond the six:** `reports.view/export/custom`, `settings.view/edit/users/roles/audit_log`, `ai.use/settings`, and `core.view/edit`. Note the POS naming: `pos.create` shows as "Sell" in the interface, `pos.post` as "Pay/Post", and `pos.own` as "My shifts only" — the key is one, the meaning is narrower than "view".
+**Module-specific actions beyond the six:** `reports.view/export/custom`, `settings.view/create/edit/delete/users/roles/audit_log`, `ai.use/settings`, and `core.view/edit`. Note the POS naming: `pos.create` shows as "Sell" in the interface, `pos.post` as "Pay/Post", and `pos.own` as "My shifts only" — the key is one, the meaning is narrower than "view". POS has **no `edit`/`delete`** at all: an invoice is created and posted, and a correction is a return rather than an edit.
 
 ```mermaid
 flowchart LR
@@ -102,62 +102,65 @@ flowchart TB
 
 | Module | Permission | super_admin | admin | manager | accountant | sales_rep | viewer |
 |---|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| **Core** | `core.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `core.edit` | ✓ | — | — | — | — | — |
+| **System** | `core.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
+|  | `core.edit` | ✓ | — | — | — | — | — |
 | **Accounting** | `accounting.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `accounting.own` | ✓ | ✓ | — | — | — | — |
-| | `accounting.create` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `accounting.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `accounting.delete` | ✓ | ✓ | — | — | — | — |
-| | `accounting.post` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `accounting.create` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `accounting.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `accounting.delete` | ✓ | ✓ | — | — | — | — |
+|  | `accounting.post` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `accounting.own` | ✓ | ✓ | — | — | — | — |
 | **Inventory** | `inventory.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `inventory.own` | ✓ | ✓ | — | — | ✓ | — |
-| | `inventory.create` | ✓ | ✓ | ✓ | — | — | — |
-| | `inventory.edit` | ✓ | ✓ | ✓ | — | — | — |
-| | `inventory.delete` | ✓ | ✓ | — | — | — | — |
+|  | `inventory.create` | ✓ | ✓ | ✓ | — | — | — |
+|  | `inventory.edit` | ✓ | ✓ | ✓ | — | — | — |
+|  | `inventory.delete` | ✓ | ✓ | — | — | — | — |
+|  | `inventory.post` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `inventory.own` | ✓ | ✓ | — | — | ✓ | — |
 | **Sales** | `sales.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `sales.own` | ✓ | ✓ | — | — | ✓ | — |
-| | `sales.create` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| | `sales.edit` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| | `sales.delete` | ✓ | ✓ | — | — | — | — |
-| | `sales.post` | ✓ | ✓ | ✓ | — | — | — |
-| **Point of sale** | `pos.view` | ✓ | ✓ | ✓ | — | — | ✓ |
-| | `pos.own` | ✓ | ✓ | — | — | ✓ | — |
-| | `pos.create` | ✓ | ✓ | ✓ | — | ✓ | — |
-| | `pos.edit` | ✓ | ✓ | ✓ | — | — | — |
-| | `pos.delete` | ✓ | ✓ | — | — | — | — |
-| | `pos.post` | ✓ | ✓ | ✓ | — | ✓ | — |
+|  | `sales.create` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+|  | `sales.edit` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
+|  | `sales.delete` | ✓ | ✓ | — | — | — | — |
+|  | `sales.post` | ✓ | ✓ | ✓ | — | — | — |
+|  | `sales.own` | ✓ | ✓ | — | — | ✓ | — |
+| **POS** | `pos.view` | ✓ | ✓ | ✓ | — | — | ✓ |
+|  | `pos.create` | ✓ | ✓ | ✓ | — | ✓ | — |
+|  | `pos.post` | ✓ | ✓ | ✓ | — | ✓ | — |
+|  | `pos.own` | ✓ | ✓ | — | — | ✓ | — |
 | **Purchases** | `purchases.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `purchases.own` | ✓ | ✓ | — | — | — | — |
-| | `purchases.create` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `purchases.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `purchases.delete` | ✓ | ✓ | — | — | — | — |
+|  | `purchases.create` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `purchases.edit` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `purchases.delete` | ✓ | ✓ | — | — | — | — |
+|  | `purchases.post` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `purchases.own` | ✓ | ✓ | — | — | — | — |
 | **Manufacturing** | `manufacturing.view` | ✓ | ✓ | ✓ | ✓ | — | ✓ |
-| | `manufacturing.own` | ✓ | ✓ | — | — | — | — |
-| | `manufacturing.create` | ✓ | ✓ | ✓ | — | — | — |
-| | `manufacturing.edit` | ✓ | ✓ | ✓ | — | — | — |
-| | `manufacturing.delete` | ✓ | ✓ | — | — | — | — |
-| | `manufacturing.post` | ✓ | ✓ | ✓ | — | — | — |
-| **Human resources** | `hr.view` | ✓ | ✓ | — | — | — | — |
-| | `hr.own` | ✓ | ✓ | — | — | — | — |
-| | `hr.create` | ✓ | ✓ | — | — | — | — |
-| | `hr.edit` | ✓ | ✓ | — | — | — | — |
-| | `hr.delete` | ✓ | ✓ | — | — | — | — |
-| **Customer relations** | `crm.view` | ✓ | ✓ | — | — | — | — |
-| | `crm.own` | ✓ | ✓ | — | — | ✓ | — |
-| | `crm.create` | ✓ | ✓ | — | — | ✓ | — |
-| | `crm.edit` | ✓ | ✓ | — | — | ✓ | — |
-| | `crm.delete` | ✓ | ✓ | — | — | — | — |
+|  | `manufacturing.create` | ✓ | ✓ | ✓ | — | — | — |
+|  | `manufacturing.edit` | ✓ | ✓ | ✓ | — | — | — |
+|  | `manufacturing.delete` | ✓ | ✓ | — | — | — | — |
+|  | `manufacturing.post` | ✓ | ✓ | ✓ | — | — | — |
+|  | `manufacturing.own` | ✓ | ✓ | — | — | — | — |
+| **HR** | `hr.view` | ✓ | ✓ | ✓ | — | — | — |
+|  | `hr.create` | ✓ | ✓ | ✓ | — | — | — |
+|  | `hr.edit` | ✓ | ✓ | ✓ | — | — | — |
+|  | `hr.delete` | ✓ | ✓ | — | — | — | — |
+|  | `hr.post` | ✓ | ✓ | ✓ | — | — | — |
+|  | `hr.own` | ✓ | ✓ | — | — | — | — |
+| **CRM** | `crm.view` | ✓ | ✓ | ✓ | — | — | — |
+|  | `crm.create` | ✓ | ✓ | ✓ | — | ✓ | — |
+|  | `crm.edit` | ✓ | ✓ | ✓ | — | ✓ | — |
+|  | `crm.delete` | ✓ | ✓ | — | — | — | — |
+|  | `crm.own` | ✓ | ✓ | — | — | ✓ | — |
 | **Reports** | `reports.view` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| | `reports.export` | ✓ | ✓ | ✓ | ✓ | — | — |
-| | `reports.custom` | ✓ | ✓ | — | — | — | — |
+|  | `reports.export` | ✓ | ✓ | ✓ | ✓ | — | — |
+|  | `reports.custom` | ✓ | ✓ | — | — | — | — |
 | **Settings** | `settings.view` | ✓ | ✓ | ✓ | — | — | — |
-| | `settings.edit` | ✓ | ✓ | — | — | — | — |
-| | `settings.users` | ✓ | ✓ | — | — | — | — |
-| | `settings.roles` | ✓ | ✓ | — | — | — | — |
-| | `settings.audit_log` | ✓ | ✓ | — | — | — | — |
+|  | `settings.create` | ✓ | ✓ | — | — | — | — |
+|  | `settings.edit` | ✓ | ✓ | — | — | — | — |
+|  | `settings.delete` | ✓ | ✓ | — | — | — | — |
+|  | `settings.users` | ✓ | ✓ | — | — | — | — |
+|  | `settings.roles` | ✓ | ✓ | — | — | — | — |
+|  | `settings.audit_log` | ✓ | ✓ | — | — | — | — |
 | **AI assistant** | `ai.use` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
-| | `ai.settings` | ✓ | ✓ | — | — | — | — |
+|  | `ai.settings` | ✓ | ✓ | — | — | — | — |
 
 <Tip>
 Read the row, not the column: the practical question is usually "does this role hold this permission?", not "what does it hold in total". When designing a new role, start from the column closest to your need, copy it, then remove.

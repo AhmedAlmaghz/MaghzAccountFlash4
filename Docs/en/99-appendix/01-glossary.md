@@ -192,7 +192,7 @@ The system supports four jurisdictions, chosen when the company is configured:
 | **Reports hub** | مركز التقارير | A page gathering **31 entries** in **8 sections**: 30 ready reports plus the custom report builder |
 
 <Note>
-The system holds **56 permissions** across **12 groups**, and only six roles. Do not memorize permission names — remember the form `module.action` and return to the permissions matrix when needed.
+The system holds **59 permissions** across **12 groups**, and only six roles. Do not memorize permission names — remember the form `module.action` and return to the permissions matrix when needed.
 </Note>
 
 ---

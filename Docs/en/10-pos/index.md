@@ -23,7 +23,7 @@ reconciled.
 </Info>
 
 - **Routes:** `/pos` for the terminal, `/pos/shifts` for shifts, `/pos/settings` for settings, `/pos/reports` for reports
-- **Permissions:** `pos.view`, `pos.create`, `pos.edit`, `pos.delete`, `pos.post`, `pos.own` — plus `reports.view` and `reports.export` for reports
+- **Permissions:** `pos.view`, `pos.create`, `pos.post`, `pos.own` — plus `reports.view` and `reports.export` for reports (no `pos.edit`/`pos.delete` exists: a correction is a return, not an edit)
 - **Layout:** the cashier screen runs **outside the app shell** with no sidebar and no header; the other pages render inside the shell
 
 ---
@@ -81,10 +81,8 @@ without an entry, or an entry is posted without goods.
 |---|---|
 | `pos.view` | The cashier screen, shifts, reports, and POS settings |
 | `pos.create` | Executing a sale |
-| `pos.edit` | Editing data tied to a shift |
 | `pos.post` | Payment and posting |
 | `pos.own` | Restricting visibility to the user's own shifts |
-| `pos.delete` | Deleting module documents |
 | `reports.view` / `reports.export` | The reports page and the export button |
 
 | Role | Practical access |

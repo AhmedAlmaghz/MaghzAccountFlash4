@@ -120,7 +120,7 @@ Six roles exist. The identifier is what the code checks; the label is what the i
 | `sales_rep` | Sales Representative | مندوب مبيعات |
 | `viewer` | Viewer | مطالع |
 
-Every permission check in the guide uses the `module.action` form — `sales.view`, `sales.create`, `sales.post`. There are 56 permissions in 12 groups; the appendix matrix maps each one to each role.
+Every permission check in the guide uses the `module.action` form — `sales.view`, `sales.create`, `sales.post`. There are 59 permissions in 12 groups; the appendix matrix maps each one to each role.
 
 ---
 
@@ -275,7 +275,7 @@ Screenshots in this edition are captured from the English interface (LTR). Some 
     Every `/en/...` link has a matching file in the tree.
   </Step>
   <Step title="Numbers match the code">
-    14 modules, 56 permissions, 31 report entries, 6 roles, four tax rates.
+    14 modules, 59 permissions, 31 report entries, 6 roles, four tax rates.
   </Step>
   <Step title="Components and a diagram">
     A long page with no diagram is an unfinished page.
@@ -300,8 +300,8 @@ Screenshots in this edition are captured from the English interface (LTR). Some 
 | Describing a feature that does not exist | Decisions built on a fiction | Check `src/modules/` |
 
 <AccordionGroup>
-  <Accordion title="Why 56 permissions and not 52?" icon="shield">
-    The old number predates `manufacturing.delete`, `manufacturing.post`, and `hr.own`. `ALL_PERMISSIONS` in `src/modules/auth/types.ts` lists 56 permissions across 12 groups and is the approved source. If another page shows a different number, the page needs fixing — not the count.
+  <Accordion title="Why 59 permissions and not 56?" icon="shield">
+    The 56 predates a completed catalogue: `inventory.post`, `purchases.post`, `hr.post`, `settings.create`, and `settings.delete` were added because they were already enforced by the server and UI yet missing from the catalogue — so no custom role could ever be granted them. The dead `pos.edit` and `pos.delete` (no matching actions exist) were removed. `ALL_PERMISSIONS` in `src/modules/auth/types.ts` lists 59 permissions across 12 groups and is the approved source. If another page shows a different number, the page needs fixing — not the count.
   </Accordion>
 
   <Accordion title="Why are the fixed numbers kept in the conventions page?" icon="list-check">

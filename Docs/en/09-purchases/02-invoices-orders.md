@@ -72,6 +72,15 @@ is ink on paper.
 | **Lines** | Product (shows stock and barcode), multi-unit picker (the unit pulls in its purchase price), quantity, unit price |
 | **Header — discount and VAT** | An amount or percentage discount capped at the subtotal + VAT at the company rate |
 
+<Note>
+**The purchase price is filled automatically with the last price this company bought at from this
+supplier** — from posted invoices only, with correct conversion across units and currencies and a
+preference for rows in the same unit. On a first purchase the product card's `costPrice` is used.
+Changing the supplier or the unit re-prices manual lines only, and any price you typed yourself is never
+touched. A hint under the line shows the price's source and date. Same behaviour in purchase orders and
+returns.
+</Note>
+
 **Saving** creates the invoice as a **draft** with a `PINV-` number — no effect yet.
 
 <Note>

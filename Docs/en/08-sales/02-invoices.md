@@ -67,7 +67,20 @@ draft invoice changes nothing, and a posted invoice is not edited. Between those
 | **Product** | Chosen from the list — shows **available stock** next to each product |
 | **Unit** | A multi-unit picker: **switching the unit pulls in its selling price automatically** and shows the base-unit equivalent |
 | **Quantity** | In the line's chosen unit |
-| **Unit price** | From the chosen unit's price — editable |
+| **Unit price** | Filled automatically with the last price this company charged this customer — editable |
+
+#### Last-price auto-pricing
+
+Selecting a product pulls the **last price this company charged this specific customer**, taken from
+posted documents only, with correct conversion across units and currencies and a preference for rows in
+the same unit. On a first-time customer the product card's default price is used instead.
+
+- Changing the customer or the unit re-prices **manual lines only**.
+- Any price you typed yourself, or one loaded from a saved document, is **never touched**.
+- A hint under the line shows the price's source and date — so you know where the number came from
+  before saving.
+- Same behaviour in quotations and returns; in POS the cart price is corrected to the customer's last
+  price without slowing down scanning.
 
 ### 3) Totals
 

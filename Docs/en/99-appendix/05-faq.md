@@ -188,7 +188,7 @@ flowchart TD
     - `module.own` means seeing **only the user's own documents**.
     - `super_admin` and `admin` always see everything.
 
-    The sidebar automatically hides any module you hold no access permission for, and buttons are hidden with their permissions. The details are in the permissions matrix: 56 permissions in 12 groups.
+    The sidebar automatically hides any module you hold no access permission for, and buttons are hidden with their permissions. The details are in the permissions matrix: 59 permissions in 12 groups.
   </Accordion>
   <Accordion title="How do I copy a system role?" icon="users">
     From Settings ← Roles, press "copy" beside the role: a new role is created holding every permission of the original, and you edit it as you like. This is how you build a "purchase accountant" from `accountant` without touching the original that serves others.
