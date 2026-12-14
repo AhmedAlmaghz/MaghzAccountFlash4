@@ -15,7 +15,7 @@
 
 <br />
 
-[![تجربة حية](https://img.shields.io/badge/▶_تجربة_حية-maghz--account.vercel.app-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://maghz-account.vercel.app)
+[![تجربة حية](https://img.shields.io/badge/▶_تجربة_حية-MaghzERP--ai.vercel.app-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://MaghzERP-ai.vercel.app)
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/AhmedAlmaghz/MaghzAccountFlash4&project-name=maghz-erp&repository-name=maghz-erp)
 [![التوثيق](https://img.shields.io/badge/📘_دليل_المستخدم-17_قسماً-0ea5e9?style=for-the-badge)](./Docs/README.md)
 
@@ -161,7 +161,7 @@ flowchart LR
 
 <div align="center">
 
-### ▶️ [افتح النسخة الحيّة — بلا تثبيت، بلا تسجيل](https://maghz-account.vercel.app)
+### ▶️ [افتح النسخة الحيّة — بلا تثبيت، بلا تسجيل](https://MaghzERP-ai.vercel.app)
 
 تعمل مباشرة في متصفحك على قاعدة PostgreSQL داخل جهازك. أنشئ شركتك في دقيقتين وابدأ.
 
@@ -179,7 +179,7 @@ flowchart LR
 
 | الوجهة | الرابط |
 |---|---|
-| **النسخة الحيّة (Demo)** | https://maghz-account.vercel.app |
+| **النسخة الحيّة (Demo)** | https://MaghzERP-ai.vercel.app |
 | **نشر نسخة جديدة (Deploy Clone)** | https://vercel.com/new/clone?repository-url=https://github.com/AhmedAlmaghz/MaghzAccountFlash4&project-name=maghz-erp&repository-name=maghz-erp |
 | **استيراد المستودع يدوياً** | https://vercel.com/new/import?s=https://github.com/AhmedAlmaghz/MaghzAccountFlash4 |
 | **لوحة تحكم المشروع** | https://vercel.com/dashboard |
@@ -274,7 +274,7 @@ npm run electron:build
 
 ### ابدأ الآن — لا تحتاج بطاقة، ولا خادماً، ولا انتظاراً
 
-[![تجربة حية](https://img.shields.io/badge/▶_افتح_التطبيق-الآن-0ea5e9?style=for-the-badge)](https://maghz-account.vercel.app)
+[![تجربة حية](https://img.shields.io/badge/▶_افتح_التطبيق-الآن-0ea5e9?style=for-the-badge)](https://MaghzERP-ai.vercel.app)
 [![نشر على Vercel](https://img.shields.io/badge/▲_انشر_نسختك-Vercel-000000?style=for-the-badge&logo=vercel)](https://vercel.com/new/clone?repository-url=https://github.com/AhmedAlmaghz/MaghzAccountFlash4&project-name=maghz-erp&repository-name=maghz-erp)
 
 <br />
