@@ -2,7 +2,9 @@ import React, { useState, useMemo } from 'react';
 import { Wrench, Plus, Trash2, ArrowRight, FileBarChart, Printer, Layers, ClipboardList, PlayCircle, CheckCircle2, Factory, XCircle, RotateCcw, UserCog } from 'lucide-react';
 import { Card, Button, Input, Modal, Table } from '@/core/ui/components';
 import { Pagination } from '@/core/ui/components/Pagination';
-import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { DeleteWithReasonDialog } from '@/core/ui/components/DeleteWithReasonDialog';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
+import { useAuthStore } from '@/modules/auth/store';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { EmptyState } from '@/core/ui/components/EmptyState';
@@ -39,8 +41,10 @@ export const WorkOrdersPage: React.FC = () => {
   const activeCompany = useAppStore((state) => state.activeCompany);
   const companyId = activeCompany?.id || '';
   const [statusFilter, setStatusFilter] = useState('');
-  const filters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
-  const { items: workOrders, total, page, pageSize, isLoading, goToPage, changePageSize, create, update, remove, changeStatus } = useWorkOrdersPaginated(companyId, filters);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const currentUser = useAuthStore((state) => state.user);
+  const filters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
+  const { items: workOrders, total, page, pageSize, isLoading, goToPage, changePageSize, create, update, remove, changeStatus, reload } = useWorkOrdersPaginated(companyId, filters);
   const { formatCurrency } = useFormatters(companyId);
   const { getNextNumber } = useDocumentSequence();
 
@@ -51,6 +55,7 @@ export const WorkOrdersPage: React.FC = () => {
   const [viewing, setViewing] = useState<{ workOrder: WorkOrder; lines: WorkOrderLine[] } | null>(null);
   const [selectedVarianceId, setSelectedVarianceId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<WorkOrder | null>(null);
   const [confirmStatus, setConfirmStatus] = useState<{ id: string; status: WorkOrder['status'] } | null>(null);
 const [producedQty, setProducedQty] = useState('');
 const [outputWarehouseId, setOutputWarehouseId] = useState('');
@@ -269,10 +274,27 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
     }
   };
 
-  const handleDelete = async () => {
+  const handleDelete = async (reason: string) => {
     if (!confirmDelete) return;
-    await remove(confirmDelete);
-    setConfirmDelete(null);
+    const res = await remove(confirmDelete, reason);
+    if (res.success) {
+      useToastStore.getState().addToast('success', t('softDelete.deleted'));
+      setConfirmDelete(null);
+    } else {
+      useToastStore.getState().addToast('error', res.error || t('common.error'));
+    }
+  };
+
+  const handleRestoreConfirm = async (reason: string) => {
+    if (!restoreTarget) return;
+    const res = await restoreSoftDeletedDocument(companyId, 'work_order', restoreTarget.id, reason, { userId: currentUser?.id, username: currentUser?.username });
+    if (res.success) {
+      useToastStore.getState().addToast('success', t('softDelete.restored'));
+      await reload();
+    } else {
+      useToastStore.getState().addToast('error', res.error || t('common.error'));
+    }
+    setRestoreTarget(null);
   };
 
   const handleStatusChange = async () => {
@@ -416,29 +438,36 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
     { key: 'status', header: t('manufacturing.table.status'), width: '120px', render: (row: WorkOrder) => <StatusBadge status={row.status} /> },
     { key: 'actions', header: '', width: '210px', render: (row: WorkOrder) => (
       <div className="flex items-center gap-1">
-        <ActionButtons onView={() => openView(row)} onEdit={() => openEdit(row)} onDelete={() => setConfirmDelete(row.id)} showPrint={false} />
-        {canAdvance(row.status) && (
+        <ActionButtons onView={() => openView(row)} onEdit={isSoftDeleted(row) ? undefined : () => openEdit(row)} onDelete={!isSoftDeleted(row) && (row.status === 'planned' || row.status === 'cancelled') ? () => setConfirmDelete(row.id) : undefined} showPrint={false} />
+        {isSoftDeleted(row) && (
+          <Can action="delete" module="manufacturing">
+            <Button variant="ghost" size="sm" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(row)} className="text-blue-600 hover:text-blue-700 hover:bg-blue-50">
+              <RotateCcw size={14} />
+            </Button>
+          </Can>
+        )}
+        {canAdvance(row.status) && !isSoftDeleted(row) && (
           <Can action="edit" module="manufacturing">
             <Button variant="ghost" size="sm" title={statusActionLabel[row.status]} onClick={() => void openStatusConfirm(row.id, nextStatus(row.status)!)} className="text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50">
               <ArrowRight size={14} />
             </Button>
           </Can>
         )}
-        {canCancel(row.status) && (
+        {canCancel(row.status) && !isSoftDeleted(row) && (
           <Can action="edit" module="manufacturing">
             <Button variant="ghost" size="sm" title={t('manufacturing.status.cancel')} onClick={() => void openStatusConfirm(row.id, 'cancelled')} className="text-rose-600 hover:text-rose-700 hover:bg-rose-50">
               <XCircle size={14} />
             </Button>
           </Can>
         )}
-        {row.status === 'cancelled' && (
+        {row.status === 'cancelled' && !isSoftDeleted(row) && (
           <Can action="edit" module="manufacturing">
             <Button variant="ghost" size="sm" title={t('manufacturing.status.reopen')} onClick={() => void openStatusConfirm(row.id, 'planned')} className="text-blue-600 hover:text-blue-700 hover:bg-blue-50">
               <RotateCcw size={14} />
             </Button>
           </Can>
         )}
-        {row.status === 'completed' && (
+        {row.status === 'completed' && !isSoftDeleted(row) && (
           <Button variant="ghost" size="sm" title={t('manufacturing.actions.varianceReport')} onClick={() => openVariance(row.id)} className="text-blue-600 hover:text-blue-700 hover:bg-blue-50">
             <FileBarChart size={14} />
           </Button>
@@ -448,9 +477,9 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
   ];
 
   const kpis = useMemo(() => ({
-    planned: workOrders.filter((w) => w.status === 'planned').length,
-    inProgress: workOrders.filter((w) => w.status === 'in_progress').length,
-    completed: workOrders.filter((w) => w.status === 'completed').length,
+    planned: workOrders.filter((w) => w.status === 'planned' && !isSoftDeleted(w)).length,
+    inProgress: workOrders.filter((w) => w.status === 'in_progress' && !isSoftDeleted(w)).length,
+    completed: workOrders.filter((w) => w.status === 'completed' && !isSoftDeleted(w)).length,
   }), [workOrders]);
 
   return (
@@ -519,6 +548,12 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
               className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${statusFilter === o.v ? 'bg-teal-600 text-white border-teal-600 shadow-sm' : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-teal-300'}`}
             >{o.l}</button>
           ))}
+          <Can action="delete" module="manufacturing">
+            <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer ms-2">
+              <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+              {t('softDelete.showDeleted')}
+            </label>
+          </Can>
         </div>
       </Card>
 
@@ -550,6 +585,7 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
               columns={columns}
               keyExtractor={(row) => row.id}
               emptyMessage={t('manufacturing.workOrders.emptyTitle')}
+              rowClassName={(row) => softDeletedRowClassName(row)}
             />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
@@ -924,13 +960,13 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
         {selectedVarianceId && <VarianceTable workOrderId={selectedVarianceId} companyId={companyId} />}
       </Modal>
 
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={handleDelete}
-        title={t('manufacturing.workOrders.deleteTitle')}
-        message={t('manufacturing.workOrders.deleteMessage')}
-        variant="danger"
+      <DeleteWithReasonDialog
+        isOpen={!!confirmDelete || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setConfirmDelete(null); setRestoreTarget(null); }}
+        onConfirm={restoreTarget ? handleRestoreConfirm : handleDelete}
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('manufacturing.workOrders.deleteTitle')}
+        message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.orderNumber}"؟` : t('manufacturing.workOrders.deleteMessage')}
       />
 
       {/* Status Change Modal */}

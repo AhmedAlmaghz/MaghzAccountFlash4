@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Undo2, Plus, CheckSquare, Printer, FileText, Package, BookOpen, Wallet, Layers, Download, RotateCcw } from 'lucide-react';
 import { Card, Button, DynamicTable, Modal, Pagination, Can, PageHeader, StatsGrid, FilterBar } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { DeleteWithReasonDialog } from '@/core/ui/components/DeleteWithReasonDialog';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { DuplicateWarningDialog } from '@/core/ui/components/DuplicateWarningDialog';
 import { salesReturnFingerprint, genericNearScore, detectDocumentDuplicates } from '@/core/utils/documentDuplicate';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
@@ -48,6 +50,9 @@ export const SalesReturnsPage: React.FC = () => {
   const { showToggle: showOwnerToggle, isOwnOnly, toggleOwnOnly } = useOwnerFilter([], 'sales');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [showDeleted, setShowDeleted] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SalesReturn | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<SalesReturn | null>(null);
   const {
     returns,
     total,
@@ -60,7 +65,8 @@ export const SalesReturnsPage: React.FC = () => {
     update,
     remove,
     post,
-  } = useReturnsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]));
+    reload,
+  } = useReturnsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]));
 
   const filteredReturns = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -259,23 +265,8 @@ export const SalesReturnsPage: React.FC = () => {
   };
 
   const handleDelete = (ret: SalesReturn) => {
-    if (ret.status !== 'draft') return;
-    setConfirmConfig({
-      title: t('sales.return.deleteTitle'),
-      message: `${t('sales.return.deleteConfirm')} ${ret.returnNumber}؟`,
-      variant: 'danger',
-      onConfirm: async () => {
-        setConfirmOpen(false);
-        const res = await remove(ret.id);
-        if (res.success && activeCompany?.id) {
-          await logAudit({ userId: currentUser?.id || 'system', action: 'delete', tableName: 'sales_returns', recordId: ret.id, companyId: activeCompany.id });
-          addToast('success', t('sales.return.deleted'));
-        } else {
-          addToast('error', res.error || t('error'));
-        }
-      },
-    });
-    setConfirmOpen(true);
+    if (ret.status !== 'draft' || isSoftDeleted(ret)) return;
+    setDeleteTarget(ret);
   };
 
   const handlePost = (ret: SalesReturn) => {
@@ -436,15 +427,22 @@ export const SalesReturnsPage: React.FC = () => {
             }
             setViewing(row); setDetailOpen(true);
           }}
-          onEdit={row.status === 'draft' ? () => handleEditRow(row) : undefined}
-          onDelete={row.status === 'draft' ? () => handleDelete(row) : undefined}
+          onEdit={row.status === 'draft' && !isSoftDeleted(row) ? () => handleEditRow(row) : undefined}
+          onDelete={row.status === 'draft' && !isSoftDeleted(row) ? () => handleDelete(row) : undefined}
           onPrint={() => handlePrint(row)}
           showView
-          showEdit={row.status === 'draft'}
-          showDelete={row.status === 'draft'}
+          showEdit={row.status === 'draft' && !isSoftDeleted(row)}
+          showDelete={row.status === 'draft' && !isSoftDeleted(row)}
           showPrint
         />
-        {row.status === 'draft' && (
+        {isSoftDeleted(row) && (
+          <Can action="delete" module="sales">
+            <Button size="sm" variant="ghost" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(row)}>
+              <RotateCcw size={14} />
+            </Button>
+          </Can>
+        )}
+        {row.status === 'draft' && !isSoftDeleted(row) && (
           <Button size="sm" variant="secondary" onClick={() => handlePost(row)} disabled={postingId === row.id} leftIcon={<CheckSquare size={14} />}>
             {postingId === row.id ? (t('loading')) : (t('sales.return.post'))}
           </Button>
@@ -454,8 +452,8 @@ export const SalesReturnsPage: React.FC = () => {
   ];
 
   const stats = useMemo(() => {
-    const total = returns.filter(r => r.status === 'posted').reduce((s, r) => s + r.totalAmount, 0);
-    const draftCount = returns.filter(r => r.status === 'draft').length;
+    const total = returns.filter(r => r.status === 'posted' && !isSoftDeleted(r)).reduce((s, r) => s + r.totalAmount, 0);
+    const draftCount = returns.filter(r => r.status === 'draft' && !isSoftDeleted(r)).length;
     const postedCount = returns.filter(r => r.status === 'posted').length;
     return { total, draftCount, postedCount };
   }, [returns]);
@@ -501,6 +499,12 @@ export const SalesReturnsPage: React.FC = () => {
           actions={
             <>
               <OwnerFilterToggle isOwnOnly={isOwnOnly} showToggle={showOwnerToggle} onToggle={toggleOwnOnly} />
+              <Can action="delete" module="sales">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                  <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+                  {t('softDelete.showDeleted')}
+                </label>
+              </Can>
               <Button size="sm" variant="ghost" onClick={handleExportExcel} title={t('export')}><Download size={16} className="text-emerald-600" /></Button>
               <Button size="sm" variant="ghost" onClick={handleExportPdf} title="PDF"><Printer size={16} className="text-rose-600" /></Button>
             </>
@@ -541,7 +545,7 @@ export const SalesReturnsPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<SalesReturn> tableKey="sales.returns" data={filteredReturns} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={returnsLoading} />
+            <DynamicTable<SalesReturn> tableKey="sales.returns" data={filteredReturns} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={returnsLoading} rowClassName={(row) => softDeletedRowClassName(row)} />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>
@@ -616,6 +620,33 @@ export const SalesReturnsPage: React.FC = () => {
         variant={confirmConfig?.variant || 'warning'}
         confirmText={confirmConfig?.confirmText || (t('confirm.confirmText'))}
         cancelText={t('cancel')}
+      />
+
+      <DeleteWithReasonDialog
+        isOpen={!!deleteTarget || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setDeleteTarget(null); setRestoreTarget(null); }}
+        onConfirm={async (reason) => {
+          if (restoreTarget) {
+            const res = await restoreSoftDeletedDocument(activeCompany?.id || '', 'sales_return', restoreTarget.id, reason, { userId: currentUser?.id, username: currentUser?.username });
+            if (res.success) { addToast('success', t('softDelete.restored')); await reload(); }
+            else addToast('error', res.error || t('error'));
+            setRestoreTarget(null);
+            return;
+          }
+          if (deleteTarget) {
+            const res = await remove(deleteTarget.id, reason);
+            if (res.success && activeCompany?.id) {
+              await logAudit({ userId: currentUser?.id || 'system', username: currentUser?.username, action: 'delete', tableName: 'sales_returns', recordId: deleteTarget.id, recordLabel: deleteTarget.returnNumber, newValues: { deletedReason: reason }, companyId: activeCompany.id });
+              addToast('success', t('sales.return.deleted'));
+            } else {
+              addToast('error', res.error || t('error'));
+            }
+            setDeleteTarget(null);
+          }
+        }}
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('sales.return.deleteTitle')}
+        message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.returnNumber}"؟` : `${t('sales.return.deleteConfirm')} ${deleteTarget?.returnNumber}؟`}
       />
 
       <DuplicateWarningDialog

@@ -53,7 +53,7 @@ export class AccountingService extends BaseService {
             SELECT id FROM transactions
             WHERE company_id = $1::uuid
             AND date <= $2
-            AND status = 'posted'
+            AND status = 'posted' AND deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
         GROUP BY a.id, a.code, a.name_ar, a.name_en, a.type, a.nature
@@ -94,7 +94,7 @@ export class AccountingService extends BaseService {
             SELECT id FROM transactions
             WHERE company_id = $1::uuid
             AND date <= $2
-            AND status = 'posted'
+            AND status = 'posted' AND deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
           AND a.type IN ('asset', 'liability', 'equity')
@@ -135,7 +135,7 @@ export class AccountingService extends BaseService {
             SELECT id FROM transactions
             WHERE company_id = $1::uuid
             AND date BETWEEN $2 AND $3
-            AND status = 'posted'
+            AND status = 'posted' AND deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
           AND a.type IN ('revenue', 'expense')

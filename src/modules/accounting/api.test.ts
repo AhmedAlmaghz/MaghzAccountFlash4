@@ -306,6 +306,7 @@ describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)',
     const res = await accountingApi.deleteTransaction(
       '00000000-0000-0000-0000-000000000001',
       '00000000-0000-0000-0000-000000000001',
+      'سبب تجريبي',
     );
     expect(res.success).toBe(false);
     expect(String(res.error)).toMatch(/عكسي|مرحّل/);
@@ -321,9 +322,9 @@ describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)',
       if (sql.startsWith('SELECT')) {
         return { success: true, rows: [{ status: 'draft' }] };
       }
-      if (sql.startsWith('DELETE')) {
-        deleteCalled = true;
-        return { success: true, rows: [] };
+      if (sql.startsWith('UPDATE')) {
+        deleteCalled = sql.includes('deleted_at = NOW()');
+        return { success: true, rows: [{ id: '00000000-0000-0000-0000-000000000001' }] };
       }
       return { success: true, rows: [] };
     });
@@ -332,6 +333,7 @@ describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)',
     const res = await accountingApi.deleteTransaction(
       '00000000-0000-0000-0000-000000000001',
       '00000000-0000-0000-0000-000000000001',
+      'سبب تجريبي',
     );
     expect(res.success).toBe(true);
     expect(deleteCalled).toBe(true);
@@ -350,7 +352,7 @@ describe('accountingApi.deleteReceiptVoucher with applied payment protection', (
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001');
+    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/posted voucher/i);
   });
@@ -362,7 +364,7 @@ describe('accountingApi.deleteReceiptVoucher with applied payment protection', (
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001');
+    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/applied payment/i);
   });
@@ -373,15 +375,15 @@ describe('accountingApi.deleteReceiptVoucher with applied payment protection', (
       if (sql.startsWith('SELECT')) {
         return { success: true, rows: [{ invoice_id: null, amount_applied: 0, base_currency_applied: 0, status: 'draft' }] };
       }
-      if (sql.startsWith('DELETE')) {
-        deleteCalled = true;
-        return { success: true, rows: [] };
+      if (sql.startsWith('UPDATE')) {
+        deleteCalled = sql.includes('deleted_at = NOW()');
+        return { success: true, rows: [{ id: '00000000-0000-0000-0000-000000000001' }] };
       }
       return { success: true, rows: [] };
     });
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001');
+    const res = await accountingApi.deleteReceiptVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(true);
     expect(deleteCalled).toBe(true);
   });
@@ -399,7 +401,7 @@ describe('accountingApi.deletePaymentVoucher with applied payment protection', (
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await accountingApi.deletePaymentVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001');
+    const res = await accountingApi.deletePaymentVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/posted voucher/i);
   });
@@ -411,7 +413,7 @@ describe('accountingApi.deletePaymentVoucher with applied payment protection', (
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await accountingApi.deletePaymentVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001');
+    const res = await accountingApi.deletePaymentVoucher('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/applied payment/i);
   });
@@ -1076,7 +1078,7 @@ describe('accountingApi.createAndPostTransaction', () => {
     const res = await accountingApi.createAndPostTransaction({ ...baseData, companyId: CO_UUID } as never, 'user-1');
     expect(res.success).toBe(false);
     expect(createTransaction).toHaveBeenCalledTimes(1);
-    const deleteCalls = (adapter.query as ReturnType<typeof vi.fn>).mock.calls.filter((c) => /DELETE/i.test(String(c[0])));
+    const deleteCalls = (adapter.query as ReturnType<typeof vi.fn>).mock.calls.filter((c) => /^\s*DELETE\s+FROM/i.test(String(c[0])));
     expect(deleteCalls, 'the draft must survive a failed post').toHaveLength(0);
   });
 });

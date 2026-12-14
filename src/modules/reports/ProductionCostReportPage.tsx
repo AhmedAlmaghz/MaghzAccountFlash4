@@ -44,7 +44,7 @@ export const ProductionCostReportPage: React.FC = () => {
               COALESCE(wo.actual_end_date::text, '') AS actual_end_date
          FROM work_orders wo
          JOIN products p ON p.id = wo.product_id AND p.company_id = $1
-        WHERE wo.company_id = $1
+        WHERE wo.company_id = $1 AND wo.deleted_at IS NULL
           AND ($2::varchar IS NULL OR wo.product_id = $2::varchar::uuid)
         ORDER BY wo.actual_start_date DESC, wo.created_at DESC`,
       [companyId, productId || null]

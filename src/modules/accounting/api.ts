@@ -3,7 +3,8 @@ import { runTransaction } from '@/core/database/tx';
 import { buildReceiptVoucherStatements, buildPaymentVoucherStatements, buildFxDifferenceStatements, resolvePostingAccounts } from '@/core/utils/journalEntryGenerator';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
-import { safeUserId } from '@/core/utils/userIdValidator';import { validateInput, idCompanySchema, companyIdSchema, createTransactionSchema, createReceiptVoucherSchema, createPaymentVoucherSchema } from '@/core/utils/validation';
+import { safeUserId } from '@/core/utils/userIdValidator';
+import { validateDeleteReason } from '@/core/utils/softDelete';import { validateInput, idCompanySchema, companyIdSchema, createTransactionSchema, createReceiptVoucherSchema, createPaymentVoucherSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { accountingService } from './services';
@@ -167,7 +168,7 @@ export const accountingApi = {
           const filterResult = await adapter.query(
             `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
                FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-               WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted'), 0) AS running_balance
+               WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
              FROM accounts a WHERE a.company_id = $1 AND (a.created_by = $2 OR a.created_by IS NULL)`,
             [companyId, ownedByUserId]
           );
@@ -361,16 +362,22 @@ export const accountingApi = {
   },
 
   // ─── Journal Entries ──────────────────────────────────────────────────────
-  async getTransactions(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: Transaction[]; error?: string }> {
+  async getTransactions(companyId: string, ownedByUserId?: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: Transaction[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       const adapter = await getDbAdapter();
-      if (ownedByUserId) {
-        const result = await adapter.query(
-          `SELECT t.* FROM transactions t WHERE t.company_id = $1 AND (t.created_by = $2 OR t.created_by IS NULL) ORDER BY t.date DESC`,
-          [companyId, ownedByUserId]
-        );
+      // Soft delete (0018): deleted rows are excluded unless explicitly requested.
+      if (ownedByUserId || opts?.includeDeleted) {
+        const params: unknown[] = [companyId];
+        let sql = `SELECT t.* FROM transactions t WHERE t.company_id = $1`;
+        if (ownedByUserId) {
+          params.push(ownedByUserId);
+          sql += ` AND (t.created_by = $${params.length} OR t.created_by IS NULL)`;
+        }
+        if (!opts?.includeDeleted) sql += ` AND t.deleted_at IS NULL`;
+        sql += ` ORDER BY t.date DESC`;
+        const result = await adapter.query(sql, params);
         return { success: result.success, data: mapRows<Transaction>(result.rows), error: result.error };
       }
       const result = await adapter.getTransactions(companyId);
@@ -384,7 +391,7 @@ export const accountingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; createdBy?: string }
+    filters?: { status?: string; createdBy?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<Transaction>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -395,6 +402,7 @@ export const accountingApi = {
         if (!surface) return { success: false, error: 'RPC unavailable' };
         const res = (await surface.getTransactionsPaginated({
           page: p, pageSize: ps, status: filters?.status, createdBy: filters?.createdBy,
+          includeDeleted: filters?.includeDeleted === true,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
@@ -405,6 +413,8 @@ export const accountingApi = {
 
       const conditions: string[] = ['t.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted entries unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('t.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`t.status = $${params.length}`);
@@ -681,11 +691,11 @@ export const accountingApi = {
       // already posted — reported honestly instead of silent success.
       const flip = safeUpdatedBy
         ? await adapter.query<{ id: string }>(
-          `UPDATE transactions SET status = 'posted', updated_at = NOW(), updated_by = $1 WHERE id = $2 AND company_id = $3 AND status = 'draft' RETURNING id`,
+          `UPDATE transactions SET status = 'posted', updated_at = NOW(), updated_by = $1 WHERE id = $2 AND company_id = $3 AND status = 'draft' AND deleted_at IS NULL RETURNING id`,
           [safeUpdatedBy, id, companyId]
         )
         : await adapter.query<{ id: string }>(
-          `UPDATE transactions SET status = 'posted', updated_at = NOW() WHERE id = $1 AND company_id = $2 AND status = 'draft' RETURNING id`,
+          `UPDATE transactions SET status = 'posted', updated_at = NOW() WHERE id = $1 AND company_id = $2 AND status = 'draft' AND deleted_at IS NULL RETURNING id`,
           [id, companyId]
         );
       if (!flip.success) return { success: false, error: flip.error };
@@ -698,10 +708,13 @@ export const accountingApi = {
     }
   },
 
-  async deleteTransaction(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteTransaction(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       const adapter = await getDbAdapter();
       // P1 fix: draft-only guard at the API layer. Deleting a POSTED
       // transaction cascades its journal_entries (FK CASCADE) and
@@ -709,18 +722,33 @@ export const accountingApi = {
       // source of truth — while the accounts.balance mirror keeps the stale
       // bump. The UI disables delete for posted rows; the API must too
       // (the AI tool is otherwise less safe than the UI). Posted entries
-      // are corrected with a REVERSAL entry, never a DELETE.
-      const cur = await adapter.query<{ status: string }>(
-        `SELECT status FROM transactions WHERE id = $1 AND company_id = $2`,
+      // are corrected with a REVERSAL entry, never a DELETE. The same guard
+      // now soft-deletes drafts: the row stays for audit/review (0018) and
+      // disappears from every default list/report via deleted_at IS NULL.
+      const cur = await adapter.query<{ status: string; deleted_at?: string | null }>(
+        `SELECT status, deleted_at FROM transactions WHERE id = $1 AND company_id = $2`,
         [id, companyId]
       );
       if (!cur.success) return { success: false, error: cur.error };
       const status = String(cur.rows?.[0]?.status ?? '');
       if (!status) return { success: false, error: 'القيد غير موجود' };
+      if (cur.rows?.[0]?.deleted_at) {
+        return { success: false, error: 'هذا القيد محذوف مسبقاً' };
+      }
       if (status !== 'draft') {
         return { success: false, error: 'لا يمكن حذف قيد مرحّل — أنشئ قيداً عكسياً بدلاً من الحذف' };
       }
-      return await adapter.query(`DELETE FROM transactions WHERE id = $1 AND company_id = $2`, [id, companyId]);
+      const by = safeUserId(userId);
+      const res = await adapter.query<{ id: string }>(
+        `UPDATE transactions
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL AND status = 'draft'
+          RETURNING id`,
+        [id, companyId, by, String(reason).trim()]
+      );
+      if (!res.success) return { success: false, error: res.error };
+      if (!res.rows || res.rows.length === 0) return { success: false, error: 'القيد غير موجود' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -741,14 +769,14 @@ export const accountingApi = {
     return { success: true, data: row };
   },
 
-  async getReceiptVouchers(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: ReceiptVoucher[]; error?: string }> {
+  async getReceiptVouchers(companyId: string, ownedByUserId?: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: ReceiptVoucher[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
         const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = (await surface.getReceiptVouchers({ ownedByUserId })) as AccountingRpcEnvelope;
+        const res = (await surface.getReceiptVouchers({ ownedByUserId, includeDeleted: opts?.includeDeleted === true })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         return { success: true, data: mapRows<ReceiptVoucher>(res.rows || []) };
       }
@@ -763,6 +791,7 @@ export const accountingApi = {
         sql += ` AND (rv.created_by = $${params.length + 1} OR rv.created_by IS NULL)`;
         params.push(ownedByUserId);
       }
+      if (!opts?.includeDeleted) sql += ` AND rv.deleted_at IS NULL`;
       sql += ` ORDER BY rv.date DESC`;
       const result = await adapter.query(sql, params);
       if (result.success && result.rows) {
@@ -778,7 +807,7 @@ export const accountingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; search?: string; paymentMethod?: string }
+    filters?: { status?: string; search?: string; paymentMethod?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<ReceiptVoucher>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -790,6 +819,7 @@ export const accountingApi = {
         const res = (await surface.getReceiptVouchersPaginated({
           page: p, pageSize: ps, status: filters?.status,
           paymentMethod: filters?.paymentMethod, search: filters?.search,
+          includeDeleted: filters?.includeDeleted === true,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
@@ -800,6 +830,8 @@ export const accountingApi = {
 
       const conditions: string[] = ['rv.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted vouchers unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('rv.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`rv.status = $${params.length}`);
@@ -1005,10 +1037,17 @@ export const accountingApi = {
           if (!second.success) {
             try {
               const adapter = await getDbAdapter();
-              await adapter.query(
-                `DELETE FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
-                [id, data.companyId],
+              // Soft-delete compensation (0018): the half-created voucher is
+              // flagged with an automatic rollback reason, never physically
+              // removed — and the result is inspected, not dropped.
+              const comp = await adapter.query(
+                `UPDATE receipt_vouchers
+                    SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+                  WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+                  RETURNING id`,
+                [id, data.companyId, safeUserId(userId), 'تراجع تلقائي: فشل إنشاء سند القبض'],
               );
+              void comp;
             } catch { /* compensation best-effort; the error below is the honest signal */ }
             return { success: false, error: second.error };
           }
@@ -1202,7 +1241,7 @@ export const accountingApi = {
         if (!applied.success) return applied;
       }
       statements.push({
-        sql: `UPDATE ${table} SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+        sql: `UPDATE ${table} SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
         params: [id, companyId, safeUserId(userId)],
       });
 
@@ -1283,28 +1322,34 @@ export const accountingApi = {
     }
   },
 
-  async deleteReceiptVoucher(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteReceiptVoucher(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
         // The four refusal reasons are facts about the row, so the main process
         // decides them from one statement — they cannot interleave with the
-        // delete, and the caller only ever supplies an id.
+        // delete, and the caller only ever supplies an id + reason.
         const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = (await surface.deleteReceiptVoucher({ id })) as { success: boolean; error?: string };
+        const res = (await surface.deleteReceiptVoucher({ id, reason: String(reason).trim() })) as { success: boolean; error?: string };
         return { success: res.success, error: res.error };
       }
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT invoice_id, amount_applied, base_currency_applied, status FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT invoice_id, amount_applied, base_currency_applied, status, deleted_at FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Voucher not found' };
       }
       const v = check.rows[0] as Record<string, unknown>;
+      if (v.deleted_at) {
+        return { success: false, error: 'This voucher is already deleted' };
+      }
       // Phase 0 fix: a posted voucher already moved GL + party balance
       // (+ invoice paid_amount when linked). Deleting it leaves an orphan JE
       // and a drifted balance — posted vouchers are reversed, never deleted.
@@ -1320,11 +1365,15 @@ export const accountingApi = {
       if (amountApplied > 0) {
         return { success: false, error: 'Cannot delete voucher with applied payments. Reverse the payment first by creating a reversal voucher.' };
       }
-      const result = await adapter.query(
-        'DELETE FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE receipt_vouchers
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
       );
-      if (result.success) return { success: true };
+      if (result.success && result.rows && result.rows.length > 0) return { success: true };
+      if (result.success) return { success: false, error: 'Voucher not found' };
       const msg = result.error || '';
       if (msg.includes('foreign key') || msg.includes('violates')) {
         return { success: false, error: 'Cannot delete voucher with linked records. Cancel it instead.' };
@@ -1340,14 +1389,14 @@ export const accountingApi = {
   },
 
   // ─── Payment Vouchers ─────────────────────────────────────────────────────
-  async getPaymentVouchers(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: PaymentVoucher[]; error?: string }> {
+  async getPaymentVouchers(companyId: string, ownedByUserId?: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: PaymentVoucher[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
         const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = (await surface.getPaymentVouchers({ ownedByUserId })) as AccountingRpcEnvelope;
+        const res = (await surface.getPaymentVouchers({ ownedByUserId, includeDeleted: opts?.includeDeleted === true })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         return { success: true, data: mapRows<PaymentVoucher>(res.rows || []) };
       }
@@ -1363,6 +1412,7 @@ export const accountingApi = {
         sql += ` AND (pv.created_by = $${params.length + 1} OR pv.created_by IS NULL)`;
         params.push(ownedByUserId);
       }
+      if (!opts?.includeDeleted) sql += ` AND pv.deleted_at IS NULL`;
       sql += ` ORDER BY pv.date DESC`;
       const result = await adapter.query(sql, params);
       if (result.success && result.rows) {
@@ -1378,7 +1428,7 @@ export const accountingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; search?: string; paymentMethod?: string }
+    filters?: { status?: string; search?: string; paymentMethod?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<PaymentVoucher>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1390,6 +1440,7 @@ export const accountingApi = {
         const res = (await surface.getPaymentVouchersPaginated({
           page: p, pageSize: ps, status: filters?.status,
           paymentMethod: filters?.paymentMethod, search: filters?.search,
+          includeDeleted: filters?.includeDeleted === true,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
@@ -1400,6 +1451,8 @@ export const accountingApi = {
 
       const conditions: string[] = ['pv.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted vouchers unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('pv.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`pv.status = $${params.length}`);
@@ -1619,10 +1672,15 @@ export const accountingApi = {
           if (!second.success) {
             try {
               const adapter = await getDbAdapter();
-              await adapter.query(
-                `DELETE FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
-                [id, data.companyId],
+              // Soft-delete compensation (0018) — mirror of createReceiptVoucher.
+              const comp = await adapter.query(
+                `UPDATE payment_vouchers
+                    SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+                  WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+                  RETURNING id`,
+                [id, data.companyId, safeUserId(userId), 'تراجع تلقائي: فشل إنشاء سند الصرف'],
               );
+              void comp;
             } catch { /* compensation best-effort; the error below is the honest signal */ }
             return { success: false, error: second.error };
           }
@@ -1708,25 +1766,31 @@ export const accountingApi = {
     }
   },
 
-  async deletePaymentVoucher(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deletePaymentVoucher(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
         const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = (await surface.deletePaymentVoucher({ id })) as { success: boolean; error?: string };
+        const res = (await surface.deletePaymentVoucher({ id, reason: String(reason).trim() })) as { success: boolean; error?: string };
         return { success: res.success, error: res.error };
       }
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT invoice_id, amount_applied, base_currency_applied, status FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT invoice_id, amount_applied, base_currency_applied, status, deleted_at FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Voucher not found' };
       }
       const v = check.rows[0] as Record<string, unknown>;
+      if (v.deleted_at) {
+        return { success: false, error: 'This voucher is already deleted' };
+      }
       // Phase 0 fix: same posted-voucher protection as receipts — a posted
       // payment already moved GL + supplier balance (+ invoice paid_amount).
       if (String(v.status) === 'posted') {
@@ -1740,11 +1804,15 @@ export const accountingApi = {
       if (amountApplied > 0) {
         return { success: false, error: 'Cannot delete voucher with applied payments. Reverse the payment first by creating a reversal voucher.' };
       }
-      const result = await adapter.query(
-        'DELETE FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE payment_vouchers
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
       );
-      if (result.success) return { success: true };
+      if (result.success && result.rows && result.rows.length > 0) return { success: true };
+      if (result.success) return { success: false, error: 'Voucher not found' };
       const msg = result.error || '';
       if (msg.includes('foreign key') || msg.includes('violates')) {
         return { success: false, error: 'Cannot delete voucher with linked records. Cancel it instead.' };
@@ -1840,7 +1908,7 @@ export const accountingApi = {
                   COALESCE(base_currency_amount, 0) AS base_currency_amount,
                   last_reval_rate
              FROM ${s.table}
-            WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid')
+            WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
               AND currency_code <> $2
               AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
           [companyId, baseCode]
@@ -2074,7 +2142,7 @@ export const accountingApi = {
              FROM journal_entries je
              JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted'
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date < ($2::date + INTERVAL '1 day')
               AND (${like}) ${excl}`,
           [companyId, asOf, ...prefixes.map((p) => `${p}%`), ...excludeRefs.map((r) => `${r}%`)]
@@ -2090,7 +2158,7 @@ export const accountingApi = {
              FROM journal_entries je
              JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted'
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND (${like}) ${extraWhere}`,
           [companyId, fromDate, toDate, ...prefixes.map((p) => `${p}%`), ...extraParams]
@@ -2127,7 +2195,7 @@ export const accountingApi = {
         const one = await adapter.query(
           `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted'
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND je.account_id = $4::uuid`,
           [companyId, fromDate, toDate, depId]
@@ -2140,7 +2208,7 @@ export const accountingApi = {
           `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted'
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND je.account_id = $4::uuid AND (a.code LIKE '526%' OR a.code LIKE '527%')`,
           [companyId, fromDate, toDate, depId]
@@ -2177,7 +2245,7 @@ export const accountingApi = {
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
            JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.status = 'posted'
+          WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
             AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
             AND t.reference LIKE 'DSP-%' AND a.code LIKE '111%'`,
         [companyId, fromDate, toDate]

@@ -52,6 +52,10 @@ export interface PurchaseInvoice {
   updatedBy?: string;
   /** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
   docVersion?: number;
+  /** Soft delete (0018) — set when the invoice is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
   lines: PurchaseInvoiceLine[];
 }
 
@@ -152,6 +156,10 @@ createdBy?: string;
 updatedBy?: string;
 /** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
 docVersion?: number;
+/** Soft delete (0018) — set when the return is deleted with a reason. */
+deletedAt?: string | null;
+deletedBy?: string | null;
+deletedReason?: string | null;
 lines: PurchaseReturnLine[];
 }
 

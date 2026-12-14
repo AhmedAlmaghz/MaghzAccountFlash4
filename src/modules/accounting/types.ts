@@ -33,6 +33,10 @@ export interface Transaction {
   createdAt?: string;
   createdBy?: string;
   updatedBy?: string;
+  /** Soft delete (0018) — set when the entry is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }
 
 export interface JournalEntry {
@@ -107,6 +111,10 @@ export interface ReceiptVoucher {
   createdAt?: string;
   createdBy?: string;
   updatedBy?: string;
+  /** Soft delete (0018) — set when the voucher is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }
 
 /** IAS 7 indirect cash-flow statement (Phase 5: JE-derived, base currency). */
@@ -161,4 +169,8 @@ export interface PaymentVoucher {
   createdAt?: string;
   createdBy?: string;
   updatedBy?: string;
+  /** Soft delete (0018) — set when the voucher is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }

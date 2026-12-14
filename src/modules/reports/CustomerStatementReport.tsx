@@ -48,7 +48,7 @@ export const CustomerStatementReport: React.FC = () => {
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
                          FROM sales_invoices
                         WHERE company_id = $1
-                          AND status IN ('posted', 'partially_paid', 'paid')
+                          AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
                           AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id AS customer_id, 'OPENING' AS invoice_number,
@@ -59,10 +59,10 @@ export const CustomerStatementReport: React.FC = () => {
                         UNION ALL
                         SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date,
                                -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
-                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
+                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
                         UNION ALL
                         SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
-                          FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
+                          FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
       // Aging-as-of: reference = asOfDate. Age everything up to asOfDate; never
       // drop `OPENING`. (fromDate/toDate no longer filter aging; asOfDate only.)
       if (asOfDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(asOfDate); }

@@ -6,6 +6,7 @@ export { Table } from './Table';
 export { DynamicTable, type DynamicTableProps } from './DynamicTable';
 export { Badge } from './Badge';
 export { ConfirmDialog } from './ConfirmDialog';
+export { DeleteWithReasonDialog } from './DeleteWithReasonDialog';
 export { StatusBadge } from './StatusBadge';
 export { ActionButtons } from './ActionButtons';
 export { EmptyState } from './EmptyState';

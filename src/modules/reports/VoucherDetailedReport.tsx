@@ -65,7 +65,7 @@ export const VoucherDetailedReport: React.FC = () => {
           LEFT JOIN customers c ON c.id = v.customer_id
           LEFT JOIN sales_invoices si ON si.id = v.invoice_id
           LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id
-         WHERE v.company_id = $1::uuid AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
+         WHERE v.company_id = $1::uuid AND v.deleted_at IS NULL AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
         UNION ALL
         SELECT v.id, 'payment'::text, v.voucher_number, v.date::text,
                COALESCE(s.name, ''), ea.name_ar, pi.invoice_number, v.status, v.payment_method, v.currency_code,
@@ -77,7 +77,7 @@ export const VoucherDetailedReport: React.FC = () => {
           LEFT JOIN accounts ea ON ea.id = v.expense_account_id
           LEFT JOIN purchase_invoices pi ON pi.id = v.invoice_id
           LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id
-         WHERE v.company_id = $1::uuid AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
+         WHERE v.company_id = $1::uuid AND v.deleted_at IS NULL AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
         ORDER BY date DESC, voucher_number DESC`;
       const result = await adapter.query(sql, [activeCompany.id, fromDate || null, toDate || null]);
       const dbRows = (result.rows || []) as Record<string, unknown>[];

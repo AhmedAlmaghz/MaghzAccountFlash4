@@ -6,7 +6,7 @@ slug: "ar/16-multicurrency/index"
 group: "العملات المتعددة"
 language: "ar"
 created: 2026-09-12
-version: "0.51.2"
+version: "0.51.4"
 author: "Ahmed Almaghz"
 ---
 

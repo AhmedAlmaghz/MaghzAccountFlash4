@@ -7,6 +7,8 @@ import { Card, Button, Modal, Pagination, Can, DynamicTable, PageHeader, StatsGr
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { DeleteWithReasonDialog } from '@/core/ui/components/DeleteWithReasonDialog';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { usePurchaseReturnsPaginated } from '../hooks/usePurchases';
 import { useAppStore } from '@/core/store';
@@ -25,14 +27,16 @@ export const PurchaseReturnsPage: React.FC = () => {
   const user = useAuthStore(state => state.user);
   const { settings } = useSettings(activeCompany?.id || '');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [showDeleted, setShowDeleted] = useState(false);
   const [search, setSearch] = useState('');
-  const returnFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
-  const { returns, total, page, pageSize, isLoading, goToPage, changePageSize, remove, post } = usePurchaseReturnsPaginated(activeCompany?.id || '', returnFilters);
+  const returnFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
+  const { returns, total, page, pageSize, isLoading, goToPage, changePageSize, remove, post, reload } = usePurchaseReturnsPaginated(activeCompany?.id || '', returnFilters);
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
   const currencySymbol = settings?.defaultCurrency || activeCompany?.currency || 'YER';
 
   const [viewModalOpen, setViewModalOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<PurchaseReturn | null>(null);
   const [confirmPost, setConfirmPost] = useState<string | null>(null);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [selectedReturn, setSelectedReturn] = useState<PurchaseReturn | null>(null);
@@ -53,13 +57,25 @@ export const PurchaseReturnsPage: React.FC = () => {
   }, [navigate]);
 
   const handleDelete = useCallback((id: string) => setConfirmDelete(id), []);
-  const confirmDeleteAction = useCallback(async () => {
+  const confirmDeleteAction = useCallback(async (reason: string) => {
     if (!confirmDelete || !activeCompany?.id) return;
-    await remove(confirmDelete);
+    const res = await remove(confirmDelete, reason);
+    if (!res.success) {
+      addToast('error', res.error || t('common.error'));
+      return;
+    }
     addToast('success', t('purchases.return.deleted'));
-    await logAudit({ userId: user?.id || '', action: 'delete', tableName: 'purchase_returns', recordId: confirmDelete, companyId: activeCompany.id });
+    await logAudit({ userId: user?.id || '', username: user?.username, action: 'delete', tableName: 'purchase_returns', recordId: confirmDelete, newValues: { deletedReason: reason }, companyId: activeCompany.id });
     setConfirmDelete(null);
   }, [confirmDelete, activeCompany, remove, user, addToast, t]);
+
+  const handleRestoreConfirm = useCallback(async (reason: string) => {
+    if (!restoreTarget || !activeCompany?.id) return;
+    const res = await restoreSoftDeletedDocument(activeCompany.id, 'purchase_return', restoreTarget.id, reason, { userId: user?.id, username: user?.username });
+    if (res.success) { addToast('success', t('softDelete.restored')); await reload(); }
+    else addToast('error', res.error || t('common.error'));
+    setRestoreTarget(null);
+  }, [restoreTarget, activeCompany, reload, user, addToast, t]);
 
   const handlePost = useCallback((ret: PurchaseReturn) => setConfirmPost(ret.id), []);
   const confirmPostAction = useCallback(async () => {
@@ -129,7 +145,7 @@ export const PurchaseReturnsPage: React.FC = () => {
     }, false, t);
   }, [activeCompany, t, currencySymbol, settings?.vatRate]);
 
-  const totalPosted = useMemo(() => returns.filter(r => r.status === 'posted').reduce((s, r) => s + r.totalAmount, 0), [returns]);
+  const totalPosted = useMemo(() => returns.filter(r => r.status === 'posted' && !isSoftDeleted(r)).reduce((s, r) => s + r.totalAmount, 0), [returns]);
 
   const visibleReturns = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -170,17 +186,24 @@ export const PurchaseReturnsPage: React.FC = () => {
           <div className="flex items-center gap-1">
             <ActionButtons
               onView={() => openView(ret)}
-              onEdit={ret.status === 'draft' ? () => handleEditRow(ret) : undefined}
-              onDelete={ret.status === 'draft' ? () => handleDelete(ret.id) : undefined}
+              onEdit={ret.status === 'draft' && !isSoftDeleted(ret) ? () => handleEditRow(ret) : undefined}
+              onDelete={ret.status === 'draft' && !isSoftDeleted(ret) ? () => handleDelete(ret.id) : undefined}
               onPrint={() => handlePrint(ret)}
               showView
-              showEdit={ret.status === 'draft'}
-              showDelete={ret.status === 'draft'}
+              showEdit={ret.status === 'draft' && !isSoftDeleted(ret)}
+              showDelete={ret.status === 'draft' && !isSoftDeleted(ret)}
               showPrint
               showExport={false}
               disabled={isPosting}
             />
-            {ret.status === 'draft' && (
+            {isSoftDeleted(ret) && (
+              <Can action="delete" module="purchases">
+                <Button size="sm" variant="ghost" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(ret)}>
+                  <RotateCcw size={14} />
+                </Button>
+              </Can>
+            )}
+            {ret.status === 'draft' && !isSoftDeleted(ret) && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -191,7 +214,7 @@ export const PurchaseReturnsPage: React.FC = () => {
                 {isPosting ? t('loading') : t('accounting.post')}
               </Button>
             )}
-            {ret.status !== 'draft' && (
+            {ret.status !== 'draft' && !isSoftDeleted(ret) && (
               <span className="text-xs text-zinc-400 flex items-center gap-1 mr-2">
                 <BookOpen size={12} /> {t('accounting.posted')}
               </span>
@@ -222,8 +245,8 @@ export const PurchaseReturnsPage: React.FC = () => {
         items={[
           { label: t('purchases.return.total'), value: String(total), icon: <Undo2 size={18} />, tone: 'primary' },
           { label: t('purchases.return.postedTotal'), value: formatCurrency(totalPosted), icon: <FileText size={18} />, tone: 'danger' },
-          { label: t('purchases.return.drafts'), value: String(returns.filter(r => r.status === 'draft').length), icon: <Layers size={18} />, tone: 'warning' },
-          { label: t('sales.status.posted'), value: String(returns.filter(r => r.status === 'posted').length), icon: <CheckSquare size={18} />, tone: 'success' },
+          { label: t('purchases.return.drafts'), value: String(returns.filter(r => r.status === 'draft' && !isSoftDeleted(r)).length), icon: <Layers size={18} />, tone: 'warning' },
+          { label: t('sales.status.posted'), value: String(returns.filter(r => r.status === 'posted' && !isSoftDeleted(r)).length), icon: <CheckSquare size={18} />, tone: 'success' },
         ]}
       />
 
@@ -240,6 +263,14 @@ export const PurchaseReturnsPage: React.FC = () => {
         ]}
         activeFilter={statusFilter}
         onFilterChange={(key) => setStatusFilter(key)}
+        actions={
+            <Can action="delete" module="purchases">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+                {t('softDelete.showDeleted')}
+              </label>
+            </Can>
+        }
       />
 
       <Card noPadding>
@@ -250,6 +281,7 @@ export const PurchaseReturnsPage: React.FC = () => {
             keyExtractor={(row) => row.id}
             isLoading={isLoading}
             emptyMessage={t('purchases.return.emptyTitle')}
+            rowClassName={(row) => softDeletedRowClassName(row)}
           />
         </div>
         <div className="border-t border-zinc-200 dark:border-zinc-800">
@@ -327,13 +359,13 @@ export const PurchaseReturnsPage: React.FC = () => {
         )}
       </Modal>
 
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={confirmDeleteAction}
-        title={t('purchases.return.deleteTitle')}
-        message={t('purchases.return.deleteConfirm')}
-        variant="danger"
+      <DeleteWithReasonDialog
+        isOpen={!!confirmDelete || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setConfirmDelete(null); setRestoreTarget(null); }}
+        onConfirm={restoreTarget ? handleRestoreConfirm : confirmDeleteAction}
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('purchases.return.deleteTitle')}
+        message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.returnNumber}"؟` : `${t('purchases.return.deleteConfirm')} "${returns.find(r => r.id === confirmDelete)?.returnNumber || ''}"؟`}
       />
 
       <ConfirmDialog

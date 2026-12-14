@@ -444,7 +444,7 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
       return { success: true, rows: [] };
     });
     vi.mocked(getDbAdapter).mockResolvedValue(posted as never);
-    const r1 = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID);
+    const r1 = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID, 'سبب تجريبي');
     expect(r1.success).toBe(false);
     expect(r1.error).toMatch(/posted invoice/i);
 
@@ -453,7 +453,7 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
       return { success: true, rows: [] };
     });
     vi.mocked(getDbAdapter).mockResolvedValue(paidDraft as never);
-    const r2 = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID);
+    const r2 = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID, 'سبب تجريبي');
     expect(r2.success).toBe(false);
     expect(r2.error).toMatch(/payments/i);
   });
@@ -465,7 +465,7 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     });
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await purchasesApi.deleteReturn(RETURN_ID, COMPANY_ID);
+    const res = await purchasesApi.deleteReturn(RETURN_ID, COMPANY_ID, 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/posted return/i);
   });
@@ -1467,7 +1467,7 @@ describe('purchasesApi invoice writes — Electron typed-RPC path', () => {
     bridge({
       deleteInvoice: async () => ({ success: true, rows: [{ status: 'posted', paid_amount: 0, id: null }] }),
     });
-    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID);
+    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID, 'سبب تجريبي');
     expect(res).toEqual({ success: false, error: 'Cannot delete posted invoice. Cancel it first.' });
   });
 
@@ -1475,7 +1475,7 @@ describe('purchasesApi invoice writes — Electron typed-RPC path', () => {
     bridge({
       deleteInvoice: async () => ({ success: true, rows: [{ status: 'draft', paid_amount: 50, id: null }] }),
     });
-    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID);
+    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID, 'سبب تجريبي');
     expect(res).toEqual({ success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' });
   });
 
@@ -1483,7 +1483,7 @@ describe('purchasesApi invoice writes — Electron typed-RPC path', () => {
     bridge({
       deleteInvoice: async () => ({ success: true, rows: [{ status: 'draft', paid_amount: 0, id: INVOICE_ID }] }),
     });
-    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID);
+    const res = await purchasesApi.deleteInvoice(INVOICE_ID, COMPANY_ID, 'سبب تجريبي');
     expect(res).toEqual({ success: true });
   });
 });

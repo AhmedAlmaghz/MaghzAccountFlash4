@@ -36,7 +36,7 @@ export const SalesCommissionReportPage: React.FC = () => {
               ROUND(($2 * i.total_amount) / 100.0, 2) AS commission_amount
          FROM sales_invoices i
          LEFT JOIN customers c ON c.id = i.customer_id
-        WHERE i.company_id = $1 AND i.status != 'cancelled'
+        WHERE i.company_id = $1 AND i.status != 'cancelled' AND i.deleted_at IS NULL
           AND ($3::date IS NULL OR i.date >= $3::date)
           AND ($4::date IS NULL OR i.date <= $4::date)
         ORDER BY i.date DESC`,

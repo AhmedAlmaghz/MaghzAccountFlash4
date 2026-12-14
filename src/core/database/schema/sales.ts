@@ -60,6 +60,10 @@ export const salesInvoices = pgTable('sales_invoices', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018): deleted_at IS NULL is the default visibility filter.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   // Multi-user optimistic concurrency: expectedVersion on update (409 on mismatch).
   docVersion: integer('doc_version').notNull().default(1),
   // P0-9 idempotency: AI tools forward ctx.idempotencyKey here; INSERT uses
@@ -152,6 +156,10 @@ export const salesReturns = pgTable('sales_returns', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018) — see sales_invoices above.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
   docVersion: integer('doc_version').notNull().default(1),
 });
 

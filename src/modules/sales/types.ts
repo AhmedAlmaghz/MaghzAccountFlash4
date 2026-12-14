@@ -66,6 +66,10 @@ export interface SalesInvoice {
   lines: SalesInvoiceLine[];
   createdBy?: string;
   updatedBy?: string;
+  /** Soft delete (0018) — set when the invoice is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }
 
 export interface SalesInvoiceLine {
@@ -167,6 +171,10 @@ export interface SalesReturn {
   lines: SalesReturnLine[];
   createdBy?: string;
   updatedBy?: string;
+  /** Soft delete (0018) — set when the return is deleted with a reason. */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deletedReason?: string | null;
 }
 
 export interface SalesReturnLine {

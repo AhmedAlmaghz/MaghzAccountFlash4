@@ -3,6 +3,7 @@ import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { safeUserId, resolveExistingUserId } from '@/core/utils/userIdValidator';
+import { validateDeleteReason } from '@/core/utils/softDelete';
 import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createCustomerSchema, createInvoiceSchema, createQuotationSchema, createSalesReturnSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
 import { YER_CODE } from '@/core/utils/currencyConverter';
@@ -133,7 +134,7 @@ export const salesApi = {
       const result = await adapter.query(
         `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
                   - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
                  - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
@@ -209,7 +210,7 @@ export const salesApi = {
       const dataResult = await adapter.query(
         `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
                   - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
                  - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
@@ -246,7 +247,7 @@ export const salesApi = {
       const result = await adapter.query(
         `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
                   - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
                   - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
                  - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
@@ -436,7 +437,7 @@ export const salesApi = {
                  total_amount as debit, 0::numeric as credit, notes,
                  1 as sort_type
           FROM sales_invoices
-          WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND COALESCE(payment_type, 'credit') <> 'cash'
+          WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
           UNION ALL
           SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number,
                  0::numeric as debit, pp.amount as credit, NULL::text as notes,
@@ -513,12 +514,12 @@ export const salesApi = {
   },
 
   // ─── Sales Invoices ───────────────────────────────────────────────────────
-  async getInvoices(companyId: string): Promise<{ success: boolean; data?: SalesInvoice[]; error?: string }> {
+  async getInvoices(companyId: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: SalesInvoice[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
-        const result = await invokeSalesRpc('getInvoices');
+        const result = await invokeSalesRpc('getInvoices', { includeDeleted: opts?.includeDeleted === true });
         return result.success
           ? { success: true, data: (result.rows || []).map((row: Record<string, unknown>) => mapInvoiceRow(row)) }
           : { success: false, error: result.error };
@@ -528,7 +529,7 @@ export const salesApi = {
         `SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.email as customer_email, c.address as customer_address, c.tax_number as customer_tax_number, c.balance as customer_balance, c.is_active as customer_is_active
         FROM sales_invoices i
         LEFT JOIN customers c ON i.customer_id = c.id
-        WHERE i.company_id = $1
+        WHERE i.company_id = $1${opts?.includeDeleted ? '' : ' AND i.deleted_at IS NULL'}
         ORDER BY i.date DESC`,
         [companyId]
       );
@@ -633,7 +634,7 @@ export const salesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; customerId?: string; createdBy?: string; invoiceNumber?: string }
+    filters?: { status?: string; customerId?: string; createdBy?: string; invoiceNumber?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<SalesInvoice>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -647,6 +648,7 @@ export const salesApi = {
           customerId: filters?.customerId,
           createdBy: filters?.createdBy,
           invoiceNumber: filters?.invoiceNumber,
+          includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -657,6 +659,8 @@ export const salesApi = {
 
       const conditions: string[] = ['i.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted invoices unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('i.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`i.status = $${params.length}`);
@@ -986,40 +990,58 @@ export const salesApi = {
     }
   },
 
-  async deleteInvoice(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteInvoice(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
-        const result = await invokeSalesRpc('deleteInvoice', { id });
+        const result = await invokeSalesRpc('deleteInvoice', { id, reason: String(reason).trim() });
         if (!result.success) return { success: false, error: result.error };
         const row = result.rows?.[0];
         if (!row) return { success: false, error: 'Invoice not found' };
-        if (String(row.status) !== 'draft') {
-          return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
-        }
-        if (Number(row.paid_amount) > 0) {
-          return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
+        if (!row.id) {
+          if (row.deleted_at) return { success: false, error: 'This invoice is already deleted' };
+          if (String(row.status) !== 'draft') {
+            return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
+          }
+          if (Number(row.paid_amount) > 0) {
+            return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
+          }
+          return { success: false, error: 'Invoice not found' };
         }
         return { success: true };
       }
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT status, paid_amount FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT status, paid_amount, deleted_at FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Invoice not found' };
       }
       const inv = check.rows[0] as Record<string, unknown>;
+      if (inv.deleted_at) {
+        return { success: false, error: 'This invoice is already deleted' };
+      }
       if (inv.status !== 'draft') {
         return { success: false, error: 'Cannot delete posted invoice. Cancel it first.' };
       }
       if (Number(inv.paid_amount) > 0) {
         return { success: false, error: 'Cannot delete invoice with payments. Refund the payment first.' };
       }
-      const result = await adapter.query('DELETE FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE sales_invoices
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
+      );
+      if (!result.success) return { success: false, error: result.error };
+      if (!result.rows || result.rows.length === 0) return { success: false, error: 'Invoice not found' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1035,7 +1057,7 @@ export const salesApi = {
       // fetch draft → build JE statements → ONE transaction that commits the
       // journal entry, the status flip and the customer balance together.
         const check = await adapter.query(
-         'SELECT customer_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3',
+         'SELECT customer_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL',
           [id, companyId, 'draft']
         );
       if (!check.success || !check.rows?.[0]) {
@@ -1296,7 +1318,7 @@ export const salesApi = {
           params: [id, companyId, preferredWh],
         },
         {
-          sql: `UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+          sql: `UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
           params: [id, companyId, safeUserIdValue],
         },
       ];
@@ -1668,19 +1690,19 @@ export const salesApi = {
   },
 
   // ─── Sales Returns ────────────────────────────────────────────────────────
-  async getReturns(companyId: string): Promise<{ success: boolean; data?: SalesReturn[]; error?: string }> {
+  async getReturns(companyId: string, opts?: { includeDeleted?: boolean }): Promise<{ success: boolean; data?: SalesReturn[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       if (isElectronPg()) {
-        const result = await invokeSalesRpc('getReturns');
+        const result = await invokeSalesRpc('getReturns', { includeDeleted: opts?.includeDeleted === true });
         return result.success
           ? { success: true, data: (result.rows || []).map((r: Record<string, unknown>) => mapReturnRow(r)) }
           : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
       const result = await adapter.query(
-        `SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id WHERE r.company_id = $1 ORDER BY r.date DESC`,
+        `SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id WHERE r.company_id = $1${opts?.includeDeleted ? '' : ' AND r.deleted_at IS NULL'} ORDER BY r.date DESC`,
         [companyId]
       );
       if (!result.success) return { success: false, error: result.error };
@@ -1695,7 +1717,7 @@ export const salesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; customerId?: string }
+    filters?: { status?: string; customerId?: string; includeDeleted?: boolean }
   ): Promise<PaginatedQueryResult<SalesReturn>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1707,6 +1729,7 @@ export const salesApi = {
           pageSize: ps,
           status: filters?.status,
           customerId: filters?.customerId,
+          includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1717,6 +1740,8 @@ export const salesApi = {
 
       const conditions: string[] = ['r.company_id = $1'];
       const params: unknown[] = [companyId];
+      // Soft delete (0018): hide deleted returns unless explicitly requested.
+      if (!filters?.includeDeleted) conditions.push('r.deleted_at IS NULL');
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`r.status = $${params.length}`);
@@ -1911,34 +1936,53 @@ export const salesApi = {
     }
   },
 
-  async deleteReturn(id: string, companyId: string): Promise<{ success: boolean; error?: string }> {
+  async deleteReturn(id: string, companyId: string, reason?: string, userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Soft delete (0018): a reason is mandatory — it is persisted on the row.
+      const reasonError = validateDeleteReason(reason);
+      if (reasonError) return { success: false, error: reasonError };
       if (isElectronPg()) {
-        const result = await invokeSalesRpc('deleteReturn', { id });
+        const result = await invokeSalesRpc('deleteReturn', { id, reason: String(reason).trim() });
         if (!result.success) return { success: false, error: result.error };
         const row = result.rows?.[0];
         if (!row) return { success: false, error: 'Return not found' };
-        if (String(row.status) !== 'draft') {
-          return { success: false, error: 'Cannot delete posted return. Cancel it first.' };
+        if (!row.id) {
+          if (row.deleted_at) return { success: false, error: 'This return is already deleted' };
+          if (String(row.status) !== 'draft') {
+            return { success: false, error: 'Cannot delete posted return. Cancel it first.' };
+          }
+          return { success: false, error: 'Return not found' };
         }
         return { success: true };
       }
       const adapter = await getDbAdapter();
       const check = await adapter.query(
-        'SELECT status FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT status, deleted_at FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
         return { success: false, error: 'Return not found' };
       }
-      const status = String((check.rows[0] as Record<string, unknown>).status);
+      const retRow = check.rows[0] as Record<string, unknown>;
+      if (retRow.deleted_at) {
+        return { success: false, error: 'This return is already deleted' };
+      }
+      const status = String(retRow.status);
       if (status !== 'draft') {
         return { success: false, error: 'Cannot delete posted return. Cancel it first.' };
       }
-      const result = await adapter.query('DELETE FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query<{ id: string }>(
+        `UPDATE sales_returns
+            SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL
+          RETURNING id`,
+        [id, companyId, safeUserId(userId), String(reason).trim()]
+      );
+      if (!result.success) return { success: false, error: result.error };
+      if (!result.rows || result.rows.length === 0) return { success: false, error: 'Return not found' };
+      return { success: true };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1953,7 +1997,7 @@ export const salesApi = {
       // ── Unified atomic contract (single code path): JE + stock movements +
       // status flip + customer balance all commit together or not at all.
       const check = await adapter.query(
-        'SELECT sr.customer_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3',
+        'SELECT sr.customer_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL',
         [id, companyId, 'draft']
       );
       if (!check.success || !check.rows?.[0]) {
@@ -2111,7 +2155,7 @@ export const salesApi = {
         // FIFO restoration layers ride the same atomic batch.
         ...fifoRestores,
         {
-          sql: `UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+          sql: `UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
           params: [id, companyId, safeUserIdValue],
         },
       ];
@@ -2168,6 +2212,10 @@ function mapInvoiceRow(row: Record<string, unknown>): SalesInvoice {
     status: String(row.status) as SalesInvoice['status'],
     notes: row.notes ? String(row.notes) : undefined,
     attachments: parseJsonAttachments(row.attachments),
+    // Soft delete (0018).
+    deletedAt: row.deleted_at ? String(row.deleted_at) : null,
+    deletedBy: row.deleted_by ? String(row.deleted_by) : null,
+    deletedReason: row.deleted_reason ? String(row.deleted_reason) : null,
     lines: [],
   };
 }
@@ -2263,6 +2311,10 @@ function mapReturnRow(row: Record<string, unknown>): SalesReturn {
     cashBoxId: row.cash_box_id ? String(row.cash_box_id) : undefined,
     status: String(row.status) as SalesReturn['status'],
     notes: row.notes ? String(row.notes) : undefined,
+    // Soft delete (0018).
+    deletedAt: row.deleted_at ? String(row.deleted_at) : null,
+    deletedBy: row.deleted_by ? String(row.deleted_by) : null,
+    deletedReason: row.deleted_reason ? String(row.deleted_reason) : null,
     lines: [],
   };
 }

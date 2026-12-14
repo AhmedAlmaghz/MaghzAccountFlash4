@@ -113,7 +113,7 @@ beforeAll(async () => {
 /** Run the production predicate with a given search term. */
 async function searchReceipt(term: string | null): Promise<string[]> {
   const sql = rpcSql('accounting.getReceiptVouchersPaginated');
-  const res = await query(sql, [companyId, null, null, term, 50, 0]);
+  const res = await query(sql, [companyId, null, null, term, 50, 0, false]);
   expect(res.success, res.error).toBe(true);
   return (res.rows || [])
     .filter((r) => r.voucher_number)
@@ -146,7 +146,7 @@ describe('receipt voucher search — Electron and fallback must agree', () => {
 
   it('reports a total that matches the filtered rows, not the table', async () => {
     const sql = rpcSql('accounting.getReceiptVouchersPaginated');
-    const res = await query(sql, [companyId, null, null, '%PAPER-777%', 50, 0]);
+    const res = await query(sql, [companyId, null, null, '%PAPER-777%', 50, 0, false]);
     expect(res.success, res.error).toBe(true);
     const withRow = (res.rows || []).filter((r) => r.voucher_number);
     expect(withRow).toHaveLength(1);

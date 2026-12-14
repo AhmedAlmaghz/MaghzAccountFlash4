@@ -119,8 +119,8 @@ export function usePurchaseInvoices(companyId: string) {
     return result;
   }, [companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await purchasesApi.deleteInvoice(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await purchasesApi.deleteInvoice(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) {
       setInvoices(prev => prev.filter(inv => inv.id !== id));
     }
@@ -141,13 +141,14 @@ export function usePurchaseInvoices(companyId: string) {
 export interface PurchaseInvoiceFilters {
   status?: string;
   supplierId?: string;
+  includeDeleted?: boolean;
 }
 
 export function usePurchaseInvoicesPaginated(companyId: string, filters?: PurchaseInvoiceFilters) {
   const user = useAuthStore((s) => s.user);
   const { reload: reloadList, ...list } = usePaginatedList<PurchaseInvoice>(
     (page, pageSize) => purchasesApi.getInvoicesPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.supplierId]
+    [companyId, filters?.status, filters?.supplierId, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<PurchaseInvoice, 'id'>) => {
@@ -162,8 +163,8 @@ export function usePurchaseInvoicesPaginated(companyId: string, filters?: Purcha
     return result;
   }, [reloadList, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await purchasesApi.deleteInvoice(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await purchasesApi.deleteInvoice(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);
@@ -341,8 +342,8 @@ export function usePurchaseReturns(companyId: string) {
     return result;
   }, [companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await purchasesApi.deleteReturn(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await purchasesApi.deleteReturn(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) {
       setReturns(prev => prev.filter(r => r.id !== id));
     }
@@ -415,13 +416,14 @@ export function usePurchaseOrdersPaginated(companyId: string, filters?: OrderFil
 export interface PurchaseReturnFilters {
   status?: string;
   supplierId?: string;
+  includeDeleted?: boolean;
 }
 
 export function usePurchaseReturnsPaginated(companyId: string, filters?: PurchaseReturnFilters) {
   const user = useAuthStore((s) => s.user);
   const { reload: reloadList, ...list } = usePaginatedList<PurchaseReturn>(
     (page, pageSize) => purchasesApi.getReturnsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.supplierId]
+    [companyId, filters?.status, filters?.supplierId, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<PurchaseReturn, 'id'>) => {
@@ -436,8 +438,8 @@ export function usePurchaseReturnsPaginated(companyId: string, filters?: Purchas
     return result;
   }, [reloadList, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await purchasesApi.deleteReturn(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await purchasesApi.deleteReturn(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);

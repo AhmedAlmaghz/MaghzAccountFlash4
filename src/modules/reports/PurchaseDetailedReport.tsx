@@ -91,7 +91,7 @@ export const PurchaseDetailedReport: React.FC = () => {
            LEFT JOIN suppliers s ON s.id = i.supplier_id
            LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id
           WHERE i.company_id = $1::uuid
-            AND i.status != 'cancelled'
+            AND i.status != 'cancelled' AND i.deleted_at IS NULL
             AND ($2::date IS NULL OR i.date >= $2::date)
             AND ($3::date IS NULL OR i.date <= $3::date)
           ORDER BY i.date DESC, i.invoice_number DESC`,

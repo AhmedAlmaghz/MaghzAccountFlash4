@@ -46,7 +46,7 @@ export const TrialBalancePage: React.FC = () => {
          LEFT JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
            AND je.transaction_id IN (
              SELECT id FROM transactions t
-             WHERE t.company_id = $1::uuid AND t.status = 'posted'
+             WHERE t.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
                AND ($2::date IS NULL OR t.date >= $2::date)
                AND ($3::date IS NULL OR t.date <= $3::date)
            )

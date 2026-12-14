@@ -144,7 +144,7 @@ describe('create_and_post wizards — cash support', () => {
       ctx,
     )) as Record<string, unknown>;
     expect(res.error).toMatch(/فشل الترحيل/);
-    expect(salesApi.deleteInvoice).toHaveBeenCalledWith('inv-1', ctx.companyId);
+    expect(salesApi.deleteInvoice).toHaveBeenCalledWith('inv-1', ctx.companyId, 'تراجع تلقائي: فشل ترحيل الفاتورة بعد إنشائها', ctx.userId);
     // P2: the rollback result is verified, not asserted blindly.
     expect(res.rolledBack).toBe(true);
   });

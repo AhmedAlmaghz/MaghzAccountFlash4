@@ -37,6 +37,11 @@ export const transactions = pgTable('transactions', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  // Soft delete (0018): flagged rows are excluded from lists/reports/totals
+  // by default (`deleted_at IS NULL`) and restorable from the deleted register.
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  deletedReason: text('deleted_reason'),
 });
 
 // ─── Accounting Periods (fiscal lock: annual + sub-periods, open/soft_closed/closed) ──

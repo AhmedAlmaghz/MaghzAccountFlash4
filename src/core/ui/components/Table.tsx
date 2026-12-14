@@ -29,6 +29,12 @@ export interface TableProps<T> {
   emptyMessage?: string;
   className?: string;
   onRowClick?: (row: T) => void;
+  /**
+   * Per-row extra classes (e.g. soft-deleted rows rendered in red with
+   * strikethrough). Applied to desktop cells (tail-merge wins over the base
+   * cell color) and to the mobile card root.
+   */
+  rowClassName?: (row: T) => string | undefined;
 }
 
 function cellValue<T>(row: T, col: TableProps<T>['columns'][number]): React.ReactNode {
@@ -61,7 +67,8 @@ function MobileCards<T>({
   keyExtractor,
   onRowClick,
   emptyMessage,
-}: Pick<TableProps<T>, 'data' | 'columns' | 'keyExtractor' | 'onRowClick'> & { emptyMessage: string }) {
+  rowClassName,
+}: Pick<TableProps<T>, 'data' | 'columns' | 'keyExtractor' | 'onRowClick' | 'rowClassName'> & { emptyMessage: string }) {
   const titleCol = columns.find((c) => c.mobile === 'title') ?? columns[0];
   const subtitleCol = columns.find((c) => c.mobile === 'subtitle');
   const statusCol = columns.find((c) => c.mobile === 'status');
@@ -87,7 +94,8 @@ function MobileCards<T>({
           className={cn(
             'bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-4 shadow-card',
             'transition-all duration-150 active:scale-[0.99]',
-            onRowClick && 'cursor-pointer hover:shadow-lift hover:border-primary-200 dark:hover:border-primary-800'
+            onRowClick && 'cursor-pointer hover:shadow-lift hover:border-primary-200 dark:hover:border-primary-800',
+            rowClassName?.(row)
           )}
         >
           {/* Card head: title + status badge */}
@@ -144,6 +152,7 @@ function TableNoMemo<T>({
   emptyMessage,
   className,
   onRowClick,
+  rowClassName,
 }: TableProps<T>) {
   const { t } = useTranslation();
   const resolvedEmptyMessage = emptyMessage ?? t('common.noData');
@@ -173,6 +182,7 @@ function TableNoMemo<T>({
           keyExtractor={keyExtractor}
           onRowClick={onRowClick}
           emptyMessage={resolvedEmptyMessage}
+          rowClassName={rowClassName}
         />
       </div>
 
@@ -216,7 +226,8 @@ function TableNoMemo<T>({
                     key={col.key}
                     className={cn(
                       'px-4 py-3.5 text-sm text-zinc-700 dark:text-zinc-200 whitespace-nowrap',
-                      alignClass[col.align || 'left']
+                      alignClass[col.align || 'left'],
+                      rowClassName?.(row)
                     )}
                   >
                     {col.render ? col.render(row, rowIndex) : (() => {

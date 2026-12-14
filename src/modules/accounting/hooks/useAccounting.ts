@@ -157,8 +157,8 @@ export function useTransactions(companyId: string) {
     return result;
   }, [companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deleteTransaction(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deleteTransaction(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) {
       setTransactions(prev => prev.filter(t => t.id !== id));
     }
@@ -171,12 +171,13 @@ export function useTransactions(companyId: string) {
 export interface TransactionFilters {
   status?: string;
   createdBy?: string;
+  includeDeleted?: boolean;
 }
 
 export function useTransactionsPaginated(companyId: string, filters?: TransactionFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<Transaction>(
     (page, pageSize) => accountingApi.getTransactionsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.createdBy]
+    [companyId, filters?.status, filters?.createdBy, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<Transaction, 'id'>) => {
@@ -214,8 +215,8 @@ export function useTransactionsPaginated(companyId: string, filters?: Transactio
     return result;
   }, [reloadList, companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deleteTransaction(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deleteTransaction(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);
@@ -336,8 +337,8 @@ export function useReceiptVouchers(companyId: string) {
     return result;
   }, [companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deleteReceiptVoucher(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deleteReceiptVoucher(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) {
       setVouchers(prev => prev.filter(v => v.id !== id));
     }
@@ -351,12 +352,13 @@ export interface ReceiptVoucherFilters {
   status?: string;
   search?: string;
   paymentMethod?: string;
+  includeDeleted?: boolean;
 }
 
 export function useReceiptVouchersPaginated(companyId: string, filters?: ReceiptVoucherFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<ReceiptVoucher>(
     (page, pageSize) => accountingApi.getReceiptVouchersPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.search, filters?.paymentMethod]
+    [companyId, filters?.status, filters?.search, filters?.paymentMethod, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<ReceiptVoucher, 'id'>) => {
@@ -375,8 +377,8 @@ export function useReceiptVouchersPaginated(companyId: string, filters?: Receipt
     return result;
   }, [reloadList, companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deleteReceiptVoucher(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deleteReceiptVoucher(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);
@@ -440,8 +442,8 @@ export function usePaymentVouchers(companyId: string) {
     return result;
   }, [companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deletePaymentVoucher(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deletePaymentVoucher(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) {
       setVouchers(prev => prev.filter(v => v.id !== id));
     }
@@ -455,12 +457,13 @@ export interface PaymentVoucherFilters {
   status?: string;
   search?: string;
   paymentMethod?: string;
+  includeDeleted?: boolean;
 }
 
 export function usePaymentVouchersPaginated(companyId: string, filters?: PaymentVoucherFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<PaymentVoucher>(
     (page, pageSize) => accountingApi.getPaymentVouchersPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.search, filters?.paymentMethod]
+    [companyId, filters?.status, filters?.search, filters?.paymentMethod, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<PaymentVoucher, 'id'>) => {
@@ -479,8 +482,8 @@ export function usePaymentVouchersPaginated(companyId: string, filters?: Payment
     return result;
   }, [reloadList, companyId]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await accountingApi.deletePaymentVoucher(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await accountingApi.deletePaymentVoucher(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);

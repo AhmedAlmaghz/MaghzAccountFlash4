@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileText, Plus, CheckSquare, BookOpen, Printer, Wallet, Layers, ShoppingCart, Store,
-Receipt, Undo2 } from 'lucide-react';
+Receipt, Undo2, RotateCcw } from 'lucide-react';
 import { printDocument } from '@/core/utils/printDocument';
 import { todayIso } from '@/core/utils/aging';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
@@ -13,6 +13,8 @@ import { Card, Button, Modal, Pagination, Can, DynamicTable, PageHeader, StatsGr
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { DeleteWithReasonDialog } from '@/core/ui/components/DeleteWithReasonDialog';
+import { isSoftDeleted, softDeletedRowClassName, restoreSoftDeletedDocument } from '@/core/utils/softDelete';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { usePurchaseInvoicesPaginated } from '../hooks/usePurchases';
 import { useAppStore } from '@/core/store';
@@ -33,8 +35,9 @@ export const PurchaseInvoicesPage: React.FC = () => {
   const user = useAuthStore(state => state.user);
   const { showToggle: showOwnerToggle, isOwnOnly, toggleOwnOnly } = useOwnerFilter([], 'purchases');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [showDeleted, setShowDeleted] = useState(false);
   const [search, setSearch] = useState('');
-  const invoiceFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
+  const invoiceFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
   const {
     invoices,
     total,
@@ -68,6 +71,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
   const [viewModalOpen, setViewModalOpen] = useState(false);
   const showDiscount = settings?.invoiceShowDiscount ?? true;
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<PurchaseInvoice | null>(null);
   const [confirmPost, setConfirmPost] = useState<string | null>(null);
   const [postingId, setPostingId] = useState<string | null>(null);
   const [selectedInvoice, setSelectedInvoice] = useState<PurchaseInvoice | null>(null);
@@ -96,19 +100,33 @@ export const PurchaseInvoicesPage: React.FC = () => {
     setConfirmDelete(id);
   }, []);
 
-  const confirmDeleteAction = useCallback(async () => {
+  const confirmDeleteAction = useCallback(async (reason: string) => {
     if (!confirmDelete || !activeCompany?.id) return;
-    await remove(confirmDelete);
+    const res = await remove(confirmDelete, reason);
+    if (!res.success) {
+      addToast('error', res.error || t('common.error'));
+      return;
+    }
     addToast('success', t('purchases.invoice.deleted'));
     await logAudit({
       userId: user?.id || '',
+      username: user?.username,
       action: 'delete',
       tableName: 'purchase_invoices',
       recordId: confirmDelete,
+      newValues: { deletedReason: reason },
       companyId: activeCompany.id,
     });
     setConfirmDelete(null);
   }, [confirmDelete, activeCompany, remove, user, addToast, t]);
+
+  const handleRestoreConfirm = useCallback(async (reason: string) => {
+    if (!restoreTarget || !activeCompany?.id) return;
+    const res = await restoreSoftDeletedDocument(activeCompany.id, 'purchase_invoice', restoreTarget.id, reason, { userId: user?.id, username: user?.username });
+    if (res.success) { addToast('success', t('softDelete.restored')); await reload(); }
+    else addToast('error', res.error || t('common.error'));
+    setRestoreTarget(null);
+  }, [restoreTarget, activeCompany, reload, user, addToast, t]);
 
   const handlePost = useCallback(async (invoice: PurchaseInvoice) => {
     setConfirmPost(invoice.id);
@@ -335,18 +353,25 @@ export const PurchaseInvoicesPage: React.FC = () => {
           <div className="flex items-center gap-1">
             <ActionButtons
               onView={() => openView(inv)}
-              onEdit={inv.status === 'draft' ? () => handleEditRow(inv) : undefined}
-              onDelete={inv.status === 'draft' ? () => handleDelete(inv.id) : undefined}
+              onEdit={inv.status === 'draft' && !isSoftDeleted(inv) ? () => handleEditRow(inv) : undefined}
+              onDelete={inv.status === 'draft' && !isSoftDeleted(inv) ? () => handleDelete(inv.id) : undefined}
               onPrint={() => handlePrint(inv)}
               onExport={undefined}
               showView
-              showEdit={inv.status === 'draft'}
-              showDelete={inv.status === 'draft'}
+              showEdit={inv.status === 'draft' && !isSoftDeleted(inv)}
+              showDelete={inv.status === 'draft' && !isSoftDeleted(inv)}
               showPrint
               showExport={false}
               disabled={isPosting}
             />
-            {inv.status === 'draft' && (
+            {isSoftDeleted(inv) && (
+              <Can action="delete" module="purchases">
+                <Button size="sm" variant="ghost" title={t('softDelete.restore')} aria-label={t('softDelete.restore')} onClick={() => setRestoreTarget(inv)}>
+                  <RotateCcw size={14} />
+                </Button>
+              </Can>
+            )}
+            {inv.status === 'draft' && !isSoftDeleted(inv) && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -358,12 +383,12 @@ export const PurchaseInvoicesPage: React.FC = () => {
                 {isPosting ? t('loading') : t('accounting.post')}
               </Button>
             )}
-              {inv.status !== 'draft' && (
+              {inv.status !== 'draft' && !isSoftDeleted(inv) && (
                 <span className="text-xs text-zinc-400 flex items-center gap-1 mr-2">
                   <BookOpen size={12} /> {t('accounting.posted')}
                 </span>
               )}
-              {['posted', 'partially_paid', 'paid'].includes(inv.status) && (
+              {['posted', 'partially_paid', 'paid'].includes(inv.status) && !isSoftDeleted(inv) && (
                 <Can action="post" module="purchases">
                   <Button
                     size="sm"
@@ -383,9 +408,9 @@ export const PurchaseInvoicesPage: React.FC = () => {
   ], [t, postingId, openView, handleEditRow, handleDelete, handlePrint, handlePost, formatCurrency, formatDate, getUserName, showDiscount]);
 
   const kpis = useMemo(() => {
-    const active = invoices.filter(i => i.status !== 'cancelled');
-    const posted = invoices.filter(i => i.status === 'posted');
-    const drafts = invoices.filter(i => i.status === 'draft').length;
+    const active = invoices.filter(i => i.status !== 'cancelled' && !isSoftDeleted(i));
+    const posted = invoices.filter(i => i.status === 'posted' && !isSoftDeleted(i));
+    const drafts = invoices.filter(i => i.status === 'draft' && !isSoftDeleted(i)).length;
     const totalPosted = posted.reduce((s, i) => s + Number(i.totalAmount || 0), 0);
     const outstanding = active.reduce((s, i) => s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)), 0);
     return { drafts, totalPosted, outstanding };
@@ -445,6 +470,13 @@ export const PurchaseInvoicesPage: React.FC = () => {
         actions={
           <>
             <OwnerFilterToggle isOwnOnly={isOwnOnly} showToggle={showOwnerToggle} onToggle={toggleOwnOnly} />
+            <Can action="delete" module="purchases">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                <input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-4 w-4 rounded border-slate-300 accent-rose-600" />
+                {t('softDelete.showDeleted')}
+              </label>
+            </Can>
+
             <Button size="sm" variant="ghost" onClick={handleExportExcel} className="gap-1.5">
               <FileText size={15} className="text-emerald-600" /> <span className="hidden sm:inline text-xs">{t('common.excel')}</span>
             </Button>
@@ -464,6 +496,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
             isLoading={isLoading}
             emptyMessage={t('purchases.invoice.emptyTitle')}
             serverPaginated
+            rowClassName={(row) => softDeletedRowClassName(row)}
           />
         </div>
         <div className="border-t border-zinc-200 dark:border-zinc-800">
@@ -539,14 +572,14 @@ export const PurchaseInvoicesPage: React.FC = () => {
         )}
       </Modal>
 
-      {/* Confirm Delete */}
-      <ConfirmDialog
-        isOpen={!!confirmDelete}
-        onClose={() => setConfirmDelete(null)}
-        onConfirm={confirmDeleteAction}
-        title={t('purchases.invoice.deleteTitle')}
-        message={t('purchases.invoice.deleteConfirm')}
-        variant="danger"
+      {/* Confirm Delete (soft delete with reason) / Restore */}
+      <DeleteWithReasonDialog
+        isOpen={!!confirmDelete || !!restoreTarget}
+        mode={restoreTarget ? 'restore' : 'delete'}
+        onClose={() => { setConfirmDelete(null); setRestoreTarget(null); }}
+        onConfirm={restoreTarget ? handleRestoreConfirm : confirmDeleteAction}
+        title={restoreTarget ? t('softDelete.restoreTitle') : t('purchases.invoice.deleteTitle')}
+        message={restoreTarget ? `${t('softDelete.restoreTitle')} "${restoreTarget.invoiceNumber}"؟` : `${t('purchases.invoice.deleteConfirm')} "${invoices.find(i => i.id === confirmDelete)?.invoiceNumber || ''}"؟`}
       />
 
       {/* Confirm Post */}

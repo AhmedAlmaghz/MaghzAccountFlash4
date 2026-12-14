@@ -459,7 +459,7 @@ describe('salesApi.deleteInvoice protection', () => {
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001');
+    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/posted/i);
   });
@@ -471,7 +471,7 @@ describe('salesApi.deleteInvoice protection', () => {
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001');
+    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/payment/i);
   });
@@ -481,11 +481,11 @@ describe('salesApi.deleteInvoice protection', () => {
       if (sql.startsWith('SELECT')) {
         return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
       }
-      return { success: true, rows: [] };
+      return { success: true, rows: [{ id: '00000000-0000-0000-0000-000000000020' }] };
     });
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001');
+    const res = await salesApi.deleteInvoice('00000000-0000-0000-0000-000000000020', '00000000-0000-0000-0000-000000000001', 'سبب تجريبي');
     expect(res.success).toBe(true);
   });
 });
@@ -1011,7 +1011,7 @@ describe('salesApi.deleteReturn protection', () => {
     }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
-    const res = await salesApi.deleteReturn('r-1', 'comp-1');
+    const res = await salesApi.deleteReturn('r-1', 'comp-1', 'سبب تجريبي');
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/posted/i);
   });

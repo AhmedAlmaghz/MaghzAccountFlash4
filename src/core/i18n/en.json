@@ -51,6 +51,42 @@
     "myDocsOnly": "My documents only",
     "allDocs": "All documents"
   },
+  "softDelete": {
+    "title": "Soft delete",
+    "restoreTitle": "Restore document",
+    "reasonLabel": "Deletion reason",
+    "restoreReasonLabel": "Restore reason",
+    "reasonPlaceholder": "Write the deletion reason… (kept with the document and in the audit log)",
+    "restoreReasonPlaceholder": "Write the restore reason… (recorded in the audit log)",
+    "reasonRequired": "A deletion reason is required",
+    "hint": "The document will be hidden from lists, reports and totals, but kept for review and control and can be restored from the deleted-documents register.",
+    "restoreHint": "The deleted document will return to lists, reports and totals, and the restore reason is recorded in the audit log.",
+    "deletedBadge": "Deleted",
+    "showDeleted": "Show deleted",
+    "restore": "Restore",
+    "deletedDocuments": "Deleted documents register",
+    "alreadyDeleted": "This document is already deleted",
+    "restored": "Document restored",
+    "deleted": "Document soft-deleted",
+    "noDeleted": "No deleted documents",
+    "registerSubtitle": "Soft-deleted documents for review and control — shown here only, excluded from lists, reports and totals, and restorable",
+    "columns": {
+      "type": "Document type",
+      "number": "Document number",
+      "deletedAt": "Deleted at",
+      "deletedBy": "Deleted by"
+    },
+    "types": {
+      "transaction": "Journal entry",
+      "receipt_voucher": "Receipt voucher",
+      "payment_voucher": "Payment voucher",
+      "sales_invoice": "Sales invoice",
+      "purchase_invoice": "Purchase invoice",
+      "sales_return": "Sales return",
+      "purchase_return": "Purchase return",
+      "work_order": "Work order"
+    }
+  },
   "export": "Export",
   "print": {
     "title": "Print",

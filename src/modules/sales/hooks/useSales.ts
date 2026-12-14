@@ -121,8 +121,8 @@ export function useInvoices(companyId: string) {
     return result;
   }, [load, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await salesApi.deleteInvoice(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await salesApi.deleteInvoice(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await load();
     return result;
   }, [load, companyId]);
@@ -205,8 +205,8 @@ export function useReturns(companyId: string) {
     return result;
   }, [load, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await salesApi.deleteReturn(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await salesApi.deleteReturn(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await load();
     return result;
   }, [load, companyId]);
@@ -296,12 +296,13 @@ export interface InvoiceFilters {
   status?: string;
   customerId?: string;
   createdBy?: string;
+  includeDeleted?: boolean;
 }
 
 export function useInvoicesPaginated(companyId: string, filters?: InvoiceFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<SalesInvoice>(
     (page, pageSize) => salesApi.getInvoicesPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.customerId, filters?.createdBy]
+    [companyId, filters?.status, filters?.customerId, filters?.createdBy, filters?.includeDeleted]
   );
   const user = useAuthStore((s) => s.user);
 
@@ -317,8 +318,8 @@ export function useInvoicesPaginated(companyId: string, filters?: InvoiceFilters
     return result;
   }, [reloadList, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await salesApi.deleteInvoice(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await salesApi.deleteInvoice(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);
@@ -402,12 +403,13 @@ export function useQuotationsPaginated(companyId: string, filters?: QuotationFil
 export interface ReturnFilters {
   status?: string;
   customerId?: string;
+  includeDeleted?: boolean;
 }
 
 export function useReturnsPaginated(companyId: string, filters?: ReturnFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<SalesReturn>(
     (page, pageSize) => salesApi.getReturnsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.customerId]
+    [companyId, filters?.status, filters?.customerId, filters?.includeDeleted]
   );
   const user = useAuthStore((s) => s.user);
 
@@ -423,8 +425,8 @@ export function useReturnsPaginated(companyId: string, filters?: ReturnFilters) 
     return result;
   }, [reloadList, companyId, user?.id]);
 
-  const remove = useCallback(async (id: string) => {
-    const result = await salesApi.deleteReturn(id, companyId);
+  const remove = useCallback(async (id: string, reason?: string) => {
+    const result = await salesApi.deleteReturn(id, companyId, reason, useAuthStore.getState().user?.id);
     if (result.success) await reloadList();
     return result;
   }, [reloadList, companyId]);

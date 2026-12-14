@@ -533,14 +533,17 @@ export const manufacturingWriteTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         workOrderId: { type: 'string', description: 'معرف أمر التشغيل (UUID)' },
+        reason: { type: 'string', description: 'سبب الحذف (إلزامي — يُحفظ مع المستند المحذوف صورياً)' },
       },
-      required: ['workOrderId'],
+      required: ['workOrderId', 'reason'],
     },
     summarizeArgs: (a) => `حذف أمر تشغيل: ${a.workOrderId}`,
     execute: async (args, ctx) => {
       const workOrderId = str(args.workOrderId);
       if (!workOrderId) return { error: 'workOrderId مطلوب — استخدم manufacturing.get_work_orders أولاً' };
-      const res = await manufacturingApi.deleteWorkOrder(workOrderId, ctx.companyId);
+      const reason = str(args.reason);
+      if (!reason) return { error: 'reason مطلوب — سبب الحذف إلزامي' };
+      const res = await manufacturingApi.deleteWorkOrder(workOrderId, ctx.companyId, reason, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل حذف أمر التشغيل' };
       return { deleted: true, workOrderId };
     },
