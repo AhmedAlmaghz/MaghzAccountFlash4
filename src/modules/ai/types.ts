@@ -52,6 +52,14 @@ export interface LlmToolCallResult {
   arguments: Record<string, unknown>;
   /** Raw function object from the provider response — preserves extra fields (e.g. Gemini thought_signature). */
   function?: Record<string, unknown>;
+  /**
+   * Phase-23: the provider's argument JSON was truncated (output ceiling)
+   * and could not be parsed — `arguments` is a meaningless {}. The engine
+   * must refuse to execute this call and tell the model to re-emit in
+   * smaller chunks (draft appends), instead of carding an empty/garbled
+   * call whose omitted remainder is silently forgotten.
+   */
+  argsTruncated?: boolean;
 }
 
 export interface LlmCompletionData {
@@ -64,6 +72,12 @@ export interface LlmCompletionData {
    * primary. Optional — transports set it, the engine ignores it.
    */
   failoverFrom?: string | null;
+  /**
+   * Phase-25: provider cut a TEXT answer at the output ceiling
+   * (finish_reason 'length'). The finalize path discloses it instead of
+   * presenting a truncated reply as complete.
+   */
+  textTruncated?: boolean;
 }
 
 // ─── Public AI configuration (as seen by the renderer — key always masked) ──
@@ -77,7 +91,7 @@ export interface AiPublicConfig {
   maskedKey: string | null;
   keySource: 'env' | 'db' | null;
   /** How the browser-mode key is stored at rest (P1-1). */
-  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'none';
+  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'foreign-envelope' | 'none';
   /** Browser-only kill-switch (P1-1): when true the browser bridge refuses all LLM traffic. */
   browserDisabled: boolean;
   /** Session token budget (B2): max total tokens per chat session; null/0 = unlimited. */
@@ -129,6 +143,10 @@ export interface AiSaveSessionPayload {
   sessionId?: string | null;
   title: string | null;
   messages: ChatMessage[];
+  /** P1 append-only persistence: when true, only INSERT new messages
+   *  (skip DELETE + header UPDATE). Caller must filter `messages` to new
+   *  ones and preserve their original sort_order. */
+  appendOnly?: boolean;
 }
 
 // ─── Streaming ──────────────────────────────────────────────────────────────
@@ -176,9 +194,40 @@ export interface ToolContext {
   userId: string;
   /** Present on calls issued by the chat engine; absent in raw unit tests. */
   ledger?: ToolLedgerView;
+  /** Stable at-most-once key for writes; tools may forward to server idempotency. */
+  idempotencyKey?: string;
+  /**
+   * Hash of the originating user request (Phase-23). Batch creation paths
+   * stamp it on the batch row; the worker's re-entry twin guard uses it
+   * (with the item idempotency key) to skip exact re-executions of the
+   * same command in later sessions. Absent outside the engine loop.
+   */
+  requestHash?: string;
+  /**
+   * Post-gate intent (2026-12-10 directive): true ONLY when the user's
+   * originating text explicitly asked to post (see engine/postGate.ts).
+   * Posting tools + posted-status creates are refused when absent/false.
+   * Stamped by the chat engine at send time and re-stamped by the batch
+   * worker from the persisted batch intent — never model-controlled.
+   */
+  postRequested?: boolean;
 }
 
-export type ToolDangerLevel = 'read' | 'write';
+/**
+ * Danger levels (Phase-4): 'read' executes silently; 'write' creates/
+ * edits drafts and needs confirmation; 'post' is a write whose effect is
+ * POSTING (pay_/post_/apply_ financial actions — JE created, stock moved,
+ * balances settled). 'post' shares every write safeguard (confirmation,
+ * audit, idempotency, write rate bucket, write timeout) and additionally
+ * marks the card/audit trail as a posting. Use isWriteDanger() for the
+ * write-like checks — never compare against 'write' alone.
+ */
+export type ToolDangerLevel = 'read' | 'write' | 'post';
+
+/** True for write-like levels ('write' | 'post') — everything a read is not. */
+export function isWriteDanger(level: ToolDangerLevel | undefined): boolean {
+  return level !== undefined && level !== 'read';
+}
 
 export interface ToolDefinition {
   /** Unique tool name sent to the LLM, e.g. 'sales.get_invoices'. */
@@ -189,6 +238,13 @@ export interface ToolDefinition {
   labelAr: string;
   /** RBAC permission required to execute — checked before every run. */
   permission: Permission;
+  /**
+   * Phase-1: additional permissions a COMPOSITE tool needs beyond its
+   * primary gate (e.g. create_and_post needs create AND post). Visibility
+   * (registry) and execution (executor) require ALL of them — a wizard
+   * must never widen authority past its strongest declared step.
+   */
+  alsoRequires?: Permission[];
   /** 'write' tools always require explicit user confirmation. */
   dangerLevel: ToolDangerLevel;
   /** JSON Schema object describing the tool parameters (sent to the LLM). */
@@ -203,9 +259,9 @@ export interface ToolDefinition {
    * Human-readable summary of a call — shown on the confirmation card
    * before execution of write tools.
    */
-  summarizeArgs?: (args: Record<string, unknown>) => string;
+  summarizeArgs?: (args: Record<string, unknown>, ctx?: ToolContext) => string | Promise<string>;
   /** Executes the tool against module APIs. companyId/userId injected via ctx. */
-  execute: (args: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
+  execute: (args: Record<string, unknown>, ctx: ToolContext, signal?: AbortSignal) => Promise<unknown>;
 }
 
 // ─── UI chat messages ───────────────────────────────────────────────────────
@@ -225,6 +281,8 @@ export interface PendingToolCall {
   argsSummary?: string;
   status: ToolCallStatus;
   dangerLevel: ToolDangerLevel;
+  /** Gemini thought_signature — persisted + restored for thought-chaining. */
+  thoughtSignature?: string;
   /** Compact string summary of the execution result (success or error). */
   resultSummary?: string;
   /**

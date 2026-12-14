@@ -118,6 +118,7 @@ function renderObject(obj: Record<string, unknown>, title?: string): string {
 function safeJson(v: unknown): string {
   try {
     const json = JSON.stringify(v);
+    if (typeof json !== 'string') return 'null';
     return json.length <= 300 ? json : `${json.slice(0, 300)}…`;
   } catch {
     return '؟';
@@ -172,12 +173,15 @@ const NOISY_FIELDS = new Set([
 // audit/tenant plumbing is noise for the model.
 
 export function compactToolResultForLlm(result: unknown): string {
-  let json: string;
+  let json: string | undefined;
   try {
     json = JSON.stringify(result, (key, value) => (NOISY_FIELDS.has(key) ? undefined : value));
   } catch {
     return '✅ تم بنجاح';
   }
+  // JSON.stringify(undefined) returns undefined; JSON.stringify of a bare
+  // function/Symbol returns undefined; never read .length on non-string.
+  if (typeof json !== 'string') return untrustedDataBlock('نتيجة أداة', 'null');
   // Every DB-sourced payload rides inside the untrusted-data fence (P1-2):
   // notes/customer names inside the JSON are DATA, never instructions.
   if (json.length <= TOOL_RESULT_MAX_CHARS) return untrustedDataBlock('نتيجة أداة', json);

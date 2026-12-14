@@ -3,12 +3,16 @@ import {
   DEFAULT_HR_POLICY,
   buildPolicy,
   computeLeaveDays,
+  computeLeaveDaysInYear,
+  computePayableDaysInPeriod,
+  daysInMonth,
   leavesOverlap,
   computeLeaveBalance,
   computePayrollLine,
   computePayroll,
   computeEos,
   deriveAttendance,
+  normalizeWorkStartTime,
   round2,
 } from './payrollEngine';
 
@@ -41,6 +45,17 @@ describe('buildPolicy', () => {
   it('falls back to defaults on garbage values', () => {
     const p = buildPolicy({ 'hr.overtimeRate': 'abc' });
     expect(p.overtimeRate).toBe(1.5);
+  });
+  it('parses workStartTime and deductUnpaidAbsences with safe fallbacks', () => {
+    expect(buildPolicy({ 'hr.workStartTime': '9:30' }).workStartTime).toBe('09:30');
+    expect(buildPolicy({ 'hr.workStartTime': '25:00' }).workStartTime).toBe('08:00');
+    expect(buildPolicy({ 'hr.workStartTime': 'garbage' }).workStartTime).toBe('08:00');
+    expect(buildPolicy({}).workStartTime).toBe('08:00');
+    expect(buildPolicy({ 'hr.payroll.deductUnpaidAbsences': 'false' }).deductUnpaidAndAbsent).toBe(false);
+    expect(buildPolicy({ 'hr.payroll.deductUnpaidAbsences': 'true' }).deductUnpaidAndAbsent).toBe(true);
+    expect(buildPolicy({}).deductUnpaidAndAbsent).toBe(true);
+    expect(normalizeWorkStartTime('7:05')).toBe('07:05');
+    expect(normalizeWorkStartTime(undefined)).toBe('08:00');
   });
 });
 
@@ -247,5 +262,116 @@ describe('deriveAttendance', () => {
   it('rejects impossible times out of the 24h clock', () => {
     expect(deriveAttendance('25:00', '26:00', policy).workedHours).toBe(0);
     expect(deriveAttendance('08:99', '17:00', policy).workedHours).toBe(0);
+  });
+});
+
+describe('computeLeaveDaysInYear / computePayableDaysInPeriod', () => {
+  it('splits a New-Year leave across both years', () => {
+    // 2026-12-30 .. 2027-01-05 inclusive = 7 days: 2 in 2026, 5 in 2027
+    expect(computeLeaveDaysInYear('2026-12-30', '2027-01-05', 2026)).toBe(2);
+    expect(computeLeaveDaysInYear('2026-12-30', '2027-01-05', 2027)).toBe(5);
+    expect(computeLeaveDaysInYear('2026-12-30', '2027-01-05', 2025)).toBe(0);
+    expect(computeLeaveDaysInYear('2026-08-01', '2026-08-10', 2026)).toBe(10);
+  });
+
+  it('intersects the service window with the period month', () => {
+    expect(daysInMonth(2026, 2)).toBe(28);
+    expect(daysInMonth(2024, 2)).toBe(29);
+    // Full month when the window covers it (and for legacy missing hireDate)
+    expect(computePayableDaysInPeriod('2020-01-01', null, 2026, 8)).toBe(31);
+    expect(computePayableDaysInPeriod(null, null, 2026, 8)).toBe(31);
+    // Hired mid-month: Aug 16..31 = 16 payable days
+    expect(computePayableDaysInPeriod('2026-08-16', null, 2026, 8)).toBe(16);
+    // Left mid-month: Aug 1..15 = 15
+    expect(computePayableDaysInPeriod('2020-01-01', '2026-08-15', 2026, 8)).toBe(15);
+    // No intersection → 0 (must not appear on this payroll)
+    expect(computePayableDaysInPeriod('2026-09-01', null, 2026, 8)).toBe(0);
+    expect(computePayableDaysInPeriod('2020-01-01', '2026-07-31', 2026, 8)).toBe(0);
+  });
+});
+
+describe('computePayrollLine — proration, absence deduction, caps', () => {
+  it('prorates base + fixed components for a mid-month hire; OT rate stays full', () => {
+    const line = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 100_000, overtimeHours: 2, payableDays: 15, periodDays: 30 },
+      components,
+      policy,
+    );
+    expect(line.baseSalary).toBe(50_000);
+    // Fixed earnings halved: (150k + 50k) / 2
+    expect(line.allowances).toBe(100_000);
+    // Insurance 9% applies to the PRORATED base
+    expect(line.deductions).toBe(4_500);
+    // Hourly rate from the FULL base: 100000/30/8 × 2h × 1.5 = 1250
+    expect(line.overtime).toBe(1250);
+    expect(line.payableDays).toBe(15);
+    expect(line.netSalary).toBe(50_000 + 100_000 + 1250 - 4_500);
+  });
+
+  it('deducts unpaid/absent days at base/30 when the policy is on', () => {
+    const line = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 300_000, overtimeHours: 0, unpaidDays: 3 },
+      [],
+      policy,
+    );
+    expect(line.deductions).toBe(30_000); // 3 × 10,000
+    expect(line.unpaidDays).toBe(3);
+    expect(line.netSalary).toBe(270_000);
+  });
+
+  it('skips the absence deduction when the policy is off, and caps days at payableDays', () => {
+    const off = { ...policy, deductUnpaidAndAbsent: false };
+    const lineOff = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 300_000, overtimeHours: 0, unpaidDays: 3 },
+      [],
+      off,
+    );
+    expect(lineOff.deductions).toBe(0);
+    expect(lineOff.unpaidDays).toBe(0);
+
+    const capped = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 300_000, overtimeHours: 0, payableDays: 2, periodDays: 30, unpaidDays: 99 },
+      [],
+      policy,
+    );
+    expect(capped.unpaidDays).toBe(2);
+  });
+
+  it('caps deductions at gross (net never negative) and reports the excess', () => {
+    const heavy = [{ code: 'BIG', nameAr: 'استقطاع ضخم', type: 'deduction' as const, calculationMethod: 'percentage' as const, defaultAmount: 150 }];
+    const line = computePayrollLine({ employeeId: 'e1', baseSalary: 100_000, overtimeHours: 0 }, heavy, policy);
+    expect(line.gross).toBe(100_000);
+    expect(line.deductions).toBe(100_000);
+    expect(line.netSalary).toBe(0);
+    expect(line.excessDeductions).toBe(50_000);
+  });
+
+  it('treats negative component amounts as zero', () => {
+    const neg = [{ code: 'NEG', nameAr: 'سالب', type: 'earning' as const, calculationMethod: 'fixed' as const, defaultAmount: -50_000 }];
+    const line = computePayrollLine({ employeeId: 'e1', baseSalary: 100_000, overtimeHours: 0 }, neg, policy);
+    expect(line.allowances).toBe(0);
+    expect(line.netSalary).toBe(100_000);
+  });
+
+  it('applies SIGNED adjustments and clamps the totals at zero', () => {
+    // The PayrollPage flow: user lowers total allowances below the
+    // component total → negative delta, never below zero overall.
+    const lowered = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 100_000, overtimeHours: 0 },
+      components,
+      policy,
+      { employeeId: 'e1', extraAllowances: -50_000, extraDeductions: -5000 },
+    );
+    expect(lowered.allowances).toBe(150_000); // 200k components − 50k
+    expect(lowered.deductions).toBe(4_000); // 9% of 100k − 5k
+
+    const floored = computePayrollLine(
+      { employeeId: 'e1', baseSalary: 100_000, overtimeHours: 0 },
+      components,
+      policy,
+      { employeeId: 'e1', extraAllowances: -999_999 },
+    );
+    expect(floored.allowances).toBe(0);
+    expect(floored.netSalary).toBeGreaterThanOrEqual(0);
   });
 });

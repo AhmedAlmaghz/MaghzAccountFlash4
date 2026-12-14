@@ -48,6 +48,19 @@ contextBridge.exposeInMainWorld('electronAuth', {
   updateProfile: (data) => ipcRenderer.invoke('auth:update-profile', { sessionToken, data }),
   changePassword: (currentPassword, newPassword) => ipcRenderer.invoke('auth:change-password', { sessionToken, currentPassword, newPassword }),
   deleteUser: (id) => ipcRenderer.invoke('auth:delete-user', { sessionToken, id }),
+  // Multi-user session management
+  listSessions: () => ipcRenderer.invoke('auth:list-sessions', { sessionToken }),
+  switchUser: async (userId, password) => {
+    const result = await ipcRenderer.invoke('auth:switch-user', { sessionToken, userId, password });
+    if (result?.success && result.sessionToken) {
+      persistSessionToken(result.sessionToken);
+      sessionToken = result.sessionToken;
+      delete result.sessionToken;
+    }
+    return result;
+  },
+  revokeSession: (targetToken) => ipcRenderer.invoke('auth:revoke-session', { sessionToken, targetToken }),
+  refreshSession: () => ipcRenderer.invoke('auth:refresh-session', { sessionToken }),
   listRoles: () => ipcRenderer.invoke('auth:list-roles', { sessionToken }),
   createRole: (data) => ipcRenderer.invoke('auth:create-role', { sessionToken, data }),
   updateRole: (id, data) => ipcRenderer.invoke('auth:update-role', { sessionToken, id, data }),
@@ -61,6 +74,12 @@ contextBridge.exposeInMainWorld('electronAuth', {
 contextBridge.exposeInMainWorld('electronDB', {
   ping: () => ipcRenderer.invoke('db:ping'),
   probeServer: () => ipcRenderer.invoke('db:probe-server'),
+  // Sessionless company-existence probe. Without it the boot layer folds a
+  // "populated database, no session yet" boot into "No company found" and
+  // opens the onboarding wizard — which re-seeds — instead of the login page.
+  hasCompany: () => ipcRenderer.invoke('db:has-company'),
+  hasUsers: () => ipcRenderer.invoke('db:has-users'),
+  printToPdf: (payload) => ipcRenderer.invoke('db:print-to-pdf', payload),
   testConnection: (config) => ipcRenderer.invoke('db:test-connection', { ...(config || {}), sessionToken }),
   updateConfig: (config) => ipcRenderer.invoke('db:update-config', { ...(config || {}), sessionToken }),
   seedDefault: (adminPassword, company) => ipcRenderer.invoke('db:seed-default', { sessionToken, adminPassword, company }),
@@ -69,6 +88,18 @@ contextBridge.exposeInMainWorld('electronDB', {
   getDbInfo: () => ipcRenderer.invoke('db:info'),
   backupCompany: () => ipcRenderer.invoke('db:backup-company', { sessionToken }),
   restoreCompany: (payload) => ipcRenderer.invoke('db:restore-company', { ...(payload || {}), sessionToken }),
+
+  // Google Drive backup target — OAuth tokens never enter the renderer;
+  // the main process owns the loopback PKCE flow and the encrypted vault.
+  googleDrive: {
+    status: (payload) => ipcRenderer.invoke('drive:status', { ...(payload || {}), sessionToken }),
+    connect: (payload) => ipcRenderer.invoke('drive:connect', { ...(payload || {}), sessionToken }),
+    disconnect: () => ipcRenderer.invoke('drive:disconnect', { sessionToken }),
+    listBackups: () => ipcRenderer.invoke('drive:list', { sessionToken }),
+    uploadBackup: (payload) => ipcRenderer.invoke('drive:upload', { ...(payload || {}), sessionToken }),
+    downloadBackup: (payload) => ipcRenderer.invoke('drive:download', { ...(payload || {}), sessionToken }),
+    deleteBackup: (payload) => ipcRenderer.invoke('drive:delete', { ...(payload || {}), sessionToken }),
+  },
 
   // Saved remote connections (universal DATABASE_URL vault). Secrets stay
   // encrypted in the main process — only metadata crosses this bridge.
@@ -109,6 +140,19 @@ contextBridge.exposeInMainWorld('electronDB', {
     getSalesReturnForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getSalesReturnForPosting', { ...payload, sessionToken }),
     getPurchaseInvoiceForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getPurchaseInvoiceForPosting', { ...payload, sessionToken }),
     getPurchaseReturnForPosting: (payload) => ipcRenderer.invoke('db:rpc:accounting.getPurchaseReturnForPosting', { ...payload, sessionToken }),
+    closeChecklistCore: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistCore', { ...payload, sessionToken }),
+    closeChecklistAssets: (payload) => ipcRenderer.invoke('db:rpc:accounting.closeChecklistAssets', { ...payload, sessionToken }),
+    fiscalYearStart: (payload = {}) => ipcRenderer.invoke('db:rpc:accounting.fiscalYearStart', { ...payload, sessionToken }),
+    coveringPeriods: (payload) => ipcRenderer.invoke('db:rpc:accounting.coveringPeriods', { ...payload, sessionToken }),
+    periodList: (payload = {}) => ipcRenderer.invoke('db:rpc:accounting.periodList', { ...payload, sessionToken }),
+    closePreviewRows: (payload) => ipcRenderer.invoke('db:rpc:accounting.closePreviewRows', { ...payload, sessionToken }),
+    periodGuard: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuard', { ...payload, sessionToken }),
+    periodGuardByEnd: (payload) => ipcRenderer.invoke('db:rpc:accounting.periodGuardByEnd', { ...payload, sessionToken }),
+    txByReference: (payload) => ipcRenderer.invoke('db:rpc:accounting.txByReference', { ...payload, sessionToken }),
+    clsLegs: (payload) => ipcRenderer.invoke('db:rpc:accounting.clsLegs', { ...payload, sessionToken }),
+    clsRefs: (payload) => ipcRenderer.invoke('db:rpc:accounting.clsRefs', { ...payload, sessionToken }),
+    annualPeriodStatus: (payload) => ipcRenderer.invoke('db:rpc:accounting.annualPeriodStatus', { ...payload, sessionToken }),
+    closedAnnualPeriodId: (payload) => ipcRenderer.invoke('db:rpc:accounting.closedAnnualPeriodId', { ...payload, sessionToken }),
   },
   inventory: {
     getProducts: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProducts', { ...payload, sessionToken }),
@@ -237,6 +281,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     getCustomers: (payload) => ipcRenderer.invoke('db:rpc:sales.getCustomers', { ...payload, sessionToken }),
     getCustomersPaginated: (payload) => ipcRenderer.invoke('db:rpc:sales.getCustomersPaginated', { ...payload, sessionToken }),
     getCustomerById: (payload) => ipcRenderer.invoke('db:rpc:sales.getCustomerById', { ...payload, sessionToken }),
+    getLastPartyPrice: (payload) => ipcRenderer.invoke('db:rpc:sales.getLastPartyPrice', { ...payload, sessionToken }),
     createCustomer: (payload) => ipcRenderer.invoke('db:rpc:sales.createCustomer', { ...payload, sessionToken }),
     updateCustomer: (payload) => ipcRenderer.invoke('db:rpc:sales.updateCustomer', { ...payload, sessionToken }),
     deleteCustomer: (payload) => ipcRenderer.invoke('db:rpc:sales.deleteCustomer', { ...payload, sessionToken }),
@@ -272,6 +317,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     getSuppliers: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSuppliers', { ...payload, sessionToken }),
     getSuppliersPaginated: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSuppliersPaginated', { ...payload, sessionToken }),
     getSupplierById: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSupplierById', { ...payload, sessionToken }),
+    getLastPartyPrice: (payload) => ipcRenderer.invoke('db:rpc:purchases.getLastPartyPrice', { ...payload, sessionToken }),
     getSupplierStatement: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSupplierStatement', { ...payload, sessionToken }),
     getApAging: (payload) => ipcRenderer.invoke('db:rpc:purchases.getApAging', { ...payload, sessionToken }),
     getApAgingTotal: (payload) => ipcRenderer.invoke('db:rpc:purchases.getApAgingTotal', { ...payload, sessionToken }),
@@ -308,6 +354,20 @@ contextBridge.exposeInMainWorld('electronDB', {
     setPeriodStatus: (payload) => ipcRenderer.invoke('db:rpc:tax.setPeriodStatus', { ...payload, sessionToken }),
     listPeriods: (payload = {}) => ipcRenderer.invoke('db:rpc:tax.listPeriods', { ...payload, sessionToken }),
     vatLegs: (payload) => ipcRenderer.invoke('db:rpc:tax.vatLegs', { ...payload, sessionToken }),
+  },
+  assets: {
+    summary: (payload) => ipcRenderer.invoke('db:rpc:assets.summary', { ...payload, sessionToken }),
+    registerTotals: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.registerTotals', { ...payload, sessionToken }),
+    controlLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.controlLegs', { ...payload, sessionToken }),
+    forecastRows: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.forecastRows', { ...payload, sessionToken }),
+    listRows: (payload = {}) => ipcRenderer.invoke('db:rpc:assets.listRows', { ...payload, sessionToken }),
+    byId: (payload) => ipcRenderer.invoke('db:rpc:assets.byId', { ...payload, sessionToken }),
+    previewRows: (payload) => ipcRenderer.invoke('db:rpc:assets.previewRows', { ...payload, sessionToken }),
+    previewRefs: (payload) => ipcRenderer.invoke('db:rpc:assets.previewRefs', { ...payload, sessionToken }),
+    paginatedCount: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedCount', { ...payload, sessionToken }),
+    paginatedRows: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedRows', { ...payload, sessionToken }),
+    txByReference: (payload) => ipcRenderer.invoke('db:rpc:assets.txByReference', { ...payload, sessionToken }),
+    txLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.txLegs', { ...payload, sessionToken }),
   },
   pos: {
     getProducts: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getProducts', { ...payload, sessionToken }),
@@ -372,6 +432,7 @@ contextBridge.exposeInMainWorld('electronAI', {
   getConfig: () => ipcRenderer.invoke('ai:get-config', { sessionToken }),
   saveConfig: (payload) => ipcRenderer.invoke('ai:save-config', { ...payload, sessionToken }),
   testConnection: (payload) => ipcRenderer.invoke('ai:test-connection', { ...payload, sessionToken }),
+  listModels: (payload) => ipcRenderer.invoke('ai:list-models', { ...payload, sessionToken }),
   complete: (payload) => ipcRenderer.invoke('ai:complete', { ...payload, sessionToken }),
   jevSystemOne: (payload) => ipcRenderer.invoke('ai:jev-systemone', { ...payload, sessionToken }),
   // Push-based streaming — each stream gets a unique id and its own IPC
@@ -405,6 +466,10 @@ contextBridge.exposeInMainWorld('electronAI', {
   deleteSession: (payload) => ipcRenderer.invoke('ai:delete-session', { ...payload, sessionToken }),
   purgeOldSessions: () => ipcRenderer.invoke('ai:purge-old-sessions', { sessionToken }),
   batchCreate: (payload) => ipcRenderer.invoke('ai:batch-create', { ...payload, sessionToken }),
+  batchAppend: (payload) => ipcRenderer.invoke('ai:batch-append', { ...payload, sessionToken }),
+  batchCommit: (payload) => ipcRenderer.invoke('ai:batch-commit', { ...payload, sessionToken }),
+  batchIndex: (payload) => ipcRenderer.invoke('ai:batch-index', { ...payload, sessionToken }),
+  batchFindTwin: (payload) => ipcRenderer.invoke('ai:batch-find-twin', { ...payload, sessionToken }),
   batchClaim: (payload) => ipcRenderer.invoke('ai:batch-claim', { ...payload, sessionToken }),
   batchItemDone: (payload) => ipcRenderer.invoke('ai:batch-item-done', { ...payload, sessionToken }),
   batchItemFail: (payload) => ipcRenderer.invoke('ai:batch-item-fail', { ...payload, sessionToken }),

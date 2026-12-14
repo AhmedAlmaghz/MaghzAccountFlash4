@@ -39,26 +39,33 @@ export const CustomerStatementReport: React.FC = () => {
       // Phase 2 (IAS 21): invoice + receipt legs in BASE currency. Return
       // legs stay document-currency (returns carry no currency metadata —
       // Phase 3 gap, documented).
+      // Canonical non-double-counted aging (verified on PGlite matrix):
+      // invoice (base - paid) [paid already includes applied receipts + paidAmount-init]
+      // + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return + opening.
+      // NOT (base NOT minus paid AND -receipt) [double]; NOT (base-paid AND -full receipt) [over-subtract];
+      // cash invoices net to 0 / excluded. Known: *_returns carry no currency (base gap).
       let invQuery = `SELECT customer_id, invoice_number, date, due_date,
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
                          FROM sales_invoices
                         WHERE company_id = $1
                           AND status IN ('posted', 'partially_paid', 'paid')
-                          AND (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) > 0
+                          AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id AS customer_id, 'OPENING' AS invoice_number,
                                COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
-                               opening_balance AS outstanding
+                               COALESCE(opening_balance, 0) AS outstanding
                           FROM customers
-                         WHERE company_id = $1 AND opening_balance > 0
+                         WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
                         UNION ALL
-                        SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date, -COALESCE(base_currency_amount, amount) AS outstanding
+                        SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date,
+                               -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
                           FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
                         UNION ALL
-                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -total_amount AS outstanding
+                        SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
                           FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
-      if (fromDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date >= $${params.length + 1}`; params.push(fromDate); }
-      if (toDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1}`; params.push(toDate); }
+      // Aging-as-of: reference = asOfDate. Age everything up to asOfDate; never
+      // drop `OPENING`. (fromDate/toDate no longer filter aging; asOfDate only.)
+      if (asOfDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(asOfDate); }
       const invResult = await adapter.query(invQuery, params);
       const rows = (invResult.rows || []) as Array<{ customer_id: string; invoice_number: string; date: string; due_date: string | null; outstanding: number }>;
       const aged = aggregateCustomerAging(
@@ -84,6 +91,7 @@ export const CustomerStatementReport: React.FC = () => {
     const columns: ReportColumnDef[] = [
       { key: 'customer', header: t('reports.customer') },
       { key: 'phone', header: t('reports.phone') },
+      { key: 'bucketCurrent', header: t('reports.agingBucketCurrent'), format: 'money' },
       { key: 'bucket0to30', header: t('reports.agingBucket0to30'), format: 'money' },
       { key: 'bucket31to60', header: t('reports.agingBucket31to60'), format: 'money' },
       { key: 'bucket61to90', header: t('reports.agingBucket61to90'), format: 'money' },
@@ -209,12 +217,19 @@ export const CustomerStatementReport: React.FC = () => {
         </Card>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-4">
         <Card>
           <div className="p-4 text-center">
             <p className="text-sm text-slate-500 dark:text-slate-400">{t('reports.totalOutstanding')}</p>
             <p className="text-2xl font-bold text-rose-600 dark:text-rose-400">{formatCurrency(totals.totalOutstanding)}</p>
             <p className="text-xs text-slate-400 mt-1">{totalInvoiced > 0 ? '' : ''}</p>
+          </div>
+        </Card>
+        <Card key="current">
+          <div className="p-4 text-center">
+            <p className="text-sm text-slate-500 dark:text-slate-400">{t('reports.agingBucketCurrent')}</p>
+            <p className="text-xl font-bold text-sky-600 dark:text-sky-400">{formatCurrency(totals.totalCurrent)}</p>
+            <p className="text-xs text-slate-400 mt-1">{totals.countCurrent} {t('reports.customerCount')}</p>
           </div>
         </Card>
         {AGING_BUCKETS.map((bucket, i) => {

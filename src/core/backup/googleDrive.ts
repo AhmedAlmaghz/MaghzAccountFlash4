@@ -17,8 +17,12 @@ export interface DriveFile {
   modifiedTime: string;
 }
 
-export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+/** drive.file (own files only) + openid/email (show the linked account). */
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file openid email';
 export const DRIVE_FOLDER_NAME = 'MaghzAccount Backups';
+/** Above this many bytes the upload switches to Drive resumable chunks. */
+export const RESUMABLE_THRESHOLD_BYTES = 8 * 1024 * 1024;
+const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024;
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 
 type GisLoader = () => Promise<void>;
@@ -54,7 +58,7 @@ interface GoogleAccounts {
       client_id: string;
       scope: string;
       callback: (resp: { access_token?: string; expires_in?: number; error?: string }) => void;
-    }) => { requestAccessToken: () => void };
+    }) => { requestAccessToken: (override?: { prompt?: string }) => void };
   };
 }
 
@@ -79,6 +83,7 @@ async function driveFetch(token: string, path: string, init?: RequestInit): Prom
 export class DriveClient {
   private token: string | null = null;
   private tokenExpiresAt = 0;
+  private email: string | null = null;
   private readonly clientId: string;
   private readonly gisLoader: GisLoader;
 
@@ -91,8 +96,12 @@ export class DriveClient {
     return !!this.token && Date.now() < this.tokenExpiresAt;
   }
 
-  /** Interactive connect — must be called from a user gesture (popup). */
-  async connect(): Promise<void> {
+  /** Linked account email (fetched at connect; null when unknown). */
+  get accountEmail(): string | null {
+    return this.email;
+  }
+
+  private async requestToken(prompt?: string): Promise<void> {
     if (!this.clientId) throw new Error('Google client ID is not configured');
     if (!gisPromise) gisPromise = this.gisLoader();
     await gisPromise;
@@ -103,17 +112,62 @@ export class DriveClient {
     }>((resolve) => {
       googleAccounts().oauth2
         .initTokenClient({ client_id: this.clientId, scope: DRIVE_SCOPE, callback: resolve })
-        .requestAccessToken();
+        .requestAccessToken(prompt !== undefined ? { prompt } : undefined);
     });
     if (error || !access_token) throw new Error(`Google sign-in failed: ${error ?? 'no token'}`);
     this.token = access_token;
     // Refresh a minute early — never send an expired token.
     this.tokenExpiresAt = Date.now() + Math.max(0, (expires_in ?? 3600) - 60) * 1000;
+    this.email = await this.fetchEmail(access_token).catch(() => null);
+  }
+
+  private async fetchEmail(token: string): Promise<string | null> {
+    const res = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return typeof data?.email === 'string' && data.email ? data.email : null;
+  }
+
+  /** Interactive connect — must be called from a user gesture (popup). */
+  async connect(): Promise<void> {
+    await this.requestToken();
+  }
+
+  /**
+   * Silent re-connect for scheduled runs: with prompt='' GIS renews the
+   * token without UI when the user previously granted this browser profile.
+   * Returns false instead of throwing when renewal is not possible (the
+   * scheduler records that honestly and keeps the local copy).
+   */
+  async connectSilent(): Promise<boolean> {
+    if (this.connected) return true;
+    try {
+      await this.requestToken('');
+      return this.connected;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureConnected(): Promise<boolean> {
+    return this.connectSilent();
   }
 
   disconnect(): void {
+    const token = this.token;
     this.token = null;
     this.tokenExpiresAt = 0;
+    this.email = null;
+    if (token) {
+      // Best-effort server-side revoke so the grant dies with the disconnect.
+      fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }).toString(),
+      }).catch(() => undefined);
+    }
   }
 
   private async auth(): Promise<string> {
@@ -161,6 +215,10 @@ export class DriveClient {
   }
 
   async uploadBackup(name: string, content: string): Promise<{ id: string }> {
+    const bytes = new TextEncoder().encode(content);
+    if (bytes.length > RESUMABLE_THRESHOLD_BYTES) {
+      return this.uploadResumable(name, bytes);
+    }
     const token = await this.auth();
     const folder = await this.folderId();
     const boundary = `maghz${Date.now().toString(36)}`;
@@ -178,6 +236,55 @@ export class DriveClient {
     ).json();
     if (!data?.id) throw new Error('Drive upload returned no file id');
     return { id: data.id as string };
+  }
+
+  /**
+   * Resumable upload for large envelopes: open a session, PUT 8 MiB chunks
+   * (256 KiB multiples per Drive's contract), finish on 200/201. A dropped
+   * connection mid-way never leaves a corrupt "backup" behind — Drive only
+   * materializes the file when the final chunk lands.
+   */
+  private async uploadResumable(name: string, bytes: Uint8Array): Promise<{ id: string }> {
+    const token = await this.auth();
+    const folder = await this.folderId();
+    const sessionRes = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': 'application/json',
+          'X-Upload-Content-Length': String(bytes.length),
+        },
+        body: JSON.stringify({ name, parents: [folder] }),
+      },
+    );
+    const sessionUrl = sessionRes.headers.get('location');
+    if (!sessionRes.ok || !sessionUrl) {
+      throw new Error(`Drive resumable session failed (${sessionRes.status})`);
+    }
+    let fileId: string | null = null;
+    for (let start = 0; start < bytes.length; start += RESUMABLE_CHUNK_BYTES) {
+      const end = Math.min(start + RESUMABLE_CHUNK_BYTES, bytes.length);
+      const res = await fetch(sessionUrl, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Range': `bytes ${start}-${end - 1}/${bytes.length}`,
+        },
+        body: bytes.subarray(start, end) as unknown as BodyInit,
+      });
+      if (res.status === 200 || res.status === 201) {
+        const data = await res.json().catch(() => ({} as { id?: string }));
+        fileId = data?.id ?? fileId;
+      } else if (res.status !== 308) {
+        const bodyText = await res.text().catch(() => '');
+        throw new Error(`Drive chunk upload failed (${res.status}): ${bodyText.slice(0, 200)}`);
+      }
+    }
+    if (!fileId) throw new Error('Drive resumable upload finished without a file id');
+    return { id: fileId };
   }
 
   async downloadBackup(fileId: string): Promise<string> {

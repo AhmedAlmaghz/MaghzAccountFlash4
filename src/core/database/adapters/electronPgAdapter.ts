@@ -1,4 +1,5 @@
 import type { DbAdapter, CompanySeedProfile } from './types';
+import type { SessionInfo } from '@/modules/auth/types';
 import { classifyPgFailure, pgFailureMessage } from '@/core/utils/pgErrors';
 
 export interface ElectronDB extends PreloadDB {
@@ -16,7 +17,7 @@ export interface ElectronDB extends PreloadDB {
   seedDemo?(adminPassword?: string, company?: CompanySeedProfile): Promise<{ success: boolean; companyId?: string; adminPassword?: string; error?: string }>;
   reset?(): Promise<{ success: boolean; error?: string }>;
   backupCompany?(): Promise<{ success: boolean; tables?: Record<string, Record<string, unknown>[]>; manifest?: { version: number; companyId: string; generatedAt: string; counts: Record<string, number>; checksum: string }; warnings?: string[]; error?: string }>;
-  restoreCompany?(payload: { tables: Record<string, Record<string, unknown>[]>; manifest?: { version: number; companyId: string; generatedAt: string; counts: Record<string, number>; checksum: string } }): Promise<{ success: boolean; restored?: number; warnings?: string[]; error?: string }>;
+  restoreCompany?(payload: { tables: Record<string, Record<string, unknown>[]>; manifest?: { version: number; companyId: string; generatedAt: string; counts: Record<string, number>; checksum: string }; remapCompanyId?: string }): Promise<{ success: boolean; restored?: number; warnings?: string[]; error?: string }>;
 
   // Typed RPC surface (Phase 4) — preferred over `_exec` for new code.
   // Each method sends a structured payload to a fixed SQL statement in
@@ -48,6 +49,22 @@ export interface ElectronDB extends PreloadDB {
     getPurchaseInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchaseReturnForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createTransaction(payload: { data: { companyId: string; date: string; reference?: string; description?: string; totalAmount: number; status?: string; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Fiscal-close checklist reads (session company in the main process).
+    closeChecklistCore(payload: { startDate: string; endDate: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closeChecklistAssets(payload: { endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Fiscal-period reads (session company in the main process).
+    fiscalYearStart(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    coveringPeriods(payload: { date: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodList(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closePreviewRows(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Pre-write CLS probes (session company in the main process).
+    txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    clsLegs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    clsRefs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    annualPeriodStatus(payload: { year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    closedAnnualPeriodId(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodGuard(payload: { kind: 'laterClosed' | 'earlierOpen' | 'openSubperiod'; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodGuardByEnd(payload: { kind: 'earlierOpenByEnd' | 'laterClosedByEnd'; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   inventory?: {
     getWarehouses(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -188,6 +205,7 @@ export interface ElectronDB extends PreloadDB {
     getCustomers(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomersPaginated(payload: { page: number; pageSize: number; isActive?: boolean | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomerById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLastPartyPrice(payload: { customerId: string; productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createCustomer(payload: { code: string; name: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; creditLimit?: number; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateCustomer(payload: { id: string; code?: string; name?: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; creditLimit?: number; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteCustomer(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -228,6 +246,7 @@ export interface ElectronDB extends PreloadDB {
     getSuppliers(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSuppliersPaginated(payload: { page: number; pageSize: number; isActive?: boolean | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSupplierById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLastPartyPrice(payload: { supplierId: string; productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSupplierStatement(payload: { supplierId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getApAging(payload: { supplierId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getApAgingTotal(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -272,6 +291,24 @@ export interface ElectronDB extends PreloadDB {
     listPeriods(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     vatLegs(payload: { outputAccountId: string; inputAccountId: string; startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
+  // Fixed-asset register reads (summary / reconciliation / forecast rows).
+  // Session-derived company in the main process; posting paths stay on the
+  // guarded transaction channel.
+  assets?: {
+    summary(payload: { today: string; in30Days: string; status?: 'active' | 'disposed' | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    registerTotals(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    controlLegs(payload: { fixedAssetsAccountId: string; accumulatedAccountId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    forecastRows(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    listRows(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    byId(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    previewRows(payload: { asOf: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    previewRefs(payload: { references: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    paginatedCount(payload: { status?: 'active' | 'disposed' | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    paginatedRows(payload: { status?: 'active' | 'disposed' | null; search?: string | null; page: number; pageSize: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    // Pre-write journal probes (session company in the main process).
+    txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    txLegs(payload: { transactionId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+  };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getActiveShift(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -309,9 +346,9 @@ export interface ElectronDB extends PreloadDB {
     // and the main process owns the table + number-column maps so no identifier
     // is interpolated from a renderer payload.
     getDocumentSequences(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    updateDocumentSequence(payload: { id: string; prefix?: string | null; suffix?: string | null; startingNumber?: number | null; currentNumber?: number | null; incrementStep?: number | null; paddingLength?: number | null; yearReset?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateDocumentSequence(payload: { id: string; prefix?: string | null; suffix?: string | null; startingNumber?: number | null; currentNumber?: number | null; incrementStep?: number | null; paddingLength?: number | null; yearReset?: boolean | null; isActive?: boolean | null; expectedVersion?: number | null; version?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     peekNextDocumentNumber(payload: { documentType: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getNextDocumentNumber(payload: { documentType: string; candidateNumber: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getNextDocumentNumber(payload: { documentType: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Reference data (Phase 0 tranche 7a). Read-only, company from the session,
     // and deliberately without an explicit permission: assertSqlAuthorized
     // already governs these tables exactly as it governed the raw statements.
@@ -347,6 +384,8 @@ interface PreloadDB {
   probeServer?(): Promise<{ success: boolean; configured: boolean; reachable: boolean; source: string; db?: string; error?: string }>;
   /** Sessionless company-existence probe (boot routing only, never row data). */
   hasCompany?(): Promise<{ success: boolean; exists?: boolean; error?: string }>;
+  /** Sessionless multi-user probe (existing-DB onboarding: connect + login, no seeding). */
+  hasUsers?(): Promise<{ success: boolean; hasUsers?: boolean; error?: string }>;
   _exec(sql: string, params?: unknown[]): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   _execBatch(queries: { sql: string; params?: unknown[] }[]): Promise<{ success: boolean; results?: unknown[][]; error?: string }>;
 }
@@ -373,6 +412,11 @@ interface ElectronAuth {
   updateRole(id: string, data: Record<string, unknown>): Promise<{ success: boolean; error?: string }>;
   deleteRole(id: string): Promise<{ success: boolean; error?: string }>;
   getAuditLogs(filters?: object): Promise<{ success: boolean; data?: Record<string, unknown>[]; error?: string }>;
+  // Мульти-пользователь (Phase 1/5): список активных сессий штата окна + выход из конкретной сессии.
+  listSessions(): Promise<{ success: boolean; sessions?: SessionInfo[]; error?: string }>;
+  switchUser(userId: string, password?: string): Promise<{ success: boolean; user?: ElectronAuthUser; permissions?: string[]; error?: string }>;
+  revokeSession(targetToken: string): Promise<{ success: boolean; revoked?: boolean; error?: string }>;
+  refreshSession(): Promise<{ success: boolean; user?: ElectronAuthUser; permissions?: string[]; error?: string }>;
 }
 
 interface ElectronAuthUser {
@@ -418,6 +462,7 @@ type ElectronRpcSurface = NonNullable<Required<ElectronDB>['accounting']>
   & NonNullable<Required<ElectronDB>['sales']>
   & NonNullable<Required<ElectronDB>['pos']>
   & NonNullable<Required<ElectronDB>['tax']>
+  & NonNullable<Required<ElectronDB>['assets']>
   & NonNullable<Required<ElectronDB>['audit']>
   & NonNullable<Required<ElectronDB>['purchases']>
   & NonNullable<Required<ElectronDB>['core']>;
@@ -437,7 +482,11 @@ function withFailureClassification(surface: Record<string, unknown>): ElectronRp
       continue;
     }
     out[name] = async (...args: unknown[]) => {
-      const result = await (fn as (...a: unknown[]) => Promise<unknown>)(...args);
+      // apply(surface, …) — NOT a bare call: a surface method may use `this`
+      // to reach its own helpers (e.g. the e2e bridge's `this._cid()`).
+      // A detached call loses the receiver and throws "this._cid is not a
+      // function" — the wrapper must be transparent.
+      const result = await (fn as (...a: unknown[]) => Promise<unknown>).apply(surface, args);
       if (typeof result !== 'object' || result === null) return result;
       const failure = classifyPgFailure(result);
       if (!failure) return result;
@@ -459,26 +508,35 @@ function getRPC(): ElectronRpcSurface {
     const sales = db.sales;
     const pos = db.pos;
     const tax = db.tax;
+    const assets = db.assets;
     const audit = db.audit;
     const purchases = db.purchases;
     const core = db.core;
-    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !purchases || !audit || !core) {
-      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/purchases/audit/core)');
+    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core) {
+      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core)');
     }
-    return withFailureClassification({
-      ...acc,
-      ...inv,
-      ...ctc,
-      ...crm,
-      ...mfg,
-      ...hr,
-      ...sales,
-      ...pos,
-      ...tax,
-      ...purchases,
-      ...audit,
-      ...core,
-    });
+    // Wrap each surface SEPARATELY and only then merge them.
+    //
+    // A surface method may use `this` to reach its own helpers (the e2e
+    // bridge's `this._cid()`). Spreading the surfaces into one object first
+    // replaces the receiver with the merged object, which does NOT carry
+    // `_cid` — the call then dies with "this._cid is not a function".
+    // Wrapping per surface keeps the original receiver intact.
+    return {
+      ...withFailureClassification(acc),
+      ...withFailureClassification(inv),
+      ...withFailureClassification(ctc),
+      ...withFailureClassification(crm),
+      ...withFailureClassification(mfg),
+      ...withFailureClassification(hr),
+      ...withFailureClassification(sales),
+      ...withFailureClassification(pos),
+      ...withFailureClassification(tax),
+      ...withFailureClassification(assets),
+      ...withFailureClassification(purchases),
+      ...withFailureClassification(audit),
+      ...withFailureClassification(core),
+    } as ElectronRpcSurface;
   }
   throw new Error('electronDB not available');
 }

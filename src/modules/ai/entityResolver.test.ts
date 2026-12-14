@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { resolveEntitiesInText, clearEntityCache, needsEntityResolution } from './entityResolver';
+import { resolveEntitiesInText, clearEntityCache, needsEntityResolution, searchEntities } from './entityResolver';
 
 vi.mock('@/modules/sales/api', () => ({
   salesApi: {
@@ -60,6 +60,7 @@ vi.mock('@/core/api', () => ({
 
 import { purchasesApi } from '@/modules/purchases/api';
 import { salesApi } from '@/modules/sales/api';
+import { useAuthStore } from '@/modules/auth/store';
 
 const COMPANY = 'c1';
 
@@ -204,5 +205,57 @@ describe('needsEntityResolution — filler gate (no DB fan-out for follow-ups)',
     expect(res.text).toBe('استمر');
     expect(vi.mocked(salesApi.getCustomersPaginated)).not.toHaveBeenCalled();
     expect(vi.mocked(purchasesApi.getSuppliersPaginated)).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('Phase-1 server-search fallback beyond the 200-row window', () => {
+  beforeEach(() => {
+    clearEntityCache();
+    vi.clearAllMocks();
+    useAuthStore.getState().logout();
+    useAuthStore.getState().login({ id: 'admin-1', companyId: COMPANY, username: 'admin', email: 'a@b.com', role: 'admin', isActive: true } as never);
+  });
+
+  it('finds a customer outside the cached window via server search', async () => {
+    vi.mocked(salesApi.getCustomersPaginated).mockImplementation(async (
+      _companyId: string, _page: number, _size: number,
+      filters?: { search?: string },
+    ) => {
+      if (filters?.search) {
+        return {
+          success: true,
+          data: {
+            items: [{ id: 'cust-deep', name: 'Amal Commerce Co', phone: '', balance: 0, code: 'C-999' }],
+            total: 1, page: 1, pageSize: 200, totalPages: 1,
+          },
+        } as never;
+      }
+      return {
+        success: true,
+        data: {
+          items: [{ id: 'cust-other', name: 'Noor Foundation', phone: '', balance: 0, code: 'C-1' }],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
+      } as never;
+    });
+
+    const matches = await searchEntities('Amal Commerce Co', COMPANY, ['customer']);
+    expect(matches[0]?.id).toBe('cust-deep');
+    expect(matches[0].confidence).toBeGreaterThanOrEqual(0.55);
+  });
+
+  it('does NOT server-search when the window already resolves confidently', async () => {
+    vi.mocked(salesApi.getCustomersPaginated).mockResolvedValue({
+      success: true,
+      data: {
+        items: [{ id: 'cust-1', name: 'Amal Commerce Co', phone: '', balance: 0, code: 'C-1' }],
+        total: 1, page: 1, pageSize: 200, totalPages: 1,
+      },
+    } as never);
+
+    const matches = await searchEntities('Amal Commerce Co', COMPANY, ['customer']);
+    expect(matches[0]?.id).toBe('cust-1');
+    expect(vi.mocked(salesApi.getCustomersPaginated)).toHaveBeenCalledTimes(1);
   });
 });

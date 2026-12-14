@@ -80,8 +80,8 @@ describe('purchasesApi.createOrder', () => {
     expect(sql).toContain('::date');
     expect(sql).toContain('::varchar');
     expect(sql).not.toMatch(/\$\d+(?!.*::)/);
-    // 13 header + 5 line + 3 unit snapshot = 21
-    expect(params.length).toBe(21);
+    // 14 header + 5 line + 3 unit snapshot = 22 (reference appended at end)
+    expect(params.length).toBe(22);
     expect(typeof params[0]).toBe('string');
     expect((params[0] as string).length).toBeGreaterThan(0);
     expect(params[1]).toBe(COMPANY_ID);
@@ -96,16 +96,17 @@ describe('purchasesApi.createOrder', () => {
     expect(params[10]).toBe('Test order');
     expect(params[11]).toBeNull(); // created_by
     expect(params[12]).toBeNull(); // updated_by
-    expect(typeof params[13]).toBe('string'); // orderId for lines
-    expect(params[14]).toBe(PRODUCT_ID);
-    expect(params[15]).toBe(5);
-    expect(params[16]).toBe(200);
-    expect(params[17]).toBe(1000);
+    expect(params[13]).toBeNull(); // reference (appended at end of header)
+    expect(typeof params[14]).toBe('string'); // orderId for lines
+    expect(params[15]).toBe(PRODUCT_ID);
+    expect(params[16]).toBe(5);
+    expect(params[17]).toBe(200);
+    expect(params[18]).toBe(1000);
     // multi-unit snapshot appended at the end (unitId, factor, base qty)
-    expect(params.length).toBe(21);
-    expect(params[18]).toBeNull();
-    expect(params[19]).toBe(1);
-    expect(params[20]).toBe(5);
+    expect(params.length).toBe(22);
+    expect(params[19]).toBeNull();
+    expect(params[20]).toBe(1);
+    expect(params[21]).toBe(5);
   });
   it('does not include non-existent description/received_quantity columns in line insert', async () => {
     const captured: { sql: string }[] = [];
@@ -328,6 +329,65 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     expect(insert.params[15]).toBe(400 * 500);
   });
 
+  it('Phase-1: createInvoice forwards idempotencyKey with ON CONFLICT arbitration', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-IDEM', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+      idempotencyKey: 'purchases.create_invoice:abc123',
+    } as never);
+    expect(res.success).toBe(true);
+    const insert = captured.find(c => c.sql.includes('INSERT INTO purchase_invoices'))!;
+    expect(insert.sql).toContain('idempotency_key');
+    expect(insert.sql).toContain('ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING');
+    expect(insert.params).toContain('purchases.create_invoice:abc123');
+  });
+
+  it('Phase-1: an idempotent retry (conflict skip) returns the EXISTING invoice id', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.includes('SELECT id FROM purchase_invoices WHERE idempotency_key')) {
+        return { success: true, rows: [{ id: INVOICE_ID }] };
+      }
+      // INSERT ... ON CONFLICT DO NOTHING with no RETURNING row = retry.
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-IDEM', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+      idempotencyKey: 'purchases.create_invoice:abc123',
+    } as never);
+    expect(res.success).toBe(true);
+    expect(res.id).toBe(INVOICE_ID);
+  });
+
+  it('Phase-1: keyboard-less creates keep the legacy SQL (no idempotency column)', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.createInvoice({
+      companyId: COMPANY_ID, invoiceNumber: 'PINV-LEGACY', supplierId: SUPPLIER_ID,
+      date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
+      totalAmount: 1000, paidAmount: 0, status: 'draft',
+    } as never);
+    expect(res.success).toBe(true);
+    const insert = captured.find(c => c.sql.includes('INSERT INTO purchase_invoices'))!;
+    expect(insert.sql).not.toContain('ON CONFLICT');
+  });
+
   it('updateInvoice rejects changes to a posted invoice paid floor', async () => {
     const adapter = makeMockAdapter(async (sql) => {
       if (sql.startsWith('SELECT')) {
@@ -340,6 +400,42 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { paidAmount: 100 } as never);
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/paid amount/i);
+  });
+
+  it('OCC (2026-12-12): updateInvoice bumps doc_version and guards on expectedVersion in ONE statement', async () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql, params) => {
+      captured.push({ sql, params });
+      if (sql.startsWith('SELECT status')) {
+        return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
+      }
+      return { success: true, rows: [{ id: INVOICE_ID }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { notes: 'hi', expectedVersion: 2 } as never);
+    expect(res.success).toBe(true);
+    const upd = captured.find((c) => c.sql.includes('UPDATE purchase_invoices'))!;
+    expect(upd.sql).toContain('doc_version = COALESCE(doc_version, 1) + 1');
+    expect(upd.sql).toMatch(/OR doc_version = \$\d+::int\) RETURNING id/);
+    expect(upd.params).toContain(2);
+  });
+
+  it('OCC: zero-row update with the row still present reports the conflict (not false success)', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.startsWith('SELECT status')) {
+        return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
+      }
+      if (sql.includes('UPDATE purchase_invoices')) {
+        return { success: true, rows: [] }; // version moved under us
+      }
+      return { success: true, rows: [{ found: 1 }] }; // existence probe
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { notes: 'hi', expectedVersion: 2 } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/modified by another user/);
   });
 
   it('deleteInvoice rejects posted invoices and paid drafts', async () => {
@@ -452,7 +548,10 @@ describe('purchasesApi.postInvoice explicit discount leg', () => {
     const adapter = {
       query: vi.fn(async (sql: string, p: unknown[]) => {
         if (sql.includes('FROM purchase_invoices')) {
-          return { success: true, rows: [{ supplier_id: SUPPLIER_ID, date: '2026-01-01', total_amount: 1035, paid_amount: 0, subtotal: 1000, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
+          // Stored subtotal is NET of the header discount (editor semantics):
+          // lines gross 1050 (incl. the 50 line discount inside line_total),
+          // header discount 150 in discount_amount → stored 900; VAT 135.
+          return { success: true, rows: [{ supplier_id: SUPPLIER_ID, date: '2026-01-01', total_amount: 1035, paid_amount: 0, subtotal: 900, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
         }
         if (sql.includes('FROM purchase_invoice_lines')) {
           return { success: true, rows: [{ line_disc: 50 }] };

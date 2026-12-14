@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { User, Permission } from '@/modules/auth/types';
+import { ALL_PERMISSIONS, type User, type Permission, type SessionInfo } from '@/modules/auth/types';
 import { AuditLogger } from '@/core/audit';
 import { disposeAiSession } from '@/modules/ai/engine/sessionBoundary';
 
@@ -74,14 +74,21 @@ function getSessionFingerprint(): string | null {
   }
 }
 
+// Canonical fallback matrix — MUST stay identical to electron/dbHandler.js
+// FALLBACK_PERMISSIONS and pgliteAdapter SYSTEM_ROLES (parity pinned by
+// src/test/permissionsParity.test.ts). Manager runs daily ops incl. HR/CRM
+// but no settings administration or destructive deletes; accountant owns
+// postings incl. stock/purchase posting.
 const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
   manager: [
     'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view', 'inventory.create', 'inventory.edit',
+    'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-    'pos.view', 'pos.create', 'pos.edit', 'pos.post',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'pos.view', 'pos.create', 'pos.post',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+    'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+    'crm.view', 'crm.create', 'crm.edit',
     'reports.view', 'reports.export',
     'settings.view',
     'ai.use',
@@ -89,9 +96,9 @@ const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
   accountant: [
     'core.view',
     'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view',
+    'inventory.view', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view',
     'reports.view', 'reports.export',
     'ai.use',
@@ -110,17 +117,42 @@ const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
   ],
 };
 
+/**
+ * Single source for "which permissions does this role effectively have":
+ * super_admin → all; admin → all except core.edit; explicit DB list when
+ * present; otherwise the role fallback matrix above. The service-layer
+ * context (core/services/context.ts) MUST resolve through this too — it
+ * previously read the raw snapshot, so fallback-only users passed UI
+ * checks but failed service-layer ones.
+ */
+export function resolveEffectivePermissions(role: string | undefined, permissions: Permission[]): Permission[] {
+  if (role === 'super_admin') return [...ALL_PERMISSIONS];
+  if (role === 'admin') return ALL_PERMISSIONS.filter((p) => p !== 'core.edit');
+  if (permissions.length > 0) return permissions;
+  return FALLBACK_PERMISSIONS[role || ''] ?? [];
+}
+
 interface AuthState {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
   permissions: Permission[];
   lastActivityAt: number | null;
+  // Мульти-юзер: список юзеров этой компании в рамках окна + активный пользователь.
+  users: User[];
+  activeUserId: string | null;
 
   setUser: (user: User | null) => void;
   updateStoredUser: (user: User) => void;
   login: (user: User, permissions?: Permission[]) => void;
-  logout: () => void;
+  logout: (userId?: string) => void;
+  switchUser: (userId: string, password?: string) => Promise<{ success: boolean; error?: string }>;
+  // Мульти-пользователь (Phase 1/5): список активных сессий штата окна + выход из конкретной сессии.
+  listSessions: () => Promise<{ success: boolean; sessions?: SessionInfo[]; error?: string }>;
+  revokeSession: (targetToken: string) => Promise<{ success: boolean; revoked?: boolean; error?: string }>;
+  refreshSession: () => Promise<{ success: boolean; user?: User | null; permissions?: Permission[]; error?: string }>;
+  isRefreshing: boolean;
+  refreshUsersList: () => Promise<User[]>;
   setLoading: (loading: boolean) => void;
   setPermissions: (permissions: Permission[]) => void;
   hasPermission: (permission: string) => boolean;
@@ -137,6 +169,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isLoading: true,
   permissions: [],
   lastActivityAt: null,
+  users: [],
+  activeUserId: null,
+  isRefreshing: false,
 
   setUser: (user) => {
     const previous = get().user;
@@ -162,19 +197,109 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   login: (user, permissions = []) => {
-    set({ user, isAuthenticated: true, isLoading: false, permissions, lastActivityAt: Date.now() });
+    const users = get().users.some((u) => u.id === user.id) ? get().users : [...get().users, user];
+    set({
+      user, isAuthenticated: true, isLoading: false, permissions, lastActivityAt: Date.now(),
+      users, activeUserId: user.id,
+    });
     persistAuth(user, permissions);
     void AuditLogger.logLogin();
+    // Best-effort: refresh the multi-user users list for the Header account dropdown.
+    void get().refreshUsersList().catch(() => { /* non-Electron — ignore */ });
   },
 
-  logout: () => {
-    const user = get().user;
+  logout: (userId?: string) => {
+    const current = get();
+    const targetUserId = userId ?? current.user?.id;
+    const isSwitchAway = targetUserId && current.activeUserId && targetUserId !== current.activeUserId;
+    if (isSwitchAway) {
+      // Switch-away logout: just remove that user from the list (session stays valid).
+      set({ users: current.users.filter((u) => u.id !== targetUserId) });
+      return;
+    }
+    // Full logout: only for the active user.
     void window.electronAuth?.logout();
-    set({ user: null, isAuthenticated: false, isLoading: false, permissions: [], lastActivityAt: null });
+    set({
+      user: null,
+      isAuthenticated: false,
+      isLoading: false,
+      permissions: [],
+      lastActivityAt: null,
+      users: [],
+      activeUserId: null,
+    });
     clearPersistedAuth();
     disposeAiSession();
-    if (user) {
+    if (current.user) {
       void AuditLogger.logLogout();
+    }
+  },
+
+  switchUser: async (userId, password) => {
+    const result = await window.electronAuth?.switchUser?.(userId, password);
+    if (result?.success) {
+      const user = result.user as User | null;
+      const permissions = Array.isArray(result.permissions) ? (result.permissions as Permission[]) : [];
+      // setUser handles disposeAiSession() on user change
+      get().setUser(user);
+      set({ permissions, activeUserId: userId, isAuthenticated: true, isLoading: false, lastActivityAt: Date.now() });
+      if (user) {
+        const users = get().users.some((u) => u.id === user.id) ? get().users : [...get().users, user];
+        set({ users });
+        persistAuth(user, permissions);
+      }
+    }
+    return { success: !!result?.success, error: result?.error };
+  },
+
+  listSessions: async () => {
+    try {
+      const res = (await window.electronAuth?.listSessions?.()) as { success?: boolean; sessions?: SessionInfo[]; error?: string } | undefined;
+      return {
+        success: !!res?.success,
+        sessions: Array.isArray(res?.sessions) ? res.sessions : undefined,
+        error: res?.error,
+      };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  revokeSession: async (targetToken: string) => {
+    try {
+      const res = (await window.electronAuth?.revokeSession?.(targetToken)) as { success?: boolean; revoked?: boolean; error?: string } | undefined;
+      return { success: !!res?.success, revoked: res?.revoked, error: res?.error };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  // Refresh the live user after a role change / deactivation on this user.
+  refreshSession: async () => {
+    try {
+      set({ isRefreshing: true });
+      const res = (await window.electronAuth?.refreshSession?.()) as { success?: boolean; user?: User | null; permissions?: Permission[]; error?: string } | undefined;
+      if (res?.success && res.user) {
+        const permissions = Array.isArray(res.permissions) ? res.permissions : get().permissions;
+        get().setUser(res.user);
+        set({ permissions, lastActivityAt: Date.now() });
+      }
+      return { success: !!res?.success, error: res?.error };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    } finally {
+      set({ isRefreshing: false });
+    }
+  },
+
+  refreshUsersList: async () => {
+    try {
+      const res = await window.electronAuth?.listUsers?.();
+      const users = (res?.data as User[] | undefined) ?? [];
+      if (Array.isArray(users) && users.length > 0) set({ users });
+      return Array.isArray(users) ? users : get().users;
+    } catch {
+      return get().users;
     }
   },
 
@@ -185,20 +310,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   hasPermission: (permission: string) => {
     const { user, permissions } = get();
     if (!user) return false;
-
+    // Role shortcuts stay permission-string agnostic (any future/new
+    // permission is granted to super_admin, and to admin except core.edit);
+    // resolveEffectivePermissions covers the list-based roles.
     if (user.role === 'super_admin') return true;
-
-    if (user.role === 'admin') {
-      const restricted: string[] = ['core.edit'];
-      return !restricted.includes(permission);
-    }
-
-    if (permissions.length > 0) {
-      return permissions.includes(permission as Permission);
-    }
-
-    const fallback = FALLBACK_PERMISSIONS[user.role] || [];
-    return fallback.includes(permission as Permission);
+    if (user.role === 'admin') return permission !== 'core.edit';
+    return resolveEffectivePermissions(user.role, permissions).includes(permission as Permission);
   },
 
   hasRole: (roles: string[]) => {
@@ -333,7 +450,10 @@ export async function initAuth(): Promise<void> {
       isLoading: false,
       permissions,
       lastActivityAt: lastActivityAt ?? Date.now(),
+      activeUserId: persistedUser.id,
     });
+    // Best-effort multi-user list refresh (Header account dropdown).
+    useAuthStore.getState().refreshUsersList().catch(() => { /* non-Electron — ignore */ });
   } catch {
     clearPersistedAuth();
     disposeAiSession();

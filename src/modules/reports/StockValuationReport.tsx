@@ -49,7 +49,7 @@ export const StockValuationReport = () => {
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
 
   const [isLoading, setIsLoading] = useState(false);
-  const [_error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [products, setProducts] = useState<ProductValuation[]>([]);
   const [categories, setCategories] = useState<CategoryValuation[]>([]);
   const [warehouses, setWarehouses] = useState<WarehouseValuation[]>([]);
@@ -100,24 +100,30 @@ export const StockValuationReport = () => {
                    FROM inventory_layers WHERE company_id = $1 GROUP BY product_id
                ) fl ON fl.product_id = p.id`
             : '';
+        // `stock` is PRE-AGGREGATED (one row/product) so many-to-many
+        // `product_product_categories` can't multiply quantity/value. Category
+        // uses LATERAL single-row join (no GROUP BY explosion). FIFO totals
+        // are pre-aggregated + don't need GROUP BY inclusion.
         const prodValueExpr =
           method === 'fifo'
-            ? 'COALESCE(fl.total, SUM(s.quantity) * p.cost_price)'
-            : `COALESCE(SUM(s.quantity * (${unitExpr})), 0)`;
+            ? 'COALESCE(fl.total, COALESCE(st.total_qty, 0) * p.cost_price)'
+            : `COALESCE(COALESCE(st.total_qty, 0) * (${unitExpr}), 0)`;
 
       const prodResult = await adapter.query(
         `SELECT p.id, p.name_ar, p.sku, p.code, p.cost_price, p.sale_price,
-                COALESCE(SUM(s.quantity), 0) as total_qty,
+                COALESCE(st.total_qty, 0) as total_qty,
                 ${prodValueExpr} as total_cost_value,
-                COALESCE(SUM(s.quantity * p.sale_price), 0) as total_sale_value,
-                COALESCE(MAX(pc.name), '') as category_name
+                COALESCE(st.total_qty * p.sale_price, 0) as total_sale_value,
+                COALESCE(cat.name, '') as category_name
            FROM products p
-           LEFT JOIN stock s ON s.product_id = p.id
+           LEFT JOIN (SELECT product_id, SUM(quantity) AS total_qty FROM stock WHERE company_id = $1 GROUP BY product_id) st ON st.product_id = p.id
            ${fifoJoin}
-           LEFT JOIN product_product_categories ppc ON ppc.product_id = p.id
-           LEFT JOIN product_categories pc ON ppc.category_id = pc.id
+           LEFT JOIN LATERAL (
+             SELECT pc.name FROM product_product_categories ppc
+             JOIN product_categories pc ON pc.id = ppc.category_id
+             WHERE ppc.product_id = p.id ORDER BY pc.name LIMIT 1
+           ) cat ON true
           WHERE p.company_id = $1 AND p.is_active = true
-          GROUP BY p.id, p.name_ar, p.sku, p.code, p.cost_price, p.sale_price
           ORDER BY total_cost_value DESC`,
         [companyId],
       );
@@ -142,10 +148,10 @@ export const StockValuationReport = () => {
       const catResult = await adapter.query(
         `SELECT COALESCE(pc.name, '') as category_name,
                 COUNT(DISTINCT p.id) as product_count,
-                COALESCE(SUM(s.quantity), 0) as total_qty,
-                COALESCE(SUM(s.quantity * (${unitExpr})), 0) as total_value
+                COALESCE(SUM(st.total_qty), 0) as total_qty,
+                COALESCE(SUM(COALESCE(st.total_qty, 0) * (${unitExpr})), 0) as total_value
            FROM products p
-           LEFT JOIN stock s ON s.product_id = p.id
+           LEFT JOIN (SELECT product_id, SUM(quantity) AS total_qty FROM stock WHERE company_id = $1 GROUP BY product_id) st ON st.product_id = p.id
            ${fifoJoin}
            LEFT JOIN product_product_categories ppc ON ppc.product_id = p.id
            LEFT JOIN product_categories pc ON ppc.category_id = pc.id
@@ -341,6 +347,16 @@ export const StockValuationReport = () => {
     return (
       <div className="flex items-center justify-center h-96">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600" />
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex items-center justify-center h-96">
+        <div className="text-center">
+          <p className="text-rose-600 dark:text-rose-400 mb-2">{t('reports.error', { default: 'خطأ' })}: {error}</p>
+        </div>
       </div>
     );
   }

@@ -17,6 +17,7 @@ vi.mock('../api/index', () => ({
     batchList: vi.fn(),
     batchRecover: vi.fn(async () => ({ success: true, data: { recoveredFailed: 0, recoveredSkipped: 0, finalStatus: null } })),
     batchRelease: vi.fn(async () => ({ success: true, data: { released: 0 } })),
+    batchFindTwin: vi.fn(async () => ({ success: true, data: null })),
   },
 }));
 
@@ -26,7 +27,7 @@ vi.mock('./toolExecutor', () => ({
 
 import { aiApi } from '../api/index';
 import { executeToolCall } from './toolExecutor';
-import { runBatch, extractResultRef, batchProgressLine, wavePartition, BATCH_WAVE_CONCURRENCY } from './batchRunner';
+import { runBatch, extractResultRef, batchProgressLine, wavePartition, doomedSeqs, BATCH_WAVE_CONCURRENCY } from './batchRunner';
 
 const mockedApi = vi.mocked(aiApi, true);
 const mockedExec = vi.mocked(executeToolCall);
@@ -97,12 +98,32 @@ describe('runBatch', () => {
     });
 
     expect(mockedExec).toHaveBeenCalledTimes(2);
-    expect(mockedExec).toHaveBeenCalledWith('sales.create_invoice', { x: 1 }, { companyId: 'c1', userId: 'u1' });
+    expect(mockedExec).toHaveBeenCalledWith('sales.create_invoice', { x: 1 }, { companyId: 'c1', userId: 'u1', postRequested: false });
     expect(mockedApi.batchItemDone).toHaveBeenCalledWith(
       'c1', 'u1', 'b1', 'i1', 'INV-1', { invoiceNumber: 'INV-1' },
     );
     expect(final?.status).toBe('done');
     expect(progress.length).toBeGreaterThan(0);
+  });
+
+  it('Phase-23 twin guard: executes when batchFindTwin reports no twin (absent)', async () => {
+    mockedApi.batchClaim.mockResolvedValueOnce({
+      success: true,
+      data: [
+        { id: 'i1', seq: 0, toolName: 'sales.create_invoice', args: { x: 1 }, afterSeq: null, attempts: 1, idempotencyKey: 'twin-key-1' },
+      ] as never,
+    });
+    mockedApi.batchFindTwin.mockResolvedValue({ success: true, data: null } as never);
+    mockedExec.mockResolvedValue({ ok: true, result: { invoiceNumber: 'INV-1' } });
+    mockedApi.batchItemDone.mockResolvedValue({ success: true, data: { finalStatus: null } });
+    mockedApi.batchGet
+      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', requestHash: 'req-hash-1' }) })
+      .mockResolvedValue({ success: true, data: detail({ status: 'done', doneCount: 1 }) });
+
+    await runBatch('c1', 'u1', 'b1');
+
+    expect(mockedApi.batchFindTwin).toHaveBeenCalledWith('c1', 'u1', 'req-hash-1', 'twin-key-1', 'b1');
+    expect(mockedExec).toHaveBeenCalledTimes(1);
   });
 
   it('tracks progress locally with header-only sync (bounded full reads)', async () => {
@@ -379,7 +400,7 @@ describe('ref substitution', () => {
 
     await runBatch('c1', 'u1', 'b1');
 
-    expect(mockedExec).toHaveBeenNthCalledWith(2, 't.use', { supplierId: 's-1' }, { companyId: 'c1', userId: 'u1' });
+    expect(mockedExec).toHaveBeenNthCalledWith(2, 't.use', { supplierId: 's-1' }, { companyId: 'c1', userId: 'u1', postRequested: false });
     // outputs persisted via resultData on done
     expect(mockedApi.batchItemDone).toHaveBeenCalledWith(
       'c1', 'u1', 'b1', 'i1', 's-1', expect.objectContaining({ id: 's-1' }),
@@ -443,7 +464,7 @@ describe('JEV enforcement', () => {
         data: { retried: false, finalStatus: 'partial' },
       });
       mockedApi.batchGet
-        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', postRequested: true }) })
         .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
 
       const final = await runBatch('c1', 'u1', 'b1');
@@ -508,7 +529,7 @@ describe('JEV enforcement', () => {
       data: { retried: false, finalStatus: 'partial' },
     });
     mockedApi.batchGet
-      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+      .mockResolvedValueOnce({ success: true, data: detail({ status: 'running', postRequested: true }) })
       .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
 
     const final = await runBatch('c1', 'u1', 'b1', { rateLimitWindowMs: 1 });
@@ -519,6 +540,45 @@ describe('JEV enforcement', () => {
       'c1', 'u1', 'b1', 'recheck-1', expect.stringContaining('JEV'), 'JEV_POSTING_BLOCKED', false,
     );
     expect(final?.status).toBe('partial');
+  });
+
+  it('Phase-24 post gate: posting item refused when batch intent is absent (legacy/null)', async () => {
+    const { registerTool, clearToolRegistry } = await import('../tools/registry');
+    clearToolRegistry();
+    registerTool({
+      name: 'sales.post_invoice',
+      labelAr: 'ترحيل فاتورة',
+      descriptionAr: 'ترحيل فاتورة مبيعات',
+      permission: 'sales.post',
+      dangerLevel: 'post',
+      parameters: { type: 'object', properties: {} },
+      execute: async () => ({}),
+    });
+    try {
+      mockedApi.batchClaim.mockResolvedValueOnce({
+        success: true,
+        data: [{ id: 'gate-1', seq: 0, toolName: 'sales.post_invoice', args: {}, afterSeq: null, attempts: 1 }],
+      });
+      mockedApi.batchItemFail.mockResolvedValue({
+        success: true,
+        data: { retried: false, finalStatus: 'partial' },
+      });
+      // No postRequested on the detail → legacy read as false (fail-closed).
+      mockedApi.batchGet
+        .mockResolvedValueOnce({ success: true, data: detail({ status: 'running' }) })
+        .mockResolvedValue({ success: true, data: detail({ status: 'partial', failedCount: 1 }) });
+
+      const final = await runBatch('c1', 'u1', 'b1');
+
+      expect(mockedExec).not.toHaveBeenCalled();
+      expect(jevMocks.checkJevPostingTool).not.toHaveBeenCalled();
+      expect(mockedApi.batchItemFail).toHaveBeenCalledWith(
+        'c1', 'u1', 'b1', 'gate-1', expect.stringContaining('الترحيل ممنوع'), expect.anything(), false,
+      );
+      expect(final?.status).toBe('partial');
+    } finally {
+      clearToolRegistry();
+    }
   });
 });
 
@@ -548,6 +608,29 @@ describe('B1 wavePartition — producer→consumer order, independent side-by-si
     expect(waves).toHaveLength(2);
     expect(waves[0].map((i) => (i as { id: string }).id)).toEqual(['s']);
     expect(waves[1].map((i) => (i as { id: string }).id).sort()).toEqual(['v1', 'v2']);
+  });
+
+  it('doomedSeqs cascades transitively across ALL parents (multi-parent doomed)', () => {
+    const items = [
+      item({ id: 'a', seq: 0, ref: 'a' }),
+      item({ id: 'b', seq: 1, ref: 'b' }),
+      item({ id: 'c', seq: 2, ref: 'c', args: { x: '{{a}}', y: '@b' } }),
+      item({ id: 'd', seq: 3, args: { z: '{{c}}' } }),
+    ];
+    expect([...doomedSeqs(items, 0)].sort()).toEqual([0, 2, 3]);
+    expect([...doomedSeqs(items, 1)].sort()).toEqual([1, 2, 3]);
+    expect([...doomedSeqs(items, 2)].sort()).toEqual([2, 3]);
+  });
+
+  it('orders multi-parent consumers after ALL parents ({{a}} + {{b}})', () => {
+    const waves = wavePartition([
+      item({ id: 'a', seq: 0, ref: 'a' }),
+      item({ id: 'b', seq: 1, ref: 'b' }),
+      item({ id: 'c', seq: 2, args: { x: '{{a}}', y: '@b' } }),
+    ]);
+    expect(waves).toHaveLength(2);
+    expect(waves[0].map((i) => (i as { id: string }).id).sort()).toEqual(['a', 'b']);
+    expect(waves[1].map((i) => (i as { id: string }).id)).toEqual(['c']);
   });
 
   it('honors numeric after_seq edges inside the chunk', () => {
@@ -628,7 +711,7 @@ describe('B1 parallel flights — independent items overlap, dependents wait', (
 
     const final = await runBatch('c1', 'u1', 'b1');
     expect(mockedExec).toHaveBeenCalledWith(
-      'purchases.create_invoice', { supplierId: 'sup-uuid-1' }, { companyId: 'c1', userId: 'u1' },
+      'purchases.create_invoice', { supplierId: 'sup-uuid-1' }, { companyId: 'c1', userId: 'u1', postRequested: false },
     );
     expect(final?.status).toBe('done');
   });

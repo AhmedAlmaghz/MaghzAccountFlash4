@@ -1,4 +1,4 @@
-import { pgTable, uuid, varchar, text, timestamp, numeric, boolean, date } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, timestamp, numeric, boolean, date, integer } from 'drizzle-orm/pg-core';
 import { companies } from './core';
 import { products } from './inventory';
 
@@ -28,6 +28,12 @@ export const purchaseInvoices = pgTable('purchase_invoices', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   invoiceNumber: varchar('invoice_number', { length: 50 }).notNull(),
+  /** Optional paper-document number entered by the user. */
+  reference: varchar('reference', { length: 100 }),
+  // Phase-1 idempotency (0013): AI tools forward ctx.idempotencyKey here;
+  // INSERT uses ON CONFLICT (company_id, idempotency_key) DO NOTHING so
+  // retries never duplicate — parity with sales_invoices (0012).
+  idempotencyKey: varchar('idempotency_key', { length: 200 }),
   supplierId: uuid('supplier_id').notNull(),
   purchaseOrderId: uuid('purchase_order_id'),
   date: date('date').notNull(),
@@ -51,6 +57,7 @@ export const purchaseInvoices = pgTable('purchase_invoices', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  docVersion: integer('doc_version').notNull().default(1),
 });
 
 // ─── Purchase Invoice Lines ───────────────────────────────────────────────────
@@ -64,12 +71,11 @@ export const purchaseInvoiceLines = pgTable('purchase_invoice_lines', {
   unitFactor: numeric('unit_factor', { precision: 18, scale: 6 }).notNull().default('1'),
   baseQuantity: numeric('base_quantity', { precision: 18, scale: 4 }).notNull().default('0'),
   unitPrice: numeric('unit_price', { precision: 18, scale: 4 }).notNull(),
-  discountPercent: numeric('discount_percent', { precision: 5, scale: 2 }).notNull().default('0'),
-  vatPercent: numeric('vat_percent', { precision: 5, scale: 2 }).notNull().default('0'),
   lineTotal: numeric('line_total', { precision: 18, scale: 4 }).notNull(),
   currencyCode: varchar('currency_code', { length: 3 }).notNull().default('YER'),
   exchangeRate: numeric('exchange_rate', { precision: 18, scale: 6 }).notNull().default('1'),
   baseCurrencyLineTotal: numeric('base_currency_line_total', { precision: 18, scale: 4 }).notNull().default('0'),
+  docVersion: integer('doc_version').notNull().default(1),
 });
 
 // ─── Purchase Orders ──────────────────────────────────────────────────────────
@@ -77,6 +83,7 @@ export const purchaseOrders = pgTable('purchase_orders', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   orderNumber: varchar('order_number', { length: 50 }).notNull(),
+  reference: varchar('reference', { length: 100 }),
   supplierId: uuid('supplier_id').notNull(),
   date: date('date').notNull(),
   expectedDate: date('expected_date'),
@@ -89,6 +96,7 @@ export const purchaseOrders = pgTable('purchase_orders', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  docVersion: integer('doc_version').notNull().default(1),
 });
 
 export const purchaseOrderLines = pgTable('purchase_order_lines', {
@@ -103,6 +111,7 @@ export const purchaseOrderLines = pgTable('purchase_order_lines', {
   unitPrice: numeric('unit_price', { precision: 18, scale: 4 }).notNull(),
   lineTotal: numeric('line_total', { precision: 18, scale: 4 }).notNull(),
   receivedQuantity: numeric('received_quantity', { precision: 18, scale: 4 }).notNull().default('0'),
+  docVersion: integer('doc_version').notNull().default(1),
 });
 
 // ─── Purchase Returns ─────────────────────────────────────────────────────────
@@ -110,12 +119,17 @@ export const purchaseReturns = pgTable('purchase_returns', {
   id: uuid('id').defaultRandom().primaryKey(),
   companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   returnNumber: varchar('return_number', { length: 50 }).notNull(),
+  reference: varchar('reference', { length: 100 }),
   invoiceId: uuid('invoice_id'),
   supplierId: uuid('supplier_id').notNull(),
   date: date('date').notNull(),
   subtotal: numeric('subtotal', { precision: 18, scale: 4 }).notNull().default('0'),
   vatAmount: numeric('vat_amount', { precision: 18, scale: 4 }).default('0'),
   totalAmount: numeric('total_amount', { precision: 18, scale: 4 }).notNull().default('0'),
+  /** IAS 21: return currency + FX + total in base currency. */
+  currencyCode: varchar('currency_code', { length: 3 }).notNull().default('YER'),
+  exchangeRate: numeric('exchange_rate', { precision: 18, scale: 6 }).notNull().default('1'),
+  baseCurrencyAmount: numeric('base_currency_amount', { precision: 18, scale: 4 }).notNull().default('0'),
   reason: text('reason'),
   status: varchar('status', { length: 20 }).default('draft'),
   paymentType: varchar('payment_type', { length: 10 }).notNull().default('credit'),
@@ -125,6 +139,7 @@ export const purchaseReturns = pgTable('purchase_returns', {
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  docVersion: integer('doc_version').notNull().default(1),
 });
 
 export const purchaseReturnLines = pgTable('purchase_return_lines', {
@@ -138,4 +153,5 @@ export const purchaseReturnLines = pgTable('purchase_return_lines', {
   baseQuantity: numeric('base_quantity', { precision: 18, scale: 4 }).notNull().default('0'),
   unitPrice: numeric('unit_price', { precision: 18, scale: 4 }).notNull(),
   lineTotal: numeric('line_total', { precision: 18, scale: 4 }).notNull(),
+  docVersion: integer('doc_version').notNull().default(1),
 });

@@ -5,11 +5,12 @@ import {
   num,
   str,
   round2,
-  summarizeDocLines,
+  summarizeDocLinesAsync,
   getInvoiceTaxConfig,
   computeHeaderDiscount,
   parseLines,
   resolveLineUnits,
+  applyPartyLastPrices,
   resolveInvoiceId,
   LINES_SCHEMA,
 } from './shared';
@@ -105,17 +106,20 @@ export const salesWriteTools: ToolDefinition[] = [
         paymentType: { type: 'string', enum: ['cash', 'credit'], description: 'نوع الدفع: cash = نقدي (يُقيَّد على الخزنة عند الترحيل ولا يُسجَّل دين على العميل)، credit = آجل (افتراضي — يُقيَّد على المدينين)' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — مطلوب عملياً عند paymentType=cash لتحديد الخزنة المقبوض فيها' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: LINES_SCHEMA,
         discountPercent: { type: 'number', description: 'خصم الفاتورة كنسبة تحت المجموع الفرعي (0-100) — إما هو أو discountAmount، النسبة تتقدم عند تمرير كليهما' },
         discountAmount: { type: 'number', description: 'خصم الفاتورة كمبلغ ثابت تحت المجموع الفرعي — إما هو أو discountPercent' },
       },
       required: ['customerId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء فاتورة مبيعات (مسودة)', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء فاتورة مبيعات (مسودة)', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'sale',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const customerId = str(args.customerId);
@@ -134,17 +138,29 @@ export const salesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'sales_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
-      const lines = resolved.map((l) => {
-        const discountPercent = tax.showDiscount ? l.discountPercent : 0;
-        const lineTotal = round2(l.quantity * l.unitPrice * (1 - discountPercent / 100));
-        return { ...l, discountPercent, vatPercent: tax.showVat ? tax.vatRate : 0, lineTotal };
-      });
+      // Unspecified prices auto-fill: this customer's last transacted
+      // price, then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
+      // Phase A-1 (0007): per-line discount/VAT columns were DROPPED from
+      // sales_invoice_lines — both values live on the invoice head now.
+      // resolveLineUnits still returns them as 0 for the shared ResolvedLine
+      // shape, so spreading `{...l}` shipped two dead keys on every line.
+      // Map explicitly: the wire payload must match the real schema.
+      const lines = resolved.map((l) => ({
+        productId: l.productId,
+        quantity: l.quantity,
+        unitId: l.unitId,
+        unitFactor: l.unitFactor,
+        baseQuantity: l.baseQuantity,
+        unitPrice: l.unitPrice,
+        lineTotal: round2(l.quantity * l.unitPrice),
+      }));
       const subtotal = round2(lines.reduce((s, l) => s + l.lineTotal, 0));
-      const lineDiscountTotal = tax.showDiscount
-        ? round2(resolved.reduce((s, l) => s + l.quantity * l.unitPrice * (l.discountPercent / 100), 0))
-        : 0;
+      const lineDiscountTotal = 0;
       // Header discount under the subtotal — same arithmetic as the forms.
       if (num(args.discountPercent) < 0 || num(args.discountAmount) < 0) {
         return { error: 'خصم الفاتورة لا يمكن أن يكون سالباً' };
@@ -171,11 +187,15 @@ export const salesWriteTools: ToolDefinition[] = [
         // at posting time (Dr treasury / Cr sales), the customer owes nothing.
         paymentType,
         cashBoxId: paymentType === 'cash' ? cashBoxId : undefined,
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // P0-9 idempotency: forward ctx.idempotencyKey (computed in toolExecutor
+        // from tool + stable args) so retries never duplicate the invoice.
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
-      const mismatchNotes = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotes = resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         invoiceId: res.id,
@@ -207,7 +227,7 @@ export const salesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل فاتورة مبيعات',
     descriptionAr: 'يرحّل فاتورة مبيعات مسودة (تصبح نافذة محاسبياً). الآجل: يُقيَّد على المدينين ويُحدَّث رصيد العميل. النقدية: يُقيَّد على خزنة الفاتورة ولا يُسجَّل أي دين على العميل. يتطلب معرف الفاتورة — من sales.get_invoices.',
     permission: 'sales.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -240,6 +260,7 @@ export const salesWriteTools: ToolDefinition[] = [
         customerId: { type: 'string', description: 'معرف العميل (من search.customers)' },
         expiryDate: { type: 'string', description: 'تاريخ انتهاء العرض YYYY-MM-DD (اختياري)' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: LINES_SCHEMA,
       },
       required: ['customerId', 'lines'],
@@ -254,8 +275,13 @@ export const salesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'quotation');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم العرض' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      // Unspecified prices auto-fill: this customer's last transacted
+      // price, then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       const lines = resolved.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -276,6 +302,7 @@ export const salesWriteTools: ToolDefinition[] = [
         expiryDate: str(args.expiryDate),
         totalAmount,
         status: 'draft',
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
       }, ctx.userId);
@@ -298,6 +325,7 @@ export const salesWriteTools: ToolDefinition[] = [
         invoiceId: { type: 'string', description: 'معرف الفاتورة الأصلية (اختياري)' },
         reason: { type: 'string', description: 'سبب المرتجع' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: {
           type: 'array',
           description: 'الأصناف المرتجعة. استخدم search.products للحصول على المعرفات.',
@@ -306,10 +334,10 @@ export const salesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية المرتجعة بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة (سعر البيع)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر بيع لهذا العميل ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -323,8 +351,11 @@ export const salesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل في lines' };
       const parsedReturn = parseLines(rawLines);
       if ('error' in parsedReturn) return { error: parsedReturn.error };
-      const resolvedReturn = await resolveLineUnits(ctx.companyId, 'sale', parsedReturn);
+      let resolvedReturn = await resolveLineUnits(ctx.companyId, 'sale', parsedReturn);
       if ('error' in resolvedReturn) return { error: resolvedReturn.error };
+      const pricedReturn = await applyPartyLastPrices(ctx.companyId, 'sale', resolvedReturn, customerId);
+      if ('error' in pricedReturn) return { error: pricedReturn.error };
+      resolvedReturn = pricedReturn;
       const lines = resolvedReturn.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -357,11 +388,12 @@ export const salesWriteTools: ToolDefinition[] = [
         totalAmount,
         reason: str(args.reason) || '',
         status: 'draft',
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء المردود' };
-      const mismatchNotesRet = resolvedReturn.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesRet = resolvedReturn.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         returnId: res.id,
@@ -432,7 +464,7 @@ export const salesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل مردود مبيعات',
     descriptionAr: 'يُرحّل مردود مبيعات من حالة draft إلى posted. يُحدّث رصيد العميل والمخزون تلقائياً. استخدم search.sales_invoices أولاً.',
     permission: 'sales.post',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -462,6 +494,7 @@ export const salesWriteTools: ToolDefinition[] = [
       properties: {
         invoiceId: { type: 'string', description: 'معرف الفاتورة (UUID)' },
         notes: { type: 'string', description: 'ملاحظات جديدة (اختياري)' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         status: { type: 'string', enum: ['draft', 'cancelled'], description: 'الحالة الجديدة (draft أو cancelled فقط)' },
       },
       required: ['invoiceId'],
@@ -484,6 +517,7 @@ export const salesWriteTools: ToolDefinition[] = [
         };
       }
       const data: Record<string, unknown> = {};
+      if (args.reference !== undefined) data.reference = str(args.reference);
       if (args.notes !== undefined) data.notes = str(args.notes);
       if (args.status !== undefined) {
         const s = str(args.status);

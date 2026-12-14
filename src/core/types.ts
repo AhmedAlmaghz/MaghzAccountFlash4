@@ -9,6 +9,10 @@ export interface DocumentSequence {
   incrementStep: number;
   paddingLength: number;
   yearReset: boolean;
+  /** 0017: year the cursor belongs to (year_reset sequences only). */
+  periodYear?: number | null;
+  /** 0017: config-edit optimistic-concurrency version. */
+  version?: number;
   isActive: boolean;
 }
 

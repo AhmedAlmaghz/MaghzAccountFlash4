@@ -62,4 +62,43 @@ describe('streaming slice-1 equivalence', () => {
     const chunks: LlmStreamChunk[] = [{ type: 'content', content: 'ok' }];
     expect(reconstructResponseFromChunks(chunks).usage).toBeNull();
   });
+
+  it('flags textTruncated when a text answer is cut off at the output ceiling (finish length, no tool calls)', () => {
+    const chunks: LlmStreamChunk[] = [
+      { type: 'content', content: 'تقرير جزئي…' },
+      { type: 'finish', finishReason: 'length' },
+    ];
+    const out = reconstructResponseFromChunks(chunks);
+    expect(out.finishReason).toBe('length');
+    expect(out.toolCalls).toHaveLength(0);
+    expect(out.textTruncated).toBe(true);
+  });
+
+  it('does not flag textTruncated when tool calls are present (finish length covered by argsTruncated)', () => {
+    const chunks: LlmStreamChunk[] = [
+      { type: 'tool_call_delta', toolCall: { index: 0, id: 'call_1', function: { name: 'sales.create', arguments: '{"a":1}' } } },
+      { type: 'finish', finishReason: 'length' },
+    ];
+    const out = reconstructResponseFromChunks(chunks);
+    expect(out.toolCalls).toHaveLength(1);
+    expect(out.textTruncated).toBeUndefined();
+  });
+
+  it('preserves usage carried on a usage-only finish chunk (no finishReason)', () => {
+    const chunks: LlmStreamChunk[] = [
+      { type: 'content', content: 'ok' },
+      { type: 'finish', finishReason: 'stop', usage: null },
+      {
+        type: 'finish',
+        usage: { prompt_tokens: 1200, completion_tokens: 80, total_tokens: 1280 },
+      },
+    ];
+    const out = reconstructResponseFromChunks(chunks);
+    expect(out.finishReason).toBe('stop');
+    expect(out.usage).toEqual({
+      prompt_tokens: 1200,
+      completion_tokens: 80,
+      total_tokens: 1280,
+    });
+  });
 });

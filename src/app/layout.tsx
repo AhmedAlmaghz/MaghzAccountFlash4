@@ -215,6 +215,18 @@ const menuItems: MenuItem[] = [
       { labelKey: 'sidebar.reports.customBuilder', path: '/reports/custom-builder' },
       { labelKey: 'sidebar.reports.leadConversion', path: '/reports/lead-conversion' },
       { labelKey: 'sidebar.reports.opportunityPipeline', path: '/reports/opportunity-pipeline' },
+      { labelKey: 'sidebar.reports.trialBalance', path: '/reports/trial-balance' },
+      { labelKey: 'sidebar.reports.payroll', path: '/reports/payroll' },
+      { labelKey: 'sidebar.reports.attendance', path: '/reports/attendance' },
+      { labelKey: 'sidebar.reports.endOfService', path: '/reports/end-of-service' },
+      { labelKey: 'sidebar.reports.repPerformance', path: '/reports/rep-performance' },
+      { labelKey: 'sidebar.reports.salesCommission', path: '/reports/sales-commission' },
+      { labelKey: 'sidebar.reports.inventoryItemLedger', path: '/reports/inventory-item-ledger' },
+      { labelKey: 'sidebar.reports.stockDiff', path: '/reports/stock-diff' },
+      { labelKey: 'sidebar.reports.manufacturingVariance', path: '/reports/manufacturing-variance' },
+      { labelKey: 'sidebar.reports.productionCost', path: '/reports/production-cost' },
+      { labelKey: 'sidebar.reports.docInvoices', path: '/reports/doc-invoices' },
+      { labelKey: 'sidebar.reports.fixedAssetsDepreciation', path: '/reports/fixed-assets-depreciation' },
     ],
   },
   {
@@ -359,7 +371,7 @@ function SidebarItem({ item, sidebarOpen, onNavigate }: { item: MenuItem; sideba
                   e.stopPropagation();
                   setIsExpanded(!isExpanded);
                 }}
-                className="rounded-md p-1 text-current opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-primary-500"
+                className="rounded-md p-1 min-h-9 min-w-9 flex items-center justify-center text-current opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-primary-500"
               >
                 <ChevronDown
                   size={14}
@@ -906,13 +918,22 @@ export const AppLayout = () => {
     if (!isMobile && drawerOpen) setDrawerOpen(false);
   }, [isMobile, drawerOpen]);
 
-  // Silent daily auto-backup (OPFS) — fire-and-forget, never blocks UI.
+  // Scheduled automatic backups — silent scheduler loop: immediate due
+  // check (catches slots missed while closed), then a 1-minute tick plus
+  // a check whenever the window becomes visible. Fire-and-forget.
   const activeCompanyName = useAppStore((s) => s.activeCompany?.name);
   useEffect(() => {
     if (!isAuthenticated || !activeCompanyId) return;
-    void import('@/core/backup/backupService').then(({ maybeAutoBackup }) =>
-      maybeAutoBackup(activeCompanyId, activeCompanyName || 'company'),
-    );
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    void import('@/core/backup/backupService').then(({ startBackupScheduler }) => {
+      if (cancelled) return;
+      stop = startBackupScheduler({ companyId: activeCompanyId, companyName: activeCompanyName || 'company' });
+    });
+    return () => {
+      cancelled = true;
+      stop?.();
+    };
   }, [isAuthenticated, activeCompanyId, activeCompanyName]);
 
   return (

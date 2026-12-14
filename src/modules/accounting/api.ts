@@ -13,6 +13,19 @@ import type { Account, Transaction, JournalEntry, TrialBalanceRow, LedgerRow, Re
 /** LOCAL calendar day — a UTC date is yesterday for GMT+3 between 00:00–03:00. */
 const localToday = (): string => toDateString(new Date()) ?? '';
 
+/**
+ * Rows of the first statement in a runTransaction result (Phase-23 voucher
+ * arbitration). Adapter result shapes vary ({rows} wrappers vs raw row
+ * arrays) — normalize defensively; an absent shape reads as "no rows",
+ * which the arbitration treats as conflict (then re-reads by key).
+ */
+function firstTxRows(results: unknown[] | undefined): unknown[] {
+  const r = results?.[0] as { rows?: unknown[] } | unknown[] | undefined;
+  if (Array.isArray(r)) return r;
+  if (r && Array.isArray(r.rows)) return r.rows;
+  return [];
+}
+
 type AccountingRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
 
 /**
@@ -495,7 +508,7 @@ export const accountingApi = {
         // normalize to null (the service path ignores memo by contract).
         memo: (entry as { memo?: unknown }).memo ?? null,
       }));
-      const date = toDateString(data.date) || new Date().toISOString().split('T')[0];
+      const date = toDateString(data.date) || (toDateString(new Date()) ?? '');
 
       const adapter = await getDbAdapter();
       const draft = await adapter.createTransaction({
@@ -714,6 +727,20 @@ export const accountingApi = {
   },
 
   // ─── Receipt Vouchers ─────────────────────────────────────────────────────
+  async getReceiptVoucherById(companyId: string, voucherId: string): Promise<{ success: boolean; data?: ReceiptVoucher; error?: string }> {
+    const res = await this.getReceiptVouchers(companyId);
+    const row = (res.data ?? []).find((v) => v.id === voucherId);
+    if (!row) return { success: false, error: 'Voucher not found' };
+    return { success: true, data: row };
+  },
+
+  async getPaymentVoucherById(companyId: string, voucherId: string): Promise<{ success: boolean; data?: PaymentVoucher; error?: string }> {
+    const res = await this.getPaymentVouchers(companyId);
+    const row = (res.data ?? []).find((v) => v.id === voucherId);
+    if (!row) return { success: false, error: 'Voucher not found' };
+    return { success: true, data: row };
+  },
+
   async getReceiptVouchers(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: ReceiptVoucher[]; error?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -783,7 +810,7 @@ export const accountingApi = {
       }
       if (filters?.search) {
         params.push(`%${filters.search}%`);
-        conditions.push(`(rv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length})`);
+        conditions.push(`(rv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length} OR rv.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 
@@ -818,6 +845,17 @@ export const accountingApi = {
 
   async createReceiptVoucher(data: Omit<ReceiptVoucher, 'id'>, userId: string): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
+      // P0-9 idempotency: fast-path return if this voucher was already created
+      if (data.idempotencyKey) {
+        const adapter = await getDbAdapter();
+        const existing = await adapter.query(
+          `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
       const validation = validateInput(createReceiptVoucherSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
       if ((data.amountApplied ?? 0) > data.amount) {
@@ -841,9 +879,9 @@ export const accountingApi = {
       // all commit together or roll back together.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId)],
+          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + customer balance +
@@ -941,6 +979,42 @@ export const accountingApi = {
         // Draft but invoice-linked: validate linkage without touching balances.
         // No-op — invoice/balance moves happen only when posted.
       }
+      // Phase-23 idempotency arbitration: with a key, the voucher INSERT
+      // runs FIRST alone — the partial unique index arbitrates concurrent
+      // duplicates (the old SELECT-then-INSERT fast path raced under
+      // wave-parallel batch execution and double-posted vouchers + JEs).
+      // A conflict returns the existing voucher WITHOUT re-running its JE /
+      // balance legs; if the JE leg fails afterwards, the just-inserted
+      // voucher is compensated (deleted) so no posted voucher lacks its
+      // journal entry.
+      if (data.idempotencyKey) {
+        const first = await runTransaction([statements[0]]);
+        if (!first.success) return { success: false, error: first.error };
+        if (firstTxRows(first.results).length === 0) {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId],
+          );
+          if (existing.success && existing.rows?.[0]) return { success: true, id: String(existing.rows[0].id) };
+          return { success: false, error: 'تعارض idempotency دون صف موجود — أعد المحاولة' };
+        }
+        const rest = statements.slice(1);
+        if (rest.length > 0) {
+          const second = await runTransaction(rest);
+          if (!second.success) {
+            try {
+              const adapter = await getDbAdapter();
+              await adapter.query(
+                `DELETE FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
+                [id, data.companyId],
+              );
+            } catch { /* compensation best-effort; the error below is the honest signal */ }
+            return { success: false, error: second.error };
+          }
+        }
+        return { success: true, id };
+      }
       const result = await runTransaction(statements);
       if (!result.success) {
         return { success: false, error: result.error };
@@ -989,7 +1063,7 @@ export const accountingApi = {
       // timestamptz. Normalize through toDateString before any reuse.
       const common = {
         voucherNumber: String(v.voucher_number || ''),
-        date: toDateString(v.date) || new Date().toISOString().split('T')[0],
+        date: toDateString(v.date) || (toDateString(new Date()) ?? ''),
         amount,
         // Phase 2: the treasury moves base value (stored base wins, else
         // document amount — base-only vouchers post unchanged).
@@ -1062,7 +1136,7 @@ export const accountingApi = {
             : (fxDiff > 0 ? fxAcc : partyAcc);
           statements.push(...buildFxDifferenceStatements(companyId, {
             reference: String(v.voucher_number || ''),
-            date: typeof common.date === 'string' ? common.date : new Date().toISOString().split('T')[0],
+            date: typeof common.date === 'string' ? common.date : (toDateString(new Date()) ?? ''),
             memo: `فرق صرف محقق - سند ${String(v.voucher_number || '')}`,
             amount: Math.abs(fxDiff),
             debitAccount,
@@ -1193,6 +1267,7 @@ export const accountingApi = {
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}`); values.push(data.cashBoxId || null); }
       if (data.checkNumber !== undefined) { fields.push(`check_number = $${idx++}`); values.push(data.checkNumber || null); }
       if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}`); values.push(data.checkDate || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       fields.push(`updated_at = NOW()`);
@@ -1335,7 +1410,7 @@ export const accountingApi = {
       }
       if (filters?.search) {
         params.push(`%${filters.search}%`);
-        conditions.push(`(pv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length})`);
+        conditions.push(`(pv.voucher_number ILIKE $${params.length} OR c.name ILIKE $${params.length} OR pv.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 
@@ -1371,6 +1446,17 @@ export const accountingApi = {
 
   async createPaymentVoucher(data: Omit<PaymentVoucher, 'id'>, userId: string): Promise<{ success: boolean; id?: string; error?: string }> {
     try {
+      // P0-9 idempotency: fast-path return if this voucher was already created
+      if (data.idempotencyKey) {
+        const adapter = await getDbAdapter();
+        const existing = await adapter.query(
+          `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
       const validation = validateInput(createPaymentVoucherSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
       if (!data.supplierId && !data.expenseAccountId) {
@@ -1396,9 +1482,9 @@ export const accountingApi = {
       // JE + supplier balance — all or nothing.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId)],
+          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + supplier balance +
@@ -1511,6 +1597,38 @@ export const accountingApi = {
       } else if (data.invoiceId && amountApplied > 0) {
         // Draft but invoice-linked: no-op — invoice/balance moves happen only when posted.
       }
+      // Phase-23 idempotency arbitration (mirror of createReceiptVoucher):
+      // the partial unique index arbitrates concurrent duplicates; a
+      // conflict returns the existing voucher without re-running JE legs,
+      // and a failed JE leg compensates by deleting the new voucher.
+      if (data.idempotencyKey) {
+        const first = await runTransaction([statements[0]]);
+        if (!first.success) return { success: false, error: first.error };
+        if (firstTxRows(first.results).length === 0) {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId],
+          );
+          if (existing.success && existing.rows?.[0]) return { success: true, id: String(existing.rows[0].id) };
+          return { success: false, error: 'تعارض idempotency دون صف موجود — أعد المحاولة' };
+        }
+        const rest = statements.slice(1);
+        if (rest.length > 0) {
+          const second = await runTransaction(rest);
+          if (!second.success) {
+            try {
+              const adapter = await getDbAdapter();
+              await adapter.query(
+                `DELETE FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid`,
+                [id, data.companyId],
+              );
+            } catch { /* compensation best-effort; the error below is the honest signal */ }
+            return { success: false, error: second.error };
+          }
+        }
+        return { success: true, id };
+      }
       const result = await runTransaction(statements);
       if (!result.success) {
         return { success: false, error: result.error };
@@ -1574,6 +1692,7 @@ export const accountingApi = {
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}`); values.push(data.cashBoxId || null); }
       if (data.checkNumber !== undefined) { fields.push(`check_number = $${idx++}`); values.push(data.checkNumber || null); }
       if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}`); values.push(data.checkDate || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       fields.push(`updated_at = NOW()`);
@@ -1661,7 +1780,7 @@ export const accountingApi = {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       const adapter = await getDbAdapter();
-      const revalDate = toDateString(date) || new Date().toISOString().split('T')[0];
+      const revalDate = toDateString(date) || (toDateString(new Date()) ?? '');
       // Phase 5: FX revaluation writes ONE JE, so it is a posting path like
       // any other — a closed fiscal year or a filed tax period must reject it
       // BEFORE any read, exactly as postVoucher/postTransaction do.
@@ -2144,11 +2263,11 @@ export const accountingApi = {
     userId?: string | null
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      void voucherId;
-      void userId;
+      const safeUpdatedBy = safeUserId(userId);
       const table = voucherType === 'receipt' ? 'sales_invoices' : 'purchase_invoices';
       const partyTable = voucherType === 'receipt' ? 'customers' : 'suppliers';
       const partyIdColumn = voucherType === 'receipt' ? 'customer_id' : 'supplier_id';
+      const voucherTable = voucherType === 'receipt' ? 'receipt_vouchers' : 'payment_vouchers';
       // Phase 0 fix: a payment REDUCES what we owe the supplier, exactly as
       // it reduces what the customer owes us. The old `+amountApplied` for
       // payments inverted AP (every live path decrements supplier balance).
@@ -2157,6 +2276,20 @@ export const accountingApi = {
       // this a voucher could push paid_amount above total_amount and flip a
       // partially-paid invoice to "paid" while money is still due.
       const adapter = await getDbAdapter();
+      // P0-9 at-most-once: a voucher already applied to THIS invoice for at
+      // least amountApplied is a duplicate call — return success no-op, don't
+      // double-count paid_amount / party balance. (Best-effort read; the
+      // atomic in-CTE outstanding cap below is the hard guarantee.)
+      try {
+        const vRes = await adapter.query(
+          `SELECT amount_applied, invoice_id FROM ${voucherTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [voucherId, companyId]
+        );
+        const vRow = vRes.success ? (vRes.rows?.[0] as Record<string, unknown> | undefined) : undefined;
+        if (vRow && String(vRow.invoice_id) === invoiceId && (Number(vRow.amount_applied) || 0) >= amountApplied) {
+          return { success: true };
+        }
+      } catch { /* voucher pre-check is best-effort */ }
       const invCheck = await adapter.query(
         `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
                 COALESCE(exchange_rate, 0) AS exchange_rate,
@@ -2202,13 +2335,16 @@ export const accountingApi = {
                 THEN 'partially_paid'
                 ELSE i.status
               END,
-              updated_at = NOW()
+              updated_at = NOW(),
+              updated_by = COALESCE($6::uuid, i.updated_by)
             WHERE i.id = $3::uuid AND i.company_id = $4::uuid
+              AND i.status NOT IN ('cancelled', 'paid')
+              AND COALESCE(i.paid_amount, 0) + $1 <= i.total_amount
             RETURNING i.${partyIdColumn}
           )
           UPDATE ${partyTable} SET balance = COALESCE(balance, 0) + $5::numeric, updated_at = NOW()
           WHERE id = (SELECT ${partyIdColumn} FROM updated) AND company_id = $4::uuid`,
-          params: [amountApplied, baseCurrencyApplied, invoiceId, companyId, balanceDelta],
+          params: [amountApplied, baseCurrencyApplied, invoiceId, companyId, balanceDelta, safeUpdatedBy],
         },
       ]);
       if (!result.success) {

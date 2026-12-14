@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { FileCheck, Lock, LockOpen, Send, Plus } from 'lucide-react';
+import { FileCheck, Lock, LockOpen, Send, Plus, Download } from 'lucide-react';
 import { Card, Button, Table, Can } from '@/core/ui/components';
+import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
+import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -13,6 +15,11 @@ import {
   openTaxPeriod,
   setTaxPeriodStatus,
   computeVatReturn,
+  generateTaxPeriods,
+  buildVatSettlementPreview,
+  fileTaxPeriodWithSettlement,
+  getFilingDueDate,
+  isTaxFilingOverdue,
 } from '../engine';
 import type { TaxPeriod, VatReturn } from '../types';
 
@@ -36,6 +43,10 @@ export const VatReturnPanel: React.FC = () => {
   const [isWorking, setIsWorking] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [form, setForm] = useState({ startDate: '', endDate: '', periodType: 'manual' });
+  const [pendingStatus, setPendingStatus] = useState<'open' | 'closed' | 'filed' | null>(null);
+  const [genYear, setGenYear] = useState(new Date().getFullYear());
+  const [genFreq, setGenFreq] = useState<'monthly' | 'quarterly'>('monthly');
+  const [generating, setGenerating] = useState(false);
 
   const reload = useCallback(async () => {
     if (!companyId) return;
@@ -123,6 +134,87 @@ export const VatReturnPanel: React.FC = () => {
     }
   };
 
+  const handleFileWithSettlement = async () => {
+    if (!companyId || !selected) return;
+    setIsWorking(true);
+    try {
+      const res = await fileTaxPeriodWithSettlement(companyId, selected.id);
+      if (!res.success || !res.data) {
+        addToast('error', res.error || t('settings.tax.returnError'));
+        return;
+      }
+      await logAudit({
+        userId: user?.id || 'system', username: user?.username, action: 'update',
+        tableName: 'tax_periods', recordId: selected.id,
+        recordLabel: `filed settlement=${res.data.reference} amount=${res.data.amount}`,
+        companyId,
+      });
+      addToast('success', res.data.direction === 'carryforward'
+        ? t('settings.tax.settledCarryforward', { amount: formatCurrency(res.data.amount) })
+        : res.data.direction === 'payable'
+          ? t('settings.tax.settledPayable', { amount: formatCurrency(res.data.amount) })
+          : t('settings.tax.periodStatusSaved'));
+      await reload();
+    } finally {
+      setIsWorking(false);
+    }
+  };
+
+  const handleGenerate = async () => {
+    if (!companyId) return;
+    setGenerating(true);
+    try {
+      const res = await generateTaxPeriods(companyId, genYear, genFreq);
+      if (res.success && res.data) {
+        addToast('success', t('settings.tax.generated', { created: res.data.created, skipped: res.data.skipped }));
+        await reload();
+      } else {
+        addToast('error', res.error || t('settings.tax.returnError'));
+      }
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const settlement = ret ? buildVatSettlementPreview(ret) : null;
+
+  const exportRows = ret ? [
+    { label: t('settings.tax.outputVat'), amount: ret.outputVat },
+    { label: t('settings.tax.inputVat'), amount: ret.inputVat },
+    { label: ret.payable ? t('settings.tax.netPayable') : t('settings.tax.netRefundable'), amount: Math.abs(ret.netPayable) },
+  ] : [];
+
+  const exportCols = [
+    { key: 'label', header: t('settings.tax.returnTitle') },
+    { key: 'amount', header: t('settings.tax.netPayable') },
+  ];
+
+  const handleExportExcel = () => {
+    if (!ret) return;
+    try {
+      exportToExcel(exportRows, exportCols, `vat-return-${selected?.startDate || ''}`);
+    } catch {
+      addToast('error', t('settings.tax.returnError'));
+    }
+  };
+
+  const handleExportPDF = () => {
+    if (!ret) return;
+    try {
+      exportToPDF(exportRows, exportCols, `vat-return-${selected?.startDate || ''}`, {
+        title: `${t('settings.tax.returnTitle')} ${selected?.startDate || ''} – ${selected?.endDate || ''}`,
+        rtl: true,
+      });
+    } catch {
+      addToast('error', t('settings.tax.returnError'));
+    }
+  };
+
+  const statusLabel = (status: string) =>
+    status === 'filed' ? t('settings.tax.statusFiled')
+    : status === 'closed' ? t('settings.tax.statusClosed')
+    : t('settings.tax.statusOpen');
+
   const columns = [
     { key: 'range', header: t('settings.tax.period'), render: (row: TaxPeriod) => `${row.startDate} – ${row.endDate}` },
     { key: 'countryCode', header: t('settings.tax.country') },
@@ -130,7 +222,7 @@ export const VatReturnPanel: React.FC = () => {
       key: 'status', header: t('settings.tax.status'),
       render: (row: TaxPeriod) => (
         <span className={`px-2 py-0.5 rounded-full text-xs ${row.status === 'open' ? 'bg-emerald-100 text-emerald-700' : row.status === 'closed' ? 'bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-600'}`}>
-          {row.status}
+          {statusLabel(row.status)}
         </span>
       ),
     },
@@ -157,6 +249,30 @@ export const VatReturnPanel: React.FC = () => {
           <Can action="create" module="settings">
             <Button variant="secondary" leftIcon={<Plus size={16} />} onClick={() => setShowNew((v) => !v)}>
               {t('settings.tax.newPeriod')}
+            </Button>
+          </Can>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="number"
+            value={genYear}
+            onChange={(e) => setGenYear(Number(e.target.value) || new Date().getFullYear())}
+            aria-label={t('accounting.yearEnd.year')}
+            className="form-control w-28"
+          />
+          <select
+            value={genFreq}
+            onChange={(e) => setGenFreq(e.target.value as 'monthly' | 'quarterly')}
+            aria-label={t('settings.tax.periodType')}
+            className="form-control w-36"
+          >
+            <option value="monthly">{t('settings.tax.monthly')}</option>
+            <option value="quarterly">{t('settings.tax.quarterly')}</option>
+          </select>
+          <Can action="create" module="settings">
+            <Button variant="secondary" size="sm" onClick={() => void handleGenerate()} isLoading={generating}>
+              {t('settings.tax.generateYear')}
             </Button>
           </Can>
         </div>
@@ -200,20 +316,26 @@ export const VatReturnPanel: React.FC = () => {
                 {t('settings.tax.returnFor')} {selected.startDate} – {selected.endDate}
               </p>
               <div className="flex gap-2">
+                <Button variant="ghost" size="sm" onClick={handleExportExcel} disabled={!ret} title={t('common.excel')} aria-label={t('common.excel')}>
+                  <Download size={16} className="text-emerald-600" />
+                </Button>
+                <Button variant="ghost" size="sm" onClick={handleExportPDF} disabled={!ret} title={t('common.pdf')} aria-label={t('common.pdf')}>
+                  <Download size={16} className="text-rose-600" />
+                </Button>
                 <Can action="edit" module="settings">
                   {selected.status === 'open' ? (
-                    <Button size="sm" variant="secondary" leftIcon={<Lock size={14} />} onClick={() => handleStatus('closed')} isLoading={isWorking}>
+                    <Button size="sm" variant="secondary" leftIcon={<Lock size={14} />} onClick={() => setPendingStatus('closed')} isLoading={isWorking}>
                       {t('settings.tax.closePeriod')}
                     </Button>
                   ) : selected.status === 'closed' ? (
-                    <Button size="sm" variant="secondary" leftIcon={<LockOpen size={14} />} onClick={() => handleStatus('open')} isLoading={isWorking}>
+                    <Button size="sm" variant="secondary" leftIcon={<LockOpen size={14} />} onClick={() => setPendingStatus('open')} isLoading={isWorking}>
                       {t('settings.tax.reopenPeriod')}
                     </Button>
                   ) : (
                     <span className="text-xs text-slate-500">{t('settings.tax.filedTerminal')}</span>
                   )}
                   {selected.status === 'closed' && (
-                    <Button size="sm" variant="primary" leftIcon={<Send size={14} />} onClick={() => handleStatus('filed')} isLoading={isWorking}>
+                    <Button size="sm" variant="primary" leftIcon={<Send size={14} />} onClick={() => setPendingStatus('filed')} isLoading={isWorking}>
                       {t('settings.tax.markFiled')}
                     </Button>
                   )}
@@ -223,7 +345,19 @@ export const VatReturnPanel: React.FC = () => {
             {selected.status !== 'open' && (
               <p className="text-xs text-amber-600 dark:text-amber-400">{t('settings.tax.lockedHint')}</p>
             )}
+            {(() => {
+              const due = getFilingDueDate(selected);
+              if (!due) return null;
+              const overdue = isTaxFilingOverdue(selected);
+              return (
+                <p className={`text-xs ${overdue ? 'text-rose-600 dark:text-rose-400 font-medium' : 'text-slate-500'}`}>
+                  {t('settings.tax.dueDate')}: <span className="tabular-nums">{due}</span>
+                  {overdue ? ` — ${t('settings.tax.overdue')}` : ''}
+                </p>
+              );
+            })()}
             {ret ? (
+              <>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="rounded-lg bg-slate-50 dark:bg-slate-800/50 p-3">
                   <p className="text-xs text-slate-500">{t('settings.tax.outputVat')}</p>
@@ -238,12 +372,44 @@ export const VatReturnPanel: React.FC = () => {
                   <p className="font-bold text-lg tabular-nums">{formatCurrency(Math.abs(ret.netPayable))} {ret.currencyCode}</p>
                 </div>
               </div>
+              {settlement && (
+                <p className="text-xs text-slate-500">
+                  {settlement.direction === 'payable' ? t('settings.tax.netPayable') : t('settings.tax.carryForward')}
+                  {' '}— {formatCurrency(settlement.amount)} {ret.currencyCode}
+                  {' · '}
+                  {t('settings.tax.legsInfo', { output: ret.outputLegs ?? 0, input: ret.inputLegs ?? 0 })}
+                </p>
+              )}
+              </>
             ) : (
               <p className="text-sm text-slate-500">{t('settings.tax.noReturn')}</p>
             )}
           </div>
         )}
       </div>
+      <ConfirmDialog
+        isOpen={pendingStatus !== null}
+        onClose={() => setPendingStatus(null)}
+        onConfirm={async () => {
+          const target = pendingStatus;
+          setPendingStatus(null);
+          if (target === 'filed') await handleFileWithSettlement();
+          else if (target) await handleStatus(target);
+        }}
+        title={
+          pendingStatus === 'filed' ? t('settings.tax.markFiled')
+          : pendingStatus === 'closed' ? t('settings.tax.closePeriod')
+          : t('settings.tax.reopenPeriod')
+        }
+        message={
+          pendingStatus === 'filed'
+            ? t('settings.tax.fileConfirmTax', { amount: formatCurrency(ret?.netPayable || 0) })
+            : pendingStatus === 'closed'
+              ? t('settings.tax.closeConfirmTax')
+              : t('settings.tax.reopenConfirmTax')
+        }
+        variant={pendingStatus === 'filed' ? 'danger' : 'warning'}
+      />
     </Card>
   );
 };

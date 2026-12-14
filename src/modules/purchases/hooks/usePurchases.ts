@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { purchasesApi } from '../api';
 import { usePaginatedList } from '@/core/hooks/usePaginatedList';
 import { useAuthStore } from '@/modules/auth/store';
+import { useToastStore } from '@/core/store/toastStore';
 import type {
   Supplier,
   PurchaseInvoice,
@@ -22,6 +23,9 @@ export function useSuppliers(companyId: string) {
       const result = await purchasesApi.getSuppliers(companyId);
       if (result.success && result.data) {
         setSuppliers(result.data);
+      } else if (!result.success) {
+        console.warn('[useSuppliers] load failed:', result.error);
+        useToastStore.getState().addToast('error', result.error || 'تعذر تحميل الموردين');
       }
       setIsLoading(false);
     }

@@ -19,7 +19,6 @@ import { resolve } from 'node:path';
  */
 const ROOT = resolve(__dirname, '..');
 const CJS = 'electron/preload.cjs';
-const JS = 'electron/preload.js';
 const MAIN = 'electron/dbHandler.js';
 
 function read(rel) {
@@ -101,11 +100,10 @@ describe('relay guard parity with the main process (CI)', () => {
 
 describe('db IPC shape parity (CI)', () => {
   const cjs = read(CJS);
-  const js = read(JS);
   const main = read(MAIN);
 
   it('preload twins send testConnection/updateConfig as ONE object with sessionToken', () => {
-    for (const [name, src] of [['preload.cjs', cjs], ['preload.js', js]]) {
+    for (const [name, src] of [['preload.cjs', cjs]]) {
       expect(src, `${name}: testConnection must carry sessionToken`).toMatch(
         /testConnection:\s*\(config\)\s*=>\s*ipcRenderer\.invoke\('db:test-connection',\s*\{\s*\.\.\.\(config\s*\|\|\s*\{\}\),\s*sessionToken\s*\}\)/,
       );
@@ -126,8 +124,23 @@ describe('db IPC shape parity (CI)', () => {
     }
   });
 
-  it('preload purchases surfaces expose the invoice write channels (both twins)', () => {
-    for (const [name, src] of [['preload.cjs', cjs], ['preload.js', js]]) {
+  it('preload exposes the sessionless hasCompany probe (boot routing parity)', () => {
+    // The boot layer (electronPgAdapter.getCompany) calls hasCompany() when
+    // the session-scoped company read fails with "Authentication required"
+    // to tell "populated DB → go log in" apart from "empty DB → onboarding".
+    // If the preload omits it, the probe resolves undefined and every
+    // sessionless desktop boot folds into the onboarding wizard (re-seed).
+    for (const file of [CJS]) {
+      const src = read(file);
+      expect(src).toContain("ipcRenderer.invoke('db:has-company')");
+      expect(src).toMatch(/hasCompany:\s*\(\)\s*=>/);
+    }
+    // And the main process keeps answering it.
+    expect(read(MAIN)).toContain("ipcMain.handle('db:has-company'");
+  });
+
+  it('preload purchases surfaces expose the invoice write channels ', () => {
+    for (const [name, src] of [['preload.cjs', cjs]]) {
       for (const method of ['createInvoice', 'updateInvoice', 'deleteInvoice']) {
         expect(src, `${name}: purchases surface missing ${method}`).toMatch(
           new RegExp(`db:rpc:purchases\\.${method}`),

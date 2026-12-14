@@ -18,7 +18,11 @@ export const RolesPage: React.FC = () => {
   const addToast = useToastStore((s) => s.addToast);
   const navigate = useNavigate();
   const activeCompany = useAppStore((state) => state.activeCompany);
-  const canManageRoles = usePermission('settings.roles');
+  const language = useAppStore((state) => state.language);
+  const permLabel = (ar: string, en: string) => (language === 'en' ? en : ar);
+  const hasRolesPerm = usePermission('settings.roles');
+  const hasSettingsEdit = usePermission('settings.edit');
+  const canManageRoles = hasRolesPerm || hasSettingsEdit;
   const [search, setSearch] = useState('');
   const { roles, isLoading, create, update, remove } = useRoles(activeCompany?.id || '', { search });
 
@@ -368,7 +372,7 @@ export const RolesPage: React.FC = () => {
                         ) : (
                           <div className="w-4 h-4 rounded border-2 border-slate-300 dark:border-slate-600" />
                         )}
-                        <span>{group.labelAr}</span>
+                        <span>{permLabel(group.labelAr, group.labelEn)}</span>
                       </button>
                     </div>
                     <div className="p-3 flex flex-wrap gap-2">
@@ -386,7 +390,7 @@ export const RolesPage: React.FC = () => {
                           >
                             <span className="flex items-center gap-1">
                               {isSelected && <Check size={12} />}
-                              {perm.labelAr}
+                              {permLabel(perm.labelAr, perm.labelEn)}
                             </span>
                           </button>
                         );

@@ -21,6 +21,22 @@ const metrics: JevCallMetric[] = [];
 const COST_PER_MTOK = 0.042;
 const COST_PER_TOKEN = COST_PER_MTOK / 1_000_000;
 
+/**
+ * Honest input-token FLOOR estimate from the serialized state payload
+ * (~3.5 chars/token blended AR/EN, same heuristic as engine/usageMeter).
+ * Replaces the old per-call-site magic constants (280/260/220…) that were
+ * invented numbers; static question instructions are excluded, so this
+ * is a floor, never a fabrication presented as provider-reported usage.
+ */
+export function estimateJevInputTokens(payload: unknown): number {
+  try {
+    const text = JSON.stringify(payload) ?? '';
+    return Math.max(1, Math.ceil(text.length / 3.5));
+  } catch {
+    return 1;
+  }
+}
+
 export function recordJevMetric(m: JevCallMetric): void {
   metrics.push(m);
   if (metrics.length > MAX_METRICS) metrics.shift();

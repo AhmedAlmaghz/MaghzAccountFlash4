@@ -39,7 +39,8 @@ vi.mock('jspdf-autotable', () => ({
   default: vi.fn(),
 }));
 
-import { exportReportCsv, exportReportExcel, exportReportHtml, exportReportPdf } from './exporters';
+import { exportReportCsv, exportReportExcel, exportReportHtml } from './exporters';
+import { exportWebPdf } from './pdf/reportPdfExporter';
 import type { ReportSpec } from './types';
 
 function makeSpec(): ReportSpec {
@@ -77,34 +78,16 @@ describe('report exporters', () => {
     expect(writeFile).toHaveBeenCalledWith(expect.anything(), 'test-report.xlsx');
   });
 
-  it('exports PDF with title block and grid', async () => {
-    const { default: autoTable } = await import('jspdf-autotable');
-    const { default: JsPDF } = await import('jspdf');
-    await exportReportPdf(makeSpec());
-    expect(JsPDF).toHaveBeenCalled();
-    expect(autoTable).toHaveBeenCalled();
-    const opts = vi.mocked(autoTable).mock.calls[0][1] as Record<string, unknown>;
-    expect(opts.theme).toBe('grid');
-    expect(opts.direction).toBe('rtl');
-    // Bundled Tajawal is always available: headers ship pre-shaped
-    // (visual order), never raw logical Arabic.
-    expect((opts.head as string[][])[0]).toEqual(['ﻢﺳﻻﺍ', 'ﻎﻠﺒﻤﻟﺍ']);
-  });
-
-  it('embeds Tajawal and shapes Arabic when the font loads', async () => {
-    const { clearArabicFontCache } = await import('./arabicPdf');
-    clearArabicFontCache();
-    const { default: autoTable } = await import('jspdf-autotable');
-    const { default: JsPDF } = await import('jspdf');
-    vi.clearAllMocks();
-    await exportReportPdf(makeSpec());
-    const instance = vi.mocked(JsPDF).mock.results[0].value as Record<string, ReturnType<typeof vi.fn>>;
-    expect(instance.setFont).toHaveBeenCalledWith('IBMPlexSansArabic');
-    const opts = vi.mocked(autoTable).mock.calls[0][1] as Record<string, unknown>;
-    expect(opts.styles).toMatchObject({ font: 'IBMPlexSansArabic' });
-    // Headers are pre-shaped visual-order text, not raw logical Arabic.
-    expect((opts.head as string[][])[0][0]).not.toBe('الاسم');
-    clearArabicFontCache();
+  it('exports PDF via native renderer with logical Arabic (no manual shaping)', async () => {
+    const append = vi.spyOn(document.body, 'appendChild');
+    await exportWebPdf(makeSpec());
+    const iframe = append.mock.calls.map(([n]) => n).find((n): n is HTMLIFrameElement => n instanceof HTMLIFrameElement);
+    expect(iframe).toBeDefined();
+    expect(iframe?.srcdoc).toContain('dir="rtl"');
+    // Logical Arabic reaches the browser untouched — it handles shaping/bidi.
+    expect(iframe?.srcdoc).toContain('الاسم');
+    expect(iframe?.srcdoc).toContain('بند أ');
+    append.mockRestore();
   });
 
   it('exports a standalone branded HTML file', async () => {

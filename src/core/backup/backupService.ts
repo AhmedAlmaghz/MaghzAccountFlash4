@@ -23,12 +23,24 @@ import {
   selectForScope,
   type TablesMap,
 } from './backupEngine';
-import { deleteFromOpfs, listOpfs, opfsSupported, saveToOpfs } from './opfsStore';
-import { loadHistory, newHistoryId, recordHistory } from './backupHistory';
+import { deleteFromOpfs, opfsSupported, saveToOpfs } from './opfsStore';
+import { loadHistory, newHistoryId, recordHistory, type BackupDestinations, type BackupHistoryEntry } from './backupHistory';
+import {
+  BACKUP_SCHEDULE_SETTING_KEY,
+  DEFAULT_BACKUP_SCHEDULE,
+  DEFAULT_TIME_OF_DAY,
+  isScheduleDue,
+  nextScheduledRun,
+  normalizeSchedule,
+  planRetention,
+  type BackupSchedule,
+} from './backupScheduler';
+import { createDriveTransport, type DriveTransport } from './driveTransport';
+import { decryptApiKey, encryptApiKey } from '@/modules/ai/api/keyVault';
 
 interface ElectronBackupSurface {
   backupCompany?: () => Promise<{ success: boolean; tables?: TablesMap; warnings?: string[]; error?: string }>;
-  restoreCompany?: (payload: { tables: TablesMap }) => Promise<{
+  restoreCompany?: (payload: { tables: TablesMap; remapCompanyId?: string }) => Promise<{
     success: boolean;
     restored?: number;
     warnings?: string[];
@@ -77,10 +89,13 @@ export async function readBackupRows(companyId: string): Promise<{ tables: Table
 export async function applyRestore(
   companyId: string,
   tables: TablesMap,
+  options?: { remapCompanyId?: string },
 ): Promise<{ restored: number; warnings: string[] }> {
   const via = electronBackup();
   if (via?.restoreCompany) {
-    const res = await via.restoreCompany({ tables });
+    // remapCompanyId rides the payload; the main process re-derives the real
+    // target from the session (the renderer can only remap into ITS tenant).
+    const res = await via.restoreCompany({ tables, remapCompanyId: options?.remapCompanyId });
     if (!res.success) throw new Error(res.error || 'Restore failed');
     return { restored: res.restored ?? 0, warnings: res.warnings ?? [] };
   }
@@ -102,6 +117,7 @@ export async function applyRestore(
   const { statements, warnings } = composeRestoreBatch(companyId, tables, {
     knownUserIds,
     fallbackUserId,
+    remapCompanyId: options?.remapCompanyId,
   });
   if (statements.length === 0) return { restored: 0, warnings };
   const res = await adapter.transaction(statements.map((s) => ({ sql: s.sql, params: s.params })));
@@ -240,54 +256,299 @@ export async function pickBackupText(): Promise<{ name: string; text: string } |
 
 export { ALL_PLANNED_TABLES };
 
-const AUTO_INTERVAL_MS = 24 * 60 * 60 * 1000;
-const MAX_AUTO_OPFS = 7;
+// ---------------------------------------------------------------------------
+// Scheduled automatic backups
+// ---------------------------------------------------------------------------
+
+const SCHEDULE_KEY_ENC_SETTING = 'backup.scheduleKeyEnc';
+const LAST_SCHEDULE_ERROR_KEY = 'backup.lastScheduleError';
+
+export interface ScheduleRunOutcome {
+  ran: boolean;
+  reason?: 'disabled' | 'not-due' | 'failed';
+  entry?: BackupHistoryEntry;
+  error?: string;
+  nextRunAt: string | null;
+}
 
 /**
- * Silent daily auto-backup (OPFS only — browsers cannot pop a download
- * dialog unattended). Runs at most once per 24h per company. All failures
- * are swallowed: an auto-backup must never interrupt the user.
+ * Load the per-company schedule. Legacy installs (backup.autoEnabled +
+ * backup.lastAutoAt, OPFS-only daily) migrate in memory to the schedule
+ * model; the migrated shape is persisted on the next save.
  */
-export async function maybeAutoBackup(companyId: string, companyName: string): Promise<boolean> {
-  try {
-    const enabled = await getBackupSetting(companyId, 'backup.autoEnabled');
-    if (enabled !== 'true') return false;
-    const last = await getBackupSetting(companyId, 'backup.lastAutoAt');
-    if (last && Date.now() - Number(last) < AUTO_INTERVAL_MS) return false;
-    if (!opfsSupported()) return false;
+export async function loadBackupSchedule(companyId: string): Promise<BackupSchedule> {
+  const raw = await getBackupSetting(companyId, BACKUP_SCHEDULE_SETTING_KEY);
+  if (raw) {
+    try {
+      return normalizeSchedule(JSON.parse(raw));
+    } catch {
+      // corrupted JSON — fall through to legacy/defaults below
+    }
+  }
+  const legacyEnabled = await getBackupSetting(companyId, 'backup.autoEnabled');
+  const legacyLast = await getBackupSetting(companyId, 'backup.lastAutoAt');
+  const last = legacyLast ? Number(legacyLast) : NaN;
+  return normalizeSchedule({
+    enabled: legacyEnabled === 'true',
+    frequency: 'daily',
+    timeOfDay: DEFAULT_TIME_OF_DAY,
+    destinations: ['opfs'],
+    retention: DEFAULT_BACKUP_SCHEDULE.retention,
+    encrypt: false,
+    lastRunAt: Number.isFinite(last) && last > 0 ? last : null,
+  });
+}
 
-    const { tables } = await readBackupRows(companyId);
-    const envelope = await encodeBackup(tables, { companyId, companyName });
-    const { manifest } = await decodeBackup(envelope);
+export async function saveBackupSchedule(companyId: string, schedule: BackupSchedule): Promise<BackupSchedule> {
+  const normalized = normalizeSchedule(schedule);
+  await setBackupSetting(companyId, BACKUP_SCHEDULE_SETTING_KEY, JSON.stringify(normalized));
+  // Keep the legacy reader (older builds / diagnostics) in sync.
+  await setBackupSetting(companyId, 'backup.autoEnabled', String(normalized.enabled));
+  return normalized;
+}
+
+function randomPassphrase(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const b64 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return `Maghz-${b64}`;
+}
+
+/**
+ * App-managed scheduled-backup passphrase: generated once per company,
+ * stored ONLY as a device-vault envelope (AES-GCM, keyVault) in the
+ * settings table. `isNew` tells the UI to reveal the key exactly once so
+ * the owner can keep a copy for restores on other devices.
+ */
+export async function ensureScheduledPassphrase(
+  companyId: string,
+): Promise<{ passphrase: string; isNew: boolean }> {
+  const existing = await getScheduledPassphrase(companyId);
+  if (existing) return { passphrase: existing, isNew: false };
+  const passphrase = randomPassphrase();
+  const envelope = await encryptApiKey(passphrase);
+  await setBackupSetting(companyId, SCHEDULE_KEY_ENC_SETTING, envelope);
+  return { passphrase, isNew: true };
+}
+
+export async function getScheduledPassphrase(companyId: string): Promise<string | null> {
+  const enc = await getBackupSetting(companyId, SCHEDULE_KEY_ENC_SETTING);
+  if (!enc) return null;
+  return decryptApiKey(enc);
+}
+
+export async function getLastScheduleError(
+  companyId: string,
+): Promise<{ at: number; error: string } | null> {
+  const raw = await getBackupSetting(companyId, LAST_SCHEDULE_ERROR_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown; error?: unknown };
+    if (typeof parsed?.error === 'string') {
+      return { at: typeof parsed.at === 'number' ? parsed.at : 0, error: parsed.error };
+    }
+  } catch {
+    // corrupted marker — treat as none
+  }
+  return null;
+}
+
+async function recordScheduleError(companyId: string, message: string): Promise<void> {
+  try {
+    await setBackupSetting(companyId, LAST_SCHEDULE_ERROR_KEY, JSON.stringify({ at: Date.now(), error: message }));
+  } catch {
+    // best effort
+  }
+}
+
+async function clearScheduleError(companyId: string): Promise<void> {
+  try {
+    await setBackupSetting(companyId, LAST_SCHEDULE_ERROR_KEY, '');
+  } catch {
+    // best effort
+  }
+}
+
+async function resolveDriveTransport(companyId: string): Promise<DriveTransport> {
+  const clientId = (await getBackupSetting(companyId, 'backup.googleClientId')) || '';
+  return createDriveTransport(clientId);
+}
+
+/** Delete generations beyond retention, per destination, newest kept. */
+async function pruneAutoBackups(
+  companyId: string,
+  schedule: BackupSchedule,
+  transport: DriveTransport | null,
+): Promise<void> {
+  const autos = loadHistory(companyId).filter((h) => h.kind === 'auto');
+  const byRecency = (a: BackupHistoryEntry, b: BackupHistoryEntry) =>
+    (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0);
+
+  const opfsStale = planRetention(
+    autos.filter((h) => h.destinations.opfs).sort(byRecency).map((h) => ({ ...h, modifiedMs: Date.parse(h.createdAt) || 0 })),
+    schedule.retention,
+  );
+  for (const stale of opfsStale) {
+    try {
+      await deleteFromOpfs(stale.name);
+    } catch {
+      // copy may already be gone
+    }
+  }
+
+  if (transport) {
+    const driveStale = planRetention(
+      autos.filter((h) => h.destinations.driveFileId).sort(byRecency).map((h) => ({ ...h, modifiedMs: Date.parse(h.createdAt) || 0 })),
+      schedule.retention,
+    );
+    for (const stale of driveStale) {
+      try {
+        await transport.deleteBackup(stale.destinations.driveFileId as string);
+      } catch {
+        // already deleted remotely — metadata ages out on its own
+      }
+    }
+  }
+}
+
+/**
+ * Run one scheduled backup if its slot has arrived. Destination failures
+ * are partial-success aware: OPFS succeeding while Drive is unreachable
+ * still counts as a run (noted on the entry), and vice versa. Total
+ * failure records `backup.lastScheduleError` for the settings page and
+ * never throws — automation must not interrupt the user.
+ */
+export async function runScheduledBackupIfDue(input: {
+  companyId: string;
+  companyName: string;
+  transport?: DriveTransport | null;
+  now?: Date;
+}): Promise<ScheduleRunOutcome> {
+  const { companyId, companyName } = input;
+  const now = input.now ?? new Date();
+  let schedule: BackupSchedule;
+  try {
+    schedule = await loadBackupSchedule(companyId);
+  } catch (err) {
+    return { ran: false, reason: 'failed', error: err instanceof Error ? err.message : String(err), nextRunAt: null };
+  }
+  if (!schedule.enabled) return { ran: false, reason: 'disabled', nextRunAt: null };
+  if (!isScheduleDue(schedule, now)) {
+    return { ran: false, reason: 'not-due', nextRunAt: nextScheduledRun(schedule, now)?.toISOString() ?? null };
+  }
+  try {
+    let password: string | undefined;
+    if (schedule.encrypt) {
+      const plain = await getScheduledPassphrase(companyId);
+      if (!plain) throw new Error('scheduled-encryption-key-missing');
+      password = plain;
+    }
+    const { tables, warnings } = await readBackupRows(companyId);
+    if (warnings.length > 0 && Object.keys(tables).length === 0) {
+      throw new Error(warnings[0] || 'backup-read-failed');
+    }
+    const envelope = await encodeBackup(tables, { companyId, companyName, password });
+    const { manifest } = await decodeBackup(envelope, password);
     const name = buildBackupFileName(companyName);
-    const { size } = await saveToOpfs(name, envelope);
-    recordHistory(companyId, {
+    const destinations: BackupDestinations = {};
+    const errors: string[] = [];
+    let size = new Blob([envelope]).size;
+    let transport: DriveTransport | null = input.transport ?? null;
+
+    if (schedule.destinations.includes('opfs')) {
+      if (opfsSupported()) {
+        const saved = await saveToOpfs(name, envelope);
+        destinations.opfs = true;
+        size = saved.size;
+      } else {
+        errors.push('opfs-unsupported');
+      }
+    }
+    if (schedule.destinations.includes('drive')) {
+      if (!transport) transport = await resolveDriveTransport(companyId);
+      const connected = await transport.ensureConnected().catch(() => false);
+      if (connected) {
+        try {
+          const { id } = await transport.uploadBackup(name, envelope);
+          destinations.driveFileId = id;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : 'drive-upload-failed');
+        }
+      } else {
+        errors.push('drive-not-connected');
+      }
+    }
+    if (!destinations.opfs && !destinations.driveFileId) {
+      throw new Error(errors.join('; ') || 'no-destination-succeeded');
+    }
+    const entry: BackupHistoryEntry = {
       id: newHistoryId(),
       name,
       size,
       createdAt: new Date().toISOString(),
       kind: 'auto',
-      encrypted: false,
+      encrypted: schedule.encrypt,
+      ...(schedule.encrypt ? { scheduledKey: true } : {}),
+      ...(errors.length > 0 ? { error: errors.join('; ') } : {}),
       tables: Object.keys(manifest.tables).length,
       rows: manifest.totalRows,
-      destinations: { opfs: true },
-    });
+      destinations,
+    };
+    recordHistory(companyId, entry);
+    const updated: BackupSchedule = { ...schedule, lastRunAt: Date.now() };
+    await saveBackupSchedule(companyId, updated);
     await setBackupSetting(companyId, 'backup.lastAutoAt', String(Date.now()));
-    // Prune OPFS to the newest auto backups.
-    const autoNames = new Set(
-      loadHistory(companyId)
-        .filter((h) => h.kind === 'auto')
-        .map((h) => h.name),
-    );
-    const stale = (await listOpfs()).filter((f) => autoNames.has(f.name)).slice(MAX_AUTO_OPFS);
-    for (const f of stale) {
-      try {
-        await deleteFromOpfs(f.name);
-      } catch {
-        // best-effort
-      }
+    await clearScheduleError(companyId);
+    await pruneAutoBackups(companyId, updated, transport).catch(() => undefined);
+    return { ran: true, entry, nextRunAt: nextScheduledRun(updated, now)?.toISOString() ?? null };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await recordScheduleError(companyId, message);
+    return { ran: false, reason: 'failed', error: message, nextRunAt: nextScheduledRun(schedule, now)?.toISOString() ?? null };
+  }
+}
+
+/**
+ * Scheduler loop for the app shell: check now (catches slots missed while
+ * the app was closed), then tick every minute and whenever the window
+ * becomes visible again. Returns a stop function. Fire-and-forget by
+ * contract — scheduled backups must never surface UI errors.
+ */
+export function startBackupScheduler(input: { companyId: string; companyName: string }): () => void {
+  let stopped = false;
+  let running = false;
+  const tick = async (): Promise<void> => {
+    if (stopped || running) return;
+    running = true;
+    try {
+      await runScheduledBackupIfDue(input);
+    } catch {
+      // runScheduledBackupIfDue never throws by contract; belt and braces
+    } finally {
+      running = false;
     }
-    return true;
+  };
+  void tick();
+  const timer = setInterval(() => { void tick(); }, 60_000);
+  const onVisible = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') void tick();
+  };
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+  };
+}
+
+/**
+ * Legacy entry point (app shell, older callers): one due-check. Kept so
+ * existing mounts keep working; new code should startBackupScheduler.
+ */
+export async function maybeAutoBackup(companyId: string, companyName: string): Promise<boolean> {
+  try {
+    const outcome = await runScheduledBackupIfDue({ companyId, companyName });
+    return outcome.ran;
   } catch {
     return false;
   }

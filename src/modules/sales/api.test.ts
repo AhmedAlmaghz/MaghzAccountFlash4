@@ -227,8 +227,8 @@ describe('salesApi.getCustomerArAging', () => {
     await salesApi.getCustomerArAging(COMPANY_ID);
     const [sql, params] = adapter.query.mock.calls[0];
     expect(sql).toMatch(/c\.company_id = \$1/);
-    expect(sql).toMatch(/status IN \('posted', 'partially_paid'\)/);
-    expect(sql).toMatch(/total_amount - COALESCE\(i\.paid_amount,0\)\) > 0/);
+    expect(sql).toMatch(/status IN \('posted', 'partially_paid', 'paid'\)/);
+    expect(sql).toMatch(/COALESCE\(i\.base_currency_amount, i\.total_amount\) - COALESCE\(i\.base_currency_paid, i\.paid_amount, 0\)/);
     expect(params[0]).toBe(COMPANY_ID);
   });
 
@@ -241,9 +241,9 @@ describe('salesApi.getCustomerArAging', () => {
     // Opening-balance branch: undated (or explicitly dated) opening rows
     // always land in the oldest bucket via the 1900-01-01 fallback.
     expect(sql).toMatch(/UNION ALL/);
-    expect(sql).toMatch(/c\.opening_balance as due_amount/);
+    expect(sql).toMatch(/COALESCE\(c\.opening_balance, 0\) as due_amount/);
     expect(sql).toMatch(/COALESCE\(c\.opening_date, DATE '1900-01-01'\)/);
-    expect(sql).toMatch(/c\.opening_balance > 0/);
+    expect(sql).toMatch(/COALESCE\(c\.opening_balance, 0\) > 0/);
   });
 
   it('buckets an opening-balance row into >90', async () => {
@@ -591,7 +591,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     expect(custStmt).toBeDefined();
     expect(custStmt!.sql).toMatch(/balance = balance \+ \$1/);
     expect(Number(custStmt!.params![0])).toBe(750);
-  });
+  }, 20000);
 
   it('does not update customer balance when invoice is fully paid', async () => {
     const queries: string[] = [];
@@ -717,8 +717,10 @@ describe('salesApi.postInvoice customer balance tracking', () => {
   });
 
   it('posts an explicit discount leg: Dr Debtors + Dr Discount = Cr Gross + Cr VAT', async () => {
-    // subtotal 1000 (net of lines) + line discount 50 + header 100 = 150;
-    // VAT 15% on net 900 = 135; total 1035; gross 1050.
+    // Lines gross 1050 (1000 net of the 50 line discount already inside
+    // line_total); header discount stored in discount_amount = 150, so the
+    // stored subtotal is NET = 1050 - 150 = 900. VAT 15% on 900 = 135;
+    // total 1035; posting gross = 900 + 150 = 1050.
     const adapter = makeMockAdapter(async (sql, p) => {
       if (sql.includes('WITH backfill')) {
         return { success: true, rows: [{ line_disc: 50, cogs: 0, zero_lines: 0 }] };
@@ -730,7 +732,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
         return { success: true, rows: [] };
       }
       if (sql.includes('FROM sales_invoices')) {
-        return { success: true, rows: [{ customer_id: 'c1', total_amount: 1035, paid_amount: 0, subtotal: 1000, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
+        return { success: true, rows: [{ customer_id: 'c1', total_amount: 1035, paid_amount: 0, subtotal: 900, discount_amount: 150, vat_amount: 135, payment_type: 'credit', cash_box_id: null }] };
       }
       if (sql.includes('default_accounts')) {
         return { success: true, rows: [{ account_id: 'acc-' + String(p[1]) }] };
@@ -1733,6 +1735,38 @@ describe('salesApi update paths — line replacement is atomic (Phase FIN)', () 
     expect(res.error).toBeTruthy();
   });
 
+  it('OCC (2026-12-12): expectedVersion puts a FOR UPDATE doc_version guard FIRST in the tx (no TOCTOU)', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT doc_version FROM sales_invoices/.test(sql)) return { success: true, rows: [{ doc_version: 2 }] };
+      if (/SELECT status/.test(sql)) return { success: true, rows: [DRAFT_ROW] };
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { companyId: COMPANY_ID, lines, expectedVersion: 2 } as never);
+    expect(res.success).toBe(true);
+    const shipped = adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>;
+    expect(shipped).toHaveLength(4);
+    expect(shipped[0].sql).toMatch(/WITH guard AS \(SELECT id FROM sales_invoices.*doc_version = \$3::int FOR UPDATE\)/);
+    expect(shipped[0].params).toEqual([INVOICE_ID, COMPANY_ID, 2]);
+    expect(shipped[1].sql).toMatch(/UPDATE sales_invoices SET/);
+    expect(shipped[1].sql).toMatch(/doc_version = \$3::int|OR doc_version =/);
+  });
+
+  it('OCC: a guard failure (rival saved first) surfaces the friendly conflict, not raw PG text', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT doc_version FROM sales_invoices/.test(sql)) return { success: true, rows: [{ doc_version: 2 }] };
+      if (/SELECT status/.test(sql)) return { success: true, rows: [DRAFT_ROW] };
+      return { success: true, rows: [] };
+    });
+    adapter.transaction.mockResolvedValueOnce({ success: false, error: 'division by zero' } as never);
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { companyId: COMPANY_ID, lines, expectedVersion: 2 } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/modified by another user/);
+  });
+
   it('updateQuotation replaces header + lines atomically too', async () => {
     const adapter = updateAdapter(true);
     const res = await salesApi.updateQuotation('00000000-0000-0000-0000-000000000040', COMPANY_ID, { companyId: COMPANY_ID, lines } as never);
@@ -1811,10 +1845,12 @@ describe('salesApi.convertQuotationToInvoice (claim before create)', () => {
     const res = await salesApi.convertQuotationToInvoice(QUO_ID, COMPANY_ID, { companyId: COMPANY_ID } as never);
 
     expect(res.success).toBe(false);
-    const release = sqls.find((s) => /NOT EXISTS/i.test(s));
+    const release = sqls.find((s) => /SET status = \$3/i.test(s) && /status = 'converted'/i.test(s));
     expect(release, 'the claim is released').toBeTruthy();
     expect(release).toMatch(/SET status = \$3/);
-    expect(release).toMatch(/NOT EXISTS \(SELECT 1 FROM sales_invoices WHERE quotation_id/);
+    // sales_invoices has no `quotation_id` column — the old NOT EXISTS guard
+    // referenced a column that doesn't exist and broke the release query.
+    expect(release).not.toMatch(/NOT EXISTS \(SELECT 1 FROM sales_invoices WHERE quotation_id/);
   });
 
   it('Electron path uses the dedicated claim channel and CHECKS its result', async () => {

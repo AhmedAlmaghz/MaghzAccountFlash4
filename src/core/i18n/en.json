@@ -149,8 +149,9 @@
     "pgNotAvailable": "PostgreSQL service is not available. Make sure Electron is running.",
     "adminUsername": "Admin username",
     "adminPassword": "Admin password",
-    "adminPasswordHint": "This password is used to sign in as the system admin after setup.",
+    "adminPasswordHint": "This password is used to sign in as the system admin after setup. It must be at least 12 characters including a letter and a number.",
     "adminPasswordRequired": "Please enter an admin password before continuing.",
+    "adminPasswordWeak": "Admin password is weak: at least 12 characters including a letter and a number.",
     "generatedPasswordNotice": "A generated admin password was created (use it to sign in):",
     "resetConfirmLabel": "I understand this will permanently erase all data",
     "resetConfirmRequired": "Please confirm the permanent reset before continuing.",
@@ -179,6 +180,14 @@
     "dataDefaultDesc": "Chart of Accounts, VAT Settings, Branches, User, and Currency (Recommended)",
     "dataDemo": "Demo Data",
     "dataDemoDesc": "All of the above + Customers, Suppliers, Products, Invoices, Employees, Tasks...",
+    "existingDbOpt": "Connect to an Existing Database (No Seed)",
+    "existingDbDesc": "Log in to the system (one system, existing users — no seeding)",
+    "existingDbWaiting": "Verifying the connected database...",
+    "existingDbReady": "Database ready: {{db}} — press 'Next' to log in.",
+    "existingDbEmpty": "The connected database is empty (no company or users). Choose a setup option or connect the right one.",
+    "existingDbNoUsers": "The database exists but has zero users — verify the connection or add users before continuing.",
+    "existingDbFailed": "Connection failed or the database is not ready: {{error}}",
+    "existingDbNext": "Enter the System",
     "skip": "Skip",
     "seedAndNext": "Seed Data & Continue",
     "seedingDefault": "Seeding default data...",
@@ -293,7 +302,19 @@
       "profitAnalysis": "Profit Analysis",
       "customBuilder": "Custom Report Builder",
       "leadConversion": "Lead Conversion",
-      "opportunityPipeline": "Opportunity Pipeline"
+      "opportunityPipeline": "Opportunity Pipeline",
+      "trialBalance": "Trial Balance (Balance Sheet)",
+      "payroll": "Payroll Report",
+      "attendance": "Attendance Report",
+      "endOfService": "End of Service Report",
+      "repPerformance": "Sales Rep Performance",
+      "salesCommission": "Sales Commission Report",
+      "inventoryItemLedger": "Inventory Item Ledger",
+      "stockDiff": "Stock Difference",
+      "manufacturingVariance": "Manufacturing Variance Analysis",
+      "productionCost": "Production Cost Report",
+      "docInvoices": "Invoice Details",
+      "fixedAssetsDepreciation": "Fixed Assets Depreciation Report"
     },
     "settings": {
       "title": "Settings",
@@ -371,6 +392,8 @@
     "notConfiguredNoCompanyDesc": "Select a company in settings, then reopen the assistant.",
     "notConfiguredNoKey": "No API key configured",
     "notConfiguredNoKeyDesc": "Enter the API key in AI settings and save — legacy unencrypted keys are now accepted automatically.",
+    "notConfiguredForeignKey": "Key saved on another device",
+    "notConfiguredForeignKeyDesc": "Provider and model settings are saved and shared in the database, but the API key is encrypted for another browser/device and cannot be read here. Paste the key once in AI settings on this device and the assistant works immediately.",
     "notConfiguredDisabled": "Assistant is disabled",
     "notConfiguredDisabledDesc": "The assistant is disabled for this company — enable it in AI settings.",
     "goToSettings": "Open AI Settings",
@@ -497,12 +520,18 @@
       "presets": {
         "gemini": "Gemini",
         "openai": "OpenAI",
+        "anthropic": "Claude",
         "openrouter": "OpenRouter",
         "groq": "Groq",
+        "deepseek": "DeepSeek",
+        "mistral": "Mistral",
+        "together": "Together",
+        "xai": "xAI",
         "ollama": "Ollama (local)",
-        "typesafe": "JEV / TypeSafe",
         "custom": "Custom"
       },
+      "quickPresetsHint": "Optional quick providers — they only prefill the base URL. Edit every field freely: URL, model and key are entirely yours, no restrictive lists.",
+      "getApiKey": "Create an API key at the provider",
       "noKey": "No key",
       "jevTitle": "JEV Boost — ultra-fast decisions",
       "jevSubtitle": "System One model: typed decisions in 70–500ms with calibrated confidence — complements your primary provider",
@@ -531,7 +560,12 @@
       "jevDiagOn": "JEV is driving: last route",
       "jevDiagOff": "JEV is not driving the chat right now",
       "jevSearchLabel": "Unified search (JEV)",
-      "jevSearchHint": "Searches all entities (customers/suppliers/products/accounts/invoices/vouchers/journals/employees...) with a single decision call"
+      "jevSearchHint": "Searches all entities (customers/suppliers/products/accounts/invoices/vouchers/journals/employees...) with a single decision call",
+      "foreignEnvelopeNote": "The stored key is encrypted in the other transport's format (web/desktop) and cannot be read here — re-enter it to save it in this transport's format (this replaces the old one).",
+      "fetchModels": "Fetch models",
+      "modelsEmpty": "The provider returned an empty list — enter the model name manually.",
+      "modelsFailed": "Could not fetch the model list from the provider — check the URL and key, or type the name manually.",
+      "modelDefaultHint": "Empty = the preset default model above."
     },
     "errors": {
       "generic": "An error occurred while processing your request",
@@ -653,7 +687,10 @@
       "item_running": "Running",
       "item_done": "Done",
       "item_failed": "Failed",
-      "item_skipped": "Skipped"
+      "item_skipped": "Skipped",
+      "status_draft": "Draft — awaiting approval",
+      "expected": "Expected total",
+      "missing": "missing"
     },
     "voiceBar": {
       "placeholder": "Type your message or speak...",
@@ -676,6 +713,7 @@
     "users": {
       "title": "Users",
       "subtitle": "Manage users, roles and permissions",
+      "sessions": "Sessions",
       "new": "New User",
       "newButton": "New User",
       "edit": "Edit User",
@@ -739,8 +777,11 @@
       "filterRole": "Filter by role",
       "isActive": "Active",
       "passwordPlaceholder": "Enter a strong password",
-      "passwordPolicy": "At least 8 characters, including a letter and a number",
-      "passwordTooShort": "Password must be at least 8 characters",
+      "passwordPolicy": "At least 12 characters, including a letter and a number",
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number",
+      "pwCheckLength": "At least 12 characters",
+      "pwCheckLetter": "Contains a letter",
+      "pwCheckDigit": "Contains a digit",
       "updated": "User updated successfully",
       "usernameInvalid": "Username must contain only letters, numbers, and underscores"
     },
@@ -1082,18 +1123,8 @@
       "deleted": "Journal entry deleted",
       "posted": "Journal entry posted successfully"
     },
-    "receiptVoucher": {
-      "created": "Receipt voucher created successfully",
-      "updated": "Receipt voucher updated successfully",
-      "deleted": "Receipt voucher deleted",
-      "posted": "Receipt voucher posted successfully"
-    },
-    "paymentVoucher": {
-      "created": "Payment voucher created successfully",
-      "updated": "Payment voucher updated successfully",
-      "deleted": "Payment voucher deleted",
-      "posted": "Payment voucher posted successfully"
-    },
+    "receiptVoucher": "Receipt voucher",
+    "paymentVoucher": "Payment voucher",
     "avgInvoiceValue": "Average Invoice Value",
     "form": {
       "hierarchy": "Hierarchy",
@@ -1128,7 +1159,7 @@
       "close": "Close the year",
       "closeConfirm": "The closing entry will post and posting into this year locks permanently. Continue?",
       "reopen": "Reopen year",
-      "reopenConfirm": "Posting into this year will be allowed again — the closing entry stays as audit trail. Continue?",
+      "reopenConfirm": "Posting into this year will be allowed again — the closing entry stays as audit trail, and re-closing will post a delta-only entry. Continue?",
       "reopenHint": "Reopen a closed year (audited)",
       "reopened": "Fiscal year reopened",
       "reportTitle": "Fiscal year close report",
@@ -1153,7 +1184,17 @@
       "period": "Period",
       "noActivity": "No activity this year — closes with no entry",
       "lines": "Close lines",
-      "account": "Account"
+      "account": "Account",
+      "checklist": "Close checklist",
+      "checkTrial": "Trial balance is balanced for the year",
+      "checkDrafts": "No unposted draft entries in the year",
+      "checkSubs": "Every sub-period of the year is finally closed",
+      "checkDepreciation": "The year's depreciation is fully posted",
+      "checkTax": "No open tax periods overlap the year",
+      "checkRetained": "Retained-earnings account is configured",
+      "checkBlocked": "Cannot close yet — resolve the critical checklist items",
+      "reopenReason": "Reopen reason (recorded in the audit log)",
+      "closeConfirmWithNet": "A closing entry with net {net} will post and the year locks for good. Continue?"
     },
     "fixedAssets": {
       "title": "Fixed Assets",
@@ -1200,7 +1241,23 @@
       "schedCharge": "Month charge",
       "salvageBelowCost": "Salvage value must be below cost",
       "exportError": "Could not export the asset register",
-      "registerTitle": "Fixed asset register"
+      "registerTitle": "Fixed asset register",
+      "custodian": "Custodian",
+      "location": "Location",
+      "nameEn": "Name (English)",
+      "notes": "Notes",
+      "serialNumber": "Serial Number",
+      "warrantyExpiry": "Warranty Expiry",
+      "runPreview": "Run preview",
+      "runPreviewHint": "Review the depreciation lines before posting — nothing changes yet",
+      "fullyDepreciated": "Fully depreciated",
+      "warrantySoon": "Warranty expires within 30 days",
+      "reconWarning": "Register vs ledger variances (cost {costVar} — accumulated {accVar}) — see the accountant before closing",
+      "disposeCatchUp": "Depreciation up to disposal date",
+      "disposeNbv": "Book value at disposal",
+      "reestimateWarning": "Re-estimate will post a catch-up of {amount} on the next run",
+      "exportAllHint": "Export includes every row matching the filter, not just this page",
+      "nextDepreciation": "Expected depreciation next month"
     },
     "month": "Month",
     "ledger": {
@@ -1298,6 +1355,26 @@
       "receiptClientSection": "Customer & linkage",
       "checkNumberPlaceholder": "Cheque number",
       "notesPlaceholder": "Additional notes…"
+    },
+    "account": "Account",
+    "journal": {
+      "balance": "Entry Balance",
+      "balanced": "Balanced",
+      "unbalanced": "Unbalanced",
+      "difference": "Difference",
+      "accountRequired": "An account must be selected for every line"
+    },
+    "checkNumberRequired": "Please enter the check number",
+    "amountApplied": "Amount applied",
+    "balanced": "Balanced",
+    "invoiceNumber": "Invoice number",
+    "unbalanced": "Unbalanced",
+    "payment": {
+      "cash": "Cash",
+      "bank": "Bank",
+      "check": "Check",
+      "credit": "Credit",
+      "partial": "Partial"
     }
   },
   "inventory": {
@@ -1316,7 +1393,9 @@
       "editDesc": "Edit product details",
       "createDesc": "Add a new product — * fields are required",
       "requiredFields": "* required fields",
-      "mediaSection": "Photo & barcode"
+      "mediaSection": "Photo & barcode",
+      "nameAr": "Product Name (Arabic)",
+      "nameEn": "Name (EN)"
     },
     "warehouses": "Warehouses",
     "stock": {
@@ -1334,7 +1413,9 @@
       "costBasis": "At cost",
       "searchHint": "Product / code / warehouse",
       "lowOnly": "Low only",
-      "tryDifferentSearch": "Try changing search or filters"
+      "tryDifferentSearch": "Try changing search or filters",
+      "minStock": "Min stock",
+      "quantity": "Quantity"
     },
     "stockCount": "Stock Count",
     "transfers": "Transfers",
@@ -1391,7 +1472,8 @@
       "stockItems": "{{count}} stock items",
       "ofTotal": "of {{total}}",
       "itemsLabel": "Items",
-      "valueLabel": "Value"
+      "valueLabel": "Value",
+      "title": "Warehouse"
     },
     "branch": "Branch",
     "lowStock": "Low Stock",
@@ -1455,7 +1537,36 @@
       "noDifference": "No difference",
       "surplus": "Surplus",
       "shortage": "Shortage",
-      "reasonPlaceholder": "Adjustment reason…"
+      "reasonPlaceholder": "Adjustment reason…",
+      "multiLine": "Adjustment items (multiple items)",
+      "addLine": "Add item",
+      "documentDetails": "Adjustment details",
+      "headerWarehouse": "Warehouse",
+      "headerWarehouseHint": "Applied to every item automatically; system quantity and unit cost are computed from it.",
+      "lineDetails": "Items",
+      "items": "Item count",
+      "autoFilled": "System qty + unit cost auto-filled",
+      "autoSystemQty": "From warehouse balance",
+      "autoCost": "From product / stock",
+      "differenceAuto": "Auto-computed",
+      "countedQty": "Counted qty",
+      "actualQtyHint": "Enter the actual counted quantity",
+      "selectProductFirst": "Select an item to auto-fill quantity and cost.",
+      "lineValue": "Variance value",
+      "summary": "Adjustment summary",
+      "totalSystemQty": "Total system",
+      "totalActualQty": "Total actual",
+      "totalDifference": "Net variance",
+      "surplusValue": "Surplus value",
+      "shortageValue": "Shortage value",
+      "netVariance": "Net variance value",
+      "value": "Variance value",
+      "preview": "Preview",
+      "print": "Print",
+      "autosaveOn": "Autosave enabled",
+      "autosaved": "Draft autosaved",
+      "restoredDraft": "Restored autosaved draft",
+      "editDesc": "Edit draft stock adjustment — system qty & cost auto-filled; variance auto-computed"
     },
     "fromWarehouse": "From Warehouse",
     "toWarehouse": "To Warehouse",
@@ -1494,7 +1605,10 @@
     "product": {
       "created": "Product created successfully",
       "updated": "Product updated successfully",
-      "deleted": "Product deleted successfully"
+      "deleted": "Product deleted successfully",
+      "code": "Product code",
+      "barcode": "Barcode",
+      "costPrice": "Cost price"
     },
     "transaction": {
       "created": "Transaction created successfully",
@@ -1736,6 +1850,7 @@
     "invoice": {
       "new": "New Sales Invoice",
       "edit": "Edit Invoice",
+      "docConflict": "Document was modified by another user — reload the form before saving.",
       "create": "New Invoice",
       "saveDraft": "Save as Draft",
       "post": "Post",
@@ -1778,7 +1893,9 @@
       "postedHint": "Posted",
       "totalHint": "Total",
       "collectedHint": "Collected",
-      "pendingHint": "Pending posting"
+      "pendingHint": "Pending posting",
+      "total": "Total",
+      "number": "Invoice number"
     },
     "quotation": {
       "new": "New Quotation",
@@ -1873,6 +1990,10 @@
       "open": "Open",
       "tipsTitle": "Sales tips",
       "tipsDesc": "Follow draft invoices daily, post them to auto-create entries, use quotations for one-click invoicing, and watch customer returns and their stock impact."
+    },
+    "payment": {
+      "cash": "Cash",
+      "credit": "Credit"
     }
   },
   "purchases": {
@@ -2020,7 +2141,9 @@
       "updated": "Purchase invoice updated successfully",
       "deleted": "Purchase invoice deleted",
       "posted": "Purchase invoice posted successfully",
-      "outstanding": "Outstanding to Suppliers"
+      "outstanding": "Outstanding to Suppliers",
+      "productRequired": "A product must be selected for every line",
+      "number": "Invoice number"
     },
     "order": {
       "new": "New Purchase Order",
@@ -2157,7 +2280,14 @@
       "negativeValuesError": "Negative values are not allowed — quantities and costs must be ≥ 0",
       "plannedDatesTitle": "Planned Schedule",
       "actualDatesTitle": "Actual Schedule",
-      "costBreakdown": "Cost Breakdown"
+      "costBreakdown": "Cost Breakdown",
+      "batchNumber": "Batch Number",
+      "batches": "Batches",
+      "cancel": "Cancel Order",
+      "complete": "Complete Order",
+      "producedQuantity": "Produced Quantity",
+      "product": "Select Product",
+      "start": "Start Production"
     },
     "bom": {
       "title": "Bill of Materials",
@@ -2197,7 +2327,9 @@
       "maxBatches": "Max Producible Batches",
       "created": "BOM created successfully",
       "updated": "BOM updated successfully",
-      "requiredFields": "Please select a finished product and add at least one material"
+      "requiredFields": "Please select a finished product and add at least one material",
+      "finishedProduct": "Select the finished product",
+      "outputQuantity": "Output Quantity"
     },
     "production": "Production",
     "costs": {
@@ -2368,7 +2500,11 @@
       "month": "Month",
       "year": "Year",
       "total": "Total",
-      "status": "Status",
+      "status": {
+        "draft": "Draft",
+        "posted": "Posted",
+        "cancelled": "Cancelled"
+      },
       "viewDetails": "View Details",
       "post": "Post",
       "newPayroll": "New Payroll",
@@ -2397,7 +2533,12 @@
       "invalidMonth": "Month must be between 1 and 12",
       "invalidYear": "Year must be between 2000 and 2100",
       "noEmployees": "No employees to create payroll",
-      "postedShort": "Posted"
+      "postedShort": "Posted",
+      "employeeName": "Employee",
+      "overtimeHours": "Overtime hours",
+      "postConfirm": "This run will be posted and its journal entry booked (Dr Salaries Expense / Cr Salaries Payable + Deductions) dated at the payroll period end. Posting cannot be undone.",
+      "unpaidDaysLabel": "Unpaid/absent days",
+      "excessDeductionsLabel": "Deferred deductions (exceeded gross)"
     },
     "leaves": {
       "balanceTitle": "Leave Balances",
@@ -2452,7 +2593,11 @@
       "requiredFields": "Please fill in required fields",
       "invalidDates": "End date must be after start date",
       "provision": "Provide last year leaves",
-      "provisionPosted": "Leave provision posted"
+      "provisionPosted": "Leave provision posted",
+      "exceedsBalance": "Requested days exceed the remaining balance for this type — approval will be refused unless the leave is shortened or retyped",
+      "cancelConfirm": "Cancel this leave? Its balance is released and it can be re-requested later.",
+      "statusCancelled": "Cancelled",
+      "requestedDays": "Requested days"
     },
     "endOfService": "End of Service",
     "departments": {
@@ -2531,7 +2676,21 @@
       "requiredFields": "Please fill in required fields",
       "photoTooLarge": "Image too large (max 2MB)",
       "uploadPhoto": "Upload Photo",
-      "payrollMass": "Payroll Mass"
+      "payrollMass": "Payroll Mass",
+      "terminationDate": "Termination Date",
+      "terminationDateLabel": "Termination Date:",
+      "statusLabel": "Status:",
+      "openingBalanceLabel": "Opening Advance:",
+      "noDepartment": "No department",
+      "hireDateRequired": "Hire date is required",
+      "invalidEmail": "Invalid email address",
+      "invalidSalary": "Base salary cannot be negative",
+      "invalidOpeningBalance": "Opening advance cannot be negative",
+      "invalidDates": "Termination date is before hire date",
+      "attachments": "Attachments",
+      "attachmentPlaceholder": "Document name or link (e.g. contract.pdf)",
+      "addAttachment": "Add",
+      "removePhoto": "Remove photo"
     },
     "attendancePage": {
       "title": "Attendance",
@@ -2565,7 +2724,10 @@
       "created": "Attendance created successfully",
       "updated": "Attendance updated successfully",
       "exportError": "Failed to export attendance",
-      "autoDeriveHint": "Late & overtime are derived automatically from company policy"
+      "autoDeriveHint": "Late & overtime are derived automatically from company policy",
+      "monthlySummary": "Monthly summary per employee",
+      "workedHours": "Worked Hours",
+      "recordedDays": "Recorded Days"
     },
     "eos": {
       "payAction": "Settle Payment",
@@ -2587,7 +2749,13 @@
       "serviceYears": "Service Years",
       "lastSalary": "Last Salary",
       "eosAmount": "EOS Amount",
-      "status": "Status",
+      "status": {
+        "draft": "Draft",
+        "approved": "Approved",
+        "paid": "Paid",
+        "cancelled": "Cancelled",
+        "title": "Status"
+      },
       "reportTitle": "End of Service Report",
       "allRecords": "All Records",
       "draft": "Draft",
@@ -2625,7 +2793,8 @@
       "requiredFields": "Please select employee and termination date",
       "invalidDates": "Termination date must be after hire date",
       "invalidServiceYears": "Cannot calculate service years (hire date not set)",
-      "totalAmount": "Total Entitlements"
+      "totalAmount": "Total Entitlements",
+      "approveConfirm": "Approval books the accrual entry (Dr EOS Expense / Cr EOS Payable) and closes the employee card at the termination date. Amount:"
     },
     "policy": {
       "title": "HR Policies",
@@ -2636,8 +2805,11 @@
       "emergencyDays": "Emergency Leave",
       "workTitle": "Work & Overtime",
       "standardWorkHours": "Standard Work Hours",
+      "workStartTime": "Official Work Start",
       "lateGraceMinutes": "Late Grace (minutes)",
       "overtimeRate": "Overtime Multiplier",
+      "deductUnpaid": "Deduct unpaid leave & absences from salary",
+      "deductUnpaidHint": "When on, approved unpaid-leave days and absent days are deducted in payroll (daily rate = base ÷ 30), and salary is prorated for mid-month hires/leavers.",
       "eosTitle": "End of Service",
       "eosFirstYearsMultiplier": "First-5-Years Multiplier (of salary)",
       "eosBeyondYearsMultiplier": "Beyond-5-Years Multiplier",
@@ -2655,12 +2827,16 @@
       "endOfServiceDesc": "End-of-service and rewards calculation",
       "policiesDesc": "Leave balances, work hours and end-of-service factors",
       "employeesTotal": "Total employees",
-      "activeSub": "On duty (current page)",
+      "activeSub": "Currently on duty",
       "pendingSub": "Pending approval",
       "payrollSub": "Recorded payrolls",
       "open": "Open",
       "tipsTitle": "HR tips",
       "tipsDesc": "Log attendance daily to feed payroll automatically, review pending leave requests first, review each payroll run then post it to create the journal entry, and compute end-of-service before approving any clearance."
+    },
+    "employee": {
+      "name": "Name",
+      "number": "Employee no."
     }
   },
   "crm": {
@@ -3078,7 +3254,43 @@
         "desc": "Assets, liabilities, equity, cash"
       },
       "availableCount": "{{count}} reports available",
-      "openReport": "Open Report"
+      "openReport": "Open Report",
+      "trialBalance": {
+        "desc": "Live Trial Balance of accounts"
+      },
+      "payroll": {
+        "desc": "Live payroll for employees"
+      },
+      "attendance": {
+        "desc": "Attendance report for presence and absence"
+      },
+      "endOfService": {
+        "desc": "Employee End of Service (EOS) register"
+      },
+      "repPerformance": {
+        "desc": "Sales Rep performance (deals + sales)"
+      },
+      "salesCommission": {
+        "desc": "Sales commission by percentage"
+      },
+      "inventoryItemLedger": {
+        "desc": "Live inventory movement ledger"
+      },
+      "stockDiff": {
+        "desc": "Stock quantity differences between two dates"
+      },
+      "mfgVariance": {
+        "desc": "Production planned vs actual variance"
+      },
+      "prodCost": {
+        "desc": "Production costs (WIP + finished)"
+      },
+      "docDetails": {
+        "desc": "Invoice details without POS"
+      },
+      "assetsDepr": {
+        "desc": "Fixed assets depreciation register"
+      }
     },
     "months": {
       "jan": "January",
@@ -3192,7 +3404,7 @@
         "status": "Status",
         "supplierId": "Supplier ID",
         "name": "Name",
-        "nameEn": "English name",
+        "nameEn": "Name (EN)",
         "location": "Location",
         "custodian": "Custodian",
         "serialNumber": "Serial number",
@@ -3205,14 +3417,31 @@
         "type": "Type",
         "phone": "Phone",
         "balance": "Balance",
-        "code": "Code"
+        "code": "Code",
+        "dueDate": "Due date",
+        "subtotal": "Subtotal",
+        "vat": "VAT",
+        "paid": "Paid",
+        "currency": "Currency",
+        "baseAmount": "Base amount",
+        "barcode": "Barcode",
+        "unit": "Unit",
+        "standardCost": "Standard cost",
+        "nature": "Nature",
+        "openingAmount": "Opening balance",
+        "discount": "Discount"
       },
       "selected": "selected",
       "contains": "contains",
       "valuePlaceholder": "Value...",
       "noFilters": "No filters. Click \"+ Filter\" to add a filter.",
       "records": "records",
-      "tryDifferent": "Try adjusting filters or selecting a different table"
+      "tryDifferent": "Try adjusting filters or selecting a different table",
+      "aggregate": "Aggregate",
+      "aggregateNone": "None",
+      "aggregateSum": "Sum",
+      "aggregateAvg": "Average",
+      "aggregateCount": "Count"
     },
     "leadConversion": "Lead Conversion Analysis",
     "leadConversionDesc": "Analyze lead conversion rates by source and status",
@@ -3268,7 +3497,251 @@
     "sortDir": "Sort direction",
     "desc": "Descending",
     "asc": "Ascending",
-    "rows": "rows"
+    "rows": "rows",
+    "loadError": "Could not load the report",
+    "tb": {
+      "title": "Trial Balance (Balance Sheet)",
+      "subtitle": "Total Debit / Total Credit / Net Balance of every account",
+      "fromDate": "From date",
+      "toDate": "To date",
+      "allTypes": "All types",
+      "totalDebit": "Total Debit",
+      "totalCredit": "Total Credit",
+      "difference": "Difference (Dr/Cr)",
+      "accountsCount": "Accounts count",
+      "total": "Total"
+    },
+    "payroll": {
+      "title": "Payroll Report",
+      "subtitle": "Employee salaries + deductions",
+      "allStatuses": "All statuses",
+      "totalNet": "Total Net",
+      "totalDeductions": "Total Deductions",
+      "totalAllowances": "Total Allowances",
+      "totalOvertime": "Total Overtime Hours",
+      "employeesCount": "Employees count",
+      "month": "Month",
+      "year": "Year",
+      "total": "Total"
+    },
+    "attendance": {
+      "title": "Attendance Report",
+      "subtitle": "Absent / Late days + Overtime",
+      "from": "From",
+      "to": "To",
+      "status": "Status",
+      "presentDays": "Present/Working days",
+      "absentDays": "Absent days",
+      "lateDays": "Late days",
+      "totalOvertime": "Total Overtime Hours",
+      "absent": "Absent",
+      "date": "Date",
+      "lateMinutes": "Late minutes",
+      "overtimeHours": "Overtime hours"
+    },
+    "eos": {
+      "title": "End of Service Report",
+      "subtitle": "Termination dates + EOS amounts",
+      "allStatuses": "All statuses",
+      "totalEos": "Total EOS Amount",
+      "employeesCount": "Employees count",
+      "avgEos": "Avg. EOS per year",
+      "terminationDate": "Termination Date",
+      "serviceYears": "Service Years",
+      "lastSalary": "Last Salary",
+      "eosAmount": "EOS Amount",
+      "reason": "Reason",
+      "total": "Total"
+    },
+    "repPerf": {
+      "title": "Sales Rep Performance",
+      "subtitle": "Deals + Sales Performance per Rep",
+      "allReps": "All reps",
+      "reps": "Reps count",
+      "totalWon": "Total Won Value",
+      "totalPipeline": "Total Current Pipeline",
+      "repName": "Rep Name",
+      "deals": "Deals",
+      "won": "Won",
+      "lost": "Lost",
+      "winRate": "Win Rate",
+      "pipelineValue": "Pipeline Value",
+      "wonValue": "Won Value",
+      "lossValue": "Lost Value",
+      "avgDeal": "Avg Deal Value",
+      "total": "Total"
+    },
+    "commission": {
+      "title": "Sales Commission Report",
+      "subtitle": "Commission calculation for sales invoices",
+      "from": "From",
+      "to": "To",
+      "rate": "Commission Rate (%)",
+      "totalCommission": "Total Commission",
+      "invoicesCount": "Invoices count",
+      "date": "Date",
+      "invoice": "Invoice Number",
+      "customer": "Customer Name",
+      "invoiceTotal": "Invoice Total",
+      "commissionAmount": "Commission Amount",
+      "total": "Total"
+    },
+    "inventoryLedger": {
+      "title": "Inventory Item Ledger",
+      "subtitle": "All stock movements with date + reference",
+      "productFilter": "Select product",
+      "from": "From",
+      "to": "To",
+      "totalIn": "Total In",
+      "totalOut": "Total Out",
+      "totalAdjustment": "Total Adjustments",
+      "totalTransfer": "Total Transfers",
+      "date": "Date",
+      "product": "Product",
+      "type": "Type",
+      "warehouse": "Warehouse",
+      "quantity": "Quantity",
+      "reference": "Reference"
+    },
+    "stockDiff": {
+      "title": "Stock Difference",
+      "subtitle": "Difference of quantities between two dates",
+      "from": "From",
+      "to": "To",
+      "allWarehouses": "All warehouses",
+      "totalDiff": "Total Difference",
+      "totalIn": "Total In",
+      "totalOut": "Total Out",
+      "product": "Product",
+      "warehouse": "Warehouse",
+      "qtyBefore": "Before",
+      "qtyAfter": "After",
+      "diff": "Diff"
+    },
+    "mfgVariance": {
+      "title": "Manufacturing Variance Analysis",
+      "subtitle": "Planned vs Actual Variance",
+      "allStatuses": "All statuses",
+      "overProduction": "Overproduction",
+      "underProduction": "Underproduction",
+      "totalRows": "Total Rows",
+      "orderNumber": "Order Number",
+      "status": "Status",
+      "material": "Material",
+      "plannedQuantity": "Planned Qty",
+      "actualQuantity": "Actual Qty",
+      "plannedUnitCost": "Planned Unit Cost",
+      "actualUnitCost": "Actual Unit Cost"
+    },
+    "prodCost": {
+      "title": "Production Cost Report",
+      "subtitle": "Production WIP + Finished Products by Orders",
+      "productFilter": "Select product",
+      "orderNumber": "Order Number",
+      "product": "Product",
+      "status": "Status",
+      "quantity": "Quantity",
+      "producedQty": "Produced Qty",
+      "wipCost": "WIP Cost",
+      "totalCost": "Total Cost",
+      "actualStart": "Actual Start",
+      "actualEnd": "Actual End",
+      "completedCount": "Completed Orders",
+      "inProgressCount": "In Progress Orders",
+      "total": "Total",
+      "totalProductionCost": "Total production cost",
+      "totalWip": "Total WIP"
+    },
+    "docDetails": {
+      "title": "Invoice Details (Docs)",
+      "subtitle": "Non-POS invoices with payments + attachments",
+      "allTypes": "All types",
+      "totalRevenue": "Total Revenue",
+      "totalPaid": "Total Paid",
+      "totalAttachments": "Total Attachments",
+      "docsCount": "Docs count",
+      "date": "Date",
+      "invoice": "Invoice",
+      "customer": "Customer",
+      "total": "Total",
+      "paid": "Paid",
+      "paymentType": "Payment Type",
+      "status": "Status",
+      "attachmentsCount": "Attachments"
+    },
+    "assetsDepr": {
+      "title": "Fixed Assets Depreciation Report",
+      "subtitle": "Fixed Assets Register + Depreciation",
+      "allStatuses": "All statuses",
+      "active": "Active",
+      "disposed": "Disposed",
+      "totalAssetsValue": "Total Assets Value",
+      "totalDeprAccumulated": "Total Accumulated Depr.",
+      "remainingValue": "Remaining Value",
+      "assetsCount": "Assets count",
+      "code": "Code",
+      "name": "Name",
+      "category": "Category",
+      "purchaseDate": "Purchase Date",
+      "cost": "Cost",
+      "accumulatedDepr": "Accumulated Depr.",
+      "currentBalance": "Current Balance",
+      "method": "Method",
+      "status": "Status",
+      "total": "Total",
+      "fromDate": "From date"
+    },
+    "salesDetailed": {
+      "title": "Detailed Sales Report",
+      "desc": "Every sales invoice with totals, VAT, payment and reference"
+    },
+    "purchaseDetailed": {
+      "title": "Detailed Purchases Report",
+      "desc": "Every purchase invoice with totals, VAT, payment and reference"
+    },
+    "inventoryDetailed": {
+      "title": "Detailed Inventory Report",
+      "desc": "Every product per warehouse with stock, value and movements"
+    },
+    "generalLedger": {
+      "title": "General Ledger",
+      "desc": "All posted entries across every account with per-account balance"
+    },
+    "voucherDetailed": {
+      "title": "Detailed Vouchers",
+      "desc": "Receipt & payment vouchers with party, amount, applied, check, cash box, reference"
+    },
+    "cashBoxDetailed": {
+      "title": "Detailed Cash Boxes",
+      "desc": "Every cash box with GL account, balance and movements"
+    },
+    "journalDetailed": {
+      "title": "Detailed Journal Entries",
+      "desc": "All journal lines with account, reference, debit/credit + balance check"
+    },
+    "sections": {
+      "finance": "Finance & Accounting",
+      "sales": "Sales",
+      "purchases": "Purchases",
+      "inventory": "Inventory",
+      "manufacturing": "Manufacturing",
+      "hr": "Human Resources",
+      "crm": "CRM",
+      "legal": "Documents & Custom"
+    },
+    "accounts": "Accounts",
+    "totalBoxes": "Boxes",
+    "totalEntries": "Entries",
+    "totalInvoices": "Invoices",
+    "totalLines": "Lines",
+    "totalVouchers": "Vouchers",
+    "items": "Items",
+    "movementCount": "Movements",
+    "outstanding": "Outstanding",
+    "stockValue": "Stock value",
+    "baseCurrency": "Base currency",
+    "glBalance": "GL balance",
+    "agingBucketCurrent": "Current (not due)"
   },
   "settings": {
     "pageTitle": "Settings",
@@ -3386,6 +3859,7 @@
       "connDelete": "Delete connection",
       "connSaved": "Connection saved",
       "connDeleted": "Connection deleted",
+      "viewOnlyNote": "View only: adding, activating or deleting connections requires the system-settings edit permission.",
       "connActivated": "Remote connection activated",
       "connActivateFailed": "Could not activate the connection — stayed on the current database.",
       "serverDetected": "PostgreSQL server detected ({{db}}) — pick the PostgreSQL card below to connect.",
@@ -3505,6 +3979,8 @@
       "showDiscountDesc": "Show discount column and invoice discount field under subtotal",
       "showVat": "Show VAT",
       "showVatDesc": "Show VAT column and calculate VAT on invoice total",
+      "showReference": "Show paper reference",
+      "showReferenceDesc": "Show the paper reference field and column on invoices and vouchers",
       "invoiceSettingsSaved": "Invoice display settings saved",
       "invoiceSettingsHint": "When hidden, discount/VAT fields disappear from invoices and are excluded from totals — suited for exempt companies or simplified invoicing.",
       "unifiedRateTitle": "Unified Standard Rate",
@@ -3580,6 +4056,20 @@
       "periodOpened": "Tax period opened",
       "periodStatusSaved": "Period status saved",
       "returnError": "Could not compute the VAT return",
+      "statusOpen": "Open",
+      "statusClosed": "Closed",
+      "statusFiled": "Filed",
+      "carryForward": "Carried to next period",
+      "generateYear": "Generate year periods",
+      "generated": "Generated {created} periods, skipped {skipped}",
+      "closeConfirmTax": "Closing this period will block any posting dated inside it. Continue?",
+      "fileConfirmTax": "Filing is final — a settlement (netting) entry for net {amount} will post, then the period locks for good. Continue?",
+      "settledPayable": "Filed and settled — net payable {amount} remains owed in the output-VAT account",
+      "settledCarryforward": "Filed and settled — excess {amount} carried in the input-VAT account",
+      "dueDate": "Statutory filing due date",
+      "overdue": "Overdue — past the filing due date",
+      "reopenConfirmTax": "Reopening the closed period will allow postings inside it again. Continue?",
+      "legsInfo": "Posted VAT legs: output {output} — input {input}",
       "countryYE": "Yemen",
       "countrySA": "Saudi Arabia",
       "countryAE": "UAE",
@@ -3666,7 +4156,7 @@
       "saveError": "Failed to save user",
       "cannotDeleteSelf": "You cannot delete your own account",
       "deleteError": "Failed to delete user",
-      "passwordTooShort": "Password must be at least 6 characters",
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number",
       "passwordInsecure": "This password is insecure",
       "passwordWeak": "Password must contain a letter and a number",
       "passwordReset": "Password reset successfully"
@@ -3718,9 +4208,9 @@
       "autoEnabledToast": "Daily auto backup enabled",
       "autoDisabledToast": "Auto backup disabled",
       "driveTitle": "Google Drive",
-      "driveDesc": "Link your account to save backups in the cloud and restore from any device. The token stays in memory only.",
+      "driveDesc": "Link your account to save backups in the cloud and restore from any device. On desktop the link is stored OS-encrypted and renews silently; on web the token stays in memory and renews silently when possible.",
       "clientId": "Google Client ID",
-      "clientIdDesc": "From Google Cloud Console → APIs & Services → Credentials → OAuth client (Web). Scope is drive.file only: the app only sees its own files.",
+      "clientIdDesc": "From Google Cloud Console → APIs & Services → Credentials → OAuth client ID. On desktop pick type \"Desktop app\"; on web pick \"Web application\" and register the app origin as an Authorized redirect URI. Scope is drive.file only: the app only sees its own files.",
       "clientIdSaved": "Client ID saved",
       "clientIdRequired": "Save the Google Client ID first",
       "connect": "Link account",
@@ -3742,12 +4232,57 @@
       "verifyOk": "File integrity verified (SHA-256 checksum)",
       "encryptedHint": "Encrypted file — enter the password to verify its contents before restoring",
       "manifestSummary": "{{tables}} tables · {{rows}} rows · dated {{date}}",
-      "companyMismatch": "This backup belongs to another company — restore refused",
       "restoreConfirmTitle": "Confirm full restore",
       "restoreConfirmMessage": "Current company data will be replaced with “{{name}}”. Destructive — make sure you have a fresh backup first.",
       "restoreSuccess": "Restore completed ({{rows}} rows) — refreshing screens",
       "successWithWarnings": "Done with {{warnings}} warnings (missing tables skipped)",
-      "historyEmpty": "No backups recorded yet — create your first one above"
+      "historyEmpty": "No backups recorded yet — create your first one above",
+      "companyMismatchTitle": "Warning: this backup is for a different company",
+      "companyMismatchDesc": "The backup’s company id differs from the active company. Continuing remaps the data into your active company and preserves its profile (name, currency and settings).",
+      "companyMismatchConfirm": "Continue despite the company id mismatch",
+      "companyMismatchWarning": "Warning: the backup’s company id differs from the active company — the data will be remapped into your active company.",
+      "restoreAnyway": "Restore anyway",
+      "scheduleTitle": "Automatic scheduling",
+      "scheduleDesc": "Silent backups at the times you choose — they run while the app is open and catch up any missed slot at next launch. Never a popup.",
+      "scheduleEnable": "Enable scheduled backups",
+      "scheduleFrequency": "Frequency",
+      "freqDaily": "Daily",
+      "freqWeekly": "Weekly",
+      "freqInterval": "Every N hours",
+      "scheduleTime": "Time",
+      "scheduleWeekday": "Day",
+      "weekday0": "Sunday",
+      "weekday1": "Monday",
+      "weekday2": "Tuesday",
+      "weekday3": "Wednesday",
+      "weekday4": "Thursday",
+      "weekday5": "Friday",
+      "weekday6": "Saturday",
+      "scheduleIntervalHours": "Every (hours)",
+      "scheduleRetention": "Keep newest backups",
+      "retentionHint": "Older generations are deleted automatically beyond this count.",
+      "scheduleDestinations": "Scheduled destinations",
+      "destDevice": "This device (internal storage)",
+      "scheduleEncrypt": "Encrypt scheduled backups with the app key",
+      "scheduleEncryptDesc": "A strong key is generated once and stored encrypted on this device — scheduled copies are encrypted with it automatically, no manual password.",
+      "scheduleSave": "Save schedule",
+      "scheduleSaved": "Schedule saved",
+      "nextRun": "Next backup: {{date}}",
+      "noSchedule": "No active schedule",
+      "lastScheduleError": "Last scheduled attempt failed: {{error}}",
+      "driveSignIn": "Sign in with Google",
+      "driveSignInDesc": "One click opens Google's official window — sign in and grant consent, linking completes automatically. The app only sees its own backups folder (drive.file).",
+      "driveConnectedAs": "Connected as {{email}}",
+      "driveReconnect": "Session ended — reconnect",
+      "driveNotConfigured": "Google linking is not configured in this build yet — complete the admin setup below once.",
+      "driveAdminSetup": "Admin setup (one time)",
+      "driveAdminSetupDesc": "In Google Cloud Console: create a project, OAuth consent screen (External), then Credentials, Create OAuth client ID of type \"Desktop app\", and paste the Client ID here or set GOOGLE_DRIVE_CLIENT_ID when building. A client ID is public by design — desktop apps carry no secret (PKCE).",
+      "driveAdvanced": "Advanced: per-company Client ID",
+      "schedKeyTitle": "Scheduled-backup encryption key",
+      "schedKeyDesc": "A new key was generated and stored encrypted on this device. Keep a copy somewhere safe — you will need it to restore encrypted backups on another device.",
+      "copyKey": "Copy key",
+      "keySavedAck": "I saved it somewhere safe",
+      "driveSigningIn": "Waiting for sign-in in your browser…"
     },
     "language": "Language",
     "theme": "Theme",
@@ -4050,7 +4585,24 @@
       "profile": "Profile",
       "changePassword": "Change password",
       "settings": "Settings",
+      "currentUser": "Current User",
+      "manageSessions": "Manage Sessions",
+      "switchUser": "Switch to:",
+      "noSwitchableUsers": "No other users in this company to switch to",
+      "switchUserPassword": "New user's password (non-admin):",
       "logout": "Logout"
+    },
+    "sessions": {
+      "title": "App Sessions",
+      "description": "Open sessions on all devices — click a session for details",
+      "current": "Current",
+      "device": "Device",
+      "created": "Created",
+      "lastActive": "Last Active",
+      "expiresIn": "Expires In",
+      "revoke": "Revoke Access",
+      "expired": "Expired",
+      "none": "No active sessions"
     },
     "collapseSidebar": "Collapse sidebar"
   },
@@ -4068,7 +4620,11 @@
       "invalidText": "Malformed value format",
       "serializationFailure": "Concurrency conflict — please retry",
       "deadlockDetected": "Request processing conflict — please retry",
-      "dbError": "Database error"
+      "dbError": "Database error",
+      "syntaxError": "Syntax error — invalid query",
+      "invalidConflictTarget": "Save structure conflict — idempotency index mismatch (database upgrade required)",
+      "undefinedColumn": "Database is outdated — missing column. Run the schema update, then retry",
+      "undefinedTable": "Database is outdated — missing table. Run the schema update, then retry"
     }
   },
   "common": {
@@ -4080,6 +4636,8 @@
     "cancel": "Cancel",
     "create": "Create",
     "name": "Name",
+    "reference": "Reference",
+    "referenceHint": "Paper document number (optional)",
     "enterName": "Enter name...",
     "printFooter": "Issued by maghzaccount-pro system",
     "printReportFooter": "Report issued by maghzaccount-pro system",
@@ -4096,9 +4654,25 @@
     "totalInBase": "Total in Base",
     "error": "Error",
     "close": "Close",
+    "copy": "Copy",
     "usePglite": "Use PGlite local (no server)",
     "confirm": "Confirm",
     "back": "Back",
+    "quantity": "Quantity",
+    "unitPrice": "Unit price",
+    "unit": "Unit",
+    "total": "Total",
+    "subtotal": "Subtotal",
+    "grandTotal": "Grand total",
+    "delete": "Delete",
+    "addLine": "Add line",
+    "noLines": "No lines",
+    "baseUnit": "Base unit",
+    "lastSalePriceHint": "Last sale price for this customer: {{price}} on {{date}}",
+    "lastPurchasePriceHint": "Last purchase price from this supplier: {{price}} on {{date}}",
+    "unsavedChanges": "Unsaved changes",
+    "unsavedChangesDesc": "You have unsaved changes. Leave without saving?",
+    "leave": "Leave",
     "view": "View",
     "preview": "Preview",
     "actions": "Actions",
@@ -4112,7 +4686,35 @@
     "search": "Search",
     "more": "more",
     "excel": "Excel",
-    "pdf": "PDF"
+    "pdf": "PDF",
+    "address": "Address",
+    "credit": "Credit",
+    "date": "Date",
+    "debit": "Debit",
+    "dueDate": "Due Date",
+    "edit": "Edit",
+    "email": "Email",
+    "notes": "Notes",
+    "notesPlaceholder": "Add notes…",
+    "paymentType": "Payment Type",
+    "phone": "Phone",
+    "post": "Post",
+    "or": "or",
+    "active": "Active",
+    "activeOnly": "Active only",
+    "code": "Code",
+    "discount": "Discount",
+    "exportHtml": "HTML",
+    "filter": "Filter",
+    "inactive": "Inactive",
+    "paid": "Paid",
+    "party": "Party",
+    "print": "Print",
+    "refresh": "Refresh",
+    "status": "Status",
+    "taxNumber": "Tax number",
+    "type": "Type",
+    "vat": "VAT"
   },
   "pagination": {
     "first": "First",
@@ -4387,7 +4989,7 @@
       "passwordRequired": "Password is required"
     },
     "passwordTooShort": {
-      "passwordTooShort": "Password must be at least 6 characters"
+      "passwordTooShort": "Password must be at least 12 characters including a letter and a number"
     },
     "passwordReset": {
       "passwordReset": "Password reset successfully"
@@ -4597,6 +5199,7 @@
     "categories": "Categories",
     "allCategories": "All",
     "cart": "Cart",
+    "products": "Products",
     "emptyCart": "Cart is empty",
     "emptyCartDesc": "Scan a product barcode or pick from the grid",
     "customer": "Customer",
@@ -4758,7 +5361,13 @@
     "exportPdf": "Export PDF",
     "print": "Print",
     "show": "Show",
-    "recordsCount": "of {{count}} records"
+    "recordsCount": "of {{count}} records",
+    "filter": "Filter",
+    "columns": "Columns",
+    "reset": "Reset",
+    "sort": "Sort",
+    "filterPage": "this page",
+    "pageFilterNotice": "The filters below apply to the current page only, not to every document. To search across all of them, use the search box at the top of the screen."
   },
   "validation": {
     "required": "Required",

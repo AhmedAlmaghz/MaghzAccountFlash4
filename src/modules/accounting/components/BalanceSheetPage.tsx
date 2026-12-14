@@ -11,6 +11,7 @@ import { useAsyncData } from '@/core/hooks/useAsyncData';
 import { useSettings } from '@/core/utils/useSettings';
 import type { Account } from '../types';
 import { cn } from '@/core/utils';
+import { toDateString } from '@/core/utils/mapPgRow';
 
 interface BSRow {
   account: string;
@@ -28,8 +29,8 @@ interface BalanceSheetData {
 const emptyData: BalanceSheetData = { assets: [], liabilities: [], equity: [] };
 
 function defaultToDate(): string {
-  const d = new Date();
-  return d.toISOString().split('T')[0];
+  // Local calendar day — toISOString() is UTC and can shift to yesterday for GMT+ users.
+  return toDateString(new Date()) ?? '';
 }
 
 function defaultAsOfDate(fiscalYearStart?: string): string {

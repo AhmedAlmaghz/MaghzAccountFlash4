@@ -10,7 +10,9 @@ import { Can } from '@/core/ui/components/PermissionGate';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useAuthStore } from '../store';
-import { useUsers } from '../hooks/useAuth';
+import { useUsers, useRoles } from '../hooks/useAuth';
+import { authApi } from '../api';
+import { PasswordPolicyHint } from './PasswordPolicyHint';
 import { useAppStore } from '@/core/store';
 import type { User } from '../types';
 import type { ColumnDef } from '@tanstack/react-table';
@@ -28,6 +30,23 @@ export const UsersPage: React.FC = () => {
     search,
     role: roleFilter || undefined,
   });
+  // Role options come from the DB roles table (system + custom roles the
+  // admin created) — previously hardcoded to the five system roles, so
+  // custom roles could never be assigned to a user from this page.
+  const { roles: dbRoles } = useRoles(activeCompany?.id || '', {});
+  const roleOptions = React.useMemo(() => {
+    const known: Record<string, string> = {
+      admin: t('auth.users.role_admin'),
+      manager: t('auth.users.role_manager'),
+      accountant: t('auth.users.role_accountant'),
+      sales_rep: t('auth.users.role_sales_rep'),
+      viewer: t('auth.users.role_viewer'),
+    };
+    if (!dbRoles || dbRoles.length === 0) {
+      return Object.entries(known).map(([value, label]) => ({ value, label }));
+    }
+    return dbRoles.map((r) => ({ value: r.name, label: known[r.name] || r.name }));
+  }, [dbRoles, t]);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isDetailOpen, setIsDetailOpen] = useState(false);
@@ -57,9 +76,10 @@ export const UsersPage: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
 
-  // Redirect if no permission
+  // Redirect if no permission (dedicated grant or general settings edit —
+  // mirrors the backend gate exactly)
   React.useEffect(() => {
-    if (!hasPermission('settings.users')) {
+    if (!hasPermission('settings.users') && !hasPermission('settings.edit')) {
       navigate('/');
     }
   }, [hasPermission, navigate]);
@@ -106,8 +126,9 @@ export const UsersPage: React.FC = () => {
     const username = formData.username.trim();
     if (!username || !/^[\p{L}\p{N}_.-]{3,100}$/u.test(username)) errors.username = t('auth.users.usernameInvalid', { default: 'اسم المستخدم 3-100 حرف (أحرف وأرقام و _ . -)' });
     if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) errors.email = t('auth.users.emailInvalid', { default: 'بريد غير صالح' });
-    if (!editing && (!formData.password || formData.password.length < 12)) errors.password = t('auth.users.passwordTooShort', { default: 'كلمة المرور 12 حرفاً على الأقل' });
-    if (formData.password && !/^(?=.*[A-Za-z\u0600-\u06FF])(?=.*\d).{12,}$/.test(formData.password)) errors.password = t('auth.users.passwordPolicy', { default: 'كلمة المرور: 12 حرفاً مع حرف ورقم' });
+    // One canonical policy (authApi.meetsPasswordPolicy — same rule the
+    // server enforces); the message states it exactly.
+    if (!editing && !authApi.meetsPasswordPolicy(formData.password)) errors.password = t('auth.users.passwordPolicy', { default: 'كلمة المرور: 12 حرفاً على الأقل مع حرف ورقم' });
     if (Object.keys(errors).length > 0) { setFormErrors(errors); return; }
     setFormErrors({});
     setIsSaving(true);
@@ -177,8 +198,8 @@ export const UsersPage: React.FC = () => {
 
   const handleResetPassword = async () => {
     if (!selectedUser || !newPassword) return;
-    if (newPassword.length < 12 || !/[A-Za-z\u0600-\u06FF]/.test(newPassword) || !/\d/.test(newPassword)) {
-      addToast('error', t('auth.users.passwordPolicy', { default: 'كلمة المرور: 12 حرفاً مع حرف ورقم' }));
+    if (!authApi.meetsPasswordPolicy(newPassword)) {
+      addToast('error', t('auth.users.passwordPolicy', { default: 'كلمة المرور: 12 حرفاً على الأقل مع حرف ورقم' }));
       return;
     }
     const res = await resetPassword(selectedUser.id, newPassword);
@@ -317,11 +338,9 @@ export const UsersPage: React.FC = () => {
           className="form-control w-full sm:w-48"
         >
           <option value="">{t('auth.users.allRoles', { default: 'كل الأدوار' })}</option>
-          <option value="admin">{t('auth.users.role_admin')}</option>
-          <option value="manager">{t('auth.users.role_manager')}</option>
-          <option value="accountant">{t('auth.users.role_accountant')}</option>
-          <option value="sales_rep">{t('auth.users.role_sales_rep')}</option>
-          <option value="viewer">{t('auth.users.role_viewer')}</option>
+          {roleOptions.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
         </select>
       </div>
 
@@ -381,15 +400,18 @@ export const UsersPage: React.FC = () => {
             />
           </div>
           {!editing && (
-            <Input
-              label={t('auth.users.formPassword', { default: 'كلمة المرور' })}
-              type="password"
-              value={formData.password}
-              onChange={(e) => setFormData((prev) => ({ ...prev, password: e.target.value }))}
-              error={formErrors.password}
-              placeholder={t('auth.users.passwordPlaceholder', { default: '12 حرفاً مع حرف ورقم' })}
-              required
-            />
+            <div>
+              <Input
+                label={t('auth.users.formPassword', { default: 'كلمة المرور' })}
+                type="password"
+                value={formData.password}
+                onChange={(e) => setFormData((prev) => ({ ...prev, password: e.target.value }))}
+                error={formErrors.password}
+                placeholder={t('auth.users.passwordPlaceholder', { default: '12 حرفاً مع حرف ورقم' })}
+                required
+              />
+              <PasswordPolicyHint password={formData.password} />
+            </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -400,11 +422,12 @@ export const UsersPage: React.FC = () => {
                 onChange={(e) => setFormData((prev) => ({ ...prev, role: e.target.value as User['role'] }))}
                 className="form-control w-full"
               >
-                <option value="admin">{t('auth.users.role_admin')}</option>
-                <option value="manager">{t('auth.users.role_manager')}</option>
-                <option value="accountant">{t('auth.users.role_accountant')}</option>
-                <option value="sales_rep">{t('auth.users.role_sales_rep')}</option>
-                <option value="viewer">{t('auth.users.role_viewer')}</option>
+                {roleOptions.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+                {formData.role && !roleOptions.some((o) => o.value === formData.role) && (
+                  <option value={formData.role}>{formData.role}</option>
+                )}
               </select>
             </div>
             <div>
@@ -502,13 +525,16 @@ export const UsersPage: React.FC = () => {
           <p className="text-sm text-slate-600 dark:text-slate-300">
             {t('auth.users.resetPasswordConfirm')} <strong>{selectedUser?.username}</strong>
           </p>
-          <Input
-            label={t('auth.users.newPassword')}
-            type="password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            autoFocus
-          />
+          <div>
+            <Input
+              label={t('auth.users.newPassword')}
+              type="password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              autoFocus
+            />
+            <PasswordPolicyHint password={newPassword} />
+          </div>
         </div>
       </Modal>
 

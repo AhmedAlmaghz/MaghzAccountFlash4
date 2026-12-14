@@ -24,6 +24,10 @@ export interface PurchaseInvoice {
   id: string;
   companyId: string;
   invoiceNumber: string;
+  /** Optional paper-document reference number. */
+  reference?: string;
+  /** Phase-1 idempotency key (0013) — AI write retries never duplicate. */
+  idempotencyKey?: string | null;
   supplierId: string;
   supplier?: Supplier;
   purchaseOrderId?: string;
@@ -46,6 +50,8 @@ export interface PurchaseInvoice {
   updatedAt?: string;
   createdBy?: string;
   updatedBy?: string;
+  /** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+  docVersion?: number;
   lines: PurchaseInvoiceLine[];
 }
 
@@ -65,9 +71,11 @@ export interface PurchaseInvoiceLine {
   description?: string;
   quantity: number;
   unitPrice: number;
-  discountPercent: number;
-  vatPercent: number;
   lineTotal: number;
+  /** Per-line discount % (DB column; read back by editor pages). */
+  discountPercent?: number;
+  /** Per-line VAT % (DB column; read back by editor pages). */
+  vatPercent?: number;
   currencyCode?: string;
   exchangeRate?: number;
   baseCurrencyLineTotal?: number;
@@ -77,6 +85,7 @@ export interface PurchaseOrder {
 id: string;
 companyId: string;
 orderNumber: string;
+reference?: string;
 supplierId: string;
 supplier?: Supplier;
 date: string;
@@ -90,6 +99,8 @@ createdAt?: string;
 updatedAt?: string;
 createdBy?: string;
 updatedBy?: string;
+/** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+docVersion?: number;
 lines?: PurchaseOrderLine[];
 }
 
@@ -117,6 +128,7 @@ export interface PurchaseReturn {
 id: string;
 companyId: string;
 returnNumber: string;
+reference?: string;
 invoiceId?: string;
 invoiceNumber?: string;
 supplierId: string;
@@ -125,6 +137,10 @@ date: string;
 subtotal: number;
 vatAmount: number;
 totalAmount: number;
+/** IAS 21: return currency + FX + total in base currency. */
+currencyCode?: string;
+exchangeRate?: number;
+baseCurrencyAmount?: number;
 paymentType?: string;
 cashBoxId?: string;
 status: 'draft' | 'posted' | 'cancelled';
@@ -134,6 +150,8 @@ createdAt?: string;
 updatedAt?: string;
 createdBy?: string;
 updatedBy?: string;
+/** 0004 optimistic-concurrency version (multi-user editors pass it as expectedVersion). */
+docVersion?: number;
 lines: PurchaseReturnLine[];
 }
 

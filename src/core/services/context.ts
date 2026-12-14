@@ -14,7 +14,7 @@
  * service layer, not just in the UI.
  */
 
-import { useAuthStore } from '@/modules/auth/store';
+import { useAuthStore, resolveEffectivePermissions } from '@/modules/auth/store';
 import { permissionDenied, type ServiceResult } from './errors';
 
 export interface ServiceContext {
@@ -36,7 +36,9 @@ export function getContextFromStore(): ServiceContext | null {
     companyId: state.user.companyId,
     userId: state.user.id,
     role: state.user.role,
-    permissions: state.permissions,
+    // Effective list (DB grants OR role fallback) — same resolution the
+    // UI's hasPermission uses, so service checks never diverge from it.
+    permissions: resolveEffectivePermissions(state.user.role, state.permissions),
   };
 }
 

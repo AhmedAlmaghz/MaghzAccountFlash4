@@ -124,6 +124,8 @@ const POSTING_PATHS: Array<{ file: string; method: string }> = [
   { file: 'src/modules/accounting/reversal.ts', method: 'reverseVoucher' },
   { file: 'src/modules/accounting/assets.ts', method: 'runDepreciation' },
   { file: 'src/modules/accounting/assets.ts', method: 'disposeFixedAsset' },
+  { file: 'src/modules/accounting/assets.ts', method: 'createFixedAsset' },
+  { file: 'src/modules/accounting/assets.ts', method: 'deleteFixedAsset' },
 ];
 
 /**
@@ -135,12 +137,15 @@ const NO_TAX_GATE = new Map<string, string>([
   ['src/modules/accounting/reversal.ts#reverseVoucher', 'same: a mirrored reversal carries no new tax movement'],
   ['src/modules/accounting/reversal.ts#reverseSalesInvoice', 'the reversal is a real purchase return whose OWN posting is tax-gated'],
   ['src/modules/accounting/reversal.ts#reversePurchaseInvoice', 'the reversal is a real sales return whose OWN posting is tax-gated'],
-  ['src/modules/hr/api.ts#payEndOfService', 'EOS settlement is a payable-vs-cash move; the accrual leg was gated when approved'],
+  // payEndOfService removed 2026-12-07 (HR hardening): the settlement now
+  // checks BOTH the fiscal-year and the tax-period gate like payroll
+  // posting, so the exception is gone rather than stale.
   ['src/modules/manufacturing/api.ts#startWorkOrder', 'issuing raw materials is an internal transfer (Dr WIP / Cr inventory) — no VAT movement'],
   ['src/modules/manufacturing/api.ts#completeWorkOrder', 'FG receipt + consumption deltas are internal cost movements — no VAT movement'],
   ['src/modules/pos/api.ts#closeShift', 'the cash-difference leg (Dr shortage / Cr surplus) has no VAT movement'],
-  ['src/modules/accounting/assets.ts#runDepreciation', 'depreciation carries no VAT movement by construction'],
-  ['src/modules/accounting/assets.ts#disposeFixedAsset', 'disposal is a capital move; the gain/loss leg has no VAT movement'],
+  // runDepreciation/disposeFixedAsset removed (assets hardening): both now
+  // pass BOTH gates via assertTaxPeriodOpenForAsset + the fiscal gate, like
+  // every other GL posting path — the exceptions are gone rather than stale.
 ]);
 
 /**

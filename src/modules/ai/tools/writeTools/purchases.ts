@@ -5,11 +5,12 @@ import {
   num,
   str,
   round2,
-  summarizeDocLines,
+  summarizeDocLinesAsync,
   getInvoiceTaxConfig,
   computeHeaderDiscount,
   parseLines,
   resolveLineUnits,
+  applyPartyLastPrices,
   resolveInvoiceId,
   LINES_SCHEMA,
 } from './shared';
@@ -96,17 +97,20 @@ export const purchasesWriteTools: ToolDefinition[] = [
         paymentType: { type: 'string', enum: ['cash', 'credit'], description: 'نوع الدفع: cash = نقدي (يُخصم من الخزنة عند الترحيل ولا يُسجَّل دين للمورد)، credit = آجل (افتراضي — يُقيَّد على الدائنين)' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — مطلوب عملياً عند paymentType=cash' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: LINES_SCHEMA,
         discountPercent: { type: 'number', description: 'خصم الفاتورة كنسبة تحت المجموع الفرعي (0-100) — إما هو أو discountAmount، النسبة تتقدم عند تمرير كليهما' },
         discountAmount: { type: 'number', description: 'خصم الفاتورة كمبلغ ثابت تحت المجموع الفرعي — إما هو أو discountPercent' },
       },
       required: ['supplierId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء فاتورة مشتريات (مسودة)', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء فاتورة مشتريات (مسودة)', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'purchase',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const supplierId = str(args.supplierId);
@@ -125,17 +129,18 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'purchase_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
       if ('error' in resolved) return { error: resolved.error };
-      const lines = resolved.map((l) => {
-        const discountPercent = tax.showDiscount ? l.discountPercent : 0;
-        const lineTotal = round2(l.quantity * l.unitPrice * (1 - discountPercent / 100));
-        return { ...l, discountPercent, vatPercent: tax.showVat ? tax.vatRate : 0, lineTotal };
-      });
+      // Unspecified prices auto-fill: this supplier's last charged price,
+      // then the product/unit card default (server truth).
+      const priced = await applyPartyLastPrices(ctx.companyId, 'purchase', resolved, supplierId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
+      // Phase A-1 (0007): per-line discount/VAT removed — the invoice head
+      // carries discountAmount/vatAmount below.
+      const lines = resolved.map((l) => ({ ...l, lineTotal: round2(l.quantity * l.unitPrice) }));
       const subtotal = round2(lines.reduce((s, l) => s + l.lineTotal, 0));
-      const lineDiscountTotal = tax.showDiscount
-        ? round2(resolved.reduce((s, l) => s + l.quantity * l.unitPrice * (l.discountPercent / 100), 0))
-        : 0;
+      const lineDiscountTotal = 0;
       if (num(args.discountPercent) < 0 || num(args.discountAmount) < 0) {
         return { error: 'خصم الفاتورة لا يمكن أن يكون سالباً' };
       }
@@ -161,11 +166,15 @@ export const purchasesWriteTools: ToolDefinition[] = [
         // the supplier is never owed.
         paymentType,
         cashBoxId: paymentType === 'cash' ? cashBoxId : undefined,
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // Phase-1 idempotency (0013): forward ctx.idempotencyKey so retries
+        // never duplicate the purchase invoice (sales parity).
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الفاتورة' };
-      const mismatchNotesPur = resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesPur = resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         invoiceId: res.id,
@@ -203,6 +212,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         supplierId: { type: 'string', description: 'معرف المورد (من search.suppliers)' },
         expectedDate: { type: 'string', description: 'تاريخ التوقع YYYY-MM-DD (اختياري)' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: {
           type: 'array', description: 'أصناف الأمر',
           items: {
@@ -210,10 +220,10 @@ export const purchasesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة التقديري (سعر التكلفة)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر شراء من هذا المورد ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -227,8 +237,11 @@ export const purchasesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل في lines' };
       const parsedOrder = parseLines(rawLines);
       if ('error' in parsedOrder) return { error: parsedOrder.error };
-      const resolvedOrder = await resolveLineUnits(ctx.companyId, 'purchase', parsedOrder);
+      let resolvedOrder = await resolveLineUnits(ctx.companyId, 'purchase', parsedOrder);
       if ('error' in resolvedOrder) return { error: resolvedOrder.error };
+      const pricedOrder = await applyPartyLastPrices(ctx.companyId, 'purchase', resolvedOrder, supplierId);
+      if ('error' in pricedOrder) return { error: pricedOrder.error };
+      resolvedOrder = pricedOrder;
       const lines = resolvedOrder.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -252,11 +265,12 @@ export const purchasesWriteTools: ToolDefinition[] = [
         expectedDate: str(args.expectedDate),
         totalAmount,
         status: 'draft',
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء الأمر' };
-      const mismatchNotesOrd = resolvedOrder.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesOrd = resolvedOrder.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return { created: true, orderId: res.id, orderNumber: docNumber.number, totalAmount, ...(mismatchNotesOrd.length > 0 ? { priceMismatchNotes: mismatchNotesOrd } : {}) };
     },
   },
@@ -275,6 +289,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         invoiceId: { type: 'string', description: 'معرف فاتورة الشراء الأصلية (اختياري)' },
         reason: { type: 'string', description: 'سبب المرتجع' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: {
           type: 'array', description: 'الأصناف المرتجعة',
           items: {
@@ -282,10 +297,10 @@ export const purchasesWriteTools: ToolDefinition[] = [
             properties: {
               productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
               quantity: { type: 'number', description: 'الكمية المرتجعة بالوحدة المختارة' },
-              unitPrice: { type: 'number', description: 'سعر الوحدة المختارة (سعر التكلفة)' },
+              unitPrice: { type: 'number', description: 'سعر الوحدة كما ذكره المستخدم فقط — اختياري؛ عند تركه يُستخدم آخر سعر شراء من هذا المورد ثم سعر كرت الصنف' },
               unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
             },
-            required: ['productId', 'quantity', 'unitPrice'],
+            required: ['productId', 'quantity'],
           },
         },
       },
@@ -299,8 +314,11 @@ export const purchasesWriteTools: ToolDefinition[] = [
       if (!Array.isArray(rawLines) || rawLines.length === 0) return { error: 'يجب تمرير صنف واحد على الأقل' };
       const parsedRet = parseLines(rawLines);
       if ('error' in parsedRet) return { error: parsedRet.error };
-      const resolvedRet = await resolveLineUnits(ctx.companyId, 'purchase', parsedRet);
+      let resolvedRet = await resolveLineUnits(ctx.companyId, 'purchase', parsedRet);
       if ('error' in resolvedRet) return { error: resolvedRet.error };
+      const pricedRet = await applyPartyLastPrices(ctx.companyId, 'purchase', resolvedRet, supplierId);
+      if ('error' in pricedRet) return { error: pricedRet.error };
+      resolvedRet = pricedRet;
       const lines = resolvedRet.map((l) => ({
         productId: l.productId,
         quantity: l.quantity,
@@ -330,11 +348,12 @@ export const purchasesWriteTools: ToolDefinition[] = [
         totalAmount,
         reason: str(args.reason),
         status: 'draft',
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء المردود' };
-      const mismatchNotesRetP = resolvedRet.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote);
+      const mismatchNotesRetP = resolvedRet.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n));
       return {
         created: true,
         returnId: res.id,
@@ -355,7 +374,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل فاتورة مشتريات',
     descriptionAr: 'يُرحّل فاتورة مشتريات من حالة draft إلى posted. يُنشئ القيد المحاسبي تلقائياً.',
     permission: 'purchases.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -382,7 +401,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
     labelAr: 'ترحيل مردود مشتريات',
     descriptionAr: 'يُرحّل مردود مشتريات من حالة draft إلى posted. يُحدّث رصيد المورد والمخزون تلقائياً.',
     permission: 'purchases.edit',
-    dangerLevel: 'write',
+    dangerLevel: 'post',
     parameters: {
       type: 'object',
       properties: {
@@ -450,6 +469,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
       properties: {
         invoiceId: { type: 'string', description: 'معرف فاتورة المشتريات (UUID)' },
         notes: { type: 'string', description: 'ملاحظات (اختياري)' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         status: { type: 'string', enum: ['draft', 'cancelled'], description: 'الحالة (اختياري)' },
       },
       required: ['invoiceId'],
@@ -469,7 +489,8 @@ export const purchasesWriteTools: ToolDefinition[] = [
         };
       }
       const data: Record<string, unknown> = {};
-      if (args.notes !== undefined) data.notes = str(args.notes);
+      if (args.notes !== undefined) if (args.reference !== undefined) data.reference = str(args.reference);
+      data.notes = str(args.notes);
       if (args.status !== undefined) {
         const s = str(args.status);
         if (s && !['draft', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو cancelled' };
@@ -518,6 +539,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
       properties: {
         orderId: { type: 'string', description: 'معرف أمر الشراء (UUID)' },
         notes: { type: 'string', description: 'ملاحظات (اختياري)' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         status: { type: 'string', enum: ['draft', 'confirmed', 'cancelled'], description: 'الحالة (اختياري)' },
       },
       required: ['orderId'],
@@ -527,7 +549,8 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const orderId = str(args.orderId);
       if (!orderId) return { error: 'orderId مطلوب — استخدم purchases.get_purchase_orders أولاً' };
       const data: Record<string, unknown> = {};
-      if (args.notes !== undefined) data.notes = str(args.notes);
+      if (args.notes !== undefined) if (args.reference !== undefined) data.reference = str(args.reference);
+      data.notes = str(args.notes);
       if (args.status !== undefined) {
         const s = str(args.status);
         if (s && !['draft', 'confirmed', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو confirmed أو cancelled' };
@@ -576,6 +599,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
       properties: {
         returnId: { type: 'string', description: 'معرف مردود المشتريات (UUID)' },
         notes: { type: 'string', description: 'ملاحظات (اختياري)' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         status: { type: 'string', enum: ['draft', 'cancelled'], description: 'الحالة (اختياري)' },
       },
       required: ['returnId'],
@@ -585,7 +609,8 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const returnId = str(args.returnId);
       if (!returnId) return { error: 'returnId مطلوب — استخدم purchases.get_returns أولاً' };
       const data: Record<string, unknown> = {};
-      if (args.notes !== undefined) data.notes = str(args.notes);
+      if (args.notes !== undefined) if (args.reference !== undefined) data.reference = str(args.reference);
+      data.notes = str(args.notes);
       if (args.status !== undefined) {
         const s = str(args.status);
         if (s && !['draft', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو cancelled' };

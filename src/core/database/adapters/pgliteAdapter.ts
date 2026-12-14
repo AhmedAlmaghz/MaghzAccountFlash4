@@ -102,11 +102,53 @@ function dbFailure(err: unknown): { success: false; error: string; errorCode?: s
 import schemaInit from '@root/drizzle/0000_init.sql?raw';
 import schemaAssetPeriods from '@root/drizzle/0001_asset_periods.sql?raw';
 import schemaProductsOpeningDate from '@root/drizzle/0002_products_opening_date.sql?raw';
+import schemaSessions from '@root/drizzle/0003_sessions.sql?raw';
+import schemaDocVersionColumns from '@root/drizzle/0004_doc_version_columns.sql?raw';
+import schemaNumberUniques from '@root/drizzle/0005_document_number_uniques.sql?raw';
+import schemaAuditSessionId from '@root/drizzle/0006_audit_session_id.sql?raw';
+import schemaRemoveLineDiscountVat from '@root/drizzle/0007_remove_line_discount_vat.sql?raw';
+import schemaPosCheckoutRepair from '@root/drizzle/0008_pos_checkout_repair.sql?raw';
+import schemaPaperReference from '@root/drizzle/0009_paper_reference.sql?raw';
+import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
+import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
+import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
+import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoice_idempotency.sql?raw';
+import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
+import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
+import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
+import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
   { name: '0001_asset_periods', sql: schemaAssetPeriods },
   { name: '0002_products_opening_date', sql: schemaProductsOpeningDate },
+  { name: '0003_sessions', sql: schemaSessions },
+  { name: '0004_doc_version_columns', sql: schemaDocVersionColumns },
+  { name: '0005_document_number_uniques', sql: schemaNumberUniques },
+  { name: '0006_audit_session_id', sql: schemaAuditSessionId },
+  { name: '0007_remove_line_discount_vat', sql: schemaRemoveLineDiscountVat },
+  // Idempotent repair for long-lived PGlite databases: POS checkout columns
+  // introduced after the original 0000 snapshot (42703 → generic DB error).
+  { name: '0008_pos_checkout_repair', sql: schemaPosCheckoutRepair },
+  { name: '0009_paper_reference', sql: schemaPaperReference },
+  { name: '0010_returns_currency', sql: schemaReturnsCurrency },
+  { name: '0011_stock_adjustment_lines', sql: schemaStockAdjustmentLines },
+  // 0012 adds sales_invoices/receipt_vouchers/payment_vouchers.idempotency_key.
+  // Missing it made every write that names the column fail with 42703 — which
+  // the renderer reported as the generic "خطأ في قاعدة البيانات".
+  { name: '0012_idempotency_keys', sql: schemaIdempotencyKeys },
+  // 0013 adds purchase_invoices.idempotency_key (Phase-1 parity with 0012).
+  { name: '0013_purchase_invoice_idempotency', sql: schemaPurchaseInvoiceIdempotency },
+  // 0014 adds ai_usage_log (Phase-3 durable token/cost ledger).
+  { name: '0014_ai_usage_log', sql: schemaAiUsageLog },
+  // 0015 adds the batch-queue v2 surface: draft status, expected_count,
+  // request_hash, sealed_at, ai_job_item_deps (Phase-23 single-batch core).
+  { name: '0015_ai_batch_queue_v2', sql: schemaAiBatchQueueV2 },
+  // 0016 adds ai_job_batches.post_requested (Phase-24 no-posting-by-default).
+  { name: '0016_ai_batch_post_intent', sql: schemaAiBatchPostIntent },
+  // 0017: year-aware numbering (period_year + config OCC version) and the
+  // four code uniques 0005 missed (products/employees/adjustments/transfers).
+  { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
 ];
 
 /**
@@ -544,10 +586,13 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'إدارة العمليات اليومية دون إعدادات النظام',
     permissions: [
       'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-      'inventory.view', 'inventory.create', 'inventory.edit',
+      'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
       'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-      'purchases.view', 'purchases.create', 'purchases.edit',
+      'pos.view', 'pos.create', 'pos.post',
+      'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
       'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+      'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+      'crm.view', 'crm.create', 'crm.edit',
       'reports.view', 'reports.export',
       'settings.view',
       'ai.use',
@@ -560,9 +605,9 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     permissions: [
       'core.view',
       'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-      'inventory.view',
+      'inventory.view', 'inventory.post',
       'sales.view', 'sales.create', 'sales.edit',
-      'purchases.view', 'purchases.create', 'purchases.edit',
+      'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
       'manufacturing.view',
       'reports.view', 'reports.export',
       'ai.use',
@@ -574,6 +619,7 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'المبيعات وخدمة العملاء — سجلاته الخاصة فقط',
     permissions: [
       'sales.own', 'sales.create', 'sales.edit',
+      'pos.own', 'pos.create', 'pos.post',
       'inventory.own',
       'crm.own', 'crm.create', 'crm.edit',
       'reports.view',
@@ -586,7 +632,7 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'عرض فقط دون تعديل أو إنشاء',
     permissions: [
       'core.view', 'accounting.view', 'inventory.view', 'sales.view',
-      'purchases.view', 'manufacturing.view', 'reports.view',
+      'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view',
     ],
   },
 ];
@@ -1206,6 +1252,19 @@ export const pgliteAdapter: DbAdapter = {
     return { success: false, error: 'No company found' };
   },
 
+  // Phase-29 boot probe (mirror of electronPgAdapter.hasCompany): lets the
+  // splash decide wizard-vs-login from the DATABASE, not the persisted
+  // local `completed` flag alone.
+  async hasCompany() {
+    try {
+      const result = await this.query('SELECT 1 FROM companies LIMIT 1');
+      if (!result.success) return { success: false, error: result.error || 'hasCompany failed' };
+      return { success: true, exists: (result.rows?.length ?? 0) > 0 };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  },
+
   async updateCompany(data: any, updatedBy?: string) {
     if (!data?.id) return { success: false, error: 'Company id required' };
     // P1 fix: COALESCE every optional column (mirrors the Electron RPC) —
@@ -1299,7 +1358,7 @@ export const pgliteAdapter: DbAdapter = {
                 NULL::numeric AS opening, 1 AS sort_type
          FROM movement m
        ) rows
-       ORDER BY sort_type, date, created_at, id`,
+       ORDER BY sort_type, date, id`,
       [
         String(payload.accountId),
         String(payload.companyId),

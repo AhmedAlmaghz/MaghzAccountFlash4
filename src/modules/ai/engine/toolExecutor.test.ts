@@ -189,5 +189,55 @@ describe('toolExecutor', () => {
       expect(received.quantity).toBe(2500);
       expect(received.customerId).toBe('cust-1'); // untouched
     });
+
+    it('post gate: refuses a posting tool without postRequested (execute NOT called)', async () => {
+      useAuthStore.getState().login(adminUser);
+      const exec = vi.fn(async () => ({ ok: true }));
+      registerTool(makeTool({ dangerLevel: 'post', execute: exec }));
+      const outcome = await executeToolCall('test.tool', {}, ctx);
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toContain('الترحيل ممنوع');
+      expect(exec).not.toHaveBeenCalled();
+    });
+
+    it('post gate: allows a posting tool with postRequested:true', async () => {
+      useAuthStore.getState().login(adminUser);
+      const exec = vi.fn(async () => ({ ok: true }));
+      registerTool(makeTool({ dangerLevel: 'post', execute: exec }));
+      const outcome = await executeToolCall('test.tool', {}, { ...ctx, postRequested: true });
+      expect(outcome.ok).toBe(true);
+      expect(exec).toHaveBeenCalledTimes(1);
+    });
+
+    it('post gate: downgrades status:"posted" creates to draft without intent', async () => {
+      useAuthStore.getState().login(adminUser);
+      const exec = vi.fn(async (args: Record<string, unknown>) => ({ status: args.status }));
+      registerTool(makeTool({
+        dangerLevel: 'write',
+        parameters: { type: 'object', properties: { status: { type: 'string', enum: ['draft', 'posted'] } } },
+        execute: exec,
+      }));
+      const callerArgs = { status: 'posted' };
+      const outcome = await executeToolCall('test.tool', callerArgs, ctx);
+      expect(outcome.ok).toBe(true);
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(exec.mock.calls[0][0].status).toBe('draft');
+      // Downgrade mutates only the sanitized copy, never the caller's object.
+      expect(callerArgs.status).toBe('posted');
+    });
+
+    it('post gate: keeps status:"posted" with explicit intent', async () => {
+      useAuthStore.getState().login(adminUser);
+      const exec = vi.fn(async (args: Record<string, unknown>) => ({ status: args.status }));
+      registerTool(makeTool({
+        dangerLevel: 'write',
+        parameters: { type: 'object', properties: { status: { type: 'string', enum: ['draft', 'posted'] } } },
+        execute: exec,
+      }));
+      const outcome = await executeToolCall('test.tool', { status: 'posted' }, { ...ctx, postRequested: true });
+      expect(outcome.ok).toBe(true);
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(exec.mock.calls[0][0].status).toBe('posted');
+    });
   });
 });

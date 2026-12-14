@@ -1,0 +1,34 @@
+{
+  "lang": "en",
+  "theme": "light",
+  "dpr": 2,
+  "ok": 5,
+  "failed": 0,
+  "report": [
+    {
+      "file": "getting-started/onboarding-01-welcome.png",
+      "ok": true,
+      "ms": 3644
+    },
+    {
+      "file": "getting-started/onboarding-02-database.png",
+      "ok": true,
+      "ms": 3247
+    },
+    {
+      "file": "getting-started/onboarding-03-company.png",
+      "ok": true,
+      "ms": 3392
+    },
+    {
+      "file": "getting-started/onboarding-04-seed.png",
+      "ok": true,
+      "ms": 3134
+    },
+    {
+      "file": "getting-started/onboarding-05-complete.png",
+      "ok": true,
+      "ms": 3332
+    }
+  ]
+}

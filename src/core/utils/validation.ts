@@ -17,9 +17,9 @@ export const percentageSchema = z.number().min(0).max(100).multipleOf(0.01);
 
 export const nonEmptyString = z.string().min(1).max(255);
 
-export const emailSchema = z.string().email().optional().or(z.literal(''));
+export const emailSchema = z.string().email().optional().or(z.literal('')).or(z.null());
 
-export const phoneSchema = z.string().max(50).optional().or(z.literal(''));
+export const phoneSchema = z.string().max(50).optional().or(z.literal('')).or(z.null());
 
 export const usernameSchema = z.string().min(3).max(100).regex(/^[\p{L}\p{N}_.-]+$/u, 'Username must be 3-100 chars: letters, numbers, _, ., -');
 
@@ -147,6 +147,10 @@ export const createTransactionSchema = z.object({
 export const createReceiptVoucherSchema = z.object({
   companyId: companyIdSchema,
   voucherNumber: nonEmptyString,
+  /** Optional paper voucher number (printed document reference). */
+  reference: z.string().max(100).optional(),
+  /** P0-9 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   date: dateSchema,
   customerId: uuidSchema,
   invoiceId: uuidSchema.optional(),
@@ -167,6 +171,10 @@ export const createReceiptVoucherSchema = z.object({
 export const createPaymentVoucherSchema = z.object({
   companyId: companyIdSchema,
   voucherNumber: nonEmptyString,
+  /** Optional paper voucher number (printed document reference). */
+  reference: z.string().max(100).optional(),
+  /** P0-9 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   date: dateSchema,
   supplierId: uuidSchema.optional(),
   invoiceId: uuidSchema.optional(),
@@ -191,8 +199,8 @@ export const createCustomerSchema = z.object({
   name: nonEmptyString,
   phone: phoneSchema,
   email: emailSchema,
-  address: z.string().max(1000).optional(),
-  taxNumber: z.string().max(50).optional(),
+  address: z.string().max(1000).nullish(),
+  taxNumber: z.string().max(50).nullish(),
   creditLimit: currencyAmountSchema.optional(),
   balance: currencyAmountSchema.default(0),
   openingBalance: currencyAmountSchema.optional(),
@@ -205,6 +213,8 @@ export const createCustomerSchema = z.object({
 export const createInvoiceSchema = z.object({
   companyId: companyIdSchema,
   invoiceNumber: nonEmptyString,
+  /** Optional paper invoice number (printed document reference). */
+  reference: z.string().max(100).optional(),
   customerId: uuidSchema,
   date: dateSchema,
   dueDate: dateSchema.optional(),
@@ -219,6 +229,8 @@ export const createInvoiceSchema = z.object({
   baseCurrencyPaid: currencyAmountSchema.optional(),
   paymentType: z.enum(['cash', 'credit']).optional(),
   cashBoxId: uuidSchema.optional(),
+  /** P0-9 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   status: z.enum(['draft', 'posted', 'paid', 'partially_paid', 'cancelled']).default('draft'),
   notes: z.string().max(2000).optional(),
   lines: z.array(z.object({
@@ -226,8 +238,6 @@ export const createInvoiceSchema = z.object({
     quantity: currencyAmountSchema,
     ...lineUnitFields,
     unitPrice: currencyAmountSchema,
-    discountPercent: percentageSchema.optional(),
-    vatPercent: percentageSchema.optional(),
     lineTotal: currencyAmountSchema,
     currencyCode: z.string().length(3).optional(),
     exchangeRate: currencyAmountSchema.optional(),
@@ -238,6 +248,7 @@ export const createInvoiceSchema = z.object({
 export const createQuotationSchema = z.object({
   companyId: companyIdSchema,
   quotationNumber: nonEmptyString,
+  reference: z.string().max(100).optional(),
   customerId: uuidSchema,
   date: dateSchema,
   expiryDate: dateSchema.optional(),
@@ -259,6 +270,7 @@ export const createQuotationSchema = z.object({
 export const createSalesReturnSchema = z.object({
   companyId: companyIdSchema,
   returnNumber: nonEmptyString,
+  reference: z.string().max(100).optional(),
   invoiceId: uuidSchema.optional(),
   customerId: uuidSchema,
   date: dateSchema,
@@ -285,8 +297,8 @@ export const createSupplierSchema = z.object({
   name: nonEmptyString,
   phone: phoneSchema,
   email: emailSchema,
-  address: z.string().max(1000).optional(),
-  taxNumber: z.string().max(50).optional(),
+  address: z.string().max(1000).nullish(),
+  taxNumber: z.string().max(50).nullish(),
   balance: currencyAmountSchema.default(0),
   openingBalance: currencyAmountSchema.optional(),
   openingBalancePosted: z.boolean().optional(),
@@ -298,6 +310,8 @@ export const createSupplierSchema = z.object({
 export const createPurchaseInvoiceSchema = z.object({
   companyId: companyIdSchema,
   invoiceNumber: nonEmptyString,
+  /** Optional paper invoice number (printed document reference). */
+  reference: z.string().max(100).optional(),
   supplierId: uuidSchema,
   purchaseOrderId: uuidSchema.optional(),
   date: dateSchema,
@@ -313,6 +327,8 @@ export const createPurchaseInvoiceSchema = z.object({
   baseCurrencyPaid: currencyAmountSchema.optional(),
   paymentType: z.enum(['cash', 'credit']).optional(),
   cashBoxId: uuidSchema.optional(),
+  /** Phase-1 idempotency key — ctx.idempotencyKey from the AI write tool. */
+  idempotencyKey: z.string().max(200).optional(),
   status: z.enum(['draft', 'posted', 'paid', 'partially_paid', 'cancelled']).default('draft'),
   notes: z.string().max(2000).optional(),
   lines: z.array(z.object({
@@ -321,8 +337,6 @@ export const createPurchaseInvoiceSchema = z.object({
     quantity: currencyAmountSchema,
     ...lineUnitFields,
     unitPrice: currencyAmountSchema,
-    discountPercent: z.number().min(0).max(100).optional().default(0),
-    vatPercent: z.number().min(0).max(100).optional().default(0),
     lineTotal: currencyAmountSchema,
     currencyCode: z.string().length(3).optional(),
     exchangeRate: currencyAmountSchema.optional(),
@@ -333,6 +347,7 @@ export const createPurchaseInvoiceSchema = z.object({
 export const createPurchaseOrderSchema = z.object({
   companyId: companyIdSchema,
   orderNumber: nonEmptyString,
+  reference: z.string().max(100).optional(),
   supplierId: uuidSchema,
   date: dateSchema,
   expectedDate: dateSchema.optional(),
@@ -355,6 +370,7 @@ export const createPurchaseOrderSchema = z.object({
 export const createPurchaseReturnSchema = z.object({
   companyId: companyIdSchema,
   returnNumber: nonEmptyString,
+  reference: z.string().max(100).optional(),
   invoiceId: uuidSchema.optional(),
   supplierId: uuidSchema,
   date: dateSchema,
@@ -378,7 +394,8 @@ export const createPurchaseReturnSchema = z.object({
 
 export const createProductSchema = z.object({
   companyId: companyIdSchema,
-  code: z.string().min(1).max(50),
+  // Auto-generated from document_sequences (PRD-) by the API when omitted.
+  code: z.string().min(1).max(50).optional(),
   nameAr: nonEmptyString,
   nameEn: z.string().max(255).optional(),
   barcode: z.string().max(100).optional(),
@@ -389,8 +406,9 @@ export const createProductSchema = z.object({
   productTypeId: uuidSchema.optional(),
   costPrice: currencyAmountSchema,
   // Phase 1: zod strips unknown keys silently — the standard cost MUST be
-  // declared or product saves would drop it without any error.
-  standardCost: currencyAmountSchema.optional(),
+  // declared or product saves would drop it without any error. It accepts
+  // null and undefined — the editor omits it when there is no standard cost.
+  standardCost: currencyAmountSchema.nullish(),
   salePrice: currencyAmountSchema,
   isActive: z.boolean().default(true),
   image: z.string().optional(),
@@ -461,15 +479,31 @@ export const createStockTransferSchema = z.object({
 export const createStockAdjustmentSchema = z.object({
   companyId: companyIdSchema,
   date: dateSchema,
-  productId: uuidSchema,
-  warehouseId: uuidSchema,
+  productId: uuidSchema.optional(), // optional when multi-line `lines` provided
+  warehouseId: uuidSchema.optional(),
   systemQty: currencyAmountSchema.default(0),
   actualQty: currencyAmountSchema.default(0),
-  difference: currencyAmountSchema.default(0),
+  // Adjustment variance is signed: negative = shortage, positive = surplus.
+  difference: z.number().default(0),
   unitCost: currencyAmountSchema.optional(),
   reason: z.string().max(2000).optional(),
   status: z.enum(['draft', 'pending', 'approved', 'rejected', 'posted']).default('draft'),
-});
+  // Multi-line (تسوية مخزنية بأكثر من صنف). When `lines` non-empty, header
+  // product fields are optional; per-line product/warehouse/qty drive stock.
+  lines: z.array(z.object({
+    productId: uuidSchema,
+    warehouseId: uuidSchema.optional(),
+    systemQty: currencyAmountSchema.default(0),
+    actualQty: currencyAmountSchema.default(0),
+    // Signed variance: negative = shortage, positive = surplus.
+    difference: z.number().optional(),
+    unitCost: currencyAmountSchema.optional(),
+    reason: z.string().max(2000).optional(),
+  })).optional(),
+}).refine(
+  (d) => d.productId !== undefined || (Array.isArray(d.lines) && d.lines.length > 0),
+  { message: 'productId or at least one line is required', path: ['productId'] },
+);
 
 export const createInventoryTransactionSchema = z.object({
   companyId: companyIdSchema,
@@ -481,6 +515,24 @@ export const createInventoryTransactionSchema = z.object({
   quantity: currencyAmountSchema.positive(),
   reference: z.string().max(100).optional(),
   notes: z.string().max(2000).optional(),
+});
+
+// Multi-line inventory document (صرف/توريد بأكثر من صنف): header + lines,
+// one atomic transaction, one shared reference. `warehouseId` per line
+// falls back to the document `warehouseId`. Per-line `quantity` is base units.
+export const createInventoryTransactionsSchema = z.object({
+  companyId: companyIdSchema,
+  date: dateSchema,
+  type: z.enum(['in', 'out', 'adjustment', 'adjustment_in', 'adjustment_out', 'transfer']),
+  warehouseId: uuidSchema.optional(),
+  reference: z.string().max(100).optional(),
+  notes: z.string().max(2000).optional(),
+  lines: z.array(z.object({
+    productId: uuidSchema,
+    warehouseId: uuidSchema.optional(),
+    quantity: currencyAmountSchema.positive(),
+    notes: z.string().max(2000).optional(),
+  })).min(1),
 });
 
 export const createProductCategorySchema = z.object({
@@ -681,6 +733,7 @@ export const posCheckoutSchema = z.object({
   creditAmount: currencyAmountSchema,
   currencyCode: z.string().length(3).optional(),
   notes: z.string().max(2000).optional(),
+  reference: z.string().max(100).optional(),
   lines: z.array(z.object({
     productId: uuidSchema,
     quantity: currencyAmountSchema,

@@ -57,6 +57,8 @@ function mapBomLineRow(r: Record<string, unknown>): BOMLine {
     bomId: String(r.bom_id),
     materialId: String(r.material_id),
     materialName: r.material_name ? String(r.material_name) : undefined,
+    materialCode: r.material_code ? String(r.material_code) : undefined,
+    materialUnit: r.material_unit ? String(r.material_unit) : undefined,
     quantity: Number(r.quantity) || 0,
     unitCost: r.unit_cost != null && r.unit_cost !== '' ? Number(r.unit_cost) : undefined,
     totalCost: r.total_cost != null && r.total_cost !== '' ? Number(r.total_cost) : undefined,
@@ -272,7 +274,7 @@ export const manufacturingApi = {
           : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
-      let sql = `SELECT b.*, p.name_ar as product_name FROM boms b LEFT JOIN products p ON b.product_id = p.id WHERE b.company_id = $1`;
+      let sql = `SELECT b.*, COALESCE(p.name_ar, p.name_en) as product_name FROM boms b LEFT JOIN products p ON b.product_id = p.id WHERE b.company_id = $1`;
       const params: unknown[] = [companyId];
       if (ownedByUserId) {
         sql += ' AND (b.created_by = $2 OR b.created_by IS NULL)';
@@ -304,10 +306,18 @@ export const manufacturingApi = {
         return { success: true, data: { bom, lines } };
       }
       const adapter = await getDbAdapter();
-      const bomRes = await adapter.query('SELECT * FROM boms WHERE id = $1 AND company_id = $2 LIMIT 1', [id, companyId]);
+      const bomRes = await adapter.query(
+        'SELECT b.*, COALESCE(p.name_ar, p.name_en) AS product_name FROM boms b LEFT JOIN products p ON b.product_id = p.id AND p.company_id = $2::uuid WHERE b.id = $1 AND b.company_id = $2 LIMIT 1',
+        [id, companyId]
+      );
       if (!bomRes.success || !bomRes.rows?.[0]) return { success: false, error: bomRes.error || 'Not found' };
       const bom = mapBomRow(bomRes.rows[0] as Record<string, unknown>);
-      const linesRes = await adapter.query('SELECT l.*, p.name_ar as material_name FROM bom_lines l LEFT JOIN products p ON l.material_id = p.id AND p.company_id = $2::uuid WHERE l.bom_id = $1', [id, companyId]);
+      const linesRes = await adapter.query(
+        `SELECT l.*, COALESCE(p.name_ar, p.name_en) AS material_name, p.code AS material_code, p.unit AS material_unit
+           FROM bom_lines l LEFT JOIN products p ON l.material_id = p.id AND p.company_id = $2::uuid
+          WHERE l.bom_id = $1`,
+        [id, companyId]
+      );
       const lines = (linesRes.rows || []).map((r: Record<string, unknown>) => mapBomLineRow(r));
       return { success: true, data: { bom, lines } };
     } catch (e) {
@@ -319,15 +329,18 @@ export const manufacturingApi = {
     try {
       const validation = validateInput(createBomSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Zod defaults (isActive=true, outputQuantity=1) MUST reach the INSERT.
+      // Raw `data` loses them → `is_active` NULL → generic "حقل إلزامي مفقود".
+      const bom = validation.data;
       if (isElectronPg()) {
         const result = await invokeMfgRpc('createBom', {
-          productId: data.productId,
-          version: data.version,
-          isActive: data.isActive,
-          outputQuantity: data.outputQuantity ?? 1,
-          totalCost: data.totalCost,
-          notes: data.notes,
-          lines: (data.lines || []).map((l) => ({ materialId: l.materialId, quantity: l.quantity, unitCost: l.unitCost })),
+          productId: bom.productId,
+          version: bom.version,
+          isActive: bom.isActive,
+          outputQuantity: bom.outputQuantity,
+          totalCost: bom.totalCost,
+          notes: bom.notes,
+          lines: bom.lines.map((l) => ({ materialId: l.materialId, quantity: l.quantity, unitCost: l.unitCost })),
         });
         if (!result.success) return { success: false, error: result.error };
         const first = result.rows?.[0];
@@ -338,10 +351,10 @@ export const manufacturingApi = {
       // orphaned BOM header. Also avoids the `adapter.transaction` result
       // shape mismatch (`results[0]` is `{rows, rowCount}`, not a row array).
       const adapter = await getDbAdapter();
-      const params: unknown[] = [data.companyId, data.productId, data.version, data.isActive, data.outputQuantity ?? 1, data.totalCost, data.notes, safeUserId(_userId)];
+      const params: unknown[] = [bom.companyId, bom.productId, bom.version, bom.isActive, bom.outputQuantity, bom.totalCost ?? null, bom.notes ?? null, safeUserId(_userId)];
       const rowValues: string[] = [];
       let idx = 9;
-      for (const l of data.lines) {
+      for (const l of bom.lines) {
         rowValues.push(`($${idx}::uuid, $${idx + 1}::numeric, $${idx + 2}::numeric, $${idx + 3}::numeric)`);
         params.push(l.materialId, l.quantity, l.unitCost ?? 0, (l.quantity || 0) * (l.unitCost || 0));
         idx += 4;
@@ -504,32 +517,36 @@ export const manufacturingApi = {
     try {
       const validation = validateInput(createWorkOrderSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Zod defaults must be carried into the INSERT — raw `data` loses
+      // `status: 'planned'` (the DB then holds NULL and the state machine
+      // refuses to start the order). Same contract as createInvoice/createAccount.
+      const order = validation.data;
       // Lot number is generated here (API layer) so the normal screens and the
       // AI agent share one implementation. Format: YYYYMMDD-NNN.
-      const batchNumber = data.batchNumber && String(data.batchNumber).trim() !== ''
-        ? String(data.batchNumber).trim()
-        : await generateBatchNumber(data.companyId);
+      const batchNumber = order.batchNumber && String(order.batchNumber).trim() !== ''
+        ? String(order.batchNumber).trim()
+        : await generateBatchNumber(order.companyId);
       // Server-side source of truth (best practice): estimated total cost is
       // ALWAYS materials + production costs. The UI computes it live, but the
       // server recomputes so a stale/malicious client can never desync it.
-      const materialsTotal = (data.lines || []).reduce((s, l) => s + (Number(l.plannedQuantity) || 0) * (Number(l.unitCost) || 0), 0);
-      const costsTotal = (data.productionCosts || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
+      const materialsTotal = (order.lines || []).reduce((s, l) => s + (Number(l.plannedQuantity) || 0) * (Number(l.unitCost) || 0), 0);
+      const costsTotal = (order.productionCosts || []).reduce((s, c) => s + (Number(c.amount) || 0), 0);
       const autoTotalCost = Math.round((materialsTotal + costsTotal) * 100) / 100;
       if (isElectronPg()) {
         const result = await invokeMfgRpc('createWorkOrder', {
-          orderNumber: data.orderNumber,
-          productId: data.productId,
-          bomId: data.bomId ?? null,
-          quantity: data.quantity,
-          status: data.status || 'planned',
-          plannedStartDate: data.plannedStartDate ?? null,
-          plannedEndDate: data.plannedEndDate ?? null,
+          orderNumber: order.orderNumber,
+          productId: order.productId,
+          bomId: order.bomId ?? null,
+          quantity: order.quantity,
+          status: order.status,
+          plannedStartDate: order.plannedStartDate ?? null,
+          plannedEndDate: order.plannedEndDate ?? null,
           totalCost: autoTotalCost,
           batchNumber,
-          supervisorId: data.supervisorId ?? null,
-          productionCosts: data.productionCosts ?? [],
-          notes: data.notes ?? null,
-          lines: (data.lines || []).map((l) => ({ materialId: l.materialId, plannedQuantity: l.plannedQuantity, unitCost: l.unitCost })),
+          supervisorId: order.supervisorId ?? null,
+          productionCosts: order.productionCosts ?? [],
+          notes: order.notes ?? null,
+          lines: (order.lines || []).map((l) => ({ materialId: l.materialId, plannedQuantity: l.plannedQuantity, unitCost: l.unitCost })),
         });
         if (!result.success) return { success: false, error: result.error };
         const first = result.rows?.[0];
@@ -539,12 +556,12 @@ export const manufacturingApi = {
       // consumption lines insert together; avoids the `adapter.transaction`
       // result shape mismatch (`results[0]` is `{rows, rowCount}`, not rows).
       const adapter = await getDbAdapter();
-      const params: unknown[] = [data.companyId, data.orderNumber, data.productId, data.bomId ?? null, data.quantity, data.status, data.plannedStartDate ?? null, data.plannedEndDate ?? null, autoTotalCost, batchNumber, safeUserId(data.supervisorId), JSON.stringify(data.productionCosts ?? []), data.notes ?? null, safeUserId(_userId)];
+      const params: unknown[] = [order.companyId, order.orderNumber, order.productId, order.bomId ?? null, order.quantity, order.status, order.plannedStartDate ?? null, order.plannedEndDate ?? null, autoTotalCost, batchNumber, safeUserId(order.supervisorId), JSON.stringify(order.productionCosts ?? []), order.notes ?? null, safeUserId(_userId)];
       let sql = `WITH wo AS (
         INSERT INTO work_orders (company_id, order_number, product_id, bom_id, quantity, status, planned_start_date, planned_end_date, total_cost, batch_number, supervisor_id, production_costs, notes, created_by)
         VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::numeric, $6, $7::date, $8::date, $9::numeric, $10, $11::uuid, $12::jsonb, $13, $14::uuid) RETURNING id
       )`;
-      const woLines = data.lines || [];
+      const woLines = order.lines || [];
       if (woLines.length > 0) {
         const rowValues: string[] = [];
         let idx = 15;
@@ -1749,7 +1766,7 @@ export const manufacturingApi = {
       params.push(ps);
       params.push(offset);
       const dataResult = await adapter.query(
-        `SELECT b.*, p.name_ar as product_name,
+        `SELECT b.*, COALESCE(p.name_ar, p.name_en) as product_name,
                 (SELECT COUNT(*)::int FROM bom_lines bl WHERE bl.bom_id = b.id) AS lines_count
            FROM boms b LEFT JOIN products p ON b.product_id = p.id WHERE ${where} ORDER BY b.version DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
         params

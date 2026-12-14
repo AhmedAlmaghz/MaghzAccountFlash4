@@ -12,6 +12,13 @@ export type FilingFrequency = 'monthly' | 'quarterly' | 'annual';
 export interface VatRateStructure {
   /** Standard rate applied by default (e.g. 0.15). */
   standard: number;
+  /**
+   * Effective-dated standard-rate history (ascending `from` dates). When a
+   * document date is supplied, the rate in force on that date wins — a
+   * 2020-06 Saudi invoice is 5%, not today's 15%. Dates before the first
+   * entry are untaxed (0) under the profiles that declare a history.
+   */
+  rateHistory?: Array<{ from: string; rate: number }>;
   /** Reduced rates with their scope labels (may be empty). */
   reduced: Array<{ rate: number; scope: string }>;
   /** Zero-rated categories (exports, …). */
@@ -34,6 +41,11 @@ export interface FilingRules {
   frequencies: FilingFrequency[];
   /** Rule picking the frequency (e.g. monthly above annual turnover X). */
   defaultFrequencyNote: string;
+  /**
+   * Statutory due day in the month FOLLOWING the period end (clamped to
+   * that month's length; 31 = last day). Undefined = no VAT filing regime.
+   */
+  dueDayOfNextMonth?: number;
 }
 
 export interface EInvoicingRules {
@@ -99,4 +111,11 @@ export interface VatReturn {
   payable: boolean;
   lines: VatReturnLine[];
   currencyCode: string;
+  /** Excess input VAT carried to the next period (0 when payable). */
+  carryForward?: number;
+  /** Amount actually payable to the authority (0 when refundable). */
+  payableAmount?: number;
+  /** Posted VAT journal legs behind output / input (audit transparency). */
+  outputLegs?: number;
+  inputLegs?: number;
 }

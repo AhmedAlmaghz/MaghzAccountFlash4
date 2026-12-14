@@ -43,7 +43,7 @@ function openPrintWindow(title: string, bodyHtml: string, t?: PosPrintT): boolea
   if (!win) return false;
   const printLabel = t ? t('pos.receipt.printButton', { default: '🖨️ طباعة' }) : '🖨️ طباعة';
   win.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${esc(title)}</title>
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap" rel="stylesheet">
+    <!-- local fonts only; no external Google Fonts -->
     <style>${PRINT_CSS}</style></head><body>${bodyHtml}
     <div class="center no-print" style="margin-top:8px">
       <button onclick="window.print()">${printLabel}</button>

@@ -1,6 +1,6 @@
-import { ipcMain, app, safeStorage } from 'electron';
+import { ipcMain, app, safeStorage, BrowserWindow } from 'electron';
 import pg from 'pg';
-import { randomBytes, createHash } from 'crypto';
+import { randomBytes, createHash, randomUUID } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { seedComprehensiveDemoData } from './seedDemoData.js';
@@ -24,7 +24,7 @@ const { Pool } = pg;
 
 let pool = null;
 let querySeq = 0;
-const sessions = new Map();
+export const sessions = new Map();
 const SESSION_TTL_MS = 30 * 60 * 1000;
 // Sliding TTL alone would keep a stolen session alive forever as long as it
 // stays active. Cap the absolute lifetime (8h) and sweep expired entries so a
@@ -38,6 +38,12 @@ function sweepExpiredSessions() {
   for (const [token, session] of sessions) {
     if (session.expiresAt <= now || session.absoluteExpiresAt <= now) sessions.delete(token);
   }
+  // Also sweep expired/revoked rows from the authoritative `sessions` table
+  // so a stale session row never outlives its expiry (it does not affect
+  // open sessions — they keep a DB row in the hot path via Map cache).
+  pool.query('DELETE FROM sessions WHERE revoked_at IS NOT NULL OR expires_at < NOW()').catch((e) => {
+    console.warn('[Sessions] sweep expired sessions (DB):', e?.message);
+  });
 }
 
 function ensureSessionSweeper() {
@@ -47,28 +53,95 @@ function ensureSessionSweeper() {
   return sessionSweepTimer;
 }
 
+// Canonical password policy — identical to passwordPolicyChecks in
+// src/modules/auth/api.ts: 12+ chars, a letter (Latin/Arabic), a digit
+// (ASCII or Arabic-Indic/Persian — Arabic keyboards emit the latter).
 function validateNewPassword(password) {
   return typeof password === 'string'
     && password.length >= 12
     && /[A-Za-z\u0600-\u06FF]/.test(password)
-    && /\d/.test(password);
+    && /[\d\u0660-\u0669\u06F0-\u06F9]/.test(password);
 }
 
-function createSession(webContentsId, user, permissions) {
-  const token = randomBytes(32).toString('base64url');
+// Authoritative session creation: inserts into `sessions` table (000003_sessions
+// migration) + keeps the in-memory Map as a hot-path cache (per-call reads hit
+// Map first). Token format stays base64url(randomBytes(32)) for backward compat.
+export async function createSession(webContentsId, user, permissions, request = {}) {
+  // Token is the DB uuid (same string serves as Map key + sessionToken payload)
+  const token = randomUUID();
   const now = Date.now();
+  const expiresAt = new Date(now + SESSION_TTL_MS);
+  const absoluteExpiresAt = new Date(now + SESSION_MAX_LIFETIME_MS);
   sessions.set(token, {
     webContentsId,
     user,
     permissions,
-    expiresAt: now + SESSION_TTL_MS,
-    absoluteExpiresAt: now + SESSION_MAX_LIFETIME_MS,
+    token,
+    expiresAt,
+    absoluteExpiresAt,
   });
+  try {
+    await pool.query(
+      'INSERT INTO sessions (token, user_id, company_id, fingerprint, ip_address, user_agent, expires_at, absolute_expires_at, last_activity_at) ' +
+      'VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, NOW()) ' +
+      'ON CONFLICT (token) DO NOTHING',
+      [token, user.id, user.companyId, request.fingerprint ?? null, request.ip_address ?? null, request.user_agent ?? null, expiresAt, absoluteExpiresAt],
+    );
+  } catch (err) {
+    // Don't break login if the insert hits transient issues — session still works in memory.
+    console.warn('[Sessions] createSession DB insert failed:', err?.message);
+  }
   ensureSessionSweeper();
   return token;
 }
 
-function getSession(webContentsId, token) {
+// Shared cache+DB row builder (maps sessions table rows to the in-memory shape).
+function parseRolePermissions(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try { const parsed = JSON.parse(raw); return Array.isArray(parsed) ? parsed : []; } catch { return []; }
+  }
+  return [];
+}
+
+export function mapUserRow(row) {
+  return {
+    id: row.id,
+    companyId: row.company_id,
+    username: row.username ?? null,
+    email: row.email ?? null,
+    fullName: row.full_name ?? null,
+    phone: row.phone ?? null,
+    photoUrl: row.photo_url ?? null,
+    role: row.role ?? null,
+    branchId: row.branch_id ?? null,
+    isActive: row.is_active ?? false,
+  };
+}
+
+export function mapSessionRow(row) {
+  return {
+    webContentsId: null,
+    token: row.token,
+    user: {
+      id: row.user_id,
+      companyId: row.company_id,
+      username: row.username ?? null,
+      email: row.email ?? null,
+      fullName: row.full_name ?? null,
+      phone: row.phone ?? null,
+      photoUrl: row.photo_url ?? null,
+      role: row.role ?? null,
+      branchId: row.branch_id ?? null,
+      isActive: row.is_active ?? true,
+    },
+    permissions: Array.isArray(row.permissions) ? row.permissions : [],
+    expiresAt: new Date(row.expires_at).getTime(),
+    absoluteExpiresAt: new Date(row.absolute_expires_at).getTime(),
+  };
+}
+
+export function getSession(webContentsId, token) {
   // Token-based lookup (explicit sessionToken from preload) survives reloads:
   // after a renderer reload the webContentsId changes, but the token stays
   // valid. We migrate the session to the new webContentsId instead of
@@ -97,9 +170,37 @@ function getSession(webContentsId, token) {
   return session;
 }
 
+// Hydration: on app start (or re-attach), load active sessions from the
+// `sessions` table into the Map (sessions := hot-path). Called from createPool().
+export async function hydrateSessionsFromDb() {
+  try {
+    const res = await pool.query(
+      'SELECT s.token, u.id AS user_id, u.company_id, u.username, u.email, u.full_name, u.phone, u.photo_url, u.role, u.branch_id, u.is_active, s.permissions, s.expires_at, s.absolute_expires_at ' +
+      'FROM sessions s JOIN users u ON u.id = s.user_id ' +
+      'WHERE s.revoked_at IS NULL AND s.expires_at > NOW() AND s.absolute_expires_at > NOW()',
+    );
+    const now = Date.now();
+    for (const row of res.rows || []) {
+      if (sessions.has(row.token)) continue;
+      const sess = mapSessionRow(row);
+      if (sess.expiresAt <= now || sess.absoluteExpiresAt <= now) continue;
+      sess.webContentsId = -1;
+      sessions.set(row.token, sess);
+    }
+  } catch (err) {
+    console.warn('[Sessions] hydrateSessionsFromDb failed:', err?.message);
+  }
+}
+
 // Invalidate every session belonging to a user (password change / deactivation /
 // deletion must cut off all existing access immediately).
-function revokeUserSessions(userId) {
+export async function revokeUserSessions(userId) {
+  // Authoritative: mark DB rows revoked. Map entries are removed after.
+  try {
+    await pool.query('UPDATE sessions SET revoked_at = NOW() WHERE user_id = $1::uuid AND revoked_at IS NULL', [userId]);
+  } catch (err) {
+    console.warn('[Sessions] revokeUserSessions DB update failed:', err?.message);
+  }
   for (const [token, session] of sessions) {
     if (session.user.id === userId) sessions.delete(token);
   }
@@ -109,14 +210,19 @@ function revokeUserSessions(userId) {
 // whose DB record has no explicit permissions still get the same access in the
 // main process as they do in the renderer. Without this, SQL authorization in
 // the main process would deny legitimate reads for manager/accountant/... roles.
+// Canonical fallback matrix — MUST stay identical to
+// src/modules/auth/store.ts FALLBACK_PERMISSIONS and pgliteAdapter
+// SYSTEM_ROLES (parity pinned by src/test/permissionsParity.test.ts).
 const FALLBACK_PERMISSIONS = {
   manager: [
     'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view', 'inventory.create', 'inventory.edit',
+    'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-    'pos.view', 'pos.create', 'pos.edit', 'pos.post',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'pos.view', 'pos.create', 'pos.post',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+    'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+    'crm.view', 'crm.create', 'crm.edit',
     'reports.view', 'reports.export',
     'settings.view',
     'ai.use',
@@ -124,9 +230,9 @@ const FALLBACK_PERMISSIONS = {
   accountant: [
     'core.view',
     'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view',
+    'inventory.view', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view',
     'reports.view', 'reports.export',
     'ai.use',
@@ -207,6 +313,16 @@ const PG_STATE_CODES = {
   '22P02': 'INVALID_TEXT_REPRESENTATION',
   '40001': 'SERIALIZATION_FAILURE',
   '40P01': 'DEADLOCK_DETECTED',
+  // 42601 is the class that covered the "LIMIT #,# syntax is not supported"
+  // regression: it was falling into the generic DB_ERROR bucket, i.e. the user
+  // saw "خطأ في قاعدة البيانات" for a malformed statement the code owned.
+  '42601': 'SYNTAX_ERROR',
+  // 42P10 = "no unique or exclusion constraint matching ON CONFLICT". A code
+  // defect, not a data problem — it must never read as a generic DB failure.
+  '42P10': 'INVALID_CONFLICT_TARGET',
+  // Drift behind the shipped migrations (self-heal acts on exactly these two).
+  '42703': 'UNDEFINED_COLUMN',
+  '42P01': 'UNDEFINED_TABLE',
 };
 
 function pgFailurePayload(err) {
@@ -325,11 +441,15 @@ async function assertPostingPeriodsOpenOnClient(client, session, date) {
   }
 }
 
-function deleteSession(session) {
+export async function deleteSession(session) {
   for (const [token, candidate] of sessions) {
-    if (candidate === session) {
-      sessions.delete(token);
-      return;
+    if (candidate === session) sessions.delete(token);
+  }
+  if (session?.token) {
+    try {
+      await pool.query('UPDATE sessions SET revoked_at = NOW() WHERE token = $1', [session.token]);
+    } catch (err) {
+      console.warn('[Sessions] deleteSession DB delete failed:', err?.message);
     }
   }
 }
@@ -390,9 +510,22 @@ async function assertOnboardingAllowed(event, sessionToken) {
     companyExists = false;
   }
   if (companyExists) {
-    const err = new Error('Not allowed after initial setup');
-    err.code = 'setup-locked';
-    throw err;
+    // Phase-25 recovery valve: a company WITHOUT any user (e.g. demo seed
+    // committed the company then its own transaction failed) can never be
+    // logged into, yet this lock made every retry permanently impossible.
+    // A userless company is by definition an unfinished setup — allow the
+    // onboarding channels to finish it. A company WITH users stays locked.
+    try {
+      const users = await pool.query('SELECT 1 FROM users LIMIT 1');
+      if (users.rows.length > 0) {
+        const err = new Error('Not allowed after initial setup');
+        err.code = 'setup-locked';
+        throw err;
+      }
+    } catch (err) {
+      if (err && err.code === 'setup-locked') throw err;
+      // Users table unreadable (fresh schema) — treat as unfinished setup.
+    }
   }
   return session || null;
 }
@@ -427,10 +560,26 @@ async function assertOnboardingAllowed(event, sessionToken) {
  * Mutating the DATABASE ITSELF (db:update-config, db:clear-all, db:seed-*)
  * keeps the strict admin-or-fresh gate: those write rows, not just a target.
  */
-async function assertVaultAllowed(event, sessionToken) {
+async function assertVaultAllowed(event, sessionToken, opts = {}) {
   const session = getSession(event.sender.id, sessionToken);
-  // Any live session is identified; without one this is the bootstrap move
-  // out of PGlite and is allowed by construction (see note above).
+  if (opts.mutate) {
+    // Repointing the pool (save/remove/set-active) picks WHICH database the
+    // whole app talks to — a viewer-grade live session must not do that:
+    // settings.edit required whenever a session exists. With NO session we
+    // keep the documented bootstrap path (fresh PGlite installs have no
+    // main-process session by construction — requiring one deadlocked the
+    // escape hatch once already, Phase-28 note above); the vault file is
+    // per-OS-user and switching still demands a target-DB login.
+    if (session) {
+      if (!hasPermission(session, 'settings.edit')) {
+        throw Object.assign(new Error('Permission denied'), { code: 'PERMISSION_DENIED' });
+      }
+      return session;
+    }
+    return null;
+  }
+  // Read-only list: any live session is identified; without one this is the
+  // bootstrap move out of PGlite and is allowed by construction (note above).
   return session || null;
 }
 
@@ -819,6 +968,7 @@ function assertSqlAuthorized(session, sql, params, {
   readOnlyTables = [],
   allowFinancialUpdate = false,
   rawSql = false,
+  skipTablePermissions = false,
 } = {}) {
   const normalized = String(sql || '').toLowerCase();
   if (!normalized.trim() || /;|--|\/\*|\*\//.test(normalized)) throw new Error('SQL operation not permitted');
@@ -861,6 +1011,12 @@ function assertSqlAuthorized(session, sql, params, {
     const rule = SQL_MODULE_TABLE_RULES.find((r) => r.tables.includes(name));
     if (!rule) throw new Error('SQL operation not permitted');
     const readOnly = !locks && !writeTargets.has(name) && (readOnlyTables.includes(name) || write);
+    // skipTablePermissions: fixed main-composed REFERENCE reads (customer/
+    // supplier catalogs with computed balances JOINing other modules'
+    // tables) are authorized once at the endpoint (registerRpc anyOf);
+    // demanding every joined module's view permission there made shared
+    // reference data vanish for sales reps (no accounting.view).
+    if (skipTablePermissions) continue;
     if (write && !readOnly) {
       if (rule.writeAny && !hasDelete) continue;
       const required = hasDelete
@@ -1060,6 +1216,10 @@ function createPool() {
     console.error('[DB] Unexpected pool error:', err.message);
   });
 
+  // Hydrate sessions from the DB table into the Map — on app start or pool
+  // recreation, so sessions survive restarts (2-слойная модель sessions).
+  hydrateSessionsFromDb().catch((e) => console.warn('[Sessions] hydrate failed:', e?.message));
+
   return pool;
 }
 
@@ -1217,6 +1377,37 @@ export function registerDatabaseHandlers() {
     }
   });
 
+  // Sessionless multi-user probe (existing-DB onboarding: connect + login,
+  // no seeding). Same posture as db:has-company — read-only, no secret.
+  ipcMain.handle('db:has-users', async () => {
+    try {
+      const res = await pool.query('SELECT 1 FROM users LIMIT 1');
+      return { success: true, hasUsers: res.rows.length > 0 };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Universal PDF renderer (Electron): Chromium's native printToPDF — used by
+  // the unified report PDF exporter (no popups, no print dialogs, works the
+  // same as the web path). Renderer downloads the bytes as a Blob.
+  ipcMain.handle('db:print-to-pdf', async (event, { html, filename } = {}) => {
+    try {
+      if (typeof html !== 'string' || !html) return { success: false, error: 'empty-html' };
+      const win = BrowserWindow.fromWebContents(event.sender);
+      if (!win) return { success: false, error: 'no-window' };
+      const pdf = await win.webContents.printToPDF({
+        margins: { type: 'none' },
+        printBackground: true,
+        landscape: false,
+        scale: 1,
+      });
+      return { success: true, pdf: Buffer.from(pdf).toString('base64'), filename: filename || 'report' };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : 'print-to-pdf-failed' };
+    }
+  });
+
   /**
    * Is a SERVER database actually available? Read-only, session-free (same
    * posture as db:ping — it reveals nothing beyond which database answers),
@@ -1346,7 +1537,7 @@ export function registerDatabaseHandlers() {
   // cross-company checks, and SQL-pattern guards apply automatically.
   const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
-const registerRpc = (name, { compose, paramCount, validate, mapResult, permission }) => {
+const registerRpc = (name, { compose, paramCount, validate, mapResult, permission, anyOf, skipTablePermissions }) => {
     ipcMain.handle(`db:rpc:${name}`, async (event, payload = {}) => {
       const request = payload && typeof payload === 'object' ? payload : {};
       const session = getSession(event.sender.id, request.sessionToken);
@@ -1355,6 +1546,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         return { success: false, error: 'Cross-company access denied' };
       }
       if (permission && !hasPermission(session, permission)) return { success: false, error: 'Permission denied' };
+      if (anyOf && anyOf.length && !hasAnyPermission(session, anyOf)) return { success: false, error: 'Permission denied' };
       try {
         if (validate) await validate(request, session);
         const { sql, params } = compose(request, session);
@@ -1370,7 +1562,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           return { success: false, error: `Expected ${paramCount} parameter(s), got ${Array.isArray(params) ? params.length : 'non-array'}` };
         }
         if (!isSqlAllowed(sql)) return { success: false, error: 'SQL operation not permitted' };
-        assertSqlAuthorized(session, sql, params);
+        assertSqlAuthorized(session, sql, params, { skipTablePermissions: !!skipTablePermissions });
         const result = await execQueryWithSelfHeal(pool, sql, params);
         // mapResult: post-process the rows for business-rule failures that
         // SQL alone can't express as errors (e.g. delete-guard references).
@@ -1492,7 +1684,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                      NULL::numeric AS opening, 1 AS sort_type
               FROM movement m
             ) rows
-            ORDER BY sort_type, date, created_at, id`,
+            ORDER BY sort_type, date, id`,
       params: [
         String(p.accountId),
         session.user.companyId,
@@ -2116,10 +2308,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // No company id in the payload — the session decides, and the user id comes
   // from it too rather than from the caller.
   registerRpc('audit.log', {
-    paramCount: 8,
+    paramCount: 10,
     compose: (p, session) => ({
-      sql: `INSERT INTO audit_logs (id, user_id, action, table_name, record_id, old_values, new_values, ip_address, company_id, created_at)
-            VALUES ($1::uuid, $2::uuid, $3::varchar, $4::varchar, $5::varchar, $6::jsonb, $7::jsonb, $8::varchar, $9::uuid, NOW())`,
+      sql: `INSERT INTO audit_logs (id, user_id, action, table_name, record_id, old_values, new_values, ip_address, company_id, session_id, created_at)
+            VALUES ($1::uuid, $2::uuid, $3::varchar, $4::varchar, $5::varchar, $6::jsonb, $7::jsonb, $8::varchar, $9::uuid, $10::uuid, NOW())`,
       params: [
         crypto.randomUUID(),
         session.user.id,
@@ -2130,6 +2322,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         p.newValues ? JSON.stringify(p.newValues) : null,
         p.ipAddress || null,
         session.user.companyId,
+        session.token,
       ],
     }),
     validate: (p) => {
@@ -2249,16 +2442,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   registerRpc('core.updateDocumentSequence', {
     permission: 'settings.edit',
-    paramCount: 11,
+    paramCount: 12,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
     compose: (p, session) => ({
+      // 0017 OCC: version bump + optional expectedVersion predicate in the
+      // same statement; RETURNING id lets the renderer tell a conflict
+      // (0 rows) from a landed save instead of trusting `success` alone.
       sql: `UPDATE document_sequences
               SET prefix = $1, suffix = $2, starting_number = $3, current_number = $4,
                   increment_step = $5, padding_length = $6, year_reset = $7, is_active = $8,
-                  updated_by = $9::uuid, updated_at = NOW()
-            WHERE id = $10::uuid AND company_id = $11::uuid`,
+                  updated_by = $9::uuid, updated_at = NOW(), version = version + 1
+            WHERE id = $10::uuid AND company_id = $11::uuid AND ($12::int IS NULL OR version = $12::int)
+            RETURNING id`,
       params: [
         p.prefix ?? null,
         p.suffix ?? null,
@@ -2271,6 +2468,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         session.user.id,
         String(p.id),
         session.user.companyId,
+        p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null,
       ],
     }),
   });
@@ -2288,38 +2486,26 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
-  // next — the atomic increment. The increment and the collision check are two
-  // statements here for the same reason they were two in the renderer: the
-  // increment must be atomic on its own, and the check may fail and loop.
+  // next — the atomic increment (Phase 3): the UNIQUE constraints from
+  // 0005_document_number_uniques.sql now reject duplicates at the database
+  // level, so the old "available" pre-bump probe and the stale candidate that
+  // came with it are gone. The caller derives the display number from the
+  // bumped sequence row.
   registerRpc('core.getNextDocumentNumber', {
     paramCount: 1,
     validate: (p) => {
       if (!KNOWN_DOC_TYPES.has(String(p.documentType || ''))) throw new Error('unknown documentType');
     },
-    compose: (p, session) => {
-      const table = DOC_TYPE_TO_TABLE[String(p.documentType)];
-      const column = DOC_TYPE_TO_NUMBER_COLUMN[String(p.documentType)] || 'number';
-      return {
-        sql: `WITH bumped AS (
-                UPDATE document_sequences
-                   SET current_number = current_number + increment_step, updated_by = $3::uuid, updated_at = NOW()
-                 WHERE company_id = $1::uuid AND document_type = $2 AND is_active = true
-                RETURNING *
-              )
-              SELECT (SELECT row_to_json(bumped) FROM bumped) AS sequence,
-                     (SELECT NOT EXISTS (SELECT 1 FROM ${table} t
-                                         WHERE t.company_id = $1::uuid AND t.${column} = $4)) AS available
-                FROM (SELECT 1) AS one`,
-        params: [
-          session.user.companyId,
-          String(p.documentType),
-          session.user.id,
-          // $4 is the formatted number, computed by the caller: formatting is
-          // presentation, and the sequence row decides how it is padded
-          String(p.candidateNumber || ''),
-        ],
-      };
-    },
+    compose: (p, session) => ({
+      sql: `WITH bumped AS (
+              UPDATE document_sequences
+                 SET current_number = CASE WHEN year_reset AND COALESCE(period_year, EXTRACT(YEAR FROM NOW())::int) <> EXTRACT(YEAR FROM NOW())::int THEN starting_number ELSE current_number + increment_step END, period_year = EXTRACT(YEAR FROM NOW())::int, updated_by = $3::uuid, updated_at = NOW()
+               WHERE company_id = $1::uuid AND document_type = $2 AND is_active = true
+              RETURNING *
+            )
+            SELECT row_to_json(bumped) AS sequence FROM bumped`,
+      params: [session.user.companyId, String(p.documentType), session.user.id],
+    }),
   });
 
   // ── Reference data reads (Phase 0 tranche 7a) ──────────────────────────────
@@ -2822,13 +3008,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const status = typeof p.status === 'string' && p.status ? p.status : null;
       const method = typeof p.paymentMethod === 'string' && p.paymentMethod ? p.paymentMethod : null;
       const search = TEXT_FILTER(p.search);
+      // Search must cover what the placeholder promises. It said "voucher
+      // number / customer" but Electron matched the customer name only, while
+      // the renderer fallback matched both — so the same query returned
+      // different results depending on which path ran. `reference` is included
+      // because the paper voucher number is what an accountant searches for
+      // when reconciling a physical document.
       const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                      FROM (SELECT COUNT(*)::int AS total_count
                              FROM receipt_vouchers rv LEFT JOIN customers c2 ON rv.customer_id = c2.id
                             WHERE rv.company_id = $1::uuid
                               AND ($2::text IS NULL OR rv.status = $2)
                               AND ($3::text IS NULL OR rv.payment_method = $3)
-                              AND ($4::text IS NULL OR c2.name ILIKE $4)) c
+                              AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c2.name ILIKE $4 OR rv.reference ILIKE $4)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT rv.*, c.name as customer_name
@@ -2837,7 +3029,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE rv.company_id = $1::uuid
                             AND ($2::text IS NULL OR rv.status = $2)
                             AND ($3::text IS NULL OR rv.payment_method = $3)
-                            AND ($4::text IS NULL OR c.name ILIKE $4)
+                            AND ($4::text IS NULL OR rv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR rv.reference ILIKE $4)
                           ORDER BY rv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
@@ -2853,13 +3045,16 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const status = typeof p.status === 'string' && p.status ? p.status : null;
       const method = typeof p.paymentMethod === 'string' && p.paymentMethod ? p.paymentMethod : null;
       const search = TEXT_FILTER(p.search);
+      // Same predicate as the receipt side, for the same reason: the
+      // placeholder promises voucher number, and `reference` is the paper
+      // document an accountant reconciles against.
       const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                      FROM (SELECT COUNT(*)::int AS total_count
                              FROM payment_vouchers pv LEFT JOIN suppliers s2 ON pv.supplier_id = s2.id
                             WHERE pv.company_id = $1::uuid
                               AND ($2::text IS NULL OR pv.status = $2)
                               AND ($3::text IS NULL OR pv.payment_method = $3)
-                              AND ($4::text IS NULL OR s2.name ILIKE $4)) c
+                              AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR s2.name ILIKE $4 OR pv.reference ILIKE $4)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT pv.*, c.name as supplier_name, a.name_ar as expense_account_name
@@ -2869,7 +3064,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                           WHERE pv.company_id = $1::uuid
                             AND ($2::text IS NULL OR pv.status = $2)
                             AND ($3::text IS NULL OR pv.payment_method = $3)
-                            AND ($4::text IS NULL OR c.name ILIKE $4)
+                            AND ($4::text IS NULL OR pv.voucher_number ILIKE $4 OR c.name ILIKE $4 OR pv.reference ILIKE $4)
                           ORDER BY pv.date DESC LIMIT $5 OFFSET $6
                        ) _p
                      ) pg ON true`;
@@ -2967,7 +3162,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT sa.*, p.name_ar AS product_name, p.code AS product_code,
-                            w.name AS warehouse_name, u.username AS approved_by_name
+                            w.name AS warehouse_name, u.username AS approved_by_name,
+                            COALESCE((
+                              SELECT json_agg(json_build_object(
+                                'id', sal.id, 'productId', sal.product_id, 'warehouseId', sal.warehouse_id,
+                                'systemQty', sal.system_qty, 'actualQty', sal.actual_qty, 'difference', sal.difference,
+                                'unitCost', sal.unit_cost, 'reason', sal.reason
+                              ) ORDER BY sal.created_at)
+                              FROM stock_adjustment_lines sal WHERE sal.adjustment_id = sa.id
+                            ), '[]'::json) AS lines
                        FROM stock_adjustments sa
                        LEFT JOIN products p ON p.id = sa.product_id
                        LEFT JOIN warehouses w ON w.id = sa.warehouse_id
@@ -3284,6 +3487,31 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const whereIdx = idx;
       values.push(String(p.id));
       values.push(session.user.companyId);
+      // Multi-line `stock_adjustment_lines`: when `p.lines` provided, replace
+      // child rows atomically with the header update (single statement CTE).
+      const newLines = Array.isArray(p.lines) ? p.lines : null;
+      if (newLines) {
+        const clean = newLines.filter((l) => l && l.productId);
+        const headerSql = `UPDATE stock_adjustments SET ${fields.join(', ')} WHERE id = $${whereIdx}::uuid AND company_id = $${whereIdx + 1}::uuid`;
+        let sql = `WITH upd AS (${headerSql} RETURNING id), del AS (DELETE FROM stock_adjustment_lines WHERE adjustment_id = (SELECT id FROM upd) AND company_id = $${whereIdx + 1}::uuid RETURNING 1) SELECT id FROM upd`;
+        if (clean.length > 0) {
+          const off = values.length;
+          const valueRows = clean.map((_l, i) => {
+            const b = off + i * 7;
+            return `($${b + 1}::uuid, $${b + 2}::uuid, $${b + 3}::numeric, $${b + 4}::numeric, $${b + 5}::numeric, $${b + 6}::numeric, $${b + 7})`;
+          }).join(', ');
+          const lineParams = [...values];
+          for (const l of clean) {
+            const systemQty = Number(l.systemQty) || 0;
+            const actualQty = Number(l.actualQty) || 0;
+            const difference = l.difference !== undefined ? (Number(l.difference) || 0) : actualQty - systemQty;
+            lineParams.push(String(l.productId), l.warehouseId || null, systemQty, actualQty, difference, l.unitCost !== undefined ? (Number(l.unitCost) || 0) : null, l.reason ?? null);
+          }
+          sql = `WITH upd AS (${headerSql} RETURNING id), del AS (DELETE FROM stock_adjustment_lines WHERE adjustment_id = (SELECT id FROM upd) AND company_id = $${whereIdx + 1}::uuid RETURNING 1), ins AS (INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason) SELECT upd.id, $${whereIdx + 1}::uuid, v.product_id, v.warehouse_id, v.system_qty, v.actual_qty, v.difference, v.unit_cost, v.reason FROM upd CROSS JOIN (VALUES ${valueRows}) v(product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason) RETURNING 1) SELECT id FROM upd`;
+          return { sql, params: lineParams };
+        }
+        return { sql, params: values };
+      }
       const sql = `UPDATE stock_adjustments SET ${fields.join(', ')} WHERE id = $${whereIdx}::uuid AND company_id = $${whereIdx + 1}::uuid`;
       return { sql, params: values };
     },
@@ -3391,7 +3619,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
                FROM tax_periods
               WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
-              ORDER BY end_date DESC LIMIT 1`,
+              ORDER BY CASE WHEN status IN ('closed', 'filed') THEN 0 WHEN status = 'open' THEN 2 ELSE 1 END,
+                       end_date DESC LIMIT 1`,
       params: [session.user.companyId, String(p.date || '').slice(0, 10)],
     }),
     validate: (p) => {
@@ -3451,6 +3680,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                AND ((status = 'open' AND $1::varchar = 'closed')
                  OR (status = 'closed' AND $1::varchar IN ('open', 'filed'))
                  OR (status = $1::varchar))
+               AND ($1::varchar NOT IN ('closed', 'filed') OR status = $1::varchar OR NOT EXISTS (
+                 SELECT 1 FROM tax_periods prev
+                  WHERE prev.company_id = $3::uuid AND prev.id <> $2::uuid
+                    AND prev.status = 'open'
+                    AND prev.end_date < (SELECT end_date FROM tax_periods cur WHERE cur.id = $2::uuid AND cur.company_id = $3::uuid)
+               ))
              RETURNING id`,
       params: [String(p.status || ''), String(p.periodId || ''), session.user.companyId],
     }),
@@ -3476,12 +3711,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   registerRpc('tax.vatLegs', {
     paramCount: 5,
     compose: (p, session) => ({
-      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr,
+                   COUNT(*)::int AS cnt
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
               WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
                 AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
-              GROUP BY je.account_id`,
+              AND t.reference NOT LIKE 'VATSET-%'
+               GROUP BY je.account_id`,
       params: [
         session.user.companyId,
         String(p.outputAccountId || ''),
@@ -3497,6 +3734,448 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       for (const f of ['startDate', 'endDate']) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || '').slice(0, 10))) throw new Error(`${f} must be YYYY-MM-DD`);
       }
+    },
+  });
+
+  // ── Fixed-asset register reads (Phase 6 RPC tranche) ─────────────────────
+  // Session-derived company; the renderer fallback (adapter) serves
+  // PGlite/e2e with the identical SQL. Posting paths stay renderer-composed
+  // through the guarded transaction channel, like POS checkout.
+
+  // assets.summary — whole-register aggregates for the KPI cards.
+  registerRpc('assets.summary', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `SELECT
+              COUNT(*)::int AS total_count,
+              COUNT(*) FILTER (WHERE status = 'active')::int AS active_count,
+              COUNT(*) FILTER (WHERE status = 'disposed')::int AS disposed_count,
+              COUNT(*) FILTER (WHERE status = 'active' AND cost - salvage_value > 0.005
+                                 AND accumulated_depreciation >= cost - salvage_value - 0.005)::int AS fully_count,
+              COUNT(*) FILTER (WHERE status = 'active' AND warranty_expiry IS NOT NULL
+                                 AND warranty_expiry >= $2::date AND warranty_expiry <= $3::date)::int AS warranty_soon,
+              COALESCE(SUM(cost), 0) AS cost_total,
+              COALESCE(SUM(accumulated_depreciation), 0) AS acc_total,
+              COALESCE(SUM(CASE WHEN status = 'disposed' THEN 0 ELSE cost - accumulated_depreciation END), 0) AS nbv_total
+            FROM fixed_assets
+           WHERE company_id = $1::uuid AND ($4::varchar IS NULL OR status = $4::varchar)`,
+      params: [
+        session.user.companyId,
+        String(p.today || ''),
+        String(p.in30Days || ''),
+        p.status ? String(p.status) : null,
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['today', 'in30Days']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      if (p.status !== undefined && p.status !== null && !['active', 'disposed'].includes(String(p.status))) {
+        throw new Error('status must be active or disposed');
+      }
+    },
+  });
+
+  // assets.registerTotals — active-register cost/accumulated sums (reconciliation leg 1).
+  registerRpc('assets.registerTotals', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE(SUM(cost), 0) AS cost_total, COALESCE(SUM(accumulated_depreciation), 0) AS acc_total
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // assets.controlLegs — posted GL movement on the two control accounts (leg 2).
+  registerRpc('assets.controlLegs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
+             GROUP BY je.account_id`,
+      params: [
+        session.user.companyId,
+        String(p.fixedAssetsAccountId || ''),
+        String(p.accumulatedAccountId || ''),
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['fixedAssetsAccountId', 'accumulatedAccountId']) {
+        if (!UUID_RE.test(String(p[f] || ''))) throw new Error(`${f} must be a uuid`);
+      }
+    },
+  });
+
+  // assets.forecastRows — active basis rows; the forecast math stays in the renderer.
+  registerRpc('assets.forecastRows', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // assets.listRows — full register list ordered by code.
+  registerRpc('assets.listRows', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE company_id = $1::uuid ORDER BY code`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // assets.byId — one asset by id, company from the session.
+  registerRpc('assets.byId', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id || '')],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  // assets.previewRows — active assets purchased on/before the run date.
+  registerRpc('assets.previewRows', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT * FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date ORDER BY code`,
+      params: [session.user.companyId, String(p.asOf || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.asOf || ''))) throw new Error('asOf must be YYYY-MM-DD');
+    },
+  });
+
+  // assets.previewRefs — which of this month's DEP- references already posted.
+  registerRpc('assets.previewRefs', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT reference FROM transactions WHERE company_id = $1::uuid AND reference = ANY($2::text[])`,
+      params: [session.user.companyId, Array.isArray(p.references) ? p.references.map(String) : []],
+    }),
+    validate: (p) => {
+      if (!Array.isArray(p.references) || p.references.length > 5000 || p.references.some((r) => typeof r !== 'string' || r.length > 200)) {
+        throw new Error('references must be an array of short strings');
+      }
+    },
+  });
+
+  // Shared WHERE builder for the paginated register (count + rows channels
+  // must filter identically or the pager lies about the total).
+  const assetsPageWhere = (p, session) => {
+    const params = [session.user.companyId];
+    const conditions = ['company_id = $1::uuid'];
+    if (p.status) {
+      params.push(String(p.status));
+      conditions.push(`status = $${params.length}`);
+    }
+    const search = String(p.search || '').trim();
+    if (search) {
+      params.push(`%${search}%`);
+      const s = `$${params.length}`;
+      conditions.push(`(code ILIKE ${s} OR name_ar ILIKE ${s} OR name_en ILIKE ${s} OR custodian ILIKE ${s} OR serial_number ILIKE ${s} OR location ILIKE ${s})`);
+    }
+    return { where: conditions.join(' AND '), params };
+  };
+  const validateAssetsPage = (p) => {
+    if (p.status !== undefined && p.status !== null && !['active', 'disposed'].includes(String(p.status))) {
+      throw new Error('status must be active or disposed');
+    }
+    if (p.search !== undefined && p.search !== null && (typeof p.search !== 'string' || p.search.length > 100)) {
+      throw new Error('search must be a short string');
+    }
+  };
+
+  registerRpc('assets.paginatedCount', {
+    paramCount: null,
+    compose: (p, session) => {
+      const { where, params } = assetsPageWhere(p, session);
+      return {
+        sql: `SELECT COUNT(*)::int AS total FROM fixed_assets WHERE ${where}`,
+        params,
+      };
+    },
+    validate: validateAssetsPage,
+  });
+
+  registerRpc('assets.paginatedRows', {
+    paramCount: null,
+    compose: (p, session) => {
+      const { where, params } = assetsPageWhere(p, session);
+      const pageSize = Math.max(1, Math.min(500, Math.floor(Number(p.pageSize) || 25)));
+      const page = Math.max(1, Math.floor(Number(p.page) || 1));
+      const offset = (page - 1) * pageSize;
+      params.push(pageSize, offset);
+      // Count LEFT JOIN LATERAL page ON true (pagedTotalGate contract): the
+      // total survives an out-of-range page, unlike a window-count total
+      // which attaches to the first row and vanishes with it.
+      return {
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count FROM fixed_assets WHERE ${where}) c
+                LEFT JOIN LATERAL (
+                  SELECT * FROM (SELECT * FROM fixed_assets WHERE ${where} ORDER BY code LIMIT $${params.length - 1} OFFSET $${params.length}) _p
+                ) pg ON true`,
+        params,
+      };
+    },
+    validate: validateAssetsPage,
+  });
+
+  // accounting.closeChecklistCore — one aggregate row behind the fiscal-close
+  // checklist: trial-balance diff, draft count, open sub-period count and
+  // overlapping open tax periods. Company/year/dates are session-validated
+  // scalars; the $1..$4 slots are fixed.
+  registerRpc('accounting.closeChecklistCore', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `SELECT
+              COALESCE((SELECT SUM(je.debit - je.credit)
+                          FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+                         WHERE je.company_id = $1::uuid AND t.status = 'posted'
+                           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')), 0) AS diff,
+              (SELECT COUNT(*)::int FROM transactions
+                WHERE company_id = $1::uuid AND status = 'draft'
+                  AND date >= $2::date AND date < ($3::date + INTERVAL '1 day')) AS draft_count,
+              (SELECT COUNT(*)::int FROM accounting_periods
+                WHERE company_id = $1::uuid AND year = $4 AND period_type <> 'annual' AND status <> 'closed') AS sub_count,
+              (SELECT COUNT(*)::int FROM tax_periods
+                WHERE company_id = $1::uuid AND start_date <= $3::date AND end_date >= $2::date AND status = 'open') AS tax_count`,
+      params: [
+        session.user.companyId,
+        String(p.startDate || ''),
+        String(p.endDate || ''),
+        Number(p.year) || 0,
+      ],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  // accounting.closeChecklistAssets — active basis rows; the pending-charge
+  // math (straight-line + declining switch) stays in the renderer, shared
+  // with the PGlite fallback through countPendingDepreciation.
+  registerRpc('accounting.closeChecklistAssets', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT cost, salvage_value, useful_life_months, method, purchase_date, accumulated_depreciation
+              FROM fixed_assets WHERE company_id = $1::uuid AND status = 'active' AND purchase_date <= $2::date`,
+      params: [session.user.companyId, String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.endDate || ''))) throw new Error('endDate must be YYYY-MM-DD');
+    },
+  });
+
+  // ── Fiscal-period reads (Phase 7 RPC tranche) ─────────────────────────────
+  // Session-derived company. coveringPeriods/list/preview rows are reads the
+  // checklist and posting gates share; the guard probes are scalar-keyed so
+  // the main process owns the sequencing predicates. MUTATIONS stay on the
+  // guarded transaction channel.
+
+  registerRpc('accounting.fiscalYearStart', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT fiscal_year_start FROM companies WHERE id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.coveringPeriods', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
+              FROM accounting_periods
+             WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
+             ORDER BY (end_date - start_date) ASC, end_date DESC`,
+      params: [session.user.companyId, String(p.date || '')],
+    }),
+    validate: (p) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.date || ''))) throw new Error('date must be YYYY-MM-DD');
+    },
+  });
+
+  registerRpc('accounting.periodList', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, company_id, year, period_type, start_date, end_date, status, closed_at
+              FROM accounting_periods WHERE company_id = $1::uuid ORDER BY end_date DESC, year DESC`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.closePreviewRows', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT a.id AS account_id, a.code, a.name_ar AS name, a.type,
+              COALESCE(SUM(je.credit - je.debit), 0) AS rev_net,
+              COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
+         FROM accounts a
+         JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
+         JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
+                              AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+                              AND t.reference NOT LIKE 'CLS-%'
+        WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
+        GROUP BY a.id, a.code, a.name_ar, a.type
+       HAVING ABS(COALESCE(SUM(je.credit - je.debit), 0)) >= 0.005
+           OR ABS(COALESCE(SUM(je.debit - je.credit), 0)) >= 0.005
+        ORDER BY a.code`,
+      params: [session.user.companyId, String(p.startDate || ''), String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  // Sequencing guards, keyed by fiscal year (closeFiscalYear) — one channel,
+  // three fixed predicates selected by an allow-listed kind.
+  registerRpc('accounting.periodGuard', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const kind = String(p.kind || '');
+      const sql = kind === 'laterClosed'
+        ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year > $2 AND status = 'closed' LIMIT 1`
+        : kind === 'earlierOpen'
+          ? `SELECT year FROM accounting_periods WHERE company_id = $1::uuid AND year < $2 AND status <> 'closed' ORDER BY year ASC LIMIT 1`
+          : `SELECT id, status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2 AND period_type <> 'annual' AND status = 'open' LIMIT 1`;
+      return {
+        sql,
+        params: [session.user.companyId, Number(p.year) || 0],
+      };
+    },
+    validate: (p) => {
+      if (!['laterClosed', 'earlierOpen', 'openSubperiod'].includes(String(p.kind || ''))) {
+        throw new Error('kind must be laterClosed, earlierOpen or openSubperiod');
+      }
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  // Sequencing guards keyed by end_date (sub-period close/reopen).
+  registerRpc('accounting.periodGuardByEnd', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const kind = String(p.kind || '');
+      const sql = kind === 'earlierOpenByEnd'
+        ? `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date < $2::date AND status = 'open' LIMIT 1`
+        : `SELECT end_date FROM accounting_periods WHERE company_id = $1::uuid AND end_date > $2::date AND status = 'closed' LIMIT 1`;
+      return {
+        sql,
+        params: [session.user.companyId, String(p.endDate || '')],
+      };
+    },
+    validate: (p) => {
+      if (!['earlierOpenByEnd', 'laterClosedByEnd'].includes(String(p.kind || ''))) {
+        throw new Error('kind must be earlierOpenByEnd or laterClosedByEnd');
+      }
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p.endDate || ''))) throw new Error('endDate must be YYYY-MM-DD');
+    },
+  });
+
+  // ── Pre-write reads for close/dispose/delete (Phase 8 RPC tranche) ───────
+  // Session-derived company; these are read-only probes that gate the
+  // guarded transaction channel (CLS journal, disposal, delete reversal).
+
+  registerRpc('accounting.txByReference', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.clsLegs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             WHERE je.company_id = $1::uuid AND t.status = 'posted'
+               AND (t.reference = $2 OR t.reference LIKE $3)
+             GROUP BY je.account_id`,
+      params: [session.user.companyId, String(p.reference || ''), `${String(p.reference || '')}-%`],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.clsRefs', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT reference FROM transactions WHERE company_id = $1::uuid AND (reference = $2 OR reference LIKE $3)`,
+      params: [session.user.companyId, String(p.reference || ''), `${String(p.reference || '')}-%`],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('accounting.annualPeriodStatus', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status FROM accounting_periods WHERE company_id = $1::uuid AND year = $2`,
+      params: [session.user.companyId, Number(p.year) || 0],
+    }),
+    validate: (p) => {
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) {
+        throw new Error('year must be an integer in 2000-2100');
+      }
+    },
+  });
+
+  registerRpc('accounting.closedAnnualPeriodId', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM accounting_periods
+             WHERE company_id = $1::uuid AND start_date = $2::date AND end_date = $3::date AND status = 'closed'`,
+      params: [session.user.companyId, String(p.startDate || ''), String(p.endDate || '')],
+    }),
+    validate: (p) => {
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  registerRpc('assets.txByReference', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+  });
+
+  registerRpc('assets.txLegs', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT account_id, debit, credit, memo FROM journal_entries WHERE transaction_id = $2::uuid AND company_id = $1::uuid ORDER BY debit DESC`,
+      params: [session.user.companyId, String(p.transactionId || '')],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.transactionId || ''))) throw new Error('transactionId must be a uuid');
     },
   });
 
@@ -4378,7 +5057,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   registerRpc('manufacturing.getBoms', {
     paramCount: 2,
     compose: (p, session) => ({
-      sql: `SELECT b.*, p.name_ar AS product_name
+      sql: `SELECT b.*, COALESCE(p.name_ar, p.name_en) AS product_name
               FROM boms b LEFT JOIN products p ON b.product_id = p.id
              WHERE b.company_id = $1
                AND ($2::uuid IS NULL OR (b.created_by = $2 OR b.created_by IS NULL))
@@ -4402,7 +5081,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                  AND ($3::boolean IS NULL OR b.is_active = $3)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
-                      SELECT b.*, p.name_ar AS product_name,
+                      SELECT b.*, COALESCE(p.name_ar, p.name_en) AS product_name,
                      (SELECT COUNT(*)::int FROM bom_lines bl WHERE bl.bom_id = b.id) AS lines_count
                         FROM boms b LEFT JOIN products p ON b.product_id = p.id
                        WHERE b.company_id = $1
@@ -4428,10 +5107,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 2,
     validate: (p) => { if (!p.id) throw new Error('id required'); },
     compose: (p, session) => ({
-      sql: `SELECT b.*, p.name_ar AS product_name,
+      sql: `SELECT b.*, COALESCE(p.name_ar, p.name_en) AS product_name,
                     COALESCE(json_agg(json_build_object(
                       'id', bl.id, 'bom_id', bl.bom_id, 'material_id', bl.material_id,
-                      'material_name', bp.name_ar, 'quantity', bl.quantity,
+                      'material_name', COALESCE(bp.name_ar, bp.name_en),
+                       'material_code', bp.code, 'material_unit', bp.unit, 'quantity', bl.quantity,
                       'unit_cost', bl.unit_cost, 'total_cost', bl.total_cost
                     )) FILTER (WHERE bl.id IS NOT NULL), '[]'::json) AS lines
              FROM boms b
@@ -4872,7 +5552,6 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   const LEAVE_STATUSES = new Set(['pending', 'approved', 'rejected', 'cancelled']);
   const EOS_STATUSES = new Set(['draft', 'approved', 'paid']);
-  const RUN_STATUSES = new Set(['draft', 'posted', 'cancelled']);
 
   // hr.getEmployees — 1 param (session companyId)
   registerRpc('hr.getEmployees', {
@@ -5172,7 +5851,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
     compose: (p, session) => {
       const lines = Array.isArray(p.lines) ? p.lines : [];
-      const status = RUN_STATUSES.has(p.status) ? p.status : 'draft';
+      // Always born a draft — 'posted' exists only after the gross-up JE is
+      // booked by postPayrollRun. A payload asking for 'posted' here would
+      // create a paid-looking run with no journal entry behind it.
+      const status = 'draft';
       const params = [
         session.user.companyId,
         Number(p.month),
@@ -5209,7 +5891,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // hr.postPayrollRun — `payroll_runs` has no updated_at column; omitted.
+  // hr.postPayrollRun — RETIRED as a posting path. This channel used to flip
+  // status to 'posted' with NO journal entry; the renderer posting service
+  // (hrApi.postPayrollRun) books the gross-up JE atomically and deliberately
+  // does not use this channel. Flipping here would create a posted run with
+  // no GL behind it, so the channel now refuses every call. It stays
+  // registered (preload surface + wiring-gate documentation) but can never
+  // mutate. `payroll_runs` has no updated_at column; omitted in compose.
   registerRpc('hr.postPayrollRun', {
     permission: 'hr.edit',
     paramCount: 3,
@@ -5222,6 +5910,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const month = Number(run.rows[0].month);
       const lastDay = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
       await assertPostingPeriodsOpen(session, lastDay);
+      throw new Error('Payroll posting must go through the posting service (hrApi.postPayrollRun) which books the gross-up journal entry atomically — this channel cannot post without a journal');
     },
     compose: (p, session) => ({
       sql: `UPDATE payroll_runs SET status = 'posted', updated_by = $1::uuid
@@ -5300,7 +5989,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         String(p.startDate),
         String(p.endDate),
         Number(p.days || 0),
-        LEAVE_STATUSES.has(p.status) ? p.status : 'pending',
+        // Always born pending — approval (with its balance enforcement) is a
+        // separate audited transition, never a creation-time status.
+        'pending',
         p.reason || null,
         session.user.id,
       ],
@@ -5318,11 +6009,76 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     // 6 = the composed params (paramCount counts what compose() produces, not
     // the caller slots). The caller supplies only id + status.
     paramCount: 6,
-    validate: (p) => {
+    // The renderer enforces the state machine + leave balance BEFORE calling
+    // this channel, but the renderer is the untrusted side of the boundary —
+    // a direct IPC caller could otherwise approve a leave with no balance
+    // check (or resurrect a rejected one). Both rules are re-enforced here
+    // against the session company, mirroring hrApi.updateLeaveStatus
+    // (per-calendar-year portions, pending+approved usage).
+    validate: async (p, session) => {
       if (!p.id || !LEAVE_STATUSES.has(p.status)) throw new Error('id and valid status required');
+      const leaveRes = await pool.query(
+        'SELECT employee_id, type, start_date, end_date, status FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1',
+        [String(p.id), session.user.companyId],
+      );
+      const leave = leaveRes.rows?.[0];
+      if (!leave) throw new Error('Leave not found in company');
+      const from = String(leave.status);
+      if (from === p.status) return;
+      const allowed = { pending: ['approved', 'rejected', 'cancelled'], approved: ['cancelled'], rejected: [], cancelled: [] };
+      if (!(allowed[from] || []).includes(p.status)) {
+        throw new Error(`Cannot move leave from "${from}" to "${p.status}"`);
+      }
+      if (p.status !== 'approved') return;
+      const fmtDate = (v) => {
+        const d = v instanceof Date ? v : new Date(v);
+        if (isNaN(d.getTime())) return '';
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      const start = fmtDate(leave.start_date);
+      const end = fmtDate(leave.end_date);
+      const settingsRes = await pool.query(
+        "SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'",
+        [session.user.companyId],
+      );
+      const setting = new Map((settingsRes.rows || []).map((r) => [r.key, r.value]));
+      const numSetting = (key, fallback) => {
+        const n = Number(setting.get(key));
+        return Number.isFinite(n) && setting.get(key) !== undefined ? n : fallback;
+      };
+      const entitledByType = {
+        annual: numSetting('hr.leave.annualDays', 21),
+        sick: numSetting('hr.leave.sickDays', 30),
+        emergency: numSetting('hr.leave.emergencyDays', 30),
+      };
+      const entitled = entitledByType[String(leave.type)];
+      if (entitled === undefined) return; // unpaid (uncapped) or legacy type
+      for (let y = Number(start.slice(0, 4)); y <= Number(end.slice(0, 4)); y++) {
+        const yearStart = `${y}-01-01`;
+        const yearEnd = `${y}-12-31`;
+        const s = start > yearStart ? start : yearStart;
+        const e = end < yearEnd ? end : yearEnd;
+        const daysInYear = Math.round((new Date(`${e}T00:00:00`) - new Date(`${s}T00:00:00`)) / 86400000) + 1;
+        if (daysInYear <= 0) continue;
+        const usedRes = await pool.query(
+          `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
+            WHERE company_id = $1::uuid AND employee_id = $2::uuid AND type = $3
+              AND status IN ('pending', 'approved')
+              AND start_date <= $5::date AND end_date >= $4::date`,
+          [session.user.companyId, String(leave.employee_id), String(leave.type), yearStart, yearEnd],
+        );
+        const usedOther = Math.max(0, Number(usedRes.rows?.[0]?.total || 0) - daysInYear);
+        const remaining = Math.max(0, entitled - usedOther);
+        if (daysInYear > remaining) {
+          throw new Error(`Insufficient leave balance for ${y}: requested ${daysInYear} day(s), remaining ${remaining} of ${entitled}`);
+        }
+      }
     },
     compose: (p, session) => ({
-      sql: `UPDATE leaves SET status = $1, approved_by = $2::uuid, approved_at = $3, updated_by = $4::uuid
+      // approved_at is stamped on approval and PRESERVED afterwards
+      // (COALESCE keeps the existing value when $3 is null on
+      // reject/cancel) — cancelling must not erase who approved, or when.
+      sql: `UPDATE leaves SET status = $1, approved_by = $2::uuid, approved_at = COALESCE($3::timestamptz, approved_at), updated_by = $4::uuid
             WHERE id = $5::uuid AND company_id = $6::uuid RETURNING id`,
       params: [
         p.status,
@@ -5403,7 +6159,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         Number(p.lastSalary || 0),
         Number(p.eosAmount || 0),
         String(p.reason),
-        EOS_STATUSES.has(p.status) ? p.status : 'draft',
+        // Always born a draft — approval books the accrual JE (renderer
+        // path) and must go through that transition, never creation.
+        'draft',
         p.notes || null,
         session.user.id,
       ],
@@ -5411,10 +6169,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   // hr.updateEndOfServiceStatus — end_of_service HAS updated_at; kept.
+  // 'approved' is REFUSED here: approval books the accrual JE (and closes
+  // the employee card) in hrApi.updateEndOfServiceStatus's atomic
+  // transaction. A bare status flip through this channel would approve
+  // with no journal. Cancellation remains available.
   registerRpc('hr.updateEndOfServiceStatus', {
     paramCount: 4,
     validate: async (p, session) => {
       if (!p.id || !EOS_STATUSES.has(p.status)) throw new Error('id and valid status required');
+      if (p.status === 'approved') throw new Error('EOS approval must go through the posting service (hrApi.updateEndOfServiceStatus) which books the accrual journal atomically — this channel cannot approve without a journal');
       const row = await pool.query('SELECT status, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), session.user.companyId]);
       if (!row.rows?.[0]) throw new Error('End-of-service record not found in company');
       const current = String(row.rows[0].status);
@@ -5439,13 +6202,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
-  // hr.getHrKpis — four aggregates in one statement
+  // hr.getHrKpis — company-wide aggregates in one statement. Every figure is
+  // over the FULL tables (pages must not derive KPIs from their current
+  // 25-row page). Aliases mirror the renderer mapping in hr/api.ts.
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid)::int AS total_employees,
                    (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid AND is_active = true)::int AS active_employees,
+                   (SELECT COUNT(*) FROM employees WHERE company_id = $1::uuid AND is_active = false)::int AS inactive_employees,
+                   (SELECT COALESCE(SUM(base_salary), 0) FROM employees WHERE company_id = $1::uuid AND is_active = true) AS active_payroll_mass,
                    (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'pending')::int AS pending_leaves,
+                   (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'approved')::int AS approved_leaves,
+                   (SELECT COUNT(*) FROM leaves WHERE company_id = $1::uuid AND status = 'rejected')::int AS rejected_leaves,
+                   (SELECT COUNT(*) FROM payroll_runs WHERE company_id = $1::uuid AND status = 'draft')::int AS payroll_drafts,
+                   (SELECT COUNT(*) FROM payroll_runs WHERE company_id = $1::uuid AND status = 'posted')::int AS payroll_posted,
+                   (SELECT COUNT(*) FROM end_of_service WHERE company_id = $1::uuid AND status = 'draft')::int AS eos_drafts,
+                   (SELECT COUNT(*) FROM end_of_service WHERE company_id = $1::uuid AND status = 'approved')::int AS eos_approved,
+                   (SELECT COALESCE(SUM(eos_amount), 0) FROM end_of_service WHERE company_id = $1::uuid AND status IN ('draft', 'approved', 'paid')) AS eos_liability,
                    (SELECT COALESCE(SUM(pl.net_salary), 0)
                       FROM payroll_lines pl
                       JOIN payroll_runs pr ON pl.payroll_run_id = pr.id
@@ -5675,7 +6449,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // use guarded CTEs so rows only change when the business rules allow it.
 
   // sales.getCustomers — computed balance so list/KPIs always match the statement
+  // Reference data: visible to everyone who works with sales/POS documents
+  // (the balance JOINs span accounting/POS tables — endpoint gate replaces
+  // per-table demands so a sales rep isn't locked out of the picker).
   registerRpc('sales.getCustomers', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
@@ -5694,6 +6473,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // sales.getCustomersPaginated — computed balance so list/KPIs always match the statement
   registerRpc('sales.getCustomersPaginated', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => {
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
@@ -5721,6 +6502,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // sales.getCustomerById — computed balance
   registerRpc('sales.getCustomerById', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'pos.view', 'pos.own', 'pos.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
@@ -5738,6 +6521,30 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     validate: (p) => {
       if (!p.id) throw new Error('id required');
     },
+  });
+
+  // sales.getLastPartyPrice — this customer's last transacted price for a
+  // product (posted tier first, drafts second; see lastPartyPrice.ts).
+  // Endpoint-gated reference read: any working sales/POS right may price.
+  registerRpc('sales.getLastPartyPrice', {
+    anyOf: ['sales.view', 'sales.own', 'sales.create', 'sales.edit', 'sales.post', 'pos.view', 'pos.own', 'pos.create', 'pos.post', 'reports.view'],
+    skipTablePermissions: true,
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.customerId || !p.productId) throw new Error('customerId and productId required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT l.unit_price, l.unit_factor, l.unit_id, l.currency_code, l.exchange_rate,
+                   i.date::text AS doc_date, i.invoice_number AS doc_number,
+                   (i.status = 'draft') AS is_draft
+            FROM sales_invoice_lines l
+            JOIN sales_invoices i ON i.id = l.invoice_id
+            WHERE i.company_id = $1::uuid AND i.customer_id = $2::uuid AND l.product_id = $3::uuid
+              AND i.status <> 'cancelled'
+            ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
+            LIMIT 20`,
+      params: [session.user.companyId, String(p.customerId), String(p.productId)],
+    }),
   });
 
   // sales.createCustomer
@@ -5815,7 +6622,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getCustomerArAging — opening + invoices - receipts - returns
   registerRpc('sales.getCustomerArAging', {
     compose: (p, session) => ({
-      sql: `SELECT c.id as customer_id, c.name as customer_name, (i.total_amount - COALESCE(i.paid_amount,0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND c.id = i.company_id AND i.status IN ('posted', 'partially_paid') AND (i.total_amount - COALESCE(i.paid_amount,0)) > 0 AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, c.opening_balance as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND c.opening_balance > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -rv.amount as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -sr.total_amount as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
+      sql: `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
       params: [session.user.companyId],
     }),
     paramCount: 1,
@@ -5845,7 +6652,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getPostedInvoicesWithLines
   registerRpc('sales.getPostedInvoicesWithLines', {
     compose: (p, session) => ({
-      sql: `SELECT i.*, c.name as customer_name, COALESCE(json_agg(json_build_object('id', l.id, 'invoice_id', l.invoice_id, 'product_id', l.product_id, 'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode, 'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price, 'discount_percent', l.discount_percent, 'vat_percent', l.vat_percent, 'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor, 'base_quantity', l.base_quantity, 'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate, 'base_currency_line_total', l.base_currency_line_total)) FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id LEFT JOIN products p ON l.product_id = p.id WHERE i.company_id = $1::uuid AND i.status IN ('posted', 'partially_paid', 'paid') GROUP BY i.id, c.name ORDER BY i.date DESC`,
+      sql: `SELECT i.*, c.name as customer_name, COALESCE(json_agg(json_build_object('id', l.id, 'invoice_id', l.invoice_id, 'product_id', l.product_id, 'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode, 'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price, 'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor, 'base_quantity', l.base_quantity, 'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate, 'base_currency_line_total', l.base_currency_line_total)) FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id LEFT JOIN products p ON l.product_id = p.id WHERE i.company_id = $1::uuid AND i.status IN ('posted', 'partially_paid', 'paid') GROUP BY i.id, c.name ORDER BY i.date DESC`,
       params: [session.user.companyId],
     }),
     paramCount: 1,
@@ -5859,16 +6666,17 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       return {
         // P2: server-side invoice_number search (ASCII codes — no Arabic
-        // normalization trap). Mirrors the fallback API filter.
+        // normalization trap). Mirrors the fallback API filter. `reference` is
+        // included: the paper document number is what a reviewer searches for.
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%')) c
+                       WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, c.name as customer_name
                       FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%')
                     ORDER BY i.date DESC
                     LIMIT $6 OFFSET $7
                   ) _p
@@ -5882,7 +6690,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getInvoiceById
   registerRpc('sales.getInvoiceById', {
     compose: (p, session) => ({
-      sql: `SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.email as customer_email, c.address as customer_address, c.tax_number as customer_tax_number, c.balance as customer_balance, c.is_active as customer_is_active, COALESCE(json_agg(json_build_object('id', l.id, 'invoice_id', l.invoice_id, 'product_id', l.product_id, 'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode, 'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price, 'discount_percent', l.discount_percent, 'vat_percent', l.vat_percent, 'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor, 'base_quantity', l.base_quantity, 'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate, 'base_currency_line_total', l.base_currency_line_total)) FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id LEFT JOIN products p ON l.product_id = p.id WHERE i.id = $1::uuid AND i.company_id = $2::uuid GROUP BY i.id, c.name, c.phone, c.email, c.address, c.tax_number, c.balance, c.is_active LIMIT 1`,
+      sql: `SELECT i.*, c.name as customer_name, c.phone as customer_phone, c.email as customer_email, c.address as customer_address, c.tax_number as customer_tax_number, c.balance as customer_balance, c.is_active as customer_is_active, COALESCE(json_agg(json_build_object('id', l.id, 'invoice_id', l.invoice_id, 'product_id', l.product_id, 'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode, 'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price, 'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor, 'base_quantity', l.base_quantity, 'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate, 'base_currency_line_total', l.base_currency_line_total)) FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id LEFT JOIN products p ON l.product_id = p.id WHERE i.id = $1::uuid AND i.company_id = $2::uuid GROUP BY i.id, c.name, c.phone, c.email, c.address, c.tax_number, c.balance, c.is_active LIMIT 1`,
       params: [String(p.id), session.user.companyId],
     }),
     paramCount: 2,
@@ -5910,8 +6718,26 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const cid = session.user.companyId;
       const uid = session.user.id;
       const lr = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
-      const params = [cid, String(p.invoiceNumber || ''), String(p.customerId), p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid];
-      let sql = `WITH inv AS (INSERT INTO sales_invoices (company_id, invoice_number, customer_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::date, $5::date, $6::numeric, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::varchar, $12::numeric, $13::numeric, $14::numeric, $15::varchar, $16, $17::uuid, $18, $19::uuid, $20::uuid) RETURNING id)`;
+      const idemKey = p.idempotencyKey || null;
+      const params = [cid, String(p.invoiceNumber || ''), String(p.customerId), p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, idemKey];
+      // NOTE (2026-12-05): the whole `WITH … SELECT … LIMIT 1` must stay OPEN
+      // until every CTE is chained. The previous version closed the statement
+      // with `LIMIT 1` and then appended `,lines_ins AS (…)` after it, which
+      // Postgres rejects ("LIMIT #,# syntax is not supported") — every invoice
+      // with lines failed, i.e. every real invoice. The terminal SELECT is now
+      // concatenated last, after the optional lines CTE.
+      //
+      // `ON CONFLICT` MUST carry the partial-index predicate
+      // (`WHERE idempotency_key IS NOT NULL`) because 0012 created a PARTIAL
+      // unique index; without the predicate Postgres cannot infer it and
+      // raises 42P10 ("no unique or exclusion constraint matching the
+      // ON CONFLICT specification") — this fired even for NULL keys.
+      let sql = `WITH inv AS (
+        INSERT INTO sales_invoices (company_id, invoice_number, customer_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, idempotency_key)
+        VALUES ($1::uuid, $2, $3::uuid, $4::date, $5::date, $6::numeric, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::varchar, $12::numeric, $13::numeric, $14::numeric, $15::varchar, $16, $17::uuid, $18, $19::uuid, $20::uuid, $21, $22::varchar)
+        ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+        RETURNING id
+      )`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -5919,14 +6745,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::numeric, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::varchar, $${off + 8}::numeric, $${off + 9}::numeric, $${off + 10}::uuid, $${off + 11}::numeric, $${off + 12}::numeric)`);
-          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.discountPercent) || 0, Number(line.vatPercent) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          // 0007_remove_line_discount_vat: per-line discount/VAT columns were
+          // dropped from sales_invoice_lines — discount/tax live at invoice
+          // level only. Keep VALUES width in sync with the target column list.
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::numeric, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::varchar, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric)`);
+          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         // Sale-time cost snapshot (perpetual COGS, IAS 2): resolved live from
         // products inside the same statement — mirrors sales/api.ts fallback.
-        sql += `,lines_ins AS (INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.discount_percent, v.vat_percent, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity, COALESCE(p.cost_price, 0) FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $1::uuid)`;
+        sql += `,lines_ins AS (INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity, COALESCE(p.cost_price, 0) FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $1::uuid)`;
       }
-      sql += ' SELECT id FROM inv';
+      // Terminal SELECT last — after every CTE, including the optional lines
+      // CTE. `ins` re-reads `inv` (the INSERT's RETURNING); an idempotent retry
+      // that hit ON CONFLICT DO NOTHING finds the existing row instead.
+      sql += `
+        ,ins AS (SELECT id FROM inv)
+        SELECT id FROM ins
+        UNION ALL
+        SELECT id FROM sales_invoices WHERE idempotency_key = $22::varchar AND company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
+        LIMIT 1`;
       return { sql, params };
     },
     paramCount: null,
@@ -5957,10 +6794,22 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE`;
-      assertSqlAuthorized(session, checkSql, [String(p.id), cid]);
-      const check = await execQuery(client, checkSql, [String(p.id), cid]);
-      if (!check.rows?.length || !canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
+      const expectedVersion = p.expectedVersion !== undefined ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by, doc_version FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        // doc_version mismatch (or not found): distinguish via existence for a
+        // precise client message.
+        const exists = await execQuery(client, 'SELECT 1 AS found FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid]);
+        await client.query('ROLLBACK');
+        if (exists.rows?.length && expectedVersion !== null) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+        return { success: false, error: 'Invoice not found' };
+      }
+      if (!canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
         await client.query('ROLLBACK');
         return { success: false, error: 'Invoice not found' };
       }
@@ -6008,8 +6857,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.baseCurrencyAmount !== undefined) { fields.push(`base_currency_amount = $${idx++}::numeric`); values.push(p.baseCurrencyAmount); }
       if (p.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(p.paymentType); }
       if (p.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(p.cashBoxId || null); }
+      if (p.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(p.reference || null); }
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
       fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`);
+      fields.push(`doc_version = doc_version + 1`);
       values.push(uid, String(p.id), cid);
       const updateSql = `UPDATE sales_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
       assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });
@@ -6030,11 +6881,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}, $${off + 10}, $${off + 11}::uuid, $${off + 12}, $${off + 13})`);
-          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.discountPercent) || 0, Number(line.vatPercent) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          // 0007_remove_line_discount_vat: per-line discount/VAT columns were
+          // dropped from sales_invoice_lines — discount/tax live at invoice
+          // level only. Keep VALUES width in sync with the target column list.
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}::uuid, $${off + 10}, $${off + 11})`);
+          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         lineParams.push(cid);
-        const insertSql = `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT v.*, COALESCE(p.cost_price, 0) FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
+        const insertSql = `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT v.*, COALESCE(p.cost_price, 0) FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
         assertSqlAuthorized(session, insertSql, lineParams, { readOnlyTables: ['products'] });
         const inserted = await execQuery(client, insertSql, lineParams);
         if (Number(inserted.rowCount) !== p.lines.length) throw new Error('Product not found in company');
@@ -6133,8 +6987,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const cid = session.user.companyId;
       const uid = session.user.id;
-      const params = [cid, String(p.quotationNumber || ''), String(p.customerId), p.date || null, p.expiryDate || null, Number(p.totalAmount) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid];
-      let sql = `WITH quo AS (INSERT INTO quotations (company_id, quotation_number, customer_id, date, expiry_date, total_amount, status, payment_type, cash_box_id, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::date, $5::date, $6::numeric, $7::varchar, $8, $9::uuid, $10, $11::uuid, $12::uuid) RETURNING id)`;
+      const params = [cid, String(p.quotationNumber || ''), String(p.customerId), p.date || null, p.expiryDate || null, Number(p.totalAmount) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null];
+      let sql = `WITH quo AS (INSERT INTO quotations (company_id, quotation_number, customer_id, date, expiry_date, total_amount, status, payment_type, cash_box_id, notes, created_by, updated_by, reference) VALUES ($1::uuid, $2, $3::uuid, $4::date, $5::date, $6::numeric, $7::varchar, $8, $9::uuid, $10, $11::uuid, $12::uuid, $13) RETURNING id)`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -6170,10 +7024,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const checkSql = `SELECT id, status, created_by FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE`;
-      assertSqlAuthorized(session, checkSql, [String(p.id), cid]);
-      const check = await execQuery(client, checkSql, [String(p.id), cid]);
-      if (!check.rows?.length || !canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
+      const expectedVersion = p.expectedVersion !== undefined ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT id, status, created_by, doc_version FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = await execQuery(client, 'SELECT 1 FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid]);
+        await client.query('ROLLBACK');
+        if (exists.rows?.length && expectedVersion !== null) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+        return { success: false, error: 'Quotation not found' };
+      }
+      if (!canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
         await client.query('ROLLBACK');
         return { success: false, error: 'Quotation not found' };
       }
@@ -6199,7 +7063,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(p.totalAmount); }
       if (p.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(p.paymentType); }
       if (p.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(p.cashBoxId || null); }
+      if (p.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(p.reference || null); }
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
+      fields.push(`doc_version = doc_version + 1`);
       fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`);
       values.push(uid, String(p.id), cid);
        const updateSql = `UPDATE quotations SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
@@ -6322,7 +7188,6 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `UPDATE quotations
               SET status = $3, updated_by = $4::uuid, updated_at = NOW()
             WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'converted'
-              AND NOT EXISTS (SELECT 1 FROM sales_invoices WHERE quotation_id = $1::uuid AND company_id = $2::uuid)
             RETURNING id`,
       params: [String(p.id), session.user.companyId, String(p.previousStatus || 'sent'), session.user.id],
     }),
@@ -6387,8 +7252,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const cid = session.user.companyId;
       const uid = session.user.id;
-      const params = [cid, String(p.returnNumber || ''), p.invoiceId || null, String(p.customerId), p.date || null, Number(p.subtotal) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, p.reason || null, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid];
-      let sql = `WITH ret AS (INSERT INTO sales_returns (company_id, return_number, invoice_id, customer_id, date, subtotal, vat_amount, total_amount, reason, status, payment_type, cash_box_id, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9, $10::varchar, $11, $12::uuid, $13, $14::uuid, $15::uuid) RETURNING id)`;
+      const srRate = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
+      const srBase = p.baseCurrencyAmount !== undefined ? Number(p.baseCurrencyAmount) : (Number(p.totalAmount) || 0) * srRate;
+      const params = [cid, String(p.returnNumber || ''), p.invoiceId || null, String(p.customerId), p.date || null, Number(p.subtotal) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, p.reason || null, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, p.currencyCode || 'YER', srRate, srBase];
+      let sql = `WITH ret AS (INSERT INTO sales_returns (company_id, return_number, invoice_id, customer_id, date, subtotal, vat_amount, total_amount, reason, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, currency_code, exchange_rate, base_currency_amount) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9, $10::varchar, $11, $12::uuid, $13, $14::uuid, $15::uuid, $16, $17, $18::numeric, $19::numeric) RETURNING id)`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -6427,10 +7294,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const checkSql = `SELECT status, created_by FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE`;
-      assertSqlAuthorized(session, checkSql, [String(p.id), cid]);
-      const check = await execQuery(client, checkSql, [String(p.id), cid]);
-      if (!check.rows?.length || !canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
+      const expectedVersion = p.expectedVersion !== undefined ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, created_by, doc_version FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = await execQuery(client, 'SELECT 1 FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid]);
+        await client.query('ROLLBACK');
+        if (exists.rows?.length && expectedVersion !== null) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+        return { success: false, error: 'Return not found' };
+      }
+      if (!canAccessOwnedRow(session, 'sales', check.rows[0].created_by)) {
         await client.query('ROLLBACK');
         return { success: false, error: 'Return not found' };
       }
@@ -6468,7 +7345,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(p.reason); }
       if (p.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(p.paymentType); }
       if (p.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(p.cashBoxId || null); }
+      if (p.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(p.reference || null); }
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
+      fields.push(`doc_version = doc_version + 1`);
       fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`);
       values.push(uid, String(p.id), cid);
       const updateSql = `UPDATE sales_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
@@ -6554,6 +7433,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // posted payments - posted returns), so list cards, supplier cards and the
   // statement can never disagree.
   registerRpc('purchases.getSuppliers', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
@@ -6568,6 +7449,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('purchases.getSuppliersPaginated', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => {
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
@@ -6593,7 +7476,32 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 5,
   });
 
+  // purchases.getLastPartyPrice — this supplier's last charged price for a
+  // product (posted tier first, drafts second; mirror of the sales twin).
+  registerRpc('purchases.getLastPartyPrice', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.supplierId || !p.productId) throw new Error('supplierId and productId required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT l.unit_price, l.unit_factor, l.unit_id, l.currency_code, l.exchange_rate,
+                   i.date::text AS doc_date, i.invoice_number AS doc_number,
+                   (i.status = 'draft') AS is_draft
+            FROM purchase_invoice_lines l
+            JOIN purchase_invoices i ON i.id = l.invoice_id
+            WHERE i.company_id = $1::uuid AND i.supplier_id = $2::uuid AND l.product_id = $3::uuid
+              AND i.status <> 'cancelled'
+            ORDER BY CASE WHEN i.status = 'draft' THEN 1 ELSE 0 END, i.date DESC, i.created_at DESC
+            LIMIT 20`,
+      params: [session.user.companyId, String(p.supplierId), String(p.productId)],
+    }),
+  });
+
   registerRpc('purchases.getSupplierById', {
+    anyOf: ['purchases.view', 'purchases.own', 'purchases.create', 'manufacturing.view', 'manufacturing.create', 'reports.view'],
+    skipTablePermissions: true,
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
@@ -6658,17 +7566,17 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // fallback query.
   registerRpc('purchases.getApAging', {
     compose: (p, session) => ({
-      sql: `SELECT COALESCE(due_date, date) AS aging_date, (total_amount - COALESCE(paid_amount,0)) AS due_amount
+      sql: `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
             FROM purchase_invoices
-            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount,0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
+            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
             UNION ALL
-            SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, opening_balance AS due_amount
-            FROM suppliers WHERE id = $1 AND company_id = $2 AND opening_balance > 0
+            SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
+            FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
             UNION ALL
-            SELECT date AS aging_date, -amount AS due_amount
+            SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
             FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
             UNION ALL
-            SELECT date AS aging_date, -total_amount AS due_amount
+            SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
             FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
       params: [String(p.supplierId), session.user.companyId],
     }),
@@ -6683,10 +7591,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // the fallback path, so both backends produce the same total.
   registerRpc('purchases.getApAgingTotal', {
     compose: (p, session) => ({
-      sql: `SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount, 0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
-             UNION ALL SELECT COALESCE(SUM(opening_balance),0) FROM suppliers WHERE company_id = $1 AND opening_balance > 0
-             UNION ALL SELECT -COALESCE(SUM(amount),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-             UNION ALL SELECT -COALESCE(SUM(total_amount),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+      sql: `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+             UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+             UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
+             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
       params: [session.user.companyId, session.user.companyId, session.user.companyId, session.user.companyId],
     }),
     paramCount: 4,
@@ -6707,7 +7615,6 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       'id', l.id, '${parentCol}', l.${parentCol}, 'product_id', l.product_id,
       'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode,
       'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price,
-      'discount_percent', l.discount_percent, 'vat_percent', l.vat_percent,
       'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor,
       'base_quantity', l.base_quantity, 'description', l.description,
       'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate,
@@ -6755,7 +7662,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const invoiceNumber = typeof p.invoiceNumber === 'string' && p.invoiceNumber.trim() !== '' ? p.invoiceNumber.trim() : null;
       return {
         // Document-number search stays server-side and exact (ASCII codes need
-        // no Arabic normalization) — mirrors the renderer fallback.
+        // no Arabic normalization) — mirrors the renderer fallback. `reference`
+        // is included: the paper document number is what a reviewer searches.
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM purchase_invoices i
@@ -6763,12 +7671,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                        WHERE i.company_id = $1::uuid
                 AND ($2::text IS NULL OR i.status = $2)
                 AND ($3::uuid IS NULL OR i.supplier_id = $3)
-                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%')) c
+                AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT i.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_invoices i LEFT JOIN suppliers s ON i.supplier_id = s.id
-                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%')
+                     WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.supplier_id = $3) AND ($4::text IS NULL OR i.invoice_number ILIKE '%' || $4 || '%' OR i.reference ILIKE '%' || $4 || '%')
                     ORDER BY i.date DESC
                     LIMIT $5 OFFSET $6
                   ) _p
@@ -7010,8 +7918,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const cid = session.user.companyId;
       const uid = session.user.id;
       const lr = Number(p.exchangeRate) > 0 ? Number(p.exchangeRate) : 1;
-      const params = [cid, String(p.invoiceNumber || ''), String(p.supplierId), p.purchaseOrderId || null, p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid];
-      let sql = `WITH inv AS (INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, purchase_order_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::date, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::varchar, $13::numeric, $14::numeric, $15::numeric, $16::varchar, $17, $18::uuid, $19, $20::uuid, $21::uuid) RETURNING id)`;
+      const idemKey = p.idempotencyKey || null;
+      const params = [cid, String(p.invoiceNumber || ''), String(p.supplierId), p.purchaseOrderId || null, p.date || null, p.dueDate || null, Number(p.subtotal) || 0, Number(p.discountAmount) || 0, Number(p.vatAmount) || 0, Number(p.totalAmount) || 0, Number(p.paidAmount) || 0, p.currencyCode || 'YER', lr, Number(p.baseCurrencyAmount) || Number(p.totalAmount) || 0, Number(p.baseCurrencyPaid) || 0, 'draft', p.paymentType || 'credit', p.cashBoxId || null, p.notes || null, uid, uid, p.reference || null, idemKey];
+      // Phase-1 idempotency (0013): ON CONFLICT must repeat the partial-index
+      // predicate (WHERE idempotency_key IS NOT NULL) to be inferable.
+      let sql = `WITH inv AS (INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, purchase_order_id, date, due_date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, reference, idempotency_key) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::date, $6::date, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::numeric, $12::varchar, $13::numeric, $14::numeric, $15::numeric, $16::varchar, $17, $18::uuid, $19, $20::uuid, $21::uuid, $22, $23::varchar) ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id)`;
       if (Array.isArray(p.lines) && p.lines.length) {
         const lineValues = [];
         for (const line of p.lines) {
@@ -7019,12 +7930,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::varchar, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::uuid, $${off + 12}::numeric, $${off + 13}::numeric)`);
-          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.discountPercent) || 0, Number(line.vatPercent) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::numeric, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::varchar, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric)`);
+          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
-        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.discount_percent, v.vat_percent, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true)`;
+        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true)`;
       }
-      sql += ' SELECT id FROM inv';
+      // Terminal SELECT last (sales parity): an idempotent retry that hit
+      // ON CONFLICT DO NOTHING finds the existing row instead of no row.
+      sql += `
+        ,ins AS (SELECT id FROM inv)
+        SELECT id FROM ins
+        UNION ALL
+        SELECT id FROM purchase_invoices WHERE idempotency_key = $23::varchar AND company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
+        LIMIT 1`;
       return { sql, params };
     },
     paramCount: null,
@@ -7056,10 +7974,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE`;
-      assertSqlAuthorized(session, checkSql, [String(p.id), cid]);
-      const check = await execQuery(client, checkSql, [String(p.id), cid]);
-      if (!check.rows?.length || !canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
+      // 0004 OCC (2026-12-12 audit — purchases had none): when the editor
+      // supplies expectedVersion, the row lock + version predicate make a
+      // stale save fail honestly instead of overwriting a rival's edit.
+      const expectedVersion = p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by, doc_version FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = expectedVersion !== null
+          ? await execQuery(client, 'SELECT 1 AS found FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid])
+          : { rows: [] };
+        await client.query('ROLLBACK');
+        if (exists.rows?.length) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+        return { success: false, error: 'Invoice not found' };
+      }
+      if (!canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
         await client.query('ROLLBACK');
         return { success: false, error: 'Invoice not found' };
       }
@@ -7103,8 +8036,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.baseCurrencyAmount !== undefined) { fields.push(`base_currency_amount = $${idx++}::numeric`); values.push(p.baseCurrencyAmount); }
       if (p.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(p.paymentType); }
       if (p.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(p.cashBoxId || null); }
+      if (p.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(p.reference || null); }
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
-      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`);
+      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`, `doc_version = COALESCE(doc_version, 1) + 1`);
       values.push(uid, String(p.id), cid);
       const updateSql = `UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
       assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });
@@ -7125,11 +8059,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}, $${off + 10}, $${off + 11}::uuid, $${off + 12}, $${off + 13})`);
-          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.discountPercent) || 0, Number(line.vatPercent) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}::uuid, $${off + 10}, $${off + 11})`);
+          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         lineParams.push(cid);
-        const insertSql = `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
+        const insertSql = `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
         assertSqlAuthorized(session, insertSql, lineParams, { readOnlyTables: ['products'] });
         const inserted = await execQuery(client, insertSql, lineParams);
         if (Number(inserted.rowCount) !== p.lines.length) throw new Error('Product not found in company');
@@ -7407,34 +8341,16 @@ export function registerAuthHandlers() {
       if (!row) {
         return { success: false, error: 'اسم المستخدم أو كلمة المرور غير صحيحة' };
       }
-      let permissions = [];
-      let roleId;
-      if (row.role) {
-        const roles = await pool.query('SELECT id, permissions FROM roles WHERE name = $1 AND company_id = $2', [row.role, row.company_id]);
-        roleId = roles.rows[0]?.id || undefined;
-        const raw = roles.rows[0]?.permissions;
-        if (Array.isArray(raw)) permissions = raw;
-        else if (typeof raw === 'string') {
-          try { permissions = JSON.parse(raw); } catch { permissions = []; }
-        }
-      }
-      const user = {
-        id: row.id,
-        companyId: row.company_id,
-        username: row.username,
-        email: row.email || undefined,
-        fullName: row.full_name || undefined,
-        phone: row.phone || undefined,
-        photoUrl: row.photo_url || undefined,
-        role: row.role,
-        roleId,
-        branchId: row.branch_id || undefined,
-        isActive: row.is_active,
-      };
+      const permissions = parseRolePermissions((await pool.query('SELECT permissions FROM roles WHERE name = $1 AND company_id = $2', [row.role, row.company_id])).rows[0]?.permissions);
+      const user = mapUserRow(row);
       await pool.query('UPDATE users SET last_login_at = NOW() WHERE id = $1 AND company_id = $2', [row.id, row.company_id]);
-      const sessionToken = createSession(event.sender.id, user, permissions);
+      const sessionToken = await createSession(event.sender.id, user, permissions, {
+        user_agent: event.request?.headers?.['user-agent'] || null,
+        ip_address: event.request?.headers?.['x-forwarded-for'] || null,
+      });
       clearLoginAttempts(`u:${username.trim().toLowerCase()}`, `wc:${event.sender.id}`);
-      return { success: true, sessionToken, ...sessionPublicData(getSession(event.sender.id, sessionToken)) };
+      const session = getSession(event.sender.id, sessionToken);
+      return { success: true, sessionToken, ...sessionPublicData(session) };
     } catch (err) {
       console.error('[Auth] Login failed:', err.message);
       return { success: false, error: 'حدث خطأ أثناء تسجيل الدخول' };
@@ -7446,16 +8362,187 @@ export function registerAuthHandlers() {
     return session ? { success: true, ...sessionPublicData(session) } : { success: false };
   });
 
-  ipcMain.handle('auth:logout', (event, { sessionToken } = {}) => {
+  ipcMain.handle('auth:logout', async (event, { sessionToken } = {}) => {
     const session = getSession(event.sender.id, sessionToken);
-    if (session) deleteSession(session);
+    if (session) await deleteSession(session);
     return { success: true };
+  });
+
+  ipcMain.handle('auth:list-sessions', async (event, { sessionToken } = {}) => {
+    try {
+      const session = getSession(event.sender.id, sessionToken);
+      if (!session) return { success: false };
+      const res = await pool.query(
+        'SELECT s.token, u.username, u.full_name, u.role, u.is_active, u.id AS user_id, ' +
+        '       s.created_at, s.expires_at, s.last_activity_at, s.user_agent, s.ip_address, s.revoked_at ' +
+        'FROM sessions s JOIN users u ON u.id = s.user_id ' +
+        'WHERE s.company_id = $1::uuid AND s.revoked_at IS NULL ' +
+        'ORDER BY s.created_at DESC, s.last_activity_at DESC',
+        [session.user.companyId],
+      );
+      const now = Date.now();
+      return {
+        success: true,
+        sessions: res.rows.map((r) => ({
+          token: r.token,
+          userId: r.user_id,
+          username: r.username,
+          fullName: r.full_name || r.username,
+          role: r.role,
+          isActive: r.is_active,
+          createdAt: r.created_at ? new Date(r.created_at).getTime() : null,
+          expiresAt: r.expires_at ? new Date(r.expires_at).getTime() : null,
+          lastActivityAt: r.last_activity_at ? new Date(r.last_activity_at).getTime() : null,
+          userAgent: r.user_agent,
+          ipAddress: r.ip_address,
+          isExpired: r.expires_at ? new Date(r.expires_at).getTime() < now : false,
+          isCurrent: r.token === sessionToken,
+        })),
+      };
+    } catch (err) {
+      console.warn('[Auth] auth:list-sessions DB read failed:', err?.message);
+      return { success: false };
+    }
+  });
+
+  ipcMain.handle('auth:switch-user', async (event, { sessionToken, userId, password } = {}) => {
+    try {
+      const current = getSession(event.sender.id, sessionToken);
+      if (!current) return { success: false, error: 'Login required' };
+      if (typeof userId !== 'string' || !/^[0-9a-fA-F-]{36}$/.test(userId)) {
+        return { success: false, error: 'Invalid userId' };
+      }
+      // Verify target user belongs to the SAME company (multi-user внутри компании)
+      const targetRes = await pool.query(
+        'SELECT id, company_id, username, full_name, email, phone, role, is_active FROM users WHERE id = $1::uuid',
+        [userId],
+      );
+      const target = targetRes.rows[0];
+      if (!target) return { success: false, error: 'User not found' };
+      if (target.company_id !== current.user.companyId) return { success: false, error: 'User not found or different company' };
+      if (target.id === current.user.id) return { success: false, error: 'Already this user' };
+      if (!target.is_active) return { success: false, error: 'User is inactive' };
+
+      // Password confirm (не для admin/super_admin — могут смотреть контексты)
+      const isAdmin = current.user.role === 'admin' || current.user.role === 'super_admin';
+      const switchVia = isAdmin ? 'admin-bypass' : 'password';
+      if (!isAdmin) {
+        if (typeof password !== 'string' || password.length === 0) {
+          return { success: false, error: 'Password required to switch users' };
+        }
+        const pwRes = await pool.query('SELECT password_hash FROM users WHERE id = $1::uuid', [userId]);
+        if (!pwRes.rows[0] || !verifyPasswordNode(password, pwRes.rows[0].password_hash)) {
+          return { success: false, error: 'Wrong password' };
+        }
+      }
+
+      // Build target user + permissions (same helpers as login)
+      const targetRow = await pool.query(
+        'SELECT id, company_id, username, email, full_name, phone, role, branch_id, is_active FROM users WHERE id = $1::uuid',
+        [userId],
+      );
+      const targetUser = mapUserRow(targetRow.rows[0]);
+      const targetPermissions = parseRolePermissions(
+        (await pool.query('SELECT permissions FROM roles WHERE name = $1 AND company_id = $2', [targetUser.role, targetUser.companyId])).rows[0]?.permissions
+      );
+
+      // Create new session for target user. Old session stays valid (same window) —
+      // sessions don't compete; the preload stores the new token as primary.
+      const newToken = await createSession(event.sender.id, targetUser, targetPermissions, {
+        user_agent: event.request?.headers?.['user-agent'] || null,
+        ip_address: event.request?.headers?.['x-forwarded-for'] || null,
+      });
+      // Impersonation is security-relevant even when legitimate: always audit.
+      writeSecurityAudit({
+        action: 'auth:switch-user',
+        user: current.user.username,
+        target: targetUser.username,
+        via: switchVia,
+        ip: 'ipc',
+      });
+      return { success: true, sessionToken: newToken, ...sessionPublicData({ user: targetUser, permissions: targetPermissions }) };
+    } catch (err) {
+      console.warn('[Auth] switch-user failed:', err?.message);
+      return { success: false, error: 'Switch user failed' };
+    }
+  });
+
+  ipcMain.handle('auth:refresh-session', async (event, { sessionToken } = {}) => {
+    try {
+      const session = getSession(event.sender.id, sessionToken);
+      if (!session) return { success: false };
+      // Re-fetch permissions + is_active from DB (roles can change elsewhere)
+      const res = await pool.query(
+        'SELECT u.id, u.company_id, u.username, u.full_name, u.role, u.is_active, u.photo_url, u.email, u.phone, u.branch_id, s.permissions ' +
+        'FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.revoked_at IS NULL',
+        [sessionToken],
+      );
+      if (res.rows[0]) {
+        // Deactivated accounts lose live sessions immediately, even if the
+        // deactivation path somehow missed this token.
+        if (!res.rows[0].is_active) {
+          await deleteSession(session).catch(() => undefined);
+          return { success: false };
+        }
+        session.user = mapUserRow(res.rows[0]);
+        // Permissions come from the CURRENT role row (login snapshot in
+        // s.permissions goes stale when an admin edits the role; affected
+        // users are revoked on role update, this covers every other path).
+        const roleRes = await pool.query(
+          'SELECT permissions FROM roles WHERE name = $1 AND company_id = $2',
+          [res.rows[0].role, res.rows[0].company_id],
+        );
+        session.permissions = roleRes.rows[0]
+          ? parseRolePermissions(roleRes.rows[0].permissions)
+          : parseRolePermissions(res.rows[0].permissions);
+      }
+      // Persist refreshed snapshot into the DB row (de-sync drift over time).
+      pool.query(
+        'UPDATE sessions SET expires_at = NOW() + INTERVAL \'30 minutes\', last_activity_at = NOW(), ' +
+        'permissions = $2::jsonb ' +
+        'WHERE token = $1::uuid AND revoked_at IS NULL',
+        [sessionToken, session ? session.permissions : []],
+      ).catch((e) => console.warn('[Auth] refresh-session DB sync failed:', e?.message));
+      return session ? { success: true, ...sessionPublicData(session) } : { success: false };
+    } catch (err) {
+      console.warn('[Auth] refresh-session failed:', err?.message);
+      return { success: false };
+    }
+  });
+
+  ipcMain.handle('auth:revoke-session', async (event, { sessionToken, targetToken } = {}) => {
+    try {
+      const session = getSession(event.sender.id, sessionToken);
+      if (!session) return { success: false };
+      if (!targetToken || targetToken === sessionToken) return { success: false };
+      const res = await pool.query(
+        'UPDATE sessions SET revoked_at = NOW() WHERE token = $1::uuid AND company_id = $2::uuid AND revoked_at IS NULL RETURNING id',
+        [targetToken, session.user.companyId],
+      );
+      sessions.delete(targetToken);
+      return { success: true, revoked: res.rows.length > 0 };
+    } catch (err) {
+      console.warn('[Auth] revoke-session failed:', err?.message);
+      return { success: false };
+    }
   });
 
   ipcMain.handle('auth:list-users', async (event, { sessionToken } = {}) => {
     try {
-      const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.view')) return { success: false, error: 'Permission denied' };
+      const session = await getSession(event.sender.id, sessionToken);
+      if (!session || !hasPermission(session, 'settings.view')) {
+        // Multi-user: company members can always see the company's users
+        // (the switcher is a UI for the user's own window, not admin tools).
+        if (session && session.user.role !== 'admin' && session.user.role !== 'super_admin') {
+          const result = await pool.query(
+            `SELECT id, company_id, username, email, full_name, phone, photo_url, role, branch_id, is_active, last_login_at, created_at, updated_at
+               FROM users WHERE company_id = $1 ORDER BY username`,
+            [session.user.companyId]
+          );
+          return { success: true, data: result.rows };
+        }
+        return { success: false, error: 'Permission denied' };
+      }
       const result = await pool.query(
         `SELECT id, company_id, username, email, full_name, phone, photo_url, role, branch_id, is_active, last_login_at, created_at, updated_at
            FROM users WHERE company_id = $1 ORDER BY username`,
@@ -7491,7 +8578,9 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:create-user', async (event, { sessionToken, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      // settings.users is the dedicated grant (what the UI asks for);
+      // settings.edit remains accepted (general settings administration).
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!canManageRole(session, data?.role)) {
         return { success: false, error: 'Only super_admin can create admin accounts' };
       }
@@ -7523,7 +8612,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:update-user', async (event, { sessionToken, id, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (id === session.user.id && data?.isActive === false) return { success: false, error: 'Cannot deactivate current user' };
       if (data?.username !== undefined) {
         const u = String(data.username).trim();
@@ -7584,7 +8673,7 @@ export function registerAuthHandlers() {
       );
       if (result.rows.length) {
         // Deactivating a user must cut off their live sessions immediately.
-        if (data?.isActive === false || data?.role !== undefined) revokeUserSessions(id);
+        if (data?.isActive === false || data?.role !== undefined) await revokeUserSessions(id);
         return { success: true };
       }
       return { success: false, error: 'User not found' };
@@ -7596,7 +8685,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:reset-password', async (event, { sessionToken, id, password } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!validateNewPassword(password)) return { success: false, error: 'Password does not meet policy' };
       // Admins may not reset the password of a privileged account (incl. their
       // own takeover protection) unless they are super_admin.
@@ -7611,7 +8700,7 @@ export function registerAuthHandlers() {
       );
       if (result.rows.length) {
         // A password reset must immediately cut off all sessions of that user.
-        revokeUserSessions(id);
+        await revokeUserSessions(id);
         return { success: true };
       }
       return { success: false, error: 'User not found' };
@@ -7697,6 +8786,7 @@ export function registerAuthHandlers() {
     { table: 'bom_lines', scope: { type: 'children', parent: 'boms', fk: 'bom_id' } },
     { table: 'work_order_consumptions', scope: { type: 'children', parent: 'work_orders', fk: 'work_order_id' } },
     { table: 'payroll_lines', scope: { type: 'children', parent: 'payroll_runs', fk: 'payroll_run_id' } },
+    { table: 'stock_adjustment_lines', scope: { type: 'children', parent: 'stock_adjustments', fk: 'adjustment_id' } },
     { table: 'product_units', scope: { type: 'company' } },
     { table: 'pos_payments', scope: { type: 'company' } },
     { table: 'pos_shifts', scope: { type: 'company' } },
@@ -7727,7 +8817,9 @@ export function registerAuthHandlers() {
     { table: 'ai_chat_messages', scope: { type: 'company' } },
     { table: 'ai_chat_sessions', scope: { type: 'company' } },
     { table: 'ai_job_items', scope: { type: 'company' } },
+    { table: 'ai_job_item_deps', scope: { type: 'company' } },
     { table: 'ai_job_batches', scope: { type: 'company' } },
+    { table: 'ai_usage_log', scope: { type: 'company' } },
     { table: 'audit_logs', scope: { type: 'company' } },
     { table: 'stock', scope: { type: 'company' } },
     { table: 'customers', scope: { type: 'company' } },
@@ -7751,6 +8843,8 @@ export function registerAuthHandlers() {
     { table: 'units', scope: { type: 'company' } },
     { table: 'vat_settings', scope: { type: 'company' } },
     { table: 'document_sequences', scope: { type: 'company' } },
+    // Multi-user sessions (drizzle/0003_sessions.sql) — deleted before users.
+    { table: 'sessions', scope: { type: 'company' } },
     { table: 'users', scope: { type: 'company' } },
     { table: 'roles', scope: { type: 'company' } },
     { table: 'settings', scope: { type: 'company' } },
@@ -7762,7 +8856,7 @@ export function registerAuthHandlers() {
   // src/core/backup/backupTables.ts — SET NULL relations still enforce
   // existence on insert, so this is NOT the reverse of BACKUP_PLAN).
   const BACKUP_INSERT_ORDER = [
-    'companies', 'currencies', 'units', 'branches', 'roles', 'users',
+    'companies', 'currencies', 'units', 'branches', 'roles', 'users', 'sessions',
     'departments', 'accounts', 'cash_boxes', 'cost_centers', 'vat_settings',
     'default_accounts', 'document_sequences', 'settings', 'tax_periods', 'payroll_components',
     'product_types', 'product_categories', 'warehouses', 'products', 'product_units', 'boms',
@@ -7773,10 +8867,10 @@ export function registerAuthHandlers() {
     'accounting_periods', 'fixed_assets',
     'stock', 'stock_movements', 'inventory_layers', 'stock_adjustments', 'warehouse_transfers',
     'attendance', 'leaves', 'payroll_runs', 'end_of_service', 'ai_chat_sessions',
-    'ai_chat_messages', 'ai_job_batches', 'ai_job_items', 'audit_logs', 'product_product_categories',
+    'ai_chat_messages', 'ai_job_batches', 'ai_job_item_deps', 'ai_job_items', 'ai_usage_log', 'audit_logs', 'product_product_categories',
     'warehouse_transfer_lines', 'quotation_lines', 'sales_invoice_lines',
     'sales_return_lines', 'purchase_invoice_lines', 'purchase_order_lines',
-    'purchase_return_lines', 'bom_lines', 'work_order_consumptions', 'payroll_lines',
+    'purchase_return_lines', 'bom_lines', 'work_order_consumptions', 'payroll_lines', 'stock_adjustment_lines',
   ];
 
   const SAFE_IDENT = /^[a-z][a-z0-9_]{0,63}$/;
@@ -7808,11 +8902,13 @@ export function registerAuthHandlers() {
     return createHash('sha256').update(JSON.stringify(tables)).digest('hex');
   }
 
-  function validateBackupManifest(manifest, tables, companyId) {
+  function validateBackupManifest(manifest, tables, companyId, opts = {}) {
     if (manifest === undefined || manifest === null) return 'Backup manifest is missing; legacy restore accepted.';
     if (typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Invalid backup manifest');
     if (manifest.version !== 1) throw new Error('Unsupported backup manifest version');
-    if (!sameId(manifest.companyId, companyId)) throw new Error('Cross-company backup manifest rejected');
+    // Cross-company restore (user acknowledged the warning): the manifest's
+    // company id intentionally differs — integrity checks stay, identity check goes.
+    if (!opts.allowCrossCompany && !sameId(manifest.companyId, companyId)) throw new Error('Cross-company backup manifest rejected');
     if (typeof manifest.checksum !== 'string' || manifest.checksum !== backupChecksum(tables)) {
       throw new Error('Backup checksum mismatch');
     }
@@ -7835,10 +8931,12 @@ export function registerAuthHandlers() {
   // target database must be resolved before insert or the FK kills the whole
   // restore (e.g. currencies_created_by_users_fk).
   const RESTORE_USER_REF_COLUMNS = {
+    sessions: ['user_id'],
     accounts: ['created_by', 'updated_by'],
     activities: ['assigned_to', 'created_by', 'updated_by'],
     ai_chat_sessions: ['user_id'],
     ai_job_batches: ['user_id'],
+    ai_usage_log: ['user_id'],
     attendance: ['created_by', 'updated_by'],
     audit_logs: ['user_id'],
     boms: ['created_by', 'updated_by'],
@@ -7882,7 +8980,7 @@ export function registerAuthHandlers() {
   const RESTORE_SKIP_TABLES = ['users'];
   const RESTORE_UPSERT_TABLES = ['companies'];
 
-  async function validateBackupRows(tables, companyId, client) {
+  async function validateBackupRows(tables, companyId, client, opts = {}) {
     const planByTable = new Map(BACKUP_PLAN.map((entry) => [entry.table, entry]));
     for (const [table, rows] of Object.entries(tables)) {
       if (RESTORE_SKIP_TABLES.includes(table)) continue; // users are never restored
@@ -7896,20 +8994,28 @@ export function registerAuthHandlers() {
       for (const row of rows) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error(`Invalid backup row: ${table}`);
         assertNoSensitiveBackupFields(table, row);
-        if (entry.scope.type === 'company' && !sameId(row.company_id, companyId)) {
-          throw new Error(`Cross-company row rejected: ${table}`);
-        }
-        if (entry.scope.type === 'single' && !sameId(row[entry.scope.idColumn], companyId)) {
-          throw new Error(`Cross-company row rejected: ${table}`);
+        if (!opts.allowCrossCompany) {
+          if (entry.scope.type === 'company' && !sameId(row.company_id, companyId)) {
+            throw new Error(`Cross-company row rejected: ${table}`);
+          }
+          if (entry.scope.type === 'single' && !sameId(row[entry.scope.idColumn], companyId)) {
+            throw new Error(`Cross-company row rejected: ${table}`);
+          }
         }
         if (entry.scope.type === 'children') {
           const parentId = row[entry.scope.fk];
           if (!parentId) throw new Error(`Missing parent reference: ${table}`);
           parentIds.add(String(parentId));
-          if (row.company_id !== undefined && !sameId(row.company_id, companyId)) {
+          if (!opts.allowCrossCompany && row.company_id !== undefined && !sameId(row.company_id, companyId)) {
             throw new Error(`Cross-company row rejected: ${table}`);
           }
           if (parentRows?.some((parent) => parent && sameId(parent.id, parentId))) continue;
+          // Cross-company rows live in the backup payload only — the DB
+          // fallback (scoped to the TARGET company) can never see them, so
+          // remap mode requires the parent inside the payload itself.
+          if (opts.allowCrossCompany) {
+            throw new Error(`Parent row missing from backup payload: ${table} → ${entry.scope.parent}`);
+          }
           if (!SAFE_IDENT.test(entry.scope.parent)) throw new Error('Unsafe parent reference');
           const ids = [...parentIds];
           const result = await client.query(
@@ -7964,15 +9070,26 @@ export function registerAuthHandlers() {
     }
   });
 
-  ipcMain.handle('db:restore-company', async (event, { sessionToken, tables, manifest } = {}) => {
+  ipcMain.handle('db:restore-company', async (event, { sessionToken, tables, manifest, remapCompanyId } = {}) => {
     let client;
     try {
       const session = getSession(event.sender.id, sessionToken);
       if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
       if (!tables || typeof tables !== 'object' || Array.isArray(tables)) return { success: false, error: 'Invalid backup payload' };
       const companyId = session.user.companyId;
+      // Cross-company restore: the target is ALWAYS the session tenant — the
+      // renderer can only remap into the company it is logged into. A remap
+      // id that disagrees with the session fails closed (restoring source
+      // company_ids un-remapped would produce invisible, orphaned data).
+      const remap = remapCompanyId
+        ? sameId(remapCompanyId, companyId)
+          ? companyId
+          : null
+        : null;
+      if (remapCompanyId && !remap) return { success: false, error: 'Invalid remap target' };
+      const remapOpts = { allowCrossCompany: !!remap };
       const warnings = [];
-      const manifestWarning = validateBackupManifest(manifest, tables, companyId);
+      const manifestWarning = validateBackupManifest(manifest, tables, companyId, remapOpts);
       if (manifestWarning) warnings.push(manifestWarning);
       // Safety valve: a payload with no planned table at all (garbage/foreign
       // file) must not wipe the database.
@@ -7981,7 +9098,7 @@ export function registerAuthHandlers() {
         return { success: false, error: 'Backup payload contains no restorable tables' };
       }
       client = await pool.connect();
-      await validateBackupRows(tables, companyId, client);
+      await validateBackupRows(tables, companyId, client, remapOpts);
       // Users are never restored — references resolve against the target's
       // existing users; dangling ids are re-attributed to the restorer.
       const knownUserIds = new Set(
@@ -8030,10 +9147,19 @@ export function registerAuthHandlers() {
             usersWarning();
             continue;
           }
+          // Cross-company restore: the backup's own company row is never
+          // imported — the target company's profile is preserved and every
+          // other row is remapped to it.
+          if (remap && entry.table === 'companies') {
+            warnings.push('companies: target company preserved (backup belongs to a different company)');
+            continue;
+          }
           const sensitive = SENSITIVE_BACKUP_COLUMNS[entry.table] || [];
           const columns = Array.from(
             new Set(rows.flatMap((r) => Object.keys(r || {})).filter((c) => SAFE_IDENT.test(c) && !sensitive.includes(c)))
           );
+          // A remap needs the column present even when rows omit it.
+          if (remap && !columns.includes('company_id')) columns.push('company_id');
           if (columns.length === 0) {
             warnings.push(`${entry.table}: no safe columns, skipped`);
             continue;
@@ -8065,7 +9191,9 @@ export function registerAuthHandlers() {
             const params = [];
             const groups = rows.slice(start, start + CHUNK).map((row) => {
               const placeholders = columns.map((col) => {
-                params.push(userRefs.includes(col) ? resolveUserRef(row[col]) : toValue(row[col]));
+                // Cross-company restore: the row belongs to the TARGET company.
+                const raw = remap && col === 'company_id' ? remap : row[col];
+                params.push(userRefs.includes(col) ? resolveUserRef(raw) : toValue(raw));
                 return `$${params.length}`;
               });
               return `(${placeholders.join(', ')})`;
@@ -8096,7 +9224,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:delete-user', async (event, { sessionToken, id } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (id === session.user.id) return { success: false, error: 'Cannot delete current user' };
       const target = await pool.query('SELECT role, is_active FROM users WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (target.rows.length === 0) return { success: false, error: 'User not found' };
@@ -8109,7 +9237,7 @@ export function registerAuthHandlers() {
       }
       const result = await pool.query('DELETE FROM users WHERE id = $1::uuid AND company_id = $2 RETURNING id', [id, session.user.companyId]);
       if (result.rows.length) {
-        revokeUserSessions(id);
+        await revokeUserSessions(id);
         return { success: true };
       }
       return { success: false, error: 'User not found' };
@@ -8122,7 +9250,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:list-roles', async (event, { sessionToken } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.view')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.view', 'settings.users', 'settings.roles'])) return { success: false, error: 'Permission denied' };
       const result = await pool.query(
         `SELECT id, company_id, name, description, permissions, is_system, created_at, updated_at
            FROM roles WHERE company_id = $1 OR company_id IS NULL ORDER BY name`,
@@ -8144,7 +9272,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:create-role', async (event, { sessionToken, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!data || typeof data.name !== 'string' || !data.name.trim()) {
         return { success: false, error: 'Role name is required' };
       }
@@ -8163,10 +9291,18 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:update-role', async (event, { sessionToken, id, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot modify system role' };
+      // Renaming a role breaks the users.role linkage (login resolves
+      // permissions BY NAME) — refuse while users carry it; reassign first.
+      if (data?.name && String(data.name).trim() !== current.rows[0].name) {
+        const assigned = await pool.query('SELECT COUNT(*)::int AS n FROM users WHERE company_id = $1 AND role = $2', [session.user.companyId, current.rows[0].name]);
+        if (assigned.rows[0]?.n > 0) {
+          return { success: false, error: 'Cannot rename a role with assigned users — reassign them first' };
+        }
+      }
       const perms = data.permissions !== undefined && Array.isArray(data.permissions)
         ? JSON.stringify(data.permissions)
         : undefined;
@@ -8178,7 +9314,7 @@ export function registerAuthHandlers() {
       );
       if (!result.rows.length) return { success: false, error: 'Role not found' };
       const affected = await pool.query('SELECT id FROM users WHERE company_id = $1::uuid AND role = $2', [session.user.companyId, current.rows[0].name]);
-      for (const row of affected.rows || []) revokeUserSessions(row.id);
+      for (const row of affected.rows || []) await revokeUserSessions(row.id);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -8188,13 +9324,19 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:delete-role', async (event, { sessionToken, id } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot delete system role' };
+      // Deleting a role users still carry leaves them with a dangling role
+      // name and empty permissions — refuse until they are reassigned.
+      const assigned = await pool.query('SELECT COUNT(*)::int AS n FROM users WHERE company_id = $1 AND role = $2', [session.user.companyId, current.rows[0].name]);
+      if (assigned.rows[0]?.n > 0) {
+        return { success: false, error: 'Cannot delete a role with assigned users — reassign them first' };
+      }
       const affected = await pool.query('SELECT id FROM users WHERE company_id = $1::uuid AND role = $2', [session.user.companyId, current.rows[0].name]);
       await pool.query('DELETE FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
-      for (const row of affected.rows || []) revokeUserSessions(row.id);
+      for (const row of affected.rows || []) await revokeUserSessions(row.id);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -8205,7 +9347,9 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:get-audit-logs', async (event, { sessionToken, filters } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.view')) return { success: false, error: 'Permission denied' };
+      // Audit trail is sensitive: the dedicated grant (or full settings
+      // administration) — plain settings.view no longer suffices.
+      if (!session || !hasAnyPermission(session, ['settings.audit_log', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       let sql = `SELECT al.id, al.user_id, al.action, al.table_name, al.record_id,
                         al.old_values, al.new_values, al.ip_address, al.company_id, al.created_at,
                         u.username
@@ -8323,7 +9467,7 @@ export async function seedInitialData(adminPassword, company) {
     const companyId = companyResult.rows[0].id;
 
     // 2. Seed admin user — use the operator-provided password, never a default.
-    const adminPw = typeof adminPassword === 'string' && adminPassword.length >= 8
+    const adminPw = validateNewPassword(adminPassword)
       ? adminPassword
       : (crypto_randPassword());
     effectiveAdminPassword = adminPw;
@@ -8332,7 +9476,7 @@ export async function seedInitialData(adminPassword, company) {
       INSERT INTO users (company_id, username, email, full_name, role, password_hash)
       VALUES ($1, $2, $3, $4, $5, $6)
       RETURNING id;
-    `, [companyId, 'مدير النظام', 'admin@maghz-erp.com', 'مدير النظام', 'admin', adminPasswordHash]);
+    `, [companyId, 'admin', 'admin@maghz-erp.com', 'مدير النظام', 'admin', adminPasswordHash]);
 
     const adminId = userResult.rows[0].id;
     writeSecurityAudit({ action: 'seed:admin-created', companyId, username: 'admin' });
@@ -8343,6 +9487,27 @@ export async function seedInitialData(adminPassword, company) {
       SELECT $1, 'مدير النظام', 'مدير النظام - صلاحيات كاملة', '["all"]', TRUE
       WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.is_system = TRUE);
     `, [companyId]);
+
+    // 2b. Seed the canonical operational roles (English names = users.role
+    // values, so login finds them by name and DB permissions win over the
+    // FALLBACK lists). Lists mirror FALLBACK_PERMISSIONS/pgliteAdapter
+    // SYSTEM_ROLES exactly (parity pinned by permissionsParity.test.ts).
+    // Previously only the Arabic admin row existed, so every Electron-
+    // seeded company silently ran on fallback permissions alone.
+    const SEED_SYSTEM_ROLES = [
+      ['manager', 'مدير', ['core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post', 'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post', 'sales.view', 'sales.create', 'sales.edit', 'sales.post', 'pos.view', 'pos.create', 'pos.post', 'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'hr.view', 'hr.create', 'hr.edit', 'hr.post', 'crm.view', 'crm.create', 'crm.edit', 'reports.view', 'reports.export', 'settings.view', 'ai.use']],
+      ['accountant', 'محاسب', ['core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post', 'inventory.view', 'inventory.post', 'sales.view', 'sales.create', 'sales.edit', 'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'reports.view', 'reports.export', 'ai.use']],
+      ['sales_rep', 'مندوب مبيعات', ['sales.own', 'sales.create', 'sales.edit', 'pos.own', 'pos.create', 'pos.post', 'inventory.own', 'crm.own', 'crm.create', 'crm.edit', 'reports.view', 'ai.use']],
+      ['viewer', 'مطلع', ['core.view', 'accounting.view', 'inventory.view', 'sales.view', 'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view']],
+    ];
+    for (const [roleName, roleAr, rolePerms] of SEED_SYSTEM_ROLES) {
+      await client.query(
+        `INSERT INTO roles (company_id, name, description, permissions, is_system)
+         SELECT $1, $2, $3, $4, TRUE
+         WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.name = $2)`,
+        [companyId, roleName, roleAr, JSON.stringify(rolePerms)],
+      );
+    }
 
     // 3. Seed Chart of Accounts
 
@@ -8370,8 +9535,14 @@ export async function seedInitialData(adminPassword, company) {
       VALUES ($1, '11101', 'الصندوق الرئيسي', 'Main Cash', $2, 'asset', 'debit', FALSE, 5000000);
     `, [companyId, cashGroupId]);
 
-    await client.query(`
-      
+    // Equity group (code '3') — restored (Phase-25): commit 180facf4 deleted
+    // this INSERT while deduplicating cash handling but left the empty query
+    // and every equityId consumer behind, so EVERY fresh-database seed hit
+    // "equityRes is not defined", rolled back, and the wizard looped forever
+    // (companies count stayed 0, so the already-seeded guard never fired).
+    const equityRes = await client.query(`
+      INSERT INTO accounts (company_id, code, name_ar, name_en, type, nature, is_group)
+      VALUES ($1, '3', 'حقوق الملكية', 'Equity', 'equity', 'credit', TRUE) RETURNING id;
     `, [companyId]);
     const equityId = equityRes.rows[0].id;
 
@@ -8590,8 +9761,7 @@ export async function seedInitialData(adminPassword, company) {
     for (const s of additionalDocSeqs) {
       await client.query(`
         INSERT INTO document_sequences (company_id, document_type, prefix, suffix, starting_number, current_number, increment_step, padding_length, year_reset, is_active)
-        SELECT $1, $2, $3, '', $4, $5, 1, 6, FALSE, TRUE
-        WHERE NOT EXISTS (SELECT 1 FROM document_sequences WHERE company_id = $1 AND document_type = $2);
+        VALUES ($1, $2, $3, '', $4, $5, 1, 6, FALSE, TRUE) ON CONFLICT DO NOTHING;
       `, [companyId, s.type, s.prefix, s.start, s.current]);
     }
 
@@ -8647,8 +9817,7 @@ export async function seedInitialData(adminPassword, company) {
       if (accRes.rows.length > 0) {
         await client.query(`
           INSERT INTO default_accounts (company_id, function_key, account_id, is_required)
-          SELECT $1, $2, $3, $4
-          WHERE NOT EXISTS (SELECT 1 FROM default_accounts WHERE company_id = $1 AND function_key = $2);
+          VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING;
         `, [companyId, mapping.key, accRes.rows[0].id, mapping.required]);
       }
     }
@@ -8678,14 +9847,12 @@ export async function seedInitialData(adminPassword, company) {
 
       await client.query(`
         INSERT INTO cash_boxes (company_id, name, code, current_balance, account_id)
-        SELECT $1, $2, $3, $4, $5
-        WHERE NOT EXISTS (SELECT 1 FROM cash_boxes WHERE company_id = $1 AND code = $3);
+        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING;
       `, [companyId, 'صندوق فرع الحديدة', 'CB-HOD', 200000, cashBoxAccRes.rows[0].id]);
 
       await client.query(`
         INSERT INTO cash_boxes (company_id, name, code, current_balance, account_id)
-        SELECT $1, $2, $3, $4, $5
-        WHERE NOT EXISTS (SELECT 1 FROM cash_boxes WHERE company_id = $1 AND code = $3);
+        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING;
       `, [companyId, 'طµظ†ط¯ظˆظ‚ ظپط±ط¹ ط¹ط¯ظ†', 'CB-ADN', 300000, cashBoxAccRes.rows[0].id]);
     }
 
@@ -8697,14 +9864,12 @@ export async function seedInitialData(adminPassword, company) {
 
     await client.query(`
       INSERT INTO cost_centers (company_id, name_ar, name_en, code, type, budget_amount)
-      SELECT $1, $2, $3, $4, $5, $6
-      WHERE NOT EXISTS (SELECT 1 FROM cost_centers WHERE company_id = $1 AND code = $4);
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING;
     `, [companyId, 'قسم المبيعات', 'Sales Department', 'CC-SAL', 'department', 1500000]);
 
     await client.query(`
       INSERT INTO cost_centers (company_id, name_ar, name_en, code, type, budget_amount)
-      SELECT $1, $2, $3, $4, $5, $6
-      WHERE NOT EXISTS (SELECT 1 FROM cost_centers WHERE company_id = $1 AND code = $4);
+      VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING;
     `, [companyId, 'قسم الإنتاج', 'Production Department', 'CC-PRD', 'department', 2500000]);
 
     // 5g. Seed payroll components
@@ -8732,22 +9897,39 @@ export async function seedInitialData(adminPassword, company) {
       VALUES ($1, 'SUP-001', 'مورد افتراضي', '+967700000002', 'demo@supplier.ye', 'جدة', 0, true) ON CONFLICT DO NOTHING;
     `, [companyId]);
 
+    // Best-effort steps must not poison the transaction: a failed statement
+    // aborts the whole tx in PostgreSQL, and a later COMMIT then silently
+    // ROLLBACKs the entire seed while reporting success. activity_logs does
+    // not exist in the current schema (no migration creates it), so the
+    // unguarded insert below used to discard every successful seed. Run
+    // each soft step inside a SAVEPOINT so a failure rolls back only itself.
+    const bestEffort = async (sql, params) => {
+      await client.query('SAVEPOINT sp_seed_soft');
+      try {
+        await client.query(sql, params);
+        await client.query('RELEASE SAVEPOINT sp_seed_soft');
+      } catch (e) {
+        console.warn('[DB] Best-effort seed step skipped:', e.message);
+        try { await client.query('ROLLBACK TO SAVEPOINT sp_seed_soft'); } catch { /* tx already broken — outer catch handles */ }
+        try { await client.query('RELEASE SAVEPOINT sp_seed_soft'); } catch { /* ignore */ }
+      }
+    };
+
     // Set created_by for seeded document tables
     await client.query(`UPDATE accounts SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
     await client.query(`UPDATE customers SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
     await client.query(`UPDATE suppliers SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
-    try { await client.query(`UPDATE products SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE leads SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE opportunities SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE employees SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE work_orders SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE sales_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE purchase_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
-    try { await client.query(`UPDATE transactions SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]); } catch (e) { /* column may not exist yet */ }
+    await bestEffort(`UPDATE products SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE leads SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE opportunities SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE employees SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE work_orders SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE sales_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE purchase_invoices SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
+    await bestEffort(`UPDATE transactions SET created_by = $1 WHERE company_id = $2 AND created_by IS NULL`, [adminId, companyId]);
 
-    // 7. Seed activity log (defensive: skip if table doesn't exist)
-    try {
-      await client.query(`
+    // 7. Seed activity log (defensive: table may not exist — savepoint-guarded)
+    await bestEffort(`
         INSERT INTO activity_logs (company_id, user_id, user_name, action, module, details)
         VALUES ($1, $2, $3, $4, $5, $6);
       `, [
@@ -8758,9 +9940,6 @@ export async function seedInitialData(adminPassword, company) {
         'الأساس (Core)',
         `تم إنشاء الجداول الأساسية وتأسيس دليل الحسابات للشركة "${companyId}" بالريال اليمني (YER) بنجاح.`
       ]);
-    } catch (logErr) {
-      console.warn('[DB] Could not write activity log:', logErr.message);
-    }
 
     await client.query('COMMIT');
     console.log('[DB] Initial data seeding completed with YER currency.');
@@ -8872,6 +10051,16 @@ export function registerOnboardingHandlers() {
     }
     try {
       let rawUrl = config && config.databaseUrl ? String(config.databaseUrl) : null;
+      // Phase-25: NO url and NO explicit host/user/database parts = the
+      // caller (wizard finish step after a reload, where the store's
+      // partialize stripped the URL) has nothing to repoint TO. Synthesizing
+      // postgres://maghz@localhost/... here and ending the seeded pool sent
+      // boot to an EMPTY database → wizard reset → endless re-seed loop.
+      // Keep the current pool (env/vault/pasted-URL) untouched instead.
+      const hasParts = Boolean(config && (config.host || config.database || config.user));
+      if (!rawUrl && !hasParts) {
+        return { success: true, connectionId: null, unchanged: true };
+      }
       if (!rawUrl) {
         const host = (config && config.host) || 'localhost';
         const port = parseInt((config && config.port) || '5432', 10) || 5432;
@@ -8941,7 +10130,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-save', async (event, { sessionToken, id, name, databaseUrl } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }
@@ -8980,7 +10169,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-remove', async (event, { sessionToken, id } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }
@@ -9004,7 +10193,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-set-active', async (event, { sessionToken, id } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }

@@ -54,13 +54,16 @@ export function formatReportQuantity(value: unknown): string {
   });
 }
 
-/** Human-readable number with Arabic-Indic digits (HTML / print). */
-export function formatHumanNumber(value: unknown, decimals?: number): string {
+/**
+ * Human-readable number (HTML / print). `locale` defaults to Arabic-Indic
+ * `ar-YE`; pass `'en-US'` for English documents (app language / `direction`).
+ */
+export function formatHumanNumber(value: unknown, decimals?: number, locale = 'ar-YE'): string {
   if (value === null || value === undefined || value === '') return '';
   const num = typeof value === 'string' ? Number(value) : (value as number);
   if (typeof num !== 'number' || isNaN(num)) return String(value);
   const dp = clampDecimals(decimals);
-  return new Intl.NumberFormat('ar-YE', {
+  return new Intl.NumberFormat(locale, {
     minimumFractionDigits: dp,
     maximumFractionDigits: dp,
   }).format(num);

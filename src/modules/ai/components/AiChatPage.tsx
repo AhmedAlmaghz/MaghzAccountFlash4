@@ -136,6 +136,10 @@ export default function AiChatPage() {
   }, [t]);
 
   const handleSelectSession = async (sid: string) => {
+    // Never switch sessions mid-cycle: reset() invalidates in-flight work,
+    // and loading another conversation while a write is running would let a
+    // late tool result land in the new session. Block while processing.
+    if (isProcessing) return;
     // Background save of the conversation we're leaving (snapshot is taken
     // synchronously inside the persistence layer) — never block the switch.
     void aiPersistence.saveCurrentSession();
@@ -147,7 +151,7 @@ export default function AiChatPage() {
     const loaded = await aiPersistence.loadSession(sid);
     if (!loaded) return;
     // Rebuild LLM history from persisted messages so the model has context
-    getChatEngine().restoreHistorySync(useAiStore.getState().messages);
+    await getChatEngine().restoreHistorySync(useAiStore.getState().messages);
   };
 
   const handleRenameSession = async (sid: string, newTitle: string) => {
@@ -156,6 +160,8 @@ export default function AiChatPage() {
   };
 
   const handleDeleteSession = async (sid: string) => {
+    // Same mid-cycle hazard as session switching — block while processing.
+    if (isProcessing) return;
     await aiPersistence.deleteSession(sid);
     if (sid === sessionId) getChatEngine().reset();
     setSessionsKey((k) => k + 1);
@@ -216,11 +222,13 @@ export default function AiChatPage() {
   if (configStatus === 'not_configured') {
     const reason = !company?.id
       ? 'no_company'
-      : configData && !configData.hasApiKey
-        ? 'no_key'
-        : configData && configData.hasApiKey && !configData.enabled
-          ? 'disabled'
-          : 'unknown';
+      : configData && !configData.hasApiKey && configData.keyStorage === 'foreign-envelope'
+        ? 'foreign_key'
+        : configData && !configData.hasApiKey
+          ? 'no_key'
+          : configData && configData.hasApiKey && !configData.enabled
+            ? 'disabled'
+            : 'unknown';
     return (
       <div className="h-full flex flex-col items-center justify-center p-4 sm:p-6">
         <Card className="max-w-md w-full text-center">
@@ -230,6 +238,7 @@ export default function AiChatPage() {
             </div>
             <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-50 mb-2">
               {reason === 'no_company' ? t('ai.notConfiguredNoCompany', { default: 'لا توجد شركة نشطة' })
+                : reason === 'foreign_key' ? t('ai.notConfiguredForeignKey', { default: 'المفتاح محفوظ على جهاز آخر' })
                 : reason === 'no_key' ? t('ai.notConfiguredNoKey', { default: 'لم يتم ضبط مفتاح API' })
                 : reason === 'disabled' ? t('ai.notConfiguredDisabled', { default: 'المساعد معطّل' })
                 : t('ai.notConfigured')}
@@ -237,7 +246,9 @@ export default function AiChatPage() {
             <p className="text-sm text-zinc-500 dark:text-zinc-400 mb-2 leading-relaxed">
               {reason === 'no_company'
                 ? t('ai.notConfiguredNoCompanyDesc', { default: 'اختر شركة من الإعدادات ثم افتح المساعد مجدداً.' })
-                : reason === 'no_key'
+                : reason === 'foreign_key'
+                  ? t('ai.notConfiguredForeignKeyDesc', { default: 'إعدادات المزود والنموذج محفوظة ومشتركة، لكن مفتاح API مشفّر لجهاز آخر. الصقه مرة واحدة في الإعدادات هنا وسيعمل المساعد فوراً.' })
+                  : reason === 'no_key'
                   ? t('ai.notConfiguredNoKeyDesc', { default: 'أدخل مفتاح API في إعدادات الذكاء الاصطناعي ثم احفظ — المفاتيح القديمة غير المشفرة تُقبل الآن تلقائياً.' })
                   : reason === 'disabled'
                     ? t('ai.notConfiguredDisabledDesc', { default: 'المساعد معطّل لهذه الشركة — فعّله من إعدادات الذكاء الاصطناعي.' })

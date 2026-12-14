@@ -277,6 +277,9 @@ export function useAccountLedger(accountId: string, companyId: string, startDate
       if (cancelled) return;
       if (result.success && result.data) {
         setRows(result.data);
+      } else {
+        // Don't silently keep stale rows when the query fails (empty != success).
+        setRows([]);
       }
       setIsLoading(false);
     }

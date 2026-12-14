@@ -8,6 +8,7 @@ import { useTranslation } from '@/core/i18n/useTranslation';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { cn } from '@/core/utils';
+import { toDateString } from '@/core/utils/mapPgRow';
 
 export const TrialBalancePage: React.FC = () => {
   const { t } = useTranslation();
@@ -66,7 +67,7 @@ export const TrialBalancePage: React.FC = () => {
 
   const preset = (range: 'today' | 'month' | 'year' | 'all') => {
     if (range === 'all') setAsOfDate('');
-    else if (range === 'today') setAsOfDate(new Date().toISOString().split('T')[0]);
+    else if (range === 'today') setAsOfDate(toDateString(new Date()) ?? '');
     else if (range === 'month') {
       const d = new Date();
       setAsOfDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()).padStart(2, '0')}`);

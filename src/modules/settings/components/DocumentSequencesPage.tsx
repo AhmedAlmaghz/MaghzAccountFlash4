@@ -55,7 +55,7 @@ export const DocumentSequencesPage: React.FC = () => {
     const changes = editing[seq.id];
     if (!changes) return;
     setSavingId(seq.id);
-    const result = await update(seq.id, changes);
+    const result = await update(seq.id, { ...changes, expectedVersion: seq.version ?? 1 });
     if (result.success) {
       addToast('success', t('settings.sequences.updated'));
       setEditing(prev => { const n = { ...prev }; delete n[seq.id]; return n; });
@@ -75,7 +75,7 @@ export const DocumentSequencesPage: React.FC = () => {
   };
 
   const toggleActive = async (seq: DocumentSequence) => {
-    const result = await update(seq.id, { isActive: !seq.isActive });
+    const result = await update(seq.id, { isActive: !seq.isActive, expectedVersion: seq.version ?? 1 });
     if (result.success) {
       addToast('success', t('settings.sequences.updated'));
     } else {

@@ -1,8 +1,9 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+﻿import React, { useState, useMemo, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Plus, FileText, Phone, Mail, MapPin, Hash, Info, Clock, Wallet, Truck, UserCheck, Receipt, AlertCircle } from 'lucide-react';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { logAudit } from '@/core/utils/auditLogger';
-import { Card, Button, Modal, Input, Pagination, Table, Badge, PageHeader, FilterBar } from '@/core/ui/components';
+import { Card, Button, Modal, Input, Pagination, DynamicTable, Badge, PageHeader, FilterBar } from '@/core/ui/components';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { DuplicateWarningDialog } from '@/core/ui/components/DuplicateWarningDialog';
 import { detectDuplicates } from '@/core/utils/duplicateDetection';
@@ -50,11 +51,12 @@ const initialForm = (): SupplierForm => ({
 
 export const SuppliersPage: React.FC = () => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const addToast = useToastStore((s) => s.addToast);
   const activeCompany = useAppStore((state) => state.activeCompany);
   const user = useAuthStore((state) => state.user);
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
-  const { getNextNumber } = useDocumentSequence();
+  const { getNextNumber } = useDocumentSequence(); void getNextNumber;
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -86,40 +88,19 @@ export const SuppliersPage: React.FC = () => {
 
   const validateForm = useCallback((): boolean => {
     const errors: FormErrors = {};
-    if (!form.name.trim()) errors.name = t('validation.required') || 'مطلوب';
+    if (!form.name.trim()) errors.name = t('validation.required') || 'ظ…ط·ظ„ظˆط¨';
     if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) errors.email = t('validation.invalidEmail');
     if (form.phone && form.phone.length < 7) errors.phone = t('validation.invalidPhone');
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
   }, [form, t]);
 
-  const openCreate = useCallback(async () => {
-    setEditingId(null);
-    setForm(initialForm());
-    setFormErrors({});
-    if (activeCompany) {
-      const seq = await getNextNumber('supplier', activeCompany.id);
-      if (seq?.number) setForm((prev) => ({ ...prev, code: seq.number || '' }));
-    }
-    setModalOpen(true);
-  }, [activeCompany, getNextNumber]);
-
+  const openCreate = useCallback(() => {
+    navigate('/purchases/suppliers/new');
+  }, [navigate]);
   const openEdit = useCallback((s: Supplier) => {
-    setEditingId(s.id);
-    setForm({
-      name: s.name,
-      code: s.code || '',
-      phone: s.phone || '',
-      email: s.email || '',
-      address: s.address || '',
-      taxNumber: s.taxNumber || '',
-      openingBalance: s.openingBalancePosted ? String(s.openingBalance || '') : '',
-      openingDate: s.openingDate ? String(s.openingDate).slice(0, 10) : '',
-      isActive: s.isActive,
-    });
-    setFormErrors({});
-    setModalOpen(true);
-  }, []);
+    navigate(`/purchases/suppliers/${s.id}`);
+  }, [navigate]);
 
   const openCard = useCallback((s: Supplier) => {
     setSelectedSupplierId(s.id);
@@ -130,7 +111,7 @@ export const SuppliersPage: React.FC = () => {
   const handleSave = useCallback(async () => {
     if (!activeCompany?.id) return;
     if (!validateForm()) {
-      addToast('error', t('validation.required') || 'يرجى تصحيح الحقول');
+      addToast('error', t('validation.required') || 'يرجى تعبئة الحقول');
       return;
     }
     const inputName = form.name.trim();
@@ -573,7 +554,7 @@ export const SuppliersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <Table<Supplier> data={suppliers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} />
+            <DynamicTable<Supplier> tableKey="purchases.suppliers" data={suppliers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>
@@ -901,3 +882,4 @@ export const SuppliersPage: React.FC = () => {
 };
 
 export default SuppliersPage;
+

@@ -126,13 +126,26 @@ export interface InventoryTransaction {
   updatedBy?: string;
 }
 
+export interface StockAdjustmentLine {
+  id?: string;
+  productId: string;
+  warehouseId?: string;
+  systemQty: number;
+  actualQty: number;
+  difference: number;
+  unitCost?: number;
+  reason?: string;
+  productName?: string;
+  productCode?: string;
+}
+
 export interface StockAdjustment {
   id: string;
   companyId: string;
   date: string;
   adjustmentNumber: string;
-  productId: string;
-  warehouseId: string;
+  productId?: string; // optional when multi-line `lines` carries products
+  warehouseId?: string;
   systemQty: number;
   actualQty: number;
   difference: number;
@@ -148,6 +161,7 @@ export interface StockAdjustment {
   warehouseName?: string;
   createdBy?: string;
   updatedBy?: string;
+  lines?: StockAdjustmentLine[];
 }
 
 export interface ProductCategory {

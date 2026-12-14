@@ -2,6 +2,7 @@ import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { aiApi } from './index';
 import { useAiStore } from '../store';
+import { stableStringify } from '../engine/stableStringify';
 import type { AiChatSessionSummary, ChatMessage, ToolCallStatus } from '../types';
 import ar from '@/core/i18n/ar.json';
 import en from '@/core/i18n/en.json';
@@ -73,17 +74,29 @@ function currentContext(): { companyId: string; userId: string } | null {
  * end-of-cycle save become no-ops instead of O(N) writes.
  */
 function snapshotFingerprint(sessionId: string | null, messages: ChatMessage[]): string {
-  if (messages.length === 0) return `${sessionId ?? '∅'}|0`;
-  const last = messages[messages.length - 1];
-  if (!last || typeof last.id !== 'string') return `${sessionId ?? '∅'}|${messages.length}|corrupt`;
-  return [
-    sessionId ?? '∅',
-    messages.length,
-    last.id,
-    (last.content || '').length,
-    last.toolCall?.status ?? '',
-    last.attachments?.length ?? 0,
-  ].join('|');
+  // Full stable fingerprint: a skipped save must never hide a real change.
+  // resultSummary/argsSummary/args/batchId/kind/toolName changes all count.
+  return `${sessionId ?? '∅'}|${stableStringify(messages.map((m) => ({
+    id: m.id,
+    role: m.role,
+    kind: m.kind ?? null,
+    content: m.content ?? '',
+    createdAt: m.createdAt ?? null,
+    toolCall: m.toolCall
+      ? {
+        callId: m.toolCall.callId,
+        toolName: m.toolCall.toolName,
+        label: m.toolCall.label,
+        args: m.toolCall.args ?? null,
+        argsSummary: m.toolCall.argsSummary ?? null,
+        status: m.toolCall.status,
+        dangerLevel: m.toolCall.dangerLevel,
+        resultSummary: m.toolCall.resultSummary ?? null,
+        batchId: m.toolCall.batchId ?? null,
+      }
+      : null,
+    attachments: m.attachments ?? null,
+  })))}`;
 }
 
 interface PersistenceSnapshot {
@@ -95,6 +108,18 @@ interface PersistenceSnapshot {
 }
 
 let lastSavedFingerprint: string | null = null;
+/**
+ * Phase-0 append-only tracking (count-based, replaces the old createdAt
+ * high-water mark — createdAt is a millisecond timestamp, NOT a sort
+ * position: messages sharing the max millisecond were silently filtered
+ * out of appends, and sort_order restarted at 0 in the bridge).
+ * `lastSavedCount` = number of persisted messages for the current
+ * session; `lastSavedPrefixFingerprint` = fingerprint of exactly those
+ * messages, so appends happen only when the persisted prefix is
+ * byte-identical (any edit/regeneration falls back to a full replace).
+ */
+let lastSavedCount: number | null = null;
+let lastSavedPrefixFingerprint: string | null = null;
 let saveInFlight: Promise<boolean> | null = null;
 let saveRequestedWhileInFlight = false;
 let persistenceGeneration = 0;
@@ -106,7 +131,7 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
   if (!liveContext) return false;
   const store = useAiStore.getState();
   const messages = snapshot?.messages ?? store.messages;
-  const sessionId = snapshot ? snapshot.sessionId : store.sessionId;
+  let sessionId = snapshot ? snapshot.sessionId : store.sessionId;
   const ctx = snapshot
     ? { companyId: snapshot.companyId, userId: snapshot.userId }
     : liveContext;
@@ -117,14 +142,28 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
   const fingerprint = snapshotFingerprint(sessionId, messages);
   if (fingerprint === lastSavedFingerprint) return true;
 
-  const title = deriveTitle(messages);
+  // Append-only persistence (Phase-0, count-based): INSERT only the tail
+  // beyond the persisted prefix, and only when that prefix is unchanged
+  // (fingerprint match). Edits/regenerations of older messages change the
+  // prefix fingerprint → full replace, so nothing is ever lost.
+  const canAppend =
+    !!sessionId &&
+    lastSavedCount !== null &&
+    lastSavedCount > 0 &&
+    messages.length > lastSavedCount &&
+    snapshotFingerprint(sessionId, messages.slice(0, lastSavedCount)) === lastSavedPrefixFingerprint;
+  const saveMessages = canAppend ? messages.slice(lastSavedCount as number) : messages;
+  const appendOnly = canAppend;
+
+  const title = deriveTitle(saveMessages);
 
   const res = await aiApi.saveSession({
     companyId: ctx.companyId,
     userId: ctx.userId,
     sessionId,
     title,
-    messages,
+    messages: saveMessages,
+    appendOnly,
   });
   if (!res.success) {
     // Surface instead of swallowing: an autosave that silently fails loses
@@ -141,9 +180,13 @@ async function runSave(snapshot?: PersistenceSnapshot): Promise<boolean> {
     // messages and overwrite its row — sessions silently merging/dying.
     if (useAiStore.getState().sessionId === sessionId) {
       setSessionId(res.data.sessionId);
-      lastSavedFingerprint = snapshotFingerprint(res.data.sessionId, messages);
+      // Track the persisted prefix for count-based appends next time.
+      lastSavedCount = messages.length;
+      lastSavedPrefixFingerprint = snapshotFingerprint(res.data.sessionId, messages);
     }
+    sessionId = res.data.sessionId;
   }
+  lastSavedFingerprint = snapshotFingerprint(sessionId, messages);
   return true;
 }
 
@@ -152,6 +195,8 @@ function invalidatePendingSaves(): void {
   pendingSnapshot = null;
   saveRequestedWhileInFlight = false;
   lastSavedFingerprint = null;
+  lastSavedCount = null;
+  lastSavedPrefixFingerprint = null;
   saveInFlight = null;
 }
 
@@ -223,8 +268,11 @@ export const aiPersistence = {
     invalidatePendingSaves();
     useAiStore.getState().loadSession(sessionId, normalizeLoadedMessages(res.data));
     // Different conversation in the store now — the saved fingerprint (if any)
-    // belongs to the previous one.
+    // belongs to the previous one. The loaded set IS the persisted prefix,
+    // so count-based appends can safely continue from here.
     lastSavedFingerprint = snapshotFingerprint(sessionId, useAiStore.getState().messages);
+    lastSavedCount = useAiStore.getState().messages.length;
+    lastSavedPrefixFingerprint = lastSavedFingerprint;
     return true;
   },
 

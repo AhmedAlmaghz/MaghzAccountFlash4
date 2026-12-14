@@ -9,6 +9,7 @@ import { useAccountLedger } from '../hooks/useAccounting';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { printDocument } from '@/core/utils/printDocument';
 import { cn } from '@/core/utils';
+import { toDateString } from '@/core/utils/mapPgRow';
 import { useFormatters } from '@/core/utils/useFormatters';
 
 export const AccountLedgerPage: React.FC = () => {
@@ -183,7 +184,7 @@ export const AccountLedgerPage: React.FC = () => {
                   key={p}
                   onClick={() => {
                     const now = new Date();
-                    if (p === 'month') { setStartDate(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`); setEndDate(new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0]); }
+                    if (p === 'month') { setStartDate(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`); setEndDate(toDateString(new Date(now.getFullYear(), now.getMonth() + 1, 0)) ?? ''); }
                     else { setStartDate(`${now.getFullYear()}-01-01`); setEndDate(`${now.getFullYear()}-12-31`); }
                   }}
                   className="px-3 py-1.5 rounded-md text-xs font-medium bg-white dark:bg-slate-700 shadow-sm border"

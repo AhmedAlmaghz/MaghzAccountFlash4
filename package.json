@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.28.3",
+  "version": "0.51.3",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -58,7 +58,16 @@
     "db:check": "drizzle-kit check --config drizzle.config.ts",
     "preflight": "npm run lint && npx tsc -b && npm run test",
     "e2e:reset": "node electron/resetDatabase.js --yes --force --admin-password admin1234",
-    "db:sync": "node --env-file=.env.local scripts/db-sync.mjs"
+    "db:sync": "node --env-file=.env.local scripts/db-sync.mjs",
+    "check:shim": "node scripts/check-shim-parse.mjs && node scripts/check-shim-params.mjs && node scripts/check-statement-labels.cjs && node scripts/check-shim-integrity.cjs",
+    "check:encoding": "node scripts/check-encoding.mjs",
+    "check:editors": "node scripts/check-editor-payloads.mjs",
+    "check:gates": "npm run check:encoding && npm run check:shim && npm run check:editors",
+    "docs:stamp": "node scripts/docs-stamp-version.mjs",
+    "docs:check": "node scripts/docs-check-all.mjs",
+    "docs:shots": "node scripts/docs-capture.mjs",
+    "docs:verify:onboarding": "node scripts/docs-onboarding-verify.mjs",
+    "docs:wire": "node scripts/docs-wire-reports.mjs"
   },
   "build": {
     "appId": "com.maghzaccount.pro",
@@ -73,6 +82,8 @@
       "drizzle/**/*",
       "api/_lib/dbCore.js",
       "api/_lib/dbPasswords.js",
+      "api/_lib/providerPolicy.js",
+      "api/_lib/batchQueueCore.js",
       "package.json"
     ],
     "win": {
@@ -111,6 +122,9 @@
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.4",
+    "@fontsource/cairo": "^5.3.0",
+    "@fontsource/ibm-plex-sans-arabic": "^5.3.0",
+    "@fontsource/inter": "^5.3.0",
     "@neondatabase/serverless": "^1.1.0",
     "@tailwindcss/postcss": "^4.3.0",
     "@tanstack/react-table": "^8.21.3",
@@ -141,7 +155,12 @@
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"
     },
-    "minimatch": "^11.0.5"
+    "minimatch": "^11.0.5",
+    "@electron/asar": "^4.3.4",
+    "tar": "^8.1.3",
+    "temp": {
+      "rimraf": "^6.1.3"
+    }
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

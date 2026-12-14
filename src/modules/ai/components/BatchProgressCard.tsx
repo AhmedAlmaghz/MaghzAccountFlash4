@@ -43,6 +43,7 @@ function statusStyle(status: JobBatchStatus): string {
     case 'paused': return 'text-gold-700 dark:text-gold-300 bg-gold-50 dark:bg-gold-900/20';
     case 'running': return 'text-info-700 dark:text-info-300 bg-info-50 dark:bg-info-900/20';
     case 'pending': return 'text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800';
+    case 'draft': return 'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-900/20';
   }
 }
 
@@ -252,6 +253,14 @@ export const BatchProgressCard = memo(function BatchProgressCard({ batchId }: { 
           <CheckCircle2 size={12} className="text-success-500" />
           {t('ai.batch.done')} {detail.doneCount}
         </span>
+        {/* Phase-23 completeness: declared total vs staged — the shortfall
+            that used to vanish silently is now on the card itself. */}
+        {detail.expectedCount !== null && (
+          <span className={cn('inline-flex items-center gap-1', detail.expectedCount > detail.totalCount ? 'text-danger-600 dark:text-danger-400 font-medium' : '')}>
+            {t('ai.batch.expected')} {detail.expectedCount}
+            {detail.expectedCount > detail.totalCount ? ` — ${t('ai.batch.missing', { default: 'ينقص' })} ${detail.expectedCount - detail.totalCount}` : ''}
+          </span>
+        )}
         {detail.failedCount > 0 && (
           <span className="inline-flex items-center gap-1">
             <XCircle size={12} className="text-danger-500" />
@@ -317,7 +326,22 @@ export const BatchProgressCard = memo(function BatchProgressCard({ batchId }: { 
         </div>
       )}
 
-      {active && (
+      {/* Phase-23: a draft is staged, never runnable — its card offers
+          cancellation only; execution starts at ai.commit_batch approval. */}
+      {detail.status === 'draft' && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          <button
+            className={cn(btn, 'border-danger-200 dark:border-danger-800 text-danger-600 dark:text-danger-400 hover:bg-danger-50 dark:hover:bg-danger-900/20')}
+            disabled={busy !== null}
+            onClick={() => void act('cancel', () => cancelBatch(batchId))}
+          >
+            {busy === 'cancel' ? <Loader2 size={12} className="animate-spin" /> : <XCircle size={12} />}
+            {t('ai.batch.cancel')}
+          </button>
+        </div>
+      )}
+
+      {active && detail.status !== 'draft' && (
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           {detail.status !== 'paused' ? (
             <button
@@ -361,7 +385,22 @@ export const BatchProgressCard = memo(function BatchProgressCard({ batchId }: { 
 
       {/* Terminal partial with failures: the worker is gone, but the batch
           is resumable — offer the full resume (requeue + live worker), not
-          just a requeue that parks it in 'running' with no driver. */}
+          just a requeue that parks it in 'running' with no driver. Phase-23:
+          same for APPROVED-but-never-claimed 'pending' batches (approval
+          already granted; the first claim flips pending→running itself). */}
+      {!active && detail.status === 'pending' && (
+        <div className="flex flex-wrap gap-1.5 pt-0.5">
+          <button
+            className={cn(btn, 'border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-950/40')}
+            disabled={busy !== null}
+            onClick={() => void resumeTerminal()}
+          >
+            {busy === 'resume' ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
+            {t('ai.batch.resume')}
+          </button>
+        </div>
+      )}
+
       {!active && detail.status === 'partial' && detail.failedCount > 0 && (
         <div className="flex flex-wrap gap-1.5 pt-0.5">
           <button

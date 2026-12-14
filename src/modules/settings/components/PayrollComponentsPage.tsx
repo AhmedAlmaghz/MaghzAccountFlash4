@@ -106,6 +106,7 @@ export const PayrollComponentsPage: React.FC = () => {
         <div>
           <p className="font-medium text-slate-900 dark:text-slate-100">{row.nameAr}</p>
           {row.nameEn && <p className="text-xs text-slate-500 dark:text-slate-400">{row.nameEn}</p>}
+          {row.code && <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">{row.code}</p>}
         </div>
       ),
     },

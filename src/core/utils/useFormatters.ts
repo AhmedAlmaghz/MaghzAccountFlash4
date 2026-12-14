@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { useSettings } from './useSettings';
 import { useAppStore } from '@/core/store';
+import { formatHumanNumber } from '@/core/reports/formatters';
 
 const DEFAULT_DECIMAL_PLACES = 2;
 const DEFAULT_DATE_FORMAT = 'yyyy-MM-dd';
@@ -9,9 +10,16 @@ const DEFAULT_CURRENCY = 'YER';
 
 const HIJRI_LOCALE = 'ar-SA-u-ca-islamic-umalqura';
 const GREGORIAN_LOCALE = 'ar-YE';
+const EN_LOCALE = 'en-US';
 
-function getCalendarLocale(calendar: 'gregorian' | 'hijri'): string {
-  return calendar === 'hijri' ? HIJRI_LOCALE : GREGORIAN_LOCALE;
+/**
+ * `Intl` locale = calendar + **app language**. Previously always Arabic
+ * (`ar-YE`/`ar-SA-islamic`), so English mode still rendered Arabic-Indic
+ * digits/currency/date. Hijri keeps Arabic calendar; gregorian + en -> en-US.
+ */
+function getCalendarLocale(calendar: 'gregorian' | 'hijri', isEnglish = false): string {
+  if (calendar === 'hijri') return HIJRI_LOCALE;
+  return isEnglish ? EN_LOCALE : GREGORIAN_LOCALE;
 }
 
 function normalizeDateFormat(format: string): string {
@@ -31,7 +39,8 @@ interface Formatters {
   formatCurrency: (value: number | string, currencyCode?: string) => string;
   formatDate: (date: Date | string) => string;
   formatDateTime: (date: Date | string) => string;
-  formatNumber: (value: number | string) => string;
+  formatNumber: (value: number | string, decimals?: number) => string;
+  formatHumanNumber: (value: number | string, decimals?: number) => string;
   decimalPlaces: number;
   dateFormat: string;
   calendar: 'gregorian' | 'hijri';
@@ -50,9 +59,10 @@ export function useFormatters(companyId?: string): Formatters {
   const decimalPlaces = activeCompany?.decimalPlaces ?? settings?.decimalPlaces ?? DEFAULT_DECIMAL_PLACES;
   const dateFormat = activeCompany?.dateFormat ?? settings?.dateFormat ?? DEFAULT_DATE_FORMAT;
   const calendar = activeCompany?.calendar ?? settings?.calendar ?? DEFAULT_CALENDAR;
+  const language = useAppStore((state) => state.language);
   const defaultCurrency = activeCompany?.currency ?? settings?.defaultCurrency ?? DEFAULT_CURRENCY;
 
-  const locale = useMemo(() => getCalendarLocale(calendar), [calendar]);
+  const locale = useMemo(() => getCalendarLocale(calendar, language === 'en'), [calendar, language]);
   const normalizedFormat = useMemo(() => normalizeDateFormat(dateFormat), [dateFormat]);
 
   const formatCurrency = useCallback((value: number | string, currencyCode?: string) => {
@@ -75,14 +85,15 @@ export function useFormatters(companyId?: string): Formatters {
     }
   }, [decimalPlaces, defaultCurrency, locale]);
 
-  const formatNumber = useCallback((value: number | string) => {
+  const formatHumanNumberValue = useCallback((value: number | string, decimals?: number) => {
     const num = typeof value === 'string' ? Number(value) : value;
-    if (isNaN(num)) return '-';
-    return new Intl.NumberFormat(locale, {
-      minimumFractionDigits: decimalPlaces,
-      maximumFractionDigits: decimalPlaces,
-    }).format(num);
+    if (!Number.isFinite(num)) return '-';
+    return formatHumanNumber(value, decimals ?? decimalPlaces, locale) || '-';
   }, [decimalPlaces, locale]);
+
+  // `formatNumber` kept as the app-facing alias; both route through
+  // `formatHumanNumber` with the company-aware locale + decimal places.
+  const formatNumber = formatHumanNumberValue;
 
   const formatParts = useCallback((date: Date, includeTime: boolean) => {
     const calendarConfig = calendar === 'hijri'
@@ -140,6 +151,7 @@ export function useFormatters(companyId?: string): Formatters {
     formatDate,
     formatDateTime,
     formatNumber,
+    formatHumanNumber: formatHumanNumberValue,
     decimalPlaces,
     dateFormat,
     calendar,
@@ -147,5 +159,7 @@ export function useFormatters(companyId?: string): Formatters {
     locale,
   };
 }
+
+export { formatHumanNumber } from '@/core/reports/formatters';
 
 export default useFormatters;

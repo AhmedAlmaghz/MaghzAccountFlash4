@@ -43,6 +43,25 @@ export function addUsage(acc: TokenUsage, raw: RawUsage | null | undefined): Tok
   };
 }
 
+/**
+ * Local token ESTIMATE (Phase-2): providers that omit `usage` previously
+ * recorded 0 tokens, so the session budget never fired. Heuristic: blended
+ * Arabic/English text averages ~3.5 chars/token (Arabic tokens run denser
+ * than English's ~4). Imperfect by design — it exists so the budget is
+ * enforceable; provider-reported numbers always win when present.
+ */
+export function estimateTokensFromText(text: string): number {
+  if (!text) return 0;
+  return Math.max(1, Math.ceil(text.length / 3.5));
+}
+
+/** Estimated raw-usage shape for addUsage when the provider reported none. */
+export function estimatedRawUsage(promptText: string, completionText: string): RawUsage {
+  const prompt_tokens = estimateTokensFromText(promptText);
+  const completion_tokens = estimateTokensFromText(completionText);
+  return { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
+}
+
 /** Compact human line for honest notices ("12.4k tokens · 3 calls"). */
 export function formatUsage(u: TokenUsage): string {
   const fmt = (n: number): string =>

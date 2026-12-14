@@ -70,16 +70,20 @@ function parseJsonAttachments(value: unknown): InvoiceAttachment[] {
 
 function buildArAging(rows: Record<string, unknown>[]): CustomerArAging[] {
   const map = new Map<string, CustomerArAging>();
+  // LOCAL calendar day as-of (not UTC toISOString); not-yet-due -> 'Current'.
   const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   for (const r of rows) {
     const cid = String(r.customer_id);
     const cname = String(r.customer_name);
     const due = Number(r.due_amount) || 0;
-    const date = new Date(String(r.aging_date));
-    const days = Math.floor((now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24));
-    const period = days <= 30 ? '0-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '>90';
+    const raw = new Date(String(r.aging_date)).getTime();
+    const days = Number.isFinite(raw) ? Math.floor((todayStart - raw) / (1000 * 60 * 60 * 24)) : 0;
+    const daysPast = Math.max(0, days); // negative (not-yet-due) -> Current
+    const period = days < 0 ? 'Current' : daysPast <= 30 ? '0-30' : daysPast <= 60 ? '31-60' : daysPast <= 90 ? '61-90' : '>90';
     if (!map.has(cid)) {
       map.set(cid, { customerId: cid, customerName: cname, totalDue: 0, buckets: [
+        { period: 'Current', amount: 0, count: 0 },
         { period: '0-30', amount: 0, count: 0 },
         { period: '31-60', amount: 0, count: 0 },
         { period: '61-90', amount: 0, count: 0 },
@@ -89,10 +93,25 @@ function buildArAging(rows: Record<string, unknown>[]): CustomerArAging[] {
     const entry = map.get(cid)!;
     entry.totalDue += due;
     const b = entry.buckets.find(x => x.period === period);
-    if (b) { b.amount += due; b.count += 1; }
+    if (b) { b.amount += due; b.count += due > 0 ? 1 : 0; } // count only positive due
   }
   return Array.from(map.values());
 }
+
+const isDuplicateKeyError = (err: string | undefined): boolean =>
+  !!err && /23505|duplicate key|unique constraint/i.test(err);
+
+// OCC hardening (2026-12-12 audit): the friendly pre-check SELECT and the
+// header UPDATE used to be separate statements, so two editors who both
+// passed the check could still overwrite each other (classic TOCTOU). The
+// guard below runs INSIDE the same transaction as the write: FOR UPDATE
+// serializes rival transactions on the row, and the doc_version predicate
+// makes the loser fail (division by zero → whole tx rolls back) instead of
+// landing a stale save. The pre-check stays as the fast/clear path.
+const OCC_CONFLICT_MESSAGE = 'Document was modified by another user — reload the form';
+const occGuardSql = (table: string): string =>
+  `WITH guard AS (SELECT id FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid AND doc_version = $3::int FOR UPDATE) SELECT 1 / (SELECT COUNT(*) FROM guard) AS ok`;
+const isOccConflictError = (err: string | undefined): boolean => !!err && /division by zero/i.test(err);
 
 export const salesApi = {
   // ─── Customers ────────────────────────────────────────────────────────────
@@ -249,12 +268,16 @@ export const salesApi = {
       const validation = validateInput(createCustomerSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
 
-      // توليد رقم تلقائي إذا لم يتم تمريره
-      let customerData = data;
-      if (!data.code) {
-        const seq = await getNextDocumentNumber(data.companyId, 'customer');
+      // validation.data يحمل الـ Zod defaults (isActive=true, balance=0) — الكود الخام (data)
+      // لا يحملها، فيمرر undefined → صف columns NOT NULL بدون default يرفض الاستعلام صامتاً.
+      // Defensive: a {success:true} without data (partial mocks, future
+      // validators) must not crash code/company reads below — fall back to
+      // the caller's payload, which is what the defaults were filling anyway.
+      let customerData = validation.data ?? data;
+      if (!customerData.code) {
+        const seq = await getNextDocumentNumber(customerData.companyId, 'customer');
         if (seq.success && seq.number) {
-          customerData = { ...data, code: seq.number };
+          customerData = { ...customerData, code: seq.number };
         }
       }
 
@@ -281,14 +304,14 @@ export const salesApi = {
       const result = await adapter.query(
         `INSERT INTO customers (company_id, code, name, phone, email, address, tax_number, credit_limit, balance, is_active, created_by, updated_by)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid, $12::uuid) RETURNING id`,
-        [customerData.companyId, customerData.code, customerData.name, customerData.phone, customerData.email, customerData.address, customerData.taxNumber, customerData.creditLimit, customerData.balance, customerData.isActive, safeUserId(_userId), safeUserId(_userId)]
+        [customerData.companyId, customerData.code, customerData.name, customerData.phone ?? null, customerData.email ?? null, customerData.address ?? null, customerData.taxNumber ?? null, Number(customerData.creditLimit) || 0, Number(customerData.balance) || 0, customerData.isActive ?? true, safeUserId(_userId), safeUserId(_userId)]
       );
       if (result.success && result.rows?.[0]) {
         const customerId = String(result.rows[0].id);
         const opening = Number(customerData.openingBalance) || 0;
         if (opening > 0 && !customerData.openingBalancePosted) {
           const { postCustomerOpening } = await import('@/core/utils/openingBalance');
-          const posted = await postCustomerOpening(data.companyId, { id: customerId, name: customerData.name, amount: opening, openingDate: customerData.openingDate });
+          const posted = await postCustomerOpening(customerData.companyId, { id: customerId, name: customerData.name, amount: opening, openingDate: customerData.openingDate });
           if (posted && posted.success === false) {
             return { success: true, id: customerId, warning: `تعذّر ترحيل الرصيد الافتتاحي: ${posted.error || 'سبب غير معروف'}` };
           }
@@ -461,20 +484,23 @@ export const salesApi = {
       // Aging = opening + outstanding invoices - posted receipts - posted returns.
       // An undated opening is the OLDEST debt → >90 bucket.
       const result = await adapter.query(
-        `SELECT c.id as customer_id, c.name as customer_name, (i.total_amount - COALESCE(i.paid_amount,0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date
+        // Canonical non-double-counted aging (PGlite-verified): invoice base -
+        // paid [incl applied + paidAmount-init] + NOT-cash + -ON-ACCOUNT receipt
+        // (amount - applied) + -return(base) + opening; no NULL; status; no '>0'.
+        `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date
         FROM customers c
         JOIN sales_invoices i ON i.customer_id = c.id
-        WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid') AND (i.total_amount - COALESCE(i.paid_amount,0)) > 0 AND COALESCE(i.payment_type, 'credit') <> 'cash'
+        WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash'
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, c.opening_balance as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date
         FROM customers c
-        WHERE c.company_id = $1 AND c.opening_balance > 0
+        WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, -rv.amount as due_amount, rv.date as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date
         FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id
         WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted'
         UNION ALL
-        SELECT c.id as customer_id, c.name as customer_name, -sr.total_amount as due_amount, sr.date as aging_date
+        SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date
         FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id
         WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
         [companyId]
@@ -648,7 +674,7 @@ export const salesApi = {
       // the client-side fuzzy window (newest 200) went blind beyond it.
       if (filters?.invoiceNumber) {
         params.push(filters.invoiceNumber);
-        conditions.push(`i.invoice_number ILIKE '%' || $${params.length} || '%'`);
+        conditions.push(`(i.invoice_number ILIKE '%' || $${params.length} || '%' OR i.reference ILIKE '%' || $${params.length} || '%')`);
       }
       const where = conditions.join(' AND ');
 
@@ -732,13 +758,29 @@ export const salesApi = {
       const invoiceCurrency = data.currencyCode || YER_CODE;
       const invoiceRate = data.exchangeRate ?? 1;
       if (isElectronPg()) {
-        const result = await invokeSalesRpc('createInvoice', {
+        let result = await invokeSalesRpc('createInvoice', {
           ...data,
           currencyCode: invoiceCurrency,
           exchangeRate: invoiceRate,
           baseCurrencyAmount: data.baseCurrencyAmount ?? (data.totalAmount * invoiceRate),
           baseCurrencyPaid: data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * invoiceRate),
         });
+        let attempts = 0;
+        while (!result.success && attempts < 4 && isDuplicateKeyError(result.error)) {
+          // Phase 3: the DB rejects duplicates (0005_document_number_uniques.sql);
+          // re-peek and retry with a fresh number on a conflict.
+          const num = await getNextDocumentNumber(data.companyId, 'sales_invoice');
+          if (!num.success || !num.number) break;
+          data.invoiceNumber = num.number;
+          result = await invokeSalesRpc('createInvoice', {
+            ...data,
+            currencyCode: invoiceCurrency,
+            exchangeRate: invoiceRate,
+            baseCurrencyAmount: data.baseCurrencyAmount ?? (data.totalAmount * invoiceRate),
+            baseCurrencyPaid: data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * invoiceRate),
+          });
+          attempts++;
+        }
         return result.success
           ? { success: true, id: firstId(result.rows) }
           : { success: false, error: result.error };
@@ -747,6 +789,17 @@ export const salesApi = {
       const invoiceId = crypto.randomUUID();
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.totalAmount * invoiceRate);
       const baseCurrencyPaid = data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * invoiceRate);
+      const idemKey = data.idempotencyKey;
+      const idemCol = idemKey ? ',idempotency_key' : '';
+      const idemVal = idemKey ? ',$24::varchar' : '';
+      // 0012 created a PARTIAL unique index (`WHERE idempotency_key IS NOT
+      // NULL`), so the ON CONFLICT target must repeat that predicate —
+      // otherwise Postgres cannot infer the arbiter index and raises 42P10
+      // ("no unique or exclusion constraint matching the ON CONFLICT
+      // specification") for EVERY insert, key or no key.
+      const idemConflict = idemKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING'
+        : '';
       const params: unknown[] = [
         invoiceId,
         data.companyId,
@@ -770,36 +823,60 @@ export const salesApi = {
         safeUserId(_userId),
         safeUserId(_userId),
         JSON.stringify(data.attachments ?? []),
+        data.reference || null,
+        ...(idemKey ? [idemKey] : []),
       ];
-      let sql = `WITH inv AS (INSERT INTO sales_invoices (id,company_id,invoice_number,customer_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,attachments) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12::varchar,$13::numeric,$14::numeric,$15::numeric,$16::varchar,$17,$18::uuid,$19,$20::uuid,$21::uuid,$22::jsonb) RETURNING id)`;
+      let sql = `WITH inv AS (INSERT INTO sales_invoices (id,company_id,invoice_number,customer_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,attachments,reference${idemCol}) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::numeric,$9::numeric,$10::numeric,$11::numeric,$12::varchar,$13::numeric,$14::numeric,$15::numeric,$16::varchar,$17,$18::uuid,$19,$20::uuid,$21::uuid,$22::jsonb,$23${idemVal})${idemConflict} RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
           const off = params.length;
           const usnap = snapshotLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::numeric,$${off + 7}::numeric,$${off + 8}::varchar,$${off + 9}::numeric,$${off + 10}::numeric,$${off + 11}::uuid,$${off + 12}::numeric,$${off + 13}::numeric)`);
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::varchar,$${off + 7}::numeric,$${off + 8}::numeric,$${off + 9}::uuid,$${off + 10}::numeric,$${off + 11}::numeric)`);
           const lineCurrencyCode = line.currencyCode || invoiceCurrency;
           const lineExchangeRate = line.exchangeRate ?? invoiceRate;
           const lineBaseTotal = line.baseCurrencyLineTotal ?? (line.lineTotal * lineExchangeRate);
-          params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.discountPercent, line.vatPercent, line.lineTotal, lineCurrencyCode, lineExchangeRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.lineTotal, lineCurrencyCode, lineExchangeRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         // Sale-time cost snapshot (perpetual COGS, IAS 2): resolved live from
         // products inside the same statement — server-side truth, zero new
         // params, no placeholder renumbering. Zeros still backfill at post.
-        sql += `,lines_ins AS (INSERT INTO sales_invoice_lines (invoice_id,product_id,quantity,unit_price,discount_percent,vat_percent,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity,unit_cost) SELECT v.invoice_id,v.product_id,v.quantity,v.unit_price,v.discount_percent,v.vat_percent,v.line_total,v.currency_code,v.exchange_rate,v.base_currency_line_total,v.unit_id,v.unit_factor,v.base_quantity,COALESCE(p.cost_price,0) FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id,product_id,quantity,unit_price,discount_percent,vat_percent,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) ON true LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $2::uuid)`;
+        sql += `,lines_ins AS (INSERT INTO sales_invoice_lines (invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity,unit_cost) SELECT v.invoice_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.currency_code,v.exchange_rate,v.base_currency_line_total,v.unit_id,v.unit_factor,v.base_quantity,COALESCE(p.cost_price,0) FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) ON true LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $2::uuid)`;
       }
       sql += ' SELECT id FROM inv';
-      const result = await adapter.query(sql, params);
+      let result = await adapter.query(sql, params);
+      // Phase 3: re-peek + retry on a duplicate (the DB now rejects duplicates
+      // via 0005_document_number_uniques.sql). Invoice number is $3 in params.
+      let attempts = 0;
+      while (!result.success && isDuplicateKeyError(result.error) && attempts < 4) {
+        const num = await getNextDocumentNumber(data.companyId, 'sales_invoice');
+        if (!num.success || !num.number) break;
+        data.invoiceNumber = num.number;
+        (params as unknown[])[2] = num.number;
+        result = await adapter.query(sql, params);
+        attempts++;
+      }
       if (result.success && result.rows?.[0]) {
         return { success: true, id: result.rows[0].id as string };
       }
-      return { success: false, error: result.error };
+      // ON CONFLICT DO NOTHING skipped the insert — if an idempotency key was
+      // used, fetch the existing invoice and return its id (idempotent retry).
+      if (data.idempotencyKey) {
+        const existing = await adapter.query(
+          'SELECT id FROM sales_invoices WHERE idempotency_key = $1::varchar AND company_id = $2::uuid',
+          [data.idempotencyKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
+      }
+      return { success: false, error: result.error || 'Insert produced no row' };
     } catch (e) {
       return { success: false, error: String(e) };
     }
   },
 
-  async updateInvoice(id: string, companyId: string, data: Partial<Omit<SalesInvoice, 'id' | 'companyId' | 'lines'>> & { lines?: SalesInvoiceLine[] }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateInvoice(id: string, companyId: string, data: Partial<Omit<SalesInvoice, 'id' | 'companyId' | 'lines'>> & { lines?: SalesInvoiceLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -808,6 +885,13 @@ export const salesApi = {
         return result.success ? { success: true } : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
+      const expectedVersion = data.expectedVersion;
+      if (expectedVersion != null) {
+        const check = await adapter.query('SELECT doc_version FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+        if (!check.success || Number(check.rows?.[0]?.doc_version) !== expectedVersion) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+      }
       const check = await adapter.query(
         'SELECT status, paid_amount FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
@@ -842,9 +926,10 @@ export const salesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
       if (data.attachments !== undefined) { fields.push(`attachments = $${idx++}::jsonb`); values.push(JSON.stringify(data.attachments ?? [])); }
-      fields.push(`updated_by = $${idx++}::uuid`);
+      fields.push(`updated_by = $${idx++}::uuid`, `doc_version = doc_version + 1`);
       values.push(safeUserId(_userId));
       fields.push(`updated_at = NOW()`);
       // Header + line replacement now travel in ONE transaction. They used to be
@@ -852,10 +937,14 @@ export const salesApi = {
       // `success: true`: a failed re-insert left the invoice with NO lines while
       // the header kept its totals — a revenue document contradicting itself.
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
+      if (expectedVersion != null) {
+        tx.push({ sql: occGuardSql('sales_invoices'), params: [id, companyId, expectedVersion] });
+      }
       if (fields.length > 0) {
         values.push(id);
         values.push(companyId);
-        tx.push({ sql: `UPDATE sales_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values });
+        values.push(expectedVersion ?? null);
+        tx.push({ sql: `UPDATE sales_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values });
       }
       if (data.lines) {
         tx.push({
@@ -863,33 +952,33 @@ export const salesApi = {
           params: [id, companyId],
         });
         const lineValues = data.lines.map((_: typeof data.lines[0], i: number) => {
-          const off = i * 13;
+          const off = i * 11;
           // Every parameter needs its cast: a bare $N in a VALUES list is typed
           // as text, and PG rejects it for numeric columns ("column \"quantity\"
           // is of type numeric but expression is of type text"). createInvoice
           // already carried these casts; the update path did not, which made
           // every draft line edit fail on the web engine.
-          return `($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::varchar, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::uuid, $${off + 12}::numeric, $${off + 13}::numeric)`;
+          return `($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::varchar, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::uuid, $${off + 10}::numeric, $${off + 11}::numeric)`;
         }).join(', ');
         const lineParams = data.lines.flatMap((line: typeof data.lines[0]) => {
           const lineCurrencyCode = line.currencyCode || data.currencyCode || YER_CODE;
           const lineExchangeRate = line.exchangeRate ?? data.exchangeRate ?? 1;
           const lineBaseTotal = line.baseCurrencyLineTotal ?? (line.lineTotal * lineExchangeRate);
           const usnap = snapshotLineUnit(line);
-          return [id, line.productId, line.quantity, line.unitPrice, line.discountPercent, line.vatPercent, line.lineTotal, lineCurrencyCode, lineExchangeRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity];
+          return [id, line.productId, line.quantity, line.unitPrice, line.lineTotal, lineCurrencyCode, lineExchangeRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity];
         });
         // Sale-time cost snapshot (same semantics as createInvoice): resolved
         // live from products — draft edits re-freeze the cost.
         lineParams.push(companyId);
         const costCidIdx = lineParams.length;
         tx.push({
-          sql: `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT v.*, COALESCE(p.cost_price, 0) FROM (VALUES ${lineValues}) v(invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $${costCidIdx}::uuid`,
+          sql: `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, unit_cost) SELECT v.*, COALESCE(p.cost_price, 0) FROM (VALUES ${lineValues}) v(invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) LEFT JOIN products p ON p.id = v.product_id AND p.company_id = $${costCidIdx}::uuid`,
           params: lineParams,
         });
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1004,21 +1093,16 @@ export const salesApi = {
       // services — but a stocked product with cost_price = 0 deserves review.
       const zeroCostLines = Number(cogsRow.zero_lines) || 0;
 
-      // Explicit discount (gross method): discount_amount stores line +
-      // header discounts while subtotal is net of lines only. The gross
-      // sales figure is recovered from the lines — the invoice-level
-      // discount alone cannot be derived from the header.
+      // Explicit discount (gross method): discount_amount stores the
+      // invoice-level discount; lines have no per-line discount/VAT since
+      // 0007 (discount/tax live on the invoice head: discountPercent/vatAmount).
       const subtotal = Number(inv.subtotal) || 0;
       const discountAmount = Math.round((Number(inv.discount_amount) || 0) * 100) / 100;
-      const lineDiscRes = await adapter.query(
-        `SELECT COALESCE(SUM(quantity * unit_price * COALESCE(discount_percent, 0) / 100), 0) AS line_disc
-           FROM sales_invoice_lines WHERE invoice_id = $1::uuid AND $2::uuid = (SELECT company_id FROM sales_invoices WHERE id = $1::uuid)`,
-        [id, companyId]
-      );
-      if (!lineDiscRes.success) return { success: false, error: lineDiscRes.error };
-      const lineDiscRow = (lineDiscRes.rows?.[0] || {}) as Record<string, unknown>;
-      const lineDiscount = Math.round((Number(lineDiscRow.line_disc) || 0) * 100) / 100;
-      const grossSubtotal = Math.round((subtotal + lineDiscount) * 100) / 100;
+      // The editor stores the NET subtotal (after the header discount; line
+      // discounts already reduce line_total), so gross = net + header
+      // discount. The old `gross = subtotal` left the JE short by exactly
+      // the header discount (Dr Debtors+Discount > Cr Sales+VAT).
+      const grossSubtotal = Math.round((subtotal + (discountAmount > 0 ? discountAmount : 0)) * 100) / 100;
       // ── Phase 1 (IAS 2): perpetual COGS. Resolve the posting-time unit
       // cost per base unit (method-aware), freeze it on the lines (returns
       // reverse the ORIGINAL cost), and book Dr COGS / Cr Inventory in the
@@ -1389,8 +1473,8 @@ export const salesApi = {
       }
       const adapter = await getDbAdapter();
       const quotationId = crypto.randomUUID();
-      const params: unknown[] = [quotationId, data.companyId, data.quotationNumber, data.customerId, data.date, data.expiryDate, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId)];
-      let sql = `WITH quo AS (INSERT INTO quotations (id,company_id,quotation_number,customer_id,date,expiry_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid) RETURNING id)`;
+      const params: unknown[] = [quotationId, data.companyId, data.quotationNumber, data.customerId, data.date, data.expiryDate, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null];
+      let sql = `WITH quo AS (INSERT INTO quotations (id,company_id,quotation_number,customer_id,date,expiry_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -1412,7 +1496,7 @@ export const salesApi = {
     }
   },
 
-  async updateQuotation(id: string, companyId: string, data: Partial<Omit<Quotation, 'id' | 'companyId' | 'lines'>> & { lines?: QuotationLine[] }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateQuotation(id: string, companyId: string, data: Partial<Omit<Quotation, 'id' | 'companyId' | 'lines'>> & { lines?: QuotationLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1421,6 +1505,13 @@ export const salesApi = {
         return result.success ? { success: true } : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
+      const expectedVersion = data.expectedVersion;
+      if (expectedVersion != null) {
+        const check = await adapter.query('SELECT doc_version FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+        if (!check.success || Number(check.rows?.[0]?.doc_version) !== expectedVersion) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+      }
       const fields: string[] = [];
       const values: unknown[] = [];
       let idx = 1;
@@ -1431,7 +1522,9 @@ export const salesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
+      fields.push(`doc_version = doc_version + 1`);
       fields.push(`updated_by = $${idx++}::uuid`);
       values.push(safeUserId(_userId));
       fields.push(`updated_at = NOW()`);
@@ -1439,7 +1532,8 @@ export const salesApi = {
       // updateInvoice: three discarded statements ended in an unconditional
       // success, so a failed re-insert left a document with no lines).
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
-      if (fields.length > 0) { values.push(id); values.push(companyId); tx.push({ sql: `UPDATE quotations SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values }); }
+      if (expectedVersion != null) { tx.push({ sql: occGuardSql('quotations'), params: [id, companyId, expectedVersion] }); }
+      if (fields.length > 0) { values.push(id); values.push(companyId); values.push(expectedVersion ?? null); tx.push({ sql: `UPDATE quotations SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values }); }
       if (data.lines) {
         tx.push({
           sql: 'DELETE FROM quotation_lines WHERE quotation_id = $1::uuid AND $2::uuid = (SELECT company_id FROM quotations WHERE id = $1)',
@@ -1457,7 +1551,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -1558,8 +1652,7 @@ export const salesApi = {
           const adapter = await getDbAdapter();
           const rel = await adapter.query(
             `UPDATE quotations SET status = $3, updated_at = NOW()
-              WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'converted'
-                AND NOT EXISTS (SELECT 1 FROM sales_invoices WHERE quotation_id = $1::uuid AND company_id = $2::uuid)`,
+              WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'converted'`,
             [id, companyId, previousStatus]
           );
           released = rel.success;
@@ -1709,8 +1802,10 @@ export const salesApi = {
       // Phase 0 fix: `undefined` params break pg binding on the $4::uuid
       // placeholder — normalize a missing source invoice to NULL (the
       // Electron RPC path already does `p.invoiceId || null`).
-      const params: unknown[] = [returnId, data.companyId, data.returnNumber, data.invoiceId || null, data.customerId, data.date, data.subtotal, data.vatAmount, data.totalAmount, data.reason, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId)];
-      let sql = `WITH ret AS (INSERT INTO sales_returns (id,company_id,return_number,invoice_id,customer_id,date,subtotal,vat_amount,total_amount,reason,status,payment_type,cash_box_id,notes,created_by,updated_by) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12,$13::uuid,$14,$15::uuid,$16::uuid) RETURNING id)`;
+      const srRate = Number(data.exchangeRate) > 0 ? Number(data.exchangeRate) : 1;
+      const srBase = data.baseCurrencyAmount !== undefined ? Number(data.baseCurrencyAmount) : Number(data.totalAmount) * srRate;
+      const params: unknown[] = [returnId, data.companyId, data.returnNumber, data.invoiceId || null, data.customerId, data.date, data.subtotal, data.vatAmount, data.totalAmount, data.reason, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null, data.currencyCode || 'YER', srRate, srBase];
+      let sql = `WITH ret AS (INSERT INTO sales_returns (id,company_id,return_number,invoice_id,customer_id,date,subtotal,vat_amount,total_amount,reason,status,payment_type,cash_box_id,notes,created_by,updated_by,reference,currency_code,exchange_rate,base_currency_amount) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12,$13::uuid,$14,$15::uuid,$16::uuid,$17,$18,$19::numeric,$20::numeric) RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -1732,7 +1827,7 @@ export const salesApi = {
     }
   },
 
-  async updateReturn(id: string, companyId: string, data: Partial<Omit<SalesReturn, 'id' | 'companyId' | 'lines'>> & { lines?: SalesReturnLine[] }, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateReturn(id: string, companyId: string, data: Partial<Omit<SalesReturn, 'id' | 'companyId' | 'lines'>> & { lines?: SalesReturnLine[]; expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string; errorCode?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1741,6 +1836,13 @@ export const salesApi = {
         return result.success ? { success: true } : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
+      const expectedVersion = data.expectedVersion;
+      if (expectedVersion != null) {
+        const check = await adapter.query('SELECT doc_version FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+        if (!check.success || Number(check.rows?.[0]?.doc_version) !== expectedVersion) {
+          return { success: false, error: 'Document was modified by another user — reload the form' };
+        }
+      }
       // P2 fix (mirrors the RPC guard): posted returns already moved stock +
       // JE + party balance — editing lines or flipping status corrupts all
       // three while they stand. Draft edits only (posting via postReturn).
@@ -1772,7 +1874,9 @@ export const salesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
+      fields.push(`doc_version = doc_version + 1`);
       fields.push(`updated_by = $${idx++}::uuid`);
       values.push(safeUserId(_userId));
       fields.push(`updated_at = NOW()`);
@@ -1780,7 +1884,8 @@ export const salesApi = {
       // updateInvoice: a discarded DELETE + INSERT pair reported success even
       // when the return ended up with no lines).
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
-      if (fields.length > 0) { values.push(id); values.push(companyId); tx.push({ sql: `UPDATE sales_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, params: values }); }
+      if (expectedVersion != null) { tx.push({ sql: occGuardSql('sales_returns'), params: [id, companyId, expectedVersion] }); }
+      if (fields.length > 0) { values.push(id); values.push(companyId); values.push(expectedVersion ?? null); tx.push({ sql: `UPDATE sales_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int)`, params: values }); }
       if (data.lines) {
         tx.push({
           sql: 'DELETE FROM sales_return_lines WHERE return_id = $1::uuid AND $2::uuid = (SELECT company_id FROM sales_returns WHERE id = $1)',
@@ -1798,7 +1903,7 @@ export const salesApi = {
       }
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
-        if (!txRes.success) return { success: false, error: txRes.error || 'تعذّر حفظ التعديلات' };
+        if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
       }
       return { success: true };
     } catch (e) {
@@ -2033,6 +2138,7 @@ function mapInvoiceRow(row: Record<string, unknown>): SalesInvoice {
     id: String(row.id),
     companyId: String(row.company_id),
     invoiceNumber: String(row.invoice_number),
+    reference: row.reference ? String(row.reference) : undefined,
     customerId: String(row.customer_id),
     customer: row.customer_name ? {
       id: String(row.customer_id),
@@ -2052,6 +2158,7 @@ function mapInvoiceRow(row: Record<string, unknown>): SalesInvoice {
     vatAmount: Number(row.vat_amount) || 0,
     totalAmount: Number(row.total_amount) || 0,
     paidAmount: Number(row.paid_amount) || 0,
+    docVersion: row.doc_version ? Number(row.doc_version) : 1,
     currencyCode: row.currency_code ? String(row.currency_code) : YER_CODE,
     exchangeRate: row.exchange_rate !== undefined ? Number(row.exchange_rate) : 1,
     baseCurrencyAmount: row.base_currency_amount !== undefined ? Number(row.base_currency_amount) : 0,
@@ -2081,9 +2188,10 @@ function mapInvoiceLineRow(row: Record<string, unknown>): SalesInvoiceLine {
     unitName: row.unit_name ? String(row.unit_name) : undefined,
     quantity: Number(row.quantity) || 0,
     unitPrice: Number(row.unit_price) || 0,
-    discountPercent: Number(row.discount_percent) || 0,
-    vatPercent: Number(row.vat_percent) || 0,
     lineTotal: Number(row.line_total) || 0,
+    // Per-line discount/VAT removed from sales_invoice_lines (0007) — invoice-level only.
+    discountPercent: 0,
+    vatPercent: 0,
     unitCost: row.unit_cost !== undefined && row.unit_cost !== null ? Number(row.unit_cost) : 0,
     currencyCode: row.currency_code ? String(row.currency_code) : YER_CODE,
     exchangeRate: row.exchange_rate !== undefined ? Number(row.exchange_rate) : 1,
@@ -2096,6 +2204,8 @@ function mapQuotationRow(row: Record<string, unknown>): Quotation {
     id: String(row.id),
     companyId: String(row.company_id),
     quotationNumber: String(row.quotation_number),
+    reference: row.reference ? String(row.reference) : undefined,
+    docVersion: row.doc_version ? Number(row.doc_version) : 1,
     customerId: String(row.customer_id),
     customer: row.customer_name ? { id: String(row.customer_id), companyId: String(row.company_id), name: String(row.customer_name), balance: 0, isActive: true } : undefined,
     date: toDateString(row.date) ?? '',
@@ -2135,6 +2245,8 @@ function mapReturnRow(row: Record<string, unknown>): SalesReturn {
     id: String(row.id),
     companyId: String(row.company_id),
     returnNumber: String(row.return_number),
+    reference: row.reference ? String(row.reference) : undefined,
+    docVersion: row.doc_version ? Number(row.doc_version) : 1,
     // Phase 0 fix: String(null) === "null" — a return without a source
     // invoice mapped its invoiceId to the literal string "null", breaking
     // downstream lookups/filters. NULL stays undefined (mirrors line 1591).

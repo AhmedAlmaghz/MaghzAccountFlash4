@@ -31,11 +31,11 @@ export const reportSmartAssistantSkill: Skill = {
 | "كم مبيعاتنا هذا الشهر؟" | \`sales.revenue_analysis\` (تجميعات) أو \`sales.invoices_detailed\` (تفاصيل) |
 | "أعطني قائمة فواتير العميل أحمد" | \`sales.invoices_detailed\` بـ customerId |
 | "ما هي الأصناف الراكدة؟" | \`inventory.stock_status_detailed\` بـ isActive=false |
-| "تقرير حركة منتج معين" | \`inventory.product_ledger_detailed\` |
-| "كشف حساب العميل" | \`sales.customer_statement\` |
+| "تقرير حركة منتج معين" | \`inventory.product_ledger\` |
+| "كشف حساب العميل" | \`sales.get_customer_statement\` (mode=full للمجاميع وأعمار الديون) |
 | "تقرير ضريبة القيمة المضافة" | \`sales.vat_summary\` |
-| "ميزان المراجعة" | \`accounting.trial_balance\` |
-| "قائمة الدخل" | \`accounting.profit_loss\` |
+| "ميزان المراجعة" | \`accounting.get_trial_balance\` |
+| "قائمة الدخل" | \`accounting.get_profit_loss\` |
 | "تقرير رواتب شهر معين" | \`hr.payroll_report\` بـ month/year |
 | "كم لي من الموردين؟" | \`purchases.invoices_detailed\` بـ supplierId + paymentType=credit |
 | "حركة المخزون في مستودع X" | \`inventory.movements_detailed\` بـ warehouseId |

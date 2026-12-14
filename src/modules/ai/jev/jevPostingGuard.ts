@@ -16,7 +16,7 @@
  */
 
 import { jevSystemOne } from './jevClient';
-import { estimateJevCost, recordJevMetric } from './jevMetrics';
+import { estimateJevCost, estimateJevInputTokens, recordJevMetric } from './jevMetrics';
 import { getJevConfig } from './jevConfig';
 import { deadlineOr } from '../engine/deadline';
 
@@ -47,7 +47,7 @@ export interface PostingGuardResult {
 
 export interface PostingToolMetadata {
   name: string;
-  dangerLevel: 'read' | 'write';
+  dangerLevel: 'read' | 'write' | 'post';
   permission?: string;
   labelAr?: string;
   descriptionAr?: string;
@@ -123,7 +123,7 @@ export function isFinancialPostingTool(
   tool: PostingToolMetadata | undefined,
   args: Record<string, unknown> = {},
 ): boolean {
-  if (!tool || tool.dangerLevel !== 'write') return false;
+  if (!tool || tool.dangerLevel === 'read') return false; // write|post are posting-capable
 
   const name = tool.name || toolName;
   if (name === 'sales.create_customer' || name === 'purchases.create_supplier') {
@@ -372,20 +372,29 @@ export async function jevPostingGuard(
   const confidence = risk?.confidence ?? 0.5;
   const latencyMs = Date.now() - start;
 
-  recordJevMetric({ at: Date.now(), label: 'posting-guard', latencyMs, inputTokens: 260, outputTokens: 0, costUsd: estimateJevCost(260), confidence, jevUsed: true });
+  const estPostingTokens = estimateJevInputTokens({ document: input });
+  recordJevMetric({ at: Date.now(), label: 'posting-guard', latencyMs, inputTokens: estPostingTokens, outputTokens: 0, costUsd: estimateJevCost(estPostingTokens), confidence, jevUsed: true });
 
   let verdict: PostingVerdict = 'allow';
   let reason = 'الفحص الضوئي سليم — مسموح بالترحيل';
 
+  // Phase-0 decision (best-practice): JEV posting verdicts are ADVISORY
+  // ONLY. The guard sees only tool args — it cannot know whether the
+  // period is truly closed (that is a DB fact, checked deterministically
+  // by diagnose.posting_blockers / the posting service). A hallucinated
+  // probability must never block a legitimate posting: every former
+  // 'block' is demoted to 'review' with an explicit advisory prefix.
+  // Re-promotion requires measured evidence from the golden eval set
+  // (Phase 4) that JEV-on beats the deterministic checks.
   if (periodClosed > 0.65) {
-    verdict = 'block';
-    reason = `الفترة ${input.period ?? ''} تبدو مقفلة (احتمال ${periodClosed.toFixed(2)}) — راجع إعدادات الفترات`;
+    verdict = 'review';
+    reason = `تنبيه استشاري (JEV لا يمنع وحده): الفترة ${input.period ?? ''} تبدو مقفلة (احتمال ${periodClosed.toFixed(2)}) — تحقق حتمياً من حالة الفترة قبل الترحيل`;
   } else if (vatOk < 0.35) {
     verdict = 'review';
     reason = `المعالجة الضريبية تحتاج مراجعة (احتمال الصحة ${vatOk.toFixed(2)})`;
   } else if (riskScore >= RISK_BLOCK && confidence > 0.70) {
-    verdict = 'block';
-    reason = `مخاطرة عالية (${riskScore.toFixed(1)}/3) بثقة ${confidence.toFixed(2)} — راجع البيانات قبل الترحيل`;
+    verdict = 'review';
+    reason = `تنبيه استشاري (JEV لا يمنع وحده): مخاطرة عالية (${riskScore.toFixed(1)}/3) بثقة ${confidence.toFixed(2)} — راجع البيانات قبل الترحيل`;
   } else if (riskScore >= RISK_REVIEW) {
     verdict = 'review';
     reason = `مخاطرة متوسطة (${riskScore.toFixed(1)}/3) — يُنصح بالمراجعة`;

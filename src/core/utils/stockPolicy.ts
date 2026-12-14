@@ -16,7 +16,7 @@
  * Fail-closed: any settings read failure behaves as "block". Every allowed
  * breach writes an audit-log override trail (action 'override').
  */
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { logAudit } from '@/core/utils/auditLogger';
 
@@ -49,6 +49,25 @@ export async function writeSetting(
   db?: Queryable
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    // Electron + PostgreSQL: الشركة يجب أن تُختَم من الجلسة المصادقة، لا تُوثق
+    // من حمولة عارض واجهة المستخدم. `core.setSetting` تستمد `company_id` من
+    // الجلسة، ولذلك معرف شركة العارض الذي يختلف عن الجلسة (تبديل شركة، لقطة
+    // مخزن قديمة، …) لم يعد يُطلق حارس الشركات المتقاطعة
+    // ("Cross-company access denied"). يقابل النمط في
+    // `@/modules/ai/jev/jevConfig.ts`. عندما يُزود `db` صريح (اختبارات /
+    // معاملات) يُحتفظ بمسار SQL الخام.
+    if (!db && typeof window !== 'undefined' && isElectronPg()) {
+      const electronDB = (window as {
+        electronDB?: { core?: { setSetting: unknown } };
+      }).electronDB;
+      if (electronDB?.core?.setSetting) {
+        const res = await (electronDB.core.setSetting as (
+          p: { key: string; value: string; category: string }
+        ) => Promise<{ success: boolean; error?: string }>)({ key, value, category });
+        return { success: res.success, error: res.error };
+      }
+    }
+
     const adapter = await getAdapterOrThrow(db);
     const res = await adapter.query(
       `INSERT INTO settings (company_id, key, value, category)

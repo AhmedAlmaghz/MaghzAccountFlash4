@@ -51,6 +51,7 @@ export type ToolErrorCode =
   | 'RATE_LIMIT'
   | 'DB_ERROR'
   | 'PROVIDER_ERROR'
+  | 'SYNTAX_ERROR'
   | 'UNKNOWN';
 
 export interface ToolErrorClassification {
@@ -257,6 +258,15 @@ const STABLE_KEY_TO_CODE: Record<PgFailureCode, ToolErrorCode> = {
   SERIALIZATION_FAILURE: 'DB_ERROR',
   DEADLOCK_DETECTED: 'DB_ERROR',
   DB_ERROR: 'DB_ERROR',
+  SYNTAX_ERROR: 'SYNTAX_ERROR',
+  // 42P10 / 42703 / 42P01 are CODE or SCHEMA defects, never user data. They
+  // used to land in plain DB_ERROR, which told the model to "retry once" —
+  // pointless for a malformed ON CONFLICT or an un-applied migration. They now
+  // share the schema-drift family so the guidance is "upgrade/patch, don't
+  // re-send the same payload".
+  INVALID_CONFLICT_TARGET: 'DB_ERROR',
+  UNDEFINED_COLUMN: 'DB_ERROR',
+  UNDEFINED_TABLE: 'DB_ERROR',
 };
 
 const INVALID_REFERENCE = {

@@ -12,6 +12,7 @@
  * numbers (RV-000002…), "مرحّل Posted" status lines, even account codes —
  * while NOTHING was written to the DB.
  */
+import type { LlmMessage } from '../types';
 
 /**
  * Any document-looking token (≥1 digit): real sequences are zero-padded but
@@ -29,6 +30,19 @@ const ENTITY_NOUN_RE =
   /(العميل|العملاء|عميل|عملاء|المورد|الموردين|مورد|موردين|المنتج|المنتجات|منتج|منتجات|الصنف|الأصناف|صنف|أصناف|الفاتورة|الفواتير|فاتورة|فواتير|السند|السندات|سند|سندات|القيد|القيود|قيد|قيود|الموظف|الموظفين|موظف|موظفين|الراتب|الرواتب|راتب|رواتب|المسير|الإجازة|الإجازات|إجازة|إجازات|المهمة|المهام|مهمة|مهام|الفرصة|الفرص|فرصة|فرص|العرض|العروض|عرض|عروض|المردود|المرتجع|مردود|مرتجع|الطلب|الطلبات|طلب|طلبات|الدفعة|الدفعات|دفعة|دفعات|الحساب|الحسابات|حساب|حسابات|المخزون|مخزون|المستودع|المستودعات|مستودع|مستودعات|الخزينة|الخزائن|خزينة|خزائن|الأصل|الأصول|أصل|أصول|القسم|الأقسام|قسم|أقسام|المحتمل|التشغيل|الإصدار|المصروف|المصروفات|مصروف|مصروفات|الإيصال|العقد|الوردية|الشحنة|customer|supplier|product|invoice|voucher|order|employee|payroll|leave|task|opportunity|quotation|return|payment|account|asset|department)/i;
 const ACTION_CLAIM_RE =
   /(قمت\s+ب?\s*(إنشاء|تسجيل|ترحيل|إصدار|صرف|قبض|سداد|دفع))|(تم\s+(الآن\s+)?(إنشاء|تسجيل|ترحيل|إصدار|صرف|قبض|سداد|إنجاز|إكمال|إتمام|استكمال))|(أنشأت|سجّلت|سجلت|رحّلت|رحلت|أصدرت|صرفت|قبضت|سدّدت|سددت|دفعت|أنجزت|أنجز|أكملت|أكمل|أتممت|أتم)/;
+/**
+ * English past-tense business actions ("Created invoice INV-1", "Posted
+ * successfully"). Phase-0 audit: the Arabic-only regex let English
+ * fabrications pass silently. Word boundaries + a claim verb — evidence
+ * matching downstream still decides truth, so honest English summaries
+ * after real writes are not harmed.
+ */
+const ACTION_CLAIM_RE_EN =
+  /\b(created|posted|issued|recorded|paid|completed|saved|generated)\b/i;
+/** English global-completion scope ("all tasks completed", "everything done"). */
+const GLOBAL_SCOPE_RE_EN =
+  /\b(all|every|everything)\b[^.\n]{0,40}\b(tasks?|done|completed|finished|requirements?)\b|\b(tasks?|everything)\b[^.\n]{0,30}\b(completed|done|finished)\b/i;
+const COMPLETION_VERB_RE_EN = /\b(completed|finished|done|all set)\b/i;
 
 /**
  * ادعاء إنجاز شامل ("تم إنجاز كافة المهام"، "أكملت كل المطلوب") — الجلسة
@@ -47,14 +61,21 @@ export function claimsGlobalCompletion(content: string): boolean {
   const t = content.trim();
   // Interrogatives ("هل اكتملت…؟") ask — they assert nothing.
   if (/^(هل\b)/.test(t) || t.includes('؟') || t.includes('?')) return false;
-  return COMPLETION_VERB_RE.test(content) && GLOBAL_SCOPE_RE.test(content);
+  if (COMPLETION_VERB_RE.test(content) && GLOBAL_SCOPE_RE.test(content)) return true;
+  // English twin ("all tasks are completed now").
+  return COMPLETION_VERB_RE_EN.test(content) && GLOBAL_SCOPE_RE_EN.test(content);
 }
 
 /** True when the reply asserts a completed business action. */
 export function claimsBusinessAction(content: string): boolean {
   if (!content) return false;
-  if (!ACTION_CLAIM_RE.test(content)) return false;
-  return DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content);
+  // Interrogatives ask — assert nothing (mirrors claimsGlobalCompletion).
+  const t = content.trim();
+  if (/^(هل\b)/.test(t) || t.includes('؟')) return false;
+  const hasDocOrEntity =
+    DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content);
+  if (!hasDocOrEntity) return false;
+  return ACTION_CLAIM_RE.test(content) || ACTION_CLAIM_RE_EN.test(content);
 }
 
 /** Entity nouns mentioned in a claim (normalized, ال/لل stripped) — for evidence matching. */
@@ -136,3 +157,115 @@ export const NOUN_EN: Record<string, string> = {
   تشغيل: 'work_order', إصدار: 'issue', مصروف: 'expense', مصروفات: 'expense',
   إيصال: 'receipt', عقد: 'contract', وردية: 'shift', شحنة: 'shipment',
 };
+
+/**
+ * Cross-check a claim against recent SUCCESSFUL tool payloads in history
+ * (Phase-4 extraction from chatEngine; pure). Numbered claims need the
+ * document token (raw or separator-squashed); numberless claims pass on
+ * an entity-noun match (AR↔EN bridge via NOUN_EN).
+ */
+export function claimMatchesExecutedWrite(history: LlmMessage[], content: string): boolean {
+  const claimed = new Set<string>();
+  const re = new RegExp(DOC_ANY_RE.source, 'gi');
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(content)) !== null) {
+    claimed.add(m[0].toUpperCase());
+  }
+  const squash = (s: string): string => s.replace(/[\s-]+/g, '');
+  // Recent SUCCESSFUL tool payloads only (failures/rejections are not evidence).
+  const evidence: string[] = [];
+  for (let i = history.length - 1; i >= 0 && evidence.length < 15; i--) {
+    const h = history[i];
+    if (h.role !== 'tool' || typeof h.content !== 'string') continue;
+    // Failure results start with "خطأ:" / rejection text — only success
+    // payloads count as evidence.
+    if (/^\s*(خطأ:|تم رفض العملية)/.test(h.content)) continue;
+    evidence.push(h.content.toUpperCase());
+  }
+  if (claimed.size > 0) {
+    for (const flat of evidence) {
+      const flatSquashed = squash(flat);
+      for (const doc of claimed) {
+        // Match raw AND separator-insensitive ("PV-000123" ≡ "PV 000123")
+        // — comparing only squashed forms broke the common hyphenated case.
+        if (doc && (flat.includes(doc) || flatSquashed.includes(squash(doc)))) return true;
+      }
+    }
+    return false;
+  }
+  // Numberless claim ("أنشأت العميل بنجاح"): pass only when a recent
+  // successful tool result mentions the same entity noun — an honest
+  // follow-up summary after a real write. Otherwise it is fabrication.
+  // (Numbered claims above stay strict: invented numbers need numbers.)
+  const nouns = extractClaimedEntities(content);
+  if (nouns.length === 0) return false;
+  return evidence.some((flat) =>
+    nouns.some((n) => {
+      const up = n.toUpperCase();
+      const en = NOUN_EN[n]?.toUpperCase();
+      return flat.includes(up) || (en !== undefined && flat.includes(en));
+    }),
+  );
+}
+
+/** Inputs for the final-text anti-fabrication decision (Phase-6 extraction
+ *  from chatEngine.finalizeText; pure — the engine supplies evidence). */
+export interface FinalTextGuardInput {
+  raw: string;
+  /** Successful writes executed during THIS send. */
+  successfulWritesThisSend: number;
+  /** Failed task names from the session ledger (global-completion check). */
+  failedTaskNames: string[];
+  /** claimMatchesExecutedWrite(history, raw) — evidence-backed claim? */
+  claimMatchesExecutedWrite: boolean;
+  /** stripImitationToolBlocks(raw) !== raw */
+  hasImitationBlocks: boolean;
+}
+
+export type FinalTextVerdict =
+  | { action: 'pass' }
+  | { action: 'correct'; extraContext?: string };
+
+/**
+ * Decide whether a final assistant reply must be corrected before display.
+ * Order matters (first trip wins), preserving the engine's long-standing
+ * semantics:
+ *  1. Business-action claim with zero writes this send and no evidence.
+ *  2. Global-completion claim while ledger items failed (ALWAYS trips —
+ *     partial success + "all done" is a lie by omission), or with no
+ *     writes/no evidence on a clean ledger.
+ *  3. Textual imitation tool-blocks with zero writes this send.
+ */
+/**
+ * Synthetic correction turn injected after a fabrication trip (Phase-9
+ * extraction from chatEngine.correctFabricatedReply; pure string shaping).
+ * The model must either call the real tool or honestly admit nothing ran.
+ */
+export function buildFabricationCorrectionMessage(extraContext?: string): string {
+  return (
+    '[تنبيه نظام — إلزامي]: ردّك الأخير ادّعى تنفيذ عملية (إنشاء/ترحيل مستند أو قيد) دون استدعاء أي أداة كتابة حقيقية، وهذا ممنوع تماماً ولن يُعرض على المستخدم. أكمل الآن بأحد أمرين فقط: (1) استدعِ الأداة المناسبة فعلياً بالمعطيات المتوفرة عبر function-calls، أو (2) أقرّ بوضوح أن العملية لم تُنفَّذ واذكر السبب.' +
+    (extraContext ?? '')
+  );
+}
+
+export function evaluateFinalTextGuards(input: FinalTextGuardInput): FinalTextVerdict {
+  const noWrites = input.successfulWritesThisSend === 0;
+  if (noWrites && claimsBusinessAction(input.raw) && !input.claimMatchesExecutedWrite) {
+    return { action: 'correct' };
+  }
+  if (claimsGlobalCompletion(input.raw)) {
+    if (input.failedTaskNames.length > 0) {
+      return {
+        action: 'correct',
+        extraContext: ` بنود ما زالت فاشلة في هذه الجلسة (من جدول المهام): ${input.failedTaskNames.join('؛ ')} — اذكرها صراحة واسأل المستخدم عن إصلاحها، ولا تدّعِ اكتمالها أبداً.`,
+      };
+    }
+    if (noWrites && !input.claimMatchesExecutedWrite) {
+      return { action: 'correct' };
+    }
+  }
+  if (input.hasImitationBlocks && noWrites) {
+    return { action: 'correct' };
+  }
+  return { action: 'pass' };
+}

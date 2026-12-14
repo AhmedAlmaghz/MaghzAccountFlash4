@@ -26,14 +26,18 @@
 
 import { normalizeIdempotent } from './dbCore.js';
 
+// Canonical matrix — identical to auth/store.ts + dbHandler.js fallbacks
+// (parity pinned by electron/dbIpcParity.test.js + permissionsParity.test.ts).
 const FALLBACK_PERMISSIONS = {
   manager: [
     'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view', 'inventory.create', 'inventory.edit',
+    'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-    'pos.view', 'pos.create', 'pos.edit', 'pos.post',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'pos.view', 'pos.create', 'pos.post',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+    'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+    'crm.view', 'crm.create', 'crm.edit',
     'reports.view', 'reports.export',
     'settings.view',
     'ai.use',
@@ -41,9 +45,9 @@ const FALLBACK_PERMISSIONS = {
   accountant: [
     'core.view',
     'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view',
+    'inventory.view', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view',
     'reports.view', 'reports.export',
     'ai.use',

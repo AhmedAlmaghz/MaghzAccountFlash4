@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogIn, Eye, EyeOff, ShieldCheck, User, Lock } from 'lucide-react';
 import { AppBrand, Button, Input } from '@/core/ui/components';
+import { APP_VERSION_LABEL } from '@/core/brand';
 import { useAuthStore } from '../store';
 import { authApi } from '../api';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -133,7 +134,7 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <p className="text-center text-xs text-zinc-400 dark:text-zinc-500 mt-6">
-          © {new Date().getFullYear()} maghzaccount-pro — v0.3.7
+          © {new Date().getFullYear()} maghzaccount-pro — {APP_VERSION_LABEL}
         </p>
       </div>
     </div>

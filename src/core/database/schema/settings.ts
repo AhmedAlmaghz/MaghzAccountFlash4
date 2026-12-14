@@ -14,6 +14,11 @@ export const documentSequences = pgTable('document_sequences', {
   incrementStep: integer('increment_step').notNull().default(1),
   paddingLength: integer('padding_length').notNull().default(4),
   yearReset: boolean('year_reset').notNull().default(false),
+  // 0017: calendar year the cursor belongs to — the atomic allocator resets
+  // current_number to starting_number when it flips (year_reset rows only).
+  periodYear: integer('period_year'),
+  // 0017: optimistic-concurrency version for config edits (settings.save).
+  version: integer('version').notNull().default(1),
   isActive: boolean('is_active').notNull().default(true),
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),

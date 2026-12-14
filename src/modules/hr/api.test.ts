@@ -164,6 +164,7 @@ describe('hrApi.createEmployee', () => {
       companyId: COMPANY_ID,
       employeeNumber: EMP_NUM,
       fullName: 'Sara Ali',
+      hireDate: '2026-01-15',
       isActive: true,
       photoUrl: 'data:image/jpeg;base64,...',
       attachments: ['a.pdf', 'b.pdf'],
@@ -450,6 +451,9 @@ describe('hrApi.createLeave — server-side computation + overlap guard', () => 
     let insertSql = '';
     let insertParams: unknown[] = [];
     const adapter = makeMockAdapter(async (sql, params) => {
+      if (sql.includes('FROM employees')) {
+        return { success: true, rows: [{ id: EMP_ID }] };
+      }
       if (sql.includes('daterange')) {
         // Overlapping pending leave found
         return { success: true, rows: [{ id: 'l0', start_date: '2026-08-05', end_date: '2026-08-08' }] };
@@ -873,10 +877,14 @@ describe('hrApi.updateEndOfServiceStatus — state machine + accrual JE', () => 
 
     const res = await hrApi.updateEndOfServiceStatus('eos1', COMPANY_ID, 'approved', 'u1');
     expect(res.success).toBe(true);
-    expect(txStatements).toHaveLength(2);
+    // JE + EOS flip + employee lifecycle stamp (termination date + deactivate)
+    expect(txStatements).toHaveLength(3);
     expect(txStatements[0].sql).toMatch(/WITH new_tx AS \(\s*INSERT INTO transactions/);
     expect(txStatements[0].params).toContain(250000);
     expect(txStatements[1].sql).toContain("SET status = 'approved'");
+    expect(txStatements[2].sql).toContain('UPDATE employees');
+    expect(txStatements[2].sql).toContain('is_active = false');
+    expect(txStatements[2].sql).toContain('termination_date = $3::date');
   });
 
   it('refuses direct approved → paid (must use payEndOfService with a cash box)', async () => {
@@ -1333,5 +1341,153 @@ describe('hrApi.postLeaveProvision — IAS 19 unused-leave liability (Phase 5)',
 
     const future = await hrApi.postLeaveProvision(COMPANY_ID, 2100, 'user1');
     expect(future.success).toBe(false);
+  });
+});
+
+// ─── Hardening pass: late derivation, EOS duplicate guard, draft-only runs ───
+
+describe('hrApi.saveAttendance — server-derived late status', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  function attAdapter() {
+    const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    adapter.transaction = vi.fn(async (queries: Array<{ sql: string; params?: unknown[] }>) => {
+      txQueries.push(...queries);
+      return { success: true, results: queries.map(() => ({ rows: [] })) };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    return txQueries;
+  }
+
+  it('relables a late punch as late even when the caller sent present', async () => {
+    const txQueries = attAdapter();
+    const res = await hrApi.saveAttendance([{
+      companyId: COMPANY_ID, employeeId: EMP_ID, date: '2026-08-31',
+      checkIn: '09:30', checkOut: '18:30', overtimeHours: 0, status: 'present',
+    } as never]);
+    expect(res.success).toBe(true);
+    const insert = txQueries.find((q) => q.sql.includes('INSERT INTO attendance'));
+    expect(insert?.params).toContain('late');
+    // 9h worked − 8h standard = 1h overtime, derived (not caller-supplied)
+    expect(insert?.params).toContain(1);
+  });
+
+  it('derives overtime for records the caller marked late by hand', async () => {
+    const txQueries = attAdapter();
+    const res = await hrApi.saveAttendance([{
+      companyId: COMPANY_ID, employeeId: EMP_ID, date: '2026-08-31',
+      checkIn: '08:00', checkOut: '19:00', overtimeHours: 0, status: 'late',
+    } as never]);
+    expect(res.success).toBe(true);
+    const insert = txQueries.find((q) => q.sql.includes('INSERT INTO attendance'));
+    expect(insert?.params).toContain(3); // 11h − 8h
+  });
+});
+
+describe('hrApi.createEndOfService — one live record per employee', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('refuses a second live EOS for the same employee', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.includes('FROM employees') && sql.includes('LIMIT 1')) {
+        return { success: true, rows: [{ hire_date: '2021-08-01', base_salary: 100000, full_name: 'Ahmed' }] };
+      }
+      if (sql.includes('FROM end_of_service') && sql.includes("status IN ('draft', 'approved', 'paid')")) {
+        return { success: true, rows: [{ status: 'approved' }] };
+      }
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await hrApi.createEndOfService({
+      companyId: COMPANY_ID, employeeId: EMP_ID, terminationDate: '2026-08-01', reason: 'resignation',
+    } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('قائم');
+  });
+});
+
+describe('hrApi.createPayrollRun — draft-only birth + period eligibility', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  function runAdapter(employee: Record<string, unknown>) {
+    const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.includes('FROM payroll_runs') && sql.includes("IN ('draft', 'posted')")) return { success: true, rows: [] };
+      if (sql.includes('FROM employees') && sql.includes('ANY($2')) return { success: true, rows: [employee] };
+      return { success: true, rows: [] };
+    });
+    adapter.transaction = vi.fn(async (queries: Array<{ sql: string; params?: unknown[] }>) => {
+      txQueries.push(...queries);
+      return { success: true, results: queries.map(() => ({ rows: [] })) };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    return txQueries;
+  }
+
+  it('forces draft even when the caller asks for posted (no JE-less posting)', async () => {
+    const txQueries = runAdapter({ id: 'e1', full_name: 'Ahmed', base_salary: 300000, hire_date: '2020-01-01' });
+    const res = await hrApi.createPayrollRun({
+      companyId: COMPANY_ID, month: 8, year: 2026, status: 'posted', lines: [{ employeeId: 'e1' }],
+    } as never);
+    expect(res.success).toBe(true);
+    const header = txQueries.find((q) => q.sql.includes('INSERT INTO payroll_runs'));
+    expect(header?.params).toContain('draft');
+    expect(header?.params).not.toContain('posted');
+  });
+
+  it('rejects an employee whose service window misses the period', async () => {
+    runAdapter({ id: 'e1', full_name: 'Future Hire', base_salary: 300000, hire_date: '2027-01-01' });
+    const res = await hrApi.createPayrollRun({
+      companyId: COMPANY_ID, month: 8, year: 2026, status: 'draft', lines: [{ employeeId: 'e1' }],
+    } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('خارج فترة الخدمة');
+    expect(res.error).toContain('Future Hire');
+  });
+
+  it('rejects duplicate employee lines', async () => {
+    runAdapter({ id: 'e1', full_name: 'Ahmed', base_salary: 300000, hire_date: '2020-01-01' });
+    const res = await hrApi.createPayrollRun({
+      companyId: COMPANY_ID, month: 8, year: 2026, status: 'draft',
+      lines: [{ employeeId: 'e1' }, { employeeId: 'e1' }],
+    } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('مكرر');
+  });
+});
+
+describe('hrApi date mapping + leave-balance year', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('maps hire_date Date objects to YYYY-MM-DD (never locale text)', async () => {
+    const adapter = makeMockAdapter(async () => ({
+      success: true,
+      rows: [{
+        id: EMP_ID, company_id: COMPANY_ID, employee_number: EMP_NUM, full_name: 'Khalid',
+        is_active: true,
+        hire_date: new Date('2026-08-31T00:00:00'),
+        termination_date: new Date('2030-01-15T00:00:00'),
+      }],
+    }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const res = await hrApi.getEmployees(COMPANY_ID);
+    expect(res.data?.[0].hireDate).toBe('2026-08-31');
+    expect(res.data?.[0].terminationDate).toBe('2030-01-15');
+  });
+
+  it('getLeaveBalances queries the requested year, not always the current one', async () => {
+    const seenParams: unknown[][] = [];
+    const adapter = makeMockAdapter(async (_sql, params) => {
+      seenParams.push(params);
+      return { success: true, rows: [{ total: 0 }] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const res = await hrApi.getLeaveBalances(COMPANY_ID, EMP_ID, 2027);
+    expect(res.success).toBe(true);
+    expect(seenParams.flat()).toContain('2027-01-01');
+    expect(seenParams.flat()).toContain('2027-12-31');
+    expect(seenParams.flat()).not.toContain(`${new Date().getFullYear()}-01-01`);
   });
 });

@@ -74,10 +74,13 @@ function browseHint(label: string): string {
  */
 
 function searchParam(description: string): Record<string, unknown> {
+  // Phase-1: query is intentionally NOT required — empty query is designed
+  // browse-head behavior (see browseHint above), and the executor's schema
+  // gate enforces `required` literally. Description still steers the model
+  // to always pass a name.
   return {
     type: 'object',
     properties: { query: { type: 'string', description } },
-    required: ['query'],
   };
 }
 

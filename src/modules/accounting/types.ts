@@ -83,10 +83,14 @@ export interface ReceiptVoucher {
   id: string;
   companyId: string;
   voucherNumber: string;
+  /** Optional paper-voucher reference number. */
+  reference?: string;
   date: string;
   customerId: string;
   customerName: string;
   invoiceId?: string;
+  /** P0-9 idempotency key. */
+  idempotencyKey?: string;
   amount: number;
   amountApplied: number;
   currencyCode?: string;
@@ -132,10 +136,14 @@ export interface PaymentVoucher {
   id: string;
   companyId: string;
   voucherNumber: string;
+  /** Optional paper-voucher reference number. */
+  reference?: string;
   date: string;
   supplierId?: string;
   supplierName?: string;
   invoiceId?: string;
+  /** P0-9 idempotency key. */
+  idempotencyKey?: string;
   expenseAccountId?: string;
   amount: number;
   amountApplied: number;

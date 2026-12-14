@@ -7,7 +7,7 @@ import { purchasesApi } from '@/modules/purchases/api';
 import { crmApi } from '@/modules/crm/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { getNextDocumentNumber } from '@/core/api';
-import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, summarizeDocLines, LINES_SCHEMA } from './writeTools/shared';
+import { getInvoiceTaxConfig, computeHeaderDiscount, parseLines, resolveLineUnits, applyPartyLastPrices, summarizeDocLinesAsync, LINES_SCHEMA } from './writeTools/shared';
 import { guardedQuery } from './reportCommon';
 
 // ─── Helpers (mirror writeTools.ts) ───────────────────────────────────────
@@ -52,32 +52,36 @@ export const wizardTools: ToolDefinition[] = [
   {
     name: 'sales.create_and_post_invoice',
     labelAr: 'إنشاء وترحيل فاتورة مبيعات',
-    descriptionAr: 'ينشئ فاتورة مبيعات ويرحّلها فوراً (مسودة ← مرحّلة) في خطوة واحدة. الإجمالي والضريبة يُحتسبان تلقائياً. استخدم search.customers و search.products أولاً. إذا قال المستخدم "نقدي/فوري/دفع حالاً" مرّر paymentType="cash" + cashBoxId (من search.cash_boxes) — النقدية تُقيَّد على الخزنة ولا يُسجَّل دين على العميل.',
+    descriptionAr: 'ينشئ فاتورة مبيعات ويرحّلها فوراً (مسودة ← مرحّلة) في خطوة واحدة. الإجمالي والضريبة يُحتسبان تلقائياً. استخدم ai.resolve_entities (kind=customer) و ai.resolve_entities (kind=product) أولاً. إذا قال المستخدم "نقدي/فوري/دفع حالاً" مرّر paymentType="cash" + cashBoxId (من search.cash_boxes) — النقدية تُقيَّد على الخزنة ولا يُسجَّل دين على العميل.',
     permission: 'sales.post',
+    alsoRequires: ['sales.create'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        customerId: { type: 'string', description: 'معرف العميل (من search.customers)' },
+        customerId: { type: 'string', description: 'معرف العميل (من ai.resolve_entities (kind=customer))' },
         dueDate: { type: 'string', description: 'تاريخ الاستحقاق YYYY-MM-DD (اختياري — للآجل)' },
         paymentType: { type: 'string', enum: ['cash', 'credit'], description: 'نوع الدفع: cash = نقدي (يُقيَّد على الخزنة عند الترحيل ولا يُسجَّل دين على العميل)، credit = آجل (افتراضي)' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — مطلوب عملياً عند paymentType=cash' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: LINES_SCHEMA,
         discountPercent: { type: 'number', description: 'خصم الفاتورة كنسبة تحت المجموع الفرعي (0-100) — إما هو أو discountAmount، النسبة تتقدم عند تمرير كليهما' },
         discountAmount: { type: 'number', description: 'خصم الفاتورة كمبلغ ثابت تحت المجموع الفرعي — إما هو أو discountPercent' },
       },
       required: ['customerId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء وترحيل فاتورة مبيعات', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء وترحيل فاتورة مبيعات', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'sale',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const customerId = str(args.customerId);
-      if (!customerId) return { error: 'customerId مطلوب — استخدم search.customers أولاً' };
+      if (!customerId) return { error: 'customerId مطلوب — استخدم ai.resolve_entities (kind=customer) أولاً' };
       const parsed = parseLines(args.lines);
       if ('error' in parsed) return { error: parsed.error };
       const paymentType = str(args.paymentType) === 'cash' ? 'cash' : 'credit';
@@ -91,8 +95,11 @@ export const wizardTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'sales_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'sale', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      const priced = await applyPartyLastPrices(ctx.companyId, 'sale', resolved, customerId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // P2 fix: the old code priced lines with the RAW parsed discount and
       // full vatRate even when the company DISABLED invoice discount/VAT
       // display (invoice.showDiscount/showVat) — the wizard silently recorded
@@ -134,8 +141,12 @@ export const wizardTools: ToolDefinition[] = [
         // at posting time (Dr treasury / Cr sales), the customer owes nothing.
         paymentType,
         cashBoxId: paymentType === 'cash' ? cashBoxId : undefined,
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // Phase-1 idempotency: retrying the wizard returns the existing
+        // draft instead of duplicating it (forwarded ctx key).
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       });
       if (!createRes.success) return { error: createRes.error || 'فشل إنشاء الفاتورة' };
       const invoiceId = createRes.id;
@@ -175,7 +186,7 @@ export const wizardTools: ToolDefinition[] = [
           ? { discountSkipped: true, discountNote: 'الخصم معطل في إعدادات الشركة (invoice.showDiscount) — سُجلت الفاتورة بدون خصم' }
           : {}),
         ...(resolved.some((l) => l.priceMismatchNote)
-          ? { priceMismatchNotes: resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote) }
+          ? { priceMismatchNotes: resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n)) }
           : {}),
         note: paymentType === 'cash'
           ? 'فاتورة نقدية مرحّلة — المبلغ مُقيَّد على الخزنة ولا يوجد دين على العميل'
@@ -188,32 +199,36 @@ export const wizardTools: ToolDefinition[] = [
   {
     name: 'purchases.create_and_post_invoice',
     labelAr: 'إنشاء وترحيل فاتورة مشتريات',
-    descriptionAr: 'ينشئ فاتورة مشتريات ويرحّلها فوراً (مسودة ← مرحّلة) في خطوة واحدة. الإجمالي والضريبة يُحتسبان تلقائياً. استخدم search.suppliers و search.products أولاً (سعر التكلفة costPrice). إذا قال المستخدم "نقدي/دفعت حالاً من الخزنة" مرّر paymentType="cash" + cashBoxId (من search.cash_boxes) — النقدية تُخصم من الخزنة ولا يُسجَّل دين للمورد.',
+    descriptionAr: 'ينشئ فاتورة مشتريات ويرحّلها فوراً (مسودة ← مرحّلة) في خطوة واحدة. الإجمالي والضريبة يُحتسبان تلقائياً. استخدم ai.resolve_entities (kind=supplier) و ai.resolve_entities (kind=product) أولاً (سعر التكلفة costPrice). إذا قال المستخدم "نقدي/دفعت حالاً من الخزنة" مرّر paymentType="cash" + cashBoxId (من search.cash_boxes) — النقدية تُخصم من الخزنة ولا يُسجَّل دين للمورد.',
     permission: 'purchases.edit',
+    alsoRequires: ['purchases.create'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        supplierId: { type: 'string', description: 'معرف المورد (من search.suppliers)' },
+        supplierId: { type: 'string', description: 'معرف المورد (من ai.resolve_entities (kind=supplier))' },
         dueDate: { type: 'string', description: 'تاريخ الاستحقاق YYYY-MM-DD (اختياري — للآجل)' },
         paymentType: { type: 'string', enum: ['cash', 'credit'], description: 'نوع الدفع: cash = نقدي (يُخصم من الخزنة عند الترحيل ولا يُسجَّل دين للمورد)، credit = آجل (افتراضي)' },
         cashBoxId: { type: 'string', description: 'معرف الخزنة (من search.cash_boxes) — مطلوب عملياً عند paymentType=cash' },
         notes: { type: 'string' },
+        reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
         lines: LINES_SCHEMA,
         discountPercent: { type: 'number', description: 'خصم الفاتورة كنسبة تحت المجموع الفرعي (0-100) — إما هو أو discountAmount، النسبة تتقدم عند تمرير كليهما' },
         discountAmount: { type: 'number', description: 'خصم الفاتورة كمبلغ ثابت تحت المجموع الفرعي — إما هو أو discountPercent' },
       },
       required: ['supplierId', 'lines'],
     },
-    summarizeArgs: (a) => {
-      const base = summarizeDocLines('إنشاء وترحيل فاتورة مشتريات', a.lines);
-      const d = (a as Record<string, unknown>).discountPercent ?? (a as Record<string, unknown>).discountAmount;
-      const discBit = Number(d) > 0 ? ` — خصم فاتورة: ${Number(d)}${(a as Record<string, unknown>).discountPercent ? '%' : ''}` : '';
-      return a.paymentType === 'cash' ? `${base}${discBit} — نقدي` : `${base}${discBit}`;
+    summarizeArgs: async (a, ctx) => {
+      const base = await summarizeDocLinesAsync('إنشاء وترحيل فاتورة مشتريات', a.lines, {
+        companyId: ctx?.companyId,
+        mode: 'purchase',
+        args: a,
+      });
+      return a.paymentType === 'cash' ? `${base} — نقدي` : base;
     },
     execute: async (args, ctx) => {
       const supplierId = str(args.supplierId);
-      if (!supplierId) return { error: 'supplierId مطلوب — استخدم search.suppliers أولاً' };
+      if (!supplierId) return { error: 'supplierId مطلوب — استخدم ai.resolve_entities (kind=supplier) أولاً' };
       const parsed = parseLines(args.lines);
       if ('error' in parsed) return { error: parsed.error };
       const paymentType = str(args.paymentType) === 'cash' ? 'cash' : 'credit';
@@ -227,8 +242,11 @@ export const wizardTools: ToolDefinition[] = [
       const docNumber = await getNextDocumentNumber(ctx.companyId, 'purchase_invoice');
       if (!docNumber.success || !docNumber.number) return { error: docNumber.error || 'فشل توليد رقم الفاتورة' };
 
-      const resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
+      let resolved = await resolveLineUnits(ctx.companyId, 'purchase', parsed);
       if ('error' in resolved) return { error: resolved.error };
+      const priced = await applyPartyLastPrices(ctx.companyId, 'purchase', resolved, supplierId);
+      if ('error' in priced) return { error: priced.error };
+      resolved = priced;
       // P2 fix (mirrors the sales twin above): zero disabled tax components
       // BEFORE totals when the company disabled invoice discount/VAT display.
       const lines = resolved.map((l) => {
@@ -267,8 +285,12 @@ export const wizardTools: ToolDefinition[] = [
         // the supplier is never owed.
         paymentType,
         cashBoxId: paymentType === 'cash' ? cashBoxId : undefined,
+        reference: str(args.reference),
         notes: str(args.notes),
         lines,
+        // Phase-1 idempotency (0013): retrying the wizard returns the
+        // existing draft instead of duplicating it (sales parity).
+        ...(ctx.idempotencyKey ? { idempotencyKey: ctx.idempotencyKey } : {}),
       });
       if (!createRes.success) return { error: createRes.error || 'فشل إنشاء الفاتورة' };
       const invoiceId = createRes.id;
@@ -303,7 +325,7 @@ export const wizardTools: ToolDefinition[] = [
           ? { discountSkipped: true, discountNote: 'الخصم معطل في إعدادات الشركة (invoice.showDiscount) — سُجلت الفاتورة بدون خصم' }
           : {}),
         ...(resolved.some((l) => l.priceMismatchNote)
-          ? { priceMismatchNotes: resolved.filter((l) => l.priceMismatchNote).map((l) => l.priceMismatchNote) }
+          ? { priceMismatchNotes: resolved.flatMap((l) => [l.priceMismatchNote, l.priceNote].filter((n): n is string => !!n)) }
           : {}),
         note: paymentType === 'cash'
           ? 'فاتورة مشتريات نقدية مرحّلة — المبلغ مُخصم من الخزنة ولا توجد ذمة للمورد'
@@ -316,13 +338,13 @@ export const wizardTools: ToolDefinition[] = [
   {
     name: 'crm.convert_lead_to_customer',
     labelAr: 'تحويل عميل محتمل إلى عميل',
-    descriptionAr: 'يحوّل عميلاً محتملاً (lead) إلى عميل (customer) في عملية ذرّية واحدة: ينشئ العميل (كود من التسلسل الموحد)، يحدّث حالة الـ lead إلى converted، ويمكنه إنشاء فرصة أولى بنفس العملية. استخدم search.leads أولاً.',
+    descriptionAr: 'يحوّل عميلاً محتملاً (lead) إلى عميل (customer) في عملية ذرّية واحدة: ينشئ العميل (كود من التسلسل الموحد)، يحدّث حالة الـ lead إلى converted، ويمكنه إنشاء فرصة أولى بنفس العملية. استخدم ai.resolve_entities (kind=lead) أولاً.',
     permission: 'crm.create',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        leadId: { type: 'string', description: 'معرف العميل المحتمل (من search.leads)' },
+        leadId: { type: 'string', description: 'معرف العميل المحتمل (من ai.resolve_entities (kind=lead))' },
         address: { type: 'string', description: 'العنوان (اختياري)' },
         taxNumber: { type: 'string', description: 'الرقم الضريبي (اختياري)' },
         creditLimit: { type: 'number', description: 'حد الائتمان (اختياري، افتراضي 0)' },
@@ -335,7 +357,7 @@ export const wizardTools: ToolDefinition[] = [
     summarizeArgs: (a) => `تحويل عميل محتمل إلى عميل${a.createOpportunity === true ? ' + فرصة أولى' : ''} (المعرف: ${String(a.leadId).slice(0, 8)}…)`,
     execute: async (args, ctx) => {
       const leadId = str(args.leadId);
-      if (!leadId) return { error: 'leadId مطلوب — استخدم search.leads أولاً' };
+      if (!leadId) return { error: 'leadId مطلوب — استخدم ai.resolve_entities (kind=lead) أولاً' };
 
       // The unified API generates the customer code from document_sequences
       // and performs everything in ONE atomic CTE (Phase A4) — no manual
@@ -366,13 +388,13 @@ export const wizardTools: ToolDefinition[] = [
   {
     name: 'crm.qualify_lead',
     labelAr: 'تأهيل عميل محتمل',
-    descriptionAr: 'يزامن تأهيل عميل محتمل في سلسلة واحدة: يحدّث حالته إلى qualified، ينشئ فرصة بيعية من قيمته التقديرية، وينشئ مهمة متابعة بعد 3 أيام. عند فشل أي خطوة يتراجع عن السابقة (compensating rollback). استخدم search.leads أولاً.',
+    descriptionAr: 'يزامن تأهيل عميل محتمل في سلسلة واحدة: يحدّث حالته إلى qualified، ينشئ فرصة بيعية من قيمته التقديرية، وينشئ مهمة متابعة بعد 3 أيام. عند فشل أي خطوة يتراجع عن السابقة (compensating rollback). استخدم ai.resolve_entities (kind=lead) أولاً.',
     permission: 'crm.create',
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        leadId: { type: 'string', description: 'معرف العميل المحتمل (من search.leads)' },
+        leadId: { type: 'string', description: 'معرف العميل المحتمل (من ai.resolve_entities (kind=lead))' },
         opportunityName: { type: 'string', description: 'اسم الفرصة (افتراضي: "فرصة [اسم الـ lead]")' },
         value: { type: 'number', description: 'قيمة الفرصة (افتراضي: القيمة التقديرية للـ lead أو 0)' },
         probability: { type: 'number', description: 'نسبة النجاح 0-100 (افتراضي 50)' },
@@ -384,7 +406,7 @@ export const wizardTools: ToolDefinition[] = [
     summarizeArgs: (a) => `تأهيل عميل محتمل + إنشاء فرصة ومهمة متابعة (المعرف: ${String(a.leadId).slice(0, 8)}…)`,
     execute: async (args, ctx) => {
       const leadId = str(args.leadId);
-      if (!leadId) return { error: 'leadId مطلوب — استخدم search.leads أولاً' };
+      if (!leadId) return { error: 'leadId مطلوب — استخدم ai.resolve_entities (kind=lead) أولاً' };
 
       // Load the lead first (source of truth for name/value).
       const leadRes = await crmApi.getLeadById(leadId, ctx.companyId);
@@ -466,15 +488,16 @@ export const wizardTools: ToolDefinition[] = [
   {
     name: 'inventory.transfer_stock',
     labelAr: 'تحويل مخزون بين مستودعين',
-    descriptionAr: 'ينقل كمية محددة من منتج من مستودع إلى آخر. ينقص من المصدر ويزيد في الوجهة. استخدم search.products و search.warehouses أولاً.',
+    descriptionAr: 'ينقل كمية محددة من منتج من مستودع إلى آخر. ينقص من المصدر ويزيد في الوجهة. استخدم ai.resolve_entities (kind=product) و ai.resolve_entities (kind=warehouse) أولاً.',
     permission: 'inventory.create',
+    alsoRequires: ['inventory.edit'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
     parameters: {
       type: 'object',
       properties: {
-        productId: { type: 'string', description: 'معرف المنتج (من search.products)' },
-        fromWarehouseId: { type: 'string', description: 'معرف المستودع المصدر (من search.warehouses)' },
-        toWarehouseId: { type: 'string', description: 'معرف المستودع الوجهة (من search.warehouses)' },
+        productId: { type: 'string', description: 'معرف المنتج (من ai.resolve_entities (kind=product))' },
+        fromWarehouseId: { type: 'string', description: 'معرف المستودع المصدر (من ai.resolve_entities (kind=warehouse))' },
+        toWarehouseId: { type: 'string', description: 'معرف المستودع الوجهة (من ai.resolve_entities (kind=warehouse))' },
         quantity: { type: 'number', description: 'الكمية المنقولة (بالوحدة المذكورة أو الأساسية)' },
         unitId: { type: 'string', description: 'معرف وحدة المنتج (من search.product_units) — اختياري' },
         unitName: { type: 'string', description: 'اسم الوحدة نصاً (كرتون…) — بديل لـ unitId' },
@@ -488,9 +511,9 @@ export const wizardTools: ToolDefinition[] = [
       const toWarehouseId = str(args.toWarehouseId);
       const quantity = num(args.quantity);
 
-      if (!productId) return { error: 'productId مطلوب — استخدم search.products أولاً' };
-      if (!fromWarehouseId) return { error: 'fromWarehouseId مطلوب — استخدم search.warehouses أولاً' };
-      if (!toWarehouseId) return { error: 'toWarehouseId مطلوب — استخدم search.warehouses أولاً' };
+      if (!productId) return { error: 'productId مطلوب — استخدم ai.resolve_entities (kind=product) أولاً' };
+      if (!fromWarehouseId) return { error: 'fromWarehouseId مطلوب — استخدم ai.resolve_entities (kind=warehouse) أولاً' };
+      if (!toWarehouseId) return { error: 'toWarehouseId مطلوب — استخدم ai.resolve_entities (kind=warehouse) أولاً' };
       if (fromWarehouseId === toWarehouseId) return { error: 'لا يمكن التحويل لنفس المستودع' };
       if (quantity <= 0) return { error: 'الكمية يجب أن تكون أكبر من صفر' };
 
@@ -581,6 +604,7 @@ export const wizardTools: ToolDefinition[] = [
     labelAr: 'معالجة مسير رواتب كامل',
     descriptionAr: 'دورة كاملة بضغطة واحدة: يعاين مسير رواتب شهر/سنة (النظام يحسب الأساسي والبدلات والاستقطاعات والأوفر تايم من بطاقات الموظفين ومكونات الرواتب وحضور الشهر)، ينشئه مسودة، ثم يرحّله وينشئ القيد المحاسبي. عند فشل الترحيل يُحذف المسير تلقائياً (استرجاع كامل).',
     permission: 'hr.create',
+    alsoRequires: ['accounting.post'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
     parameters: {
       type: 'object',
@@ -698,6 +722,7 @@ export const wizardTools: ToolDefinition[] = [
     labelAr: 'إنشاء وترحيل قيد يومي',
     descriptionAr: 'ينشئ قيداً يومياً (قيد محاسبي) ويرحّله فوراً من مسودة إلى مرحّل. يجب أن يتساوى مجموع الديون (debit) مع مجموع الأرصان (credit). استخدم search.accounts أولاً لإيجاد معرف كل حساب.',
     permission: 'accounting.post',
+    alsoRequires: ['accounting.create'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
     parameters: {
       type: 'object',

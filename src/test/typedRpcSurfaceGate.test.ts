@@ -7,11 +7,12 @@ import { join } from 'node:path';
  *
  *   1. electron/dbHandler.js      — the channel handler
  *   2. electron/preload.cjs       — the context-bridge twin
- *   3. electron/preload.js        — the same twin for the other build
  *   4. electronPgAdapter.ts       — the typed surface + getRPC()
  *   5. e2e/vite-e2e-plugin.ts     — the e2e shim
  *
- * The fifth one is the expensive miss. `isElectronPg()` is true whenever
+ * (The dormant electron/preload.js twin was deleted in Phase-2.)
+ *
+ * The shim one is the expensive miss. `isElectronPg()` is true whenever
  * `window.electronDB.ping` exists, and the e2e shim provides exactly that — so
  * a channel missing from the shim sends every e2e test down the RPC path and
  * then fails, which reads as "the whole application is broken" rather than
@@ -23,7 +24,6 @@ const read = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
 const dbHandler = read('electron/dbHandler.js');
 const preloadCjs = read('electron/preload.cjs');
-const preloadJs = read('electron/preload.js');
 const adapter = read('src/core/database/adapters/electronPgAdapter.ts');
 const shimRaw = read('e2e/vite-e2e-plugin.ts');
 
@@ -78,13 +78,7 @@ describe('typed RPC surfaces are wired everywhere', () => {
     expect(missing, 'a channel without a preload method is unreachable from the renderer').toEqual([]);
   });
 
-  it('preload.js exposes the same channels as preload.cjs', () => {
-    const missing = registeredChannels()
-      .filter((c) => !DISABLED_BY_DESIGN.includes(c))
-      .filter((c) => !preloadJs.includes(`db:rpc:${c}`));
-    expect(missing).toEqual([]);
-  });
-
+  
   it('every exempt channel really is disabled, and none is listed needlessly', () => {
     // An exemption that stops being a tombstone would silently hide a real
     // hole, and a tombstone that gets re-enabled would stay unwired.
@@ -108,10 +102,13 @@ describe('typed RPC surfaces are wired everywhere', () => {
       // `db.<surface>` rather than on a variable name.
       if (!new RegExp(`db\\.${surface}\\b`).test(adapter)) notRead.push(surface);
     }
-    // and the returned object must spread one alias per surface
+    // and the returned object must spread one alias per surface. Each alias
+    // is spread through withFailureClassification(...) — wrap-then-spread per
+    // surface keeps the original receiver (`this._cid()` in the e2e shim);
+    // count call-form spreads, not bare-alias spreads (Phase-5 gate fix).
     const getRpcStart = adapter.indexOf('function getRPC()');
     const body = adapter.slice(getRpcStart, adapter.indexOf('\n}', getRpcStart));
-    const spreads = [...body.matchAll(/\.\.\.(\w+),/g)].map((m) => m[1]);
+    const spreads = [...body.matchAll(/\.\.\.\s*withFailureClassification\(/g)];
     const surfaceCount = surfacesOf().length;
     expect({ missingType }, 'surface missing from the ElectronDB type').toEqual({ missingType: [] });
     expect({ notRead }, 'getRPC() never reads the surface from window.electronDB').toEqual({ notRead: [] });

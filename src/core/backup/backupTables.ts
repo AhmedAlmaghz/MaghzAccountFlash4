@@ -40,6 +40,7 @@ export const CHILD_TABLES: PlannedTable[] = [
   CHILD('bom_lines', 'boms', 'bom_id'),
   CHILD('work_order_consumptions', 'work_orders', 'work_order_id'),
   CHILD('payroll_lines', 'payroll_runs', 'payroll_run_id'),
+  CHILD('stock_adjustment_lines', 'stock_adjustments', 'adjustment_id'),
 ];
 
 /**
@@ -86,7 +87,14 @@ export const DELETE_ORDER: PlannedTable[] = [
   C('ai_chat_messages'),
   C('ai_chat_sessions'),
   C('ai_job_items'),
+  // Dependency edges (0015) reference batches — delete before them. This
+  // table was missing from the plan entirely (found 2026-12-13 by the
+  // plan-integrity test): restores silently lost batch DAG edges.
+  C('ai_job_item_deps'),
   C('ai_job_batches'),
+  // Durable AI usage ledger (0014): FK to companies/users (CASCADE) and an
+  // optional session ref (SET NULL) — delete with the AI operations.
+  C('ai_usage_log'),
   C('audit_logs'),
   C('stock'),
   // masters (referenced by the documents above)
@@ -111,6 +119,9 @@ export const DELETE_ORDER: PlannedTable[] = [
   C('units'),
   C('vat_settings'),
   C('document_sequences'),
+  // Multi-user sessions (drizzle/0003_sessions.sql, actively used by auth).
+  // Deleted before users — sessions reference users (ON DELETE CASCADE).
+  C('sessions'),
   C('users'),
   C('roles'),
   C('settings'),
@@ -133,6 +144,7 @@ const INSERT_TABLES = [
   'branches',
   'roles',
   'users',
+  'sessions',
   'departments',
   'accounts',
   'cash_boxes',
@@ -183,7 +195,9 @@ const INSERT_TABLES = [
   'ai_chat_sessions',
   'ai_chat_messages',
   'ai_job_batches',
+  'ai_job_item_deps',
   'ai_job_items',
+  'ai_usage_log',
   'audit_logs',
   'product_product_categories',
   'warehouse_transfer_lines',
@@ -196,6 +210,7 @@ const INSERT_TABLES = [
   'bom_lines',
   'work_order_consumptions',
   'payroll_lines',
+  'stock_adjustment_lines',
 ];
 
 export const INSERT_ORDER: PlannedTable[] = (() => {
@@ -252,10 +267,16 @@ export const RESTORE_UPSERT_TABLES: readonly string[] = ['companies'];
  * keeps the two copies in sync.
  */
 export const USER_REF_COLUMNS: Record<string, string[]> = {
+  sessions: ['user_id'],
   accounts: ['created_by', 'updated_by'],
   activities: ['assigned_to', 'created_by', 'updated_by'],
   ai_chat_sessions: ['user_id'],
   ai_job_batches: ['user_id'],
+  // 0014 usage ledger — user_id is NOT NULL FK; without this entry a
+  // restore into a database whose users differ dies on
+  // ai_usage_log_user_id_fkey (reported 2026-12-13). Audit-verified
+  // 2026-12-13: this was the ONLY users-FK column missing from the map.
+  ai_usage_log: ['user_id'],
   attendance: ['created_by', 'updated_by'],
   audit_logs: ['user_id'],
   boms: ['created_by', 'updated_by'],

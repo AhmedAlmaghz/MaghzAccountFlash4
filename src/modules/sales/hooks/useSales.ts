@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { salesApi } from '../api';
 import { usePaginatedList } from '@/core/hooks/usePaginatedList';
 import { useAuthStore } from '@/modules/auth/store';
+import { useToastStore } from '@/core/store/toastStore';
 import type { Customer, SalesInvoice, Quotation, SalesReturn } from '../types';
 
 export function useCustomers(companyId: string) {
@@ -13,7 +14,15 @@ export function useCustomers(companyId: string) {
     if (!companyId) return;
     setIsLoading(true);
     const result = await salesApi.getCustomers(companyId);
-    if (result.success && result.data) setCustomers(result.data);
+    if (result.success && result.data) {
+      setCustomers(result.data);
+    } else if (!result.success) {
+      // Silent empty lists hid permission/connection failures as "no
+      // customers exist" — surface it (shared reference data must never
+      // vanish quietly).
+      console.warn('[useCustomers] load failed:', result.error);
+      useToastStore.getState().addToast('error', result.error || 'تعذر تحميل العملاء');
+    }
     setIsLoading(false);
   }, [companyId]);
 

@@ -26,6 +26,9 @@ vi.mock('@/modules/auth/store', () => ({
   useAuthStore: {
     getState: () => mockState,
   },
+  // Identity resolution for the mock state (role fallbacks are covered by
+  // permissionsParity + store tests against the real implementation).
+  resolveEffectivePermissions: (_role: string | undefined, perms: string[]) => perms,
 }));
 
 describe('context', () => {

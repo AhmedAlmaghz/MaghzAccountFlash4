@@ -1,5 +1,23 @@
 import { ipcMain, safeStorage } from 'electron';
 import { getPool, authenticateIpcSession } from './dbHandler.js';
+// Phase-2 shared policy core: timeouts, transient classification, cap math.
+// Single source imported by BOTH transports (was hand-mirrored copies).
+import {
+  REQUEST_TIMEOUT_MS,
+  STREAM_TIMEOUT_MS,
+  TEST_TIMEOUT_MS,
+  providerCallCap as policyProviderCallCap,
+  isTransientProviderError as isTransientProviderErrorMain,
+  buildFailoverPlan as buildFailoverPlanMain,
+  buildChatCompletionBody as buildChatCompletionBodyMain,
+  resolveDefaultModel as resolveDefaultModelMain,
+  extractModelIds as extractModelIdsMain,
+  transientStatusMessage as transientStatusMessageMain,
+} from '../api/_lib/providerPolicy.js';
+// Phase-23 shared job-queue core: THE single implementation of every
+// ai_job_* statement — the web bridge (browserBridge.ts) executes this
+// exact code against PGlite. See api/_lib/batchQueueCore.js header.
+import * as batchCore from '../api/_lib/batchQueueCore.js';
 
 /**
  * AI Harness — LLM proxy (Electron main process).
@@ -32,35 +50,48 @@ const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/opena
 // Default model (kept in sync with src/modules/ai/api/browserBridge.ts and
 // the gemini preset in providers.ts — enforced by providerDefaults.test.ts).
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
-const REQUEST_TIMEOUT_MS = 90000;
-// Streaming gets a longer budget than a single completion because a legitimate
-// long report streams for minutes. Must stay BELOW the renderer watchdog
-// (STREAM_TOTAL_TIMEOUT_MS = 120s) so the transport aborts first and the
-// engine's non-streaming fallback still has time to run.
-const STREAM_TIMEOUT_MS = 110000;
-const TEST_TIMEOUT_MS = 30000;
+// Phase-25: host → catalog default model (mirror of providers.ts presets;
+// providerDefaults.test.ts pins the Gemini row). An empty stored model on
+// a non-Gemini host resolves HERE instead of the global Gemini default.
+const PRESET_MODEL_BY_HOST = {
+  'generativelanguage.googleapis.com': 'gemini-3.5-flash-lite',
+  'api.openai.com': 'gpt-4o-mini',
+  'api.anthropic.com': 'claude-sonnet-4-5',
+  'openrouter.ai': 'google/gemini-3.8-flash',
+  'api.groq.com': 'llama-3.3-70b-versatile',
+  'api.deepseek.com': 'deepseek-chat',
+  'api.mistral.ai': 'mistral-medium-latest',
+  'api.together.xyz': 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+  'api.x.ai': 'grok-4',
+  'localhost': 'llama3.1',
+  '127.0.0.1': 'llama3.1',
+  '::1': 'llama3.1',
+};
+// REQUEST_TIMEOUT_MS / STREAM_TIMEOUT_MS / TEST_TIMEOUT_MS: imported from
+// the shared policy core above (streaming stays below the 120s watchdog).
 
 const ENC_PREFIX = 'enc:v1:';
 
-// Do not let a renderer turn the AI proxy into an SSRF primitive or exfiltrate
-// its API key to an arbitrary endpoint. Self-hosted providers can be enabled
-// explicitly through AI_ALLOWED_HOSTS (comma-separated).
-const DEFAULT_PROVIDER_HOSTS = new Set([
-  'api.openai.com',
-  'openrouter.ai',
-  'api.groq.com',
-  'api.together.xyz',
-  'generativelanguage.googleapis.com',
-  'api.typesafe.ai',
-  'localhost',
-  '127.0.0.1',
-  '::1',
-]);
-const configuredProviderHosts = (process.env.AI_ALLOWED_HOSTS || '')
-  .split(',')
-  .map((host) => host.trim().toLowerCase())
-  .filter(Boolean);
-for (const host of configuredProviderHosts) DEFAULT_PROVIDER_HOSTS.add(host);
+// Provider endpoints are FREE choice (product directive 2026-12-13): any
+// host the user configured is reachable — the former host allow-list (and
+// its env knob) was removed after it blocked legitimate providers. The API
+// key goes only to the endpoint the user set, like every other AI client.
+// The remaining transport rule lives in normalizeBaseUrl: https everywhere,
+// except plain http to loopback/private/LAN hosts (local model servers).
+function isLocalHttpHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return true;
+  if (host.endsWith('.local')) return true;
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if (a === 127) return true;                        // 127.0.0.0/8 loopback
+  if (a === 10) return true;                         // 10.0.0.0/8 private
+  if (a === 172 && b >= 16 && b <= 31) return true;  // 172.16.0.0/12 private
+  if (a === 192 && b === 168) return true;           // 192.168.0.0/16 private
+  return false;
+}
 
 // In-memory cache of decrypted API keys, isolated per company.
 // Entries carry a timestamp and expire after 15 minutes: a key rotated
@@ -113,8 +144,12 @@ function pruneRateLog(userId) {
   }
   return { log, now };
 }
+function providerCallCap(settings) {
+  // Phase-2: cap math delegated to the shared policy core (providerPolicy.js).
+  return policyProviderCallCap(settings['ai.rate_limit_hour'], AI_RATE_LIMIT_HOUR);
+}
 function isRateLimited(userId, settings) {
-  const cap = Number(settings['ai.rate_limit_hour']) || AI_RATE_LIMIT_HOUR;
+  const cap = providerCallCap(settings);
   if (cap <= 0) return false; // explicitly disabled
   const { log } = pruneRateLog(userId);
   return log.length >= cap;
@@ -124,6 +159,27 @@ function isRateLimited(userId, settings) {
 function recordProviderCall(userId) {
   const { log, now } = pruneRateLog(userId);
   log.push(now);
+  userCallLog.set(userId, log);
+}
+// Reserve-at-gate acquisition (mirror of browserBridge): closes the
+// concurrent-burst race of check-then-record-on-success. Callers refund
+// on failure returns. Returns false=limited, null=disabled, number=stamp.
+function acquireProviderCall(userId, settings) {
+  if (!userId) return null;
+  const cap = providerCallCap(settings);
+  if (cap <= 0) return null;
+  const { log, now } = pruneRateLog(userId);
+  if (log.length >= cap) return false;
+  log.push(now);
+  userCallLog.set(userId, log);
+  return now;
+}
+function refundProviderCall(userId, stamp) {
+  if (!userId || typeof stamp !== 'number') return;
+  const log = userCallLog.get(userId);
+  if (!log) return;
+  const idx = log.lastIndexOf(stamp);
+  if (idx >= 0) log.splice(idx, 1);
   userCallLog.set(userId, log);
 }
 
@@ -140,10 +196,22 @@ function encryptApiKey(plain) {
   throw new Error('تشفير نظام التشغيل غير متاح لحفظ مفتاح الذكاء الاصطناعي');
 }
 
+/**
+ * Phase-25 envelope sniffing: both transports share the `enc:v1:` prefix
+ * but write INCOMPATIBLE bodies (browser: `iv:ct` base64url with a colon;
+ * desktop: safeStorage base64 without one). A colon-bearing envelope read
+ * here is a FOREIGN (browser-vault) key — report it honestly instead of
+ * claiming 'encrypted-device' while hasApiKey is false.
+ */
+function isForeignEnvelope(stored) {
+  return typeof stored === 'string' && stored.startsWith(ENC_PREFIX) && stored.slice(ENC_PREFIX.length).includes(':');
+}
+
 function decryptApiKey(stored) {
   if (!stored) return null;
   try {
     if (stored.startsWith(ENC_PREFIX)) {
+      if (isForeignEnvelope(stored)) return null; // browser-vault key — unreadable here
       const payload = stored.slice(ENC_PREFIX.length);
       return safeStorage.decryptString(Buffer.from(payload, 'base64'));
     }
@@ -177,14 +245,10 @@ async function resolveApiKey(companyId) {
 }
 
 // ─── Failover (B3) ──────────────────────────────────────────────────────
-// Mirrors src/modules/ai/api/providers.ts (isTransientProviderError +
-// buildFailoverPlan) — duplicated here because the main process cannot
-// import the renderer's TS module. Keep the two in sync: transient means
+// Phase-2: transient classification is IMPORTED from the shared policy core
+// (src/modules/ai/api/providerPolicy.js, aliased above) — one implementation
+// for both transports, no hand-mirroring. Transient means
 // 429/503/529/timeout/overload ONLY; auth/model/validation fail fast.
-function isTransientProviderErrorMain(message) {
-  if (!message) return false;
-  return /\b(429|503|529)\b/.test(message) || /انتهت مهلة|انتهت حصة|overloaded|timeout|مهلة الاتصال|مثقل/i.test(message);
-}
 
 /**
  * Resolve the stored fallback trip, or null when unconfigured/identical.
@@ -197,15 +261,12 @@ async function resolveFallbackTrip(companyId, settings, primary) {
   const rawKey = settings[FALLBACK_KEY_SETTING] || '';
   const apiKey = rawKey ? decryptApiKey(rawKey) || '' : '';
   if (!baseUrl || !model || !apiKey) return null;
-  const sameEndpoint =
-    baseUrl.toLowerCase() === String(primary.baseUrl || '').replace(/\/+$/, '').toLowerCase() &&
-    model === primary.model;
-  if (sameEndpoint) return null;
-  let host = baseUrl;
-  try {
-    host = new URL(baseUrl).hostname;
-  } catch { /* keep raw */ }
-  return { baseUrl, model, apiKey, label: host };
+  // Phase-23 parity fix: return the SHARED plan shape {primary, fallback}
+  // from providerPolicy.buildFailoverPlan — this function used to return a
+  // FLAT trip while both callers dereference plan.fallback.*, so EVERY
+  // desktop failover threw TypeError ("reading 'label'") and the fallback
+  // never ran. The same-endpoint rule lives in the shared builder now.
+  return buildFailoverPlanMain(primary, { baseUrl, model, apiKey });
 }
 
 function mainHostOf(baseUrl) {
@@ -232,13 +293,8 @@ function normalizeBaseUrl(url) {
   } catch {
     throw new Error('عنوان مزود الذكاء الاصطناعي غير صالح');
   }
-  const localProvider = DEFAULT_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())
-    && ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname.toLowerCase());
-  if (parsed.protocol !== 'https:' && !(localProvider && parsed.protocol === 'http:')) {
-    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS');
-  }
-  if (!DEFAULT_PROVIDER_HOSTS.has(parsed.hostname.toLowerCase())) {
-    throw new Error('مزود الذكاء الاصطناعي غير مسموح به');
+  if (parsed.protocol !== 'https:' && !(isLocalHttpHost(parsed.hostname) && parsed.protocol === 'http:')) {
+    throw new Error('يجب أن يستخدم مزود الذكاء الاصطناعي HTTPS (أو HTTP فقط لمزود محلي أو على شبكتك المحلية)');
   }
   return parsed.toString().replace(/\/+$/, '');
 }
@@ -301,16 +357,9 @@ async function callSystemOne({ baseUrl, apiKey, model, state, questions, timeout
 }
 
 async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, temperature, maxTokens, timeoutMs }) {
-  const body = {
-    model,
-    messages,
-    temperature: temperature ?? 0.2,
-    max_tokens: maxTokens ?? 2048,
-  };
-  if (Array.isArray(tools) && tools.length > 0) {
-    body.tools = tools;
-    body.tool_choice = 'auto';
-  }
+  // Phase-25: shared body builder (reasoning models get
+  // max_completion_tokens and no temperature — the legacy shape 400s).
+  const body = buildChatCompletionBodyMain({ model, messages, tools, temperature, maxTokens });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
@@ -332,12 +381,10 @@ async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, tem
     if (!res.ok) {
       // Quota/overload errors get an honest Arabic message (never a raw JSON
       // dump): the batch worker keeps its state, so "تابع" later resumes.
-      if (res.status === 429) {
-        return { success: false, error: 'انتهت حصة الذكاء الاصطناعي مؤقتاً (429) — انتظر دقيقة ثم قل "تابع". الدفعات الجارية محفوظة وتُستأنف من حيث توقفت.' };
-      }
-      if (res.status === 503 || res.status === 529) {
-        return { success: false, error: `مزود الذكاء الاصطناعي مثقل حالياً (${res.status}) — انتظر قليلاً ثم أعد المحاولة. لا شيء نُفِّذ أو فُقد.` };
-      }
+      // Phase-27: classification by STATUS via the shared core (500/502/524
+      // included), not by message-text luck.
+      const transientMsg = transientStatusMessageMain(res.status);
+      if (transientMsg) return { success: false, error: transientMsg };
       const msg = data?.error?.message || data?.message || text?.slice(0, 300) || `HTTP ${res.status}`;
       return { success: false, error: `LLM provider error (${res.status}): ${msg}` };
     }
@@ -356,10 +403,14 @@ async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, tem
               if (key !== 'name' && key !== 'arguments') extras[key] = tc.function[key];
             }
           }
+          const parsedArgs = safeParseArgs(tc?.function?.arguments);
           return {
             id: tc.id,
             name: tc?.function?.name,
-            arguments: safeParseArgs(tc?.function?.arguments),
+            arguments: parsedArgs.arguments,
+            // Phase-23: truncated argument JSON (output ceiling) must be
+            // flagged, never silently downgraded to {} (see types.ts).
+            ...(parsedArgs.argsTruncated ? { argsTruncated: true } : {}),
             function: extras,
           };
         })
@@ -395,8 +446,16 @@ async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, tem
 }
 
 function safeParseArgs(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return {};
-  try { return JSON.parse(raw); } catch { return {}; }
+  if (typeof raw !== 'string' || !raw.trim()) return { arguments: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { arguments: {}, argsTruncated: true };
+    }
+    return { arguments: parsed };
+  } catch {
+    return { arguments: {}, argsTruncated: true };
+  }
 }
 
 // ─── Streaming Provider HTTP calls ───────────────────────────────────────────
@@ -411,18 +470,9 @@ async function* callChatCompletionStream({
   maxTokens,
   timeoutMs,
 }) {
-  const body = {
-    model,
-    messages,
-    temperature: temperature ?? 0.2,
-    max_tokens: maxTokens ?? 2048,
-    stream: true,
-    stream_options: { include_usage: true },
-  };
-  if (Array.isArray(tools) && tools.length > 0) {
-    body.tools = tools;
-    body.tool_choice = 'auto';
-  }
+  const body = buildChatCompletionBodyMain({
+    model, messages, tools, temperature, maxTokens, stream: true,
+  });
 
   const controller = new AbortController();
   // Streaming gets its own (longer) budget — see STREAM_TIMEOUT_MS.
@@ -439,6 +489,11 @@ async function* callChatCompletionStream({
     });
 
     if (!res.ok || !res.body) {
+      // Phase-27: status-classified transient message (shared core) so the
+      // streaming path's failover/retry decisions read the same truth as
+      // complete() instead of regexing raw provider prose.
+      const transientMsg = transientStatusMessageMain(res.status);
+      if (transientMsg) throw new Error(transientMsg);
       const text = await res.text().catch(() => '');
       const msg = text?.slice(0, 300) || `HTTP ${res.status}`;
       throw new Error(`LLM provider error (${res.status}): ${msg}`);
@@ -465,14 +520,22 @@ async function* callChatCompletionStream({
           if (payload === '[DONE]') continue;
           try {
             const chunk = JSON.parse(payload);
+            // Phase-25: usage rides its OWN final chunk (choices: []) with
+            // stream_options.include_usage — capture it BEFORE bailing on
+            // the missing choice, or the session budget sees zero forever.
+            if (chunk.usage) finalUsage = chunk.usage;
             const choice = chunk.choices?.[0];
-            if (!choice) continue;
+            if (!choice) {
+              // Phase-26: a usage-only chunk with NO later finish_reason chunk
+              // would lose finalUsage forever — emit it now (the renderer
+              // reads usage independently of finishReason). Guarded by
+              // finalUsage presence so plain empty choices stay silent.
+              if (finalUsage) yield { type: 'finish', usage: finalUsage };
+              continue;
+            }
 
             const delta = choice.delta || {};
             const finishReason = choice.finish_reason;
-
-            // Usage can appear in the final chunk (OpenAI stream_options)
-            if (chunk.usage) finalUsage = chunk.usage;
 
             if (delta.content) {
               yield { type: 'content', content: delta.content };
@@ -617,7 +680,7 @@ function truncateToolCallForPersist(toolCall) {
  * Title is written on INSERT only — renameSession is the sole title writer.
  * Autosaves always rewrite title from deriveTitle, so writing it on UPDATE
  * would silently clobber every user rename on the next background save. */
-async function persistSession({ companyId, userId, sessionId, title, messages }) {
+async function persistSession({ companyId, userId, sessionId, title, messages, appendOnly = false }) {
   const pool = getPool();
   if (!pool) throw new Error('Database not available');
 
@@ -626,13 +689,26 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
     await client.query('BEGIN');
 
     let sid = sessionId || null;
+    // Phase-0: appendOnly is now HONORED (it was destructured away and
+    // every save rewrote the whole transcript). Appended rows continue
+    // the persisted sort_order sequence (MAX+1...), mirroring the bridge.
+    let sortOffset = 0;
+    if (sid && appendOnly) {
+      const maxRes = await client.query(
+        `SELECT MAX(sort_order) AS max_sort FROM ai_chat_messages
+          WHERE session_id = $1::uuid AND company_id = $2::uuid`,
+        [sid, companyId]
+      );
+      const maxSort = Number(maxRes.rows[0]?.max_sort ?? -1);
+      sortOffset = Number.isFinite(maxSort) && maxSort >= 0 ? maxSort + 1 : 0;
+    }
     if (sid) {
       const upd = await client.query(
         `UPDATE ai_chat_sessions
             SET message_count = $3, updated_at = NOW()
           WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid
         RETURNING id`,
-        [sid, companyId, messages.length, userId]
+        [sid, companyId, appendOnly ? sortOffset + messages.length : messages.length, userId]
       );
       if (upd.rows.length === 0) sid = null; // stale/foreign session — create new
     }
@@ -645,7 +721,8 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
         [companyId, userId, title, messages.length]
       );
       sid = ins.rows[0].id;
-    } else {
+      sortOffset = 0;
+    } else if (!appendOnly) {
       await client.query(
         'DELETE FROM ai_chat_messages WHERE session_id = $1::uuid AND company_id = $2::uuid',
         [sid, companyId]
@@ -656,7 +733,7 @@ async function persistSession({ companyId, userId, sessionId, title, messages })
       const batch = messages.slice(start, start + MESSAGE_BATCH_SIZE);
       const sql = buildMessageBatchInsert(batch.length);
       const flatParams = [];
-      batch.forEach((m, i) => flatParams.push(...messageRowParams(companyId, sid, m, start + i)));
+      batch.forEach((m, i) => flatParams.push(...messageRowParams(companyId, sid, m, sortOffset + start + i)));
       await client.query(sql, flatParams);
     }
 
@@ -737,7 +814,12 @@ export function registerAiHandlers() {
           // OpenAI-compatible endpoint, so 'gemini' is the honest label.
           provider: settings[PROVIDER_SETTING] || 'gemini',
           baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
-          model: settings[MODEL_SETTING] || DEFAULT_MODEL,
+          model: resolveDefaultModelMain({
+            model: settings[MODEL_SETTING],
+            baseUrl: settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
+            presetDefaults: PRESET_MODEL_BY_HOST,
+            globalDefault: DEFAULT_MODEL,
+          }),
           enabled: settings[ENABLED_SETTING] !== 'false',
           hasApiKey: Boolean(apiKey),
           maskedKey: maskKey(storedKey || envKey),
@@ -745,7 +827,9 @@ export function registerAiHandlers() {
           // Honest at-rest state: legacy plaintext rows are still readable and
           // must not be reported as encrypted (the UI warns accordingly).
           keyStorage: storedRaw
-            ? (storedRaw.startsWith(ENC_PREFIX) ? 'encrypted-device' : 'plaintext-legacy')
+            ? (isForeignEnvelope(storedRaw)
+                ? 'foreign-envelope'
+                : storedRaw.startsWith(ENC_PREFIX) ? 'encrypted-device' : 'plaintext-legacy')
             : 'none',
           browserDisabled: settings['ai.browser_disabled'] === 'true',
           tokenBudget: (() => {
@@ -776,6 +860,22 @@ export function registerAiHandlers() {
       if (!auth.ok) return { success: false, error: auth.error };
       const companyId = auth.session.user.companyId;
       const { provider, baseUrl, model, apiKey, enabled, tokenBudget, revokeKey } = payload;
+
+      // Phase-25 VALIDATE-FIRST (both transports): an invalid token budget
+      // must reject BEFORE anything is written — the old ordering persisted
+      // provider/baseUrl/model/etc. and then errored, corrupting a
+      // previously-good config behind an error toast. Model names are FREE
+      // text (2026-12-13): no client-side gate — the provider's own
+      // test-connection ping is the only validator.
+      if (tokenBudget !== undefined && tokenBudget !== null) {
+        const n = Number(tokenBudget);
+        if (!Number.isFinite(n) || n < 0) {
+          return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
+        }
+      }
+      if (typeof apiKey === 'string' && apiKey !== '' && !apiKey.trim()) {
+        return { success: false, error: 'مفتاح API فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
+      }
 
       // Revocation deletes the stored key entirely (rotation = revoke here,
       // then paste the new provider-side key). Runs before apiKey handling.
@@ -812,16 +912,9 @@ export function registerAiHandlers() {
         await upsertAiSetting(companyId, 'ai.browser_disabled', payload.browserDisabled ? 'true' : 'false');
       }
       if (tokenBudget !== undefined) {
-        // 0/null = unlimited. Reject NaN/negatives loudly (mirror browserBridge).
-        if (tokenBudget !== null) {
-          const n = Number(tokenBudget);
-          if (!Number.isFinite(n) || n < 0) {
-            return { success: false, error: 'ميزانية الـ tokens يجب أن تكون رقماً موجباً أو صفراً (غير محدود)' };
-          }
-          await upsertAiSetting(companyId, 'ai.token_budget_per_session', String(Math.floor(n)));
-        } else {
-          await upsertAiSetting(companyId, 'ai.token_budget_per_session', '0');
-        }
+        // 0/null = unlimited. Validated above (validate-first) — plain write.
+        const n = tokenBudget === null ? 0 : Math.floor(Number(tokenBudget));
+        await upsertAiSetting(companyId, 'ai.token_budget_per_session', String(n));
       }
 
       if (typeof apiKey === 'string' && apiKey.trim()) {
@@ -831,13 +924,45 @@ export function registerAiHandlers() {
         // Explicit empty string clears the key.
         await upsertAiSetting(companyId, KEY_SETTING, '');
         cachedApiKeys.delete(companyId);
-      } else if (typeof apiKey === 'string') {
-        // Whitespace-only: ambiguous between save and clear — refuse
-        // loudly instead of silently doing nothing.
-        return { success: false, error: 'مفتاح API فارغ (مسافات فقط) — أدخل مفتاحاً صالحاً أو اترك الحقل فارغاً تماماً للإبقاء على الحالي' };
       }
+      // (whitespace-only apiKey already refused in validate-first above)
 
       return { success: true };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Phase-25 live model catalog: GET {baseUrl}/models (free GET — NOT
+  // metered, no completion is billed). Same auth pair as test-connection;
+  // key = typed payload key or the stored one. Providers without a
+  // /models endpoint answer honestly (the UI keeps freeform entry).
+  ipcMain.handle('ai:list-models', async (event, payload = {}) => {
+    try {
+      let auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.settings' });
+      if (!auth.ok) {
+        const alt = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
+        if (!alt.ok) return { success: false, error: auth.error };
+        auth = alt;
+      }
+      const companyId = auth.session.user.companyId;
+      const key = (typeof payload.apiKey === 'string' && payload.apiKey.trim()) ? payload.apiKey.trim() : await resolveApiKey(companyId);
+      if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
+      const settings = await readAiSettings(companyId);
+      const baseUrl = normalizeBaseUrl(payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: controller.signal,
+        });
+        if (!res.ok) return { success: false, error: `المزود رد ${res.status} على طلب قائمة النماذج` };
+        const data = await res.json().catch(() => null);
+        return { success: true, data: extractModelIdsMain(data) };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -846,24 +971,47 @@ export function registerAiHandlers() {
   // Test connectivity with the configured (or provided) credentials.
   ipcMain.handle('ai:test-connection', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
-      if (!auth.ok) return { success: false, error: auth.error };
+      // Phase-25: same permission pair as save-config + browser bridge —
+      // settings.edit alone locked out ai.settings-only admins who can open
+      // the page but could not test on desktop-PG.
+      let auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.settings' });
+      if (!auth.ok) {
+        const alt = authenticateIpcSession(event, payload.sessionToken, { permission: 'settings.edit' });
+        if (!alt.ok) return { success: false, error: auth.error };
+        auth = alt;
+      }
       const companyId = auth.session.user.companyId;
       const { baseUrl, model, apiKey } = payload;
+      // Free model choice: no client-side name gate — the ping below asks
+      // the real provider, which answers honestly for unknown models.
       const key = apiKey || (await resolveApiKey(companyId));
       if (!key) return { success: false, error: 'لا يوجد مفتاح API — أدخل المفتاح أولاّ' };
 
       const settings = await readAiSettings(companyId);
+      // Metered (Phase-0): test-connection is a paid provider ping and was
+      // previously an unmetered free route.
+      const testStamp = acquireProviderCall(auth.session.user.id, settings);
+      if (testStamp === false) return { success: false, error: rateLimitMessage() };
+      const effBaseUrl = baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
+      const effModel = resolveDefaultModelMain({
+        model: model || settings[MODEL_SETTING],
+        baseUrl: effBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       const result = await callChatCompletion({
-        baseUrl: baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL,
+        baseUrl: effBaseUrl,
         apiKey: key,
-        model: model || settings[MODEL_SETTING] || DEFAULT_MODEL,
+        model: effModel,
         messages: [{ role: 'user', content: 'ping' }],
         maxTokens: 1,
         timeoutMs: TEST_TIMEOUT_MS,
       });
-      if (!result.success) return result;
-      return { success: true, data: { model: model || settings[MODEL_SETTING] || DEFAULT_MODEL } };
+      if (!result.success) {
+        refundProviderCall(auth.session.user.id, testStamp);
+        return result;
+      }
+      return { success: true, data: { model: effModel } };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -871,6 +1019,8 @@ export function registerAiHandlers() {
 
   // Main completion endpoint used by the chat engine.
   ipcMain.handle('ai:complete', async (event, payload = {}) => {
+    let acquiredStamp = null;
+    let meterUserId = null;
     try {
       const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
       if (!auth.ok) return { success: false, error: auth.error };
@@ -892,17 +1042,25 @@ export function registerAiHandlers() {
       if (settings[ENABLED_SETTING] === 'false') {
         return { success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' };
       }
-      if (isRateLimited(auth.session.user.id, settings)) {
+      meterUserId = auth.session.user.id;
+      acquiredStamp = acquireProviderCall(meterUserId, settings);
+      if (acquiredStamp === false) {
         return { success: false, error: rateLimitMessage() };
       }
 
       const apiKey = await resolveApiKey(companyId);
       if (!apiKey) {
+        refundProviderCall(meterUserId, acquiredStamp);
         return { success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' };
       }
 
       const primaryBaseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const primaryModel = settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const primaryModel = resolveDefaultModelMain({
+        model: settings[MODEL_SETTING],
+        baseUrl: primaryBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       const completion = await callChatCompletion({
         baseUrl: primaryBaseUrl,
         apiKey,
@@ -913,19 +1071,24 @@ export function registerAiHandlers() {
         maxTokens,
       });
       if (completion.success) {
-        recordProviderCall(auth.session.user.id);
         return completion;
       }
       // B3 failover: ONE extra attempt on the fallback route when the
       // primary fails transiently. Anything else fails fast.
-      if (!isTransientProviderErrorMain(completion.error)) return completion;
+      if (!isTransientProviderErrorMain(completion.error)) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return completion;
+      }
       const host = mainHostOf(primaryBaseUrl);
       const plan = await resolveFallbackTrip(companyId, settings, {
         baseUrl: primaryBaseUrl,
         model: primaryModel,
         apiKey,
       });
-      if (!plan) return completion;
+      if (!plan) {
+        refundProviderCall(meterUserId, acquiredStamp);
+        return completion;
+      }
       console.warn(`[ai] failover: primary ${host} failed transiently — retrying once on ${plan.fallback.label}`);
       const second = await callChatCompletion({
         baseUrl: plan.fallback.baseUrl,
@@ -937,11 +1100,12 @@ export function registerAiHandlers() {
         maxTokens,
       });
       if (second.success) {
-        recordProviderCall(auth.session.user.id);
         return { success: true, data: { ...second.data, failoverFrom: host } };
       }
+      refundProviderCall(meterUserId, acquiredStamp);
       return completion;
     } catch (err) {
+      refundProviderCall(meterUserId, acquiredStamp);
       return { success: false, error: err.message };
     }
   });
@@ -958,7 +1122,13 @@ export function registerAiHandlers() {
       const key = typeof apiKey === 'string' && apiKey.trim() ? apiKey.trim() : null;
       if (!key) return { success: false, error: 'JEV API key required — أدخل المفتاح في إعدادات JEV' };
       const settings = await readAiSettings(auth.session.user.companyId).catch(() => ({}));
-      if (isRateLimited(auth.session.user.id, settings)) {
+      // Phase-27 kill-switch parity: ai.enabled gates JEV proxy calls too
+      // (previously JEV bypassed both switches entirely while chat was off).
+      if (settings[ENABLED_SETTING] === 'false') {
+        return { success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' };
+      }
+      const jevStamp = acquireProviderCall(auth.session.user.id, settings);
+      if (jevStamp === false) {
         return { success: false, error: rateLimitMessage() };
       }
       const result = await callSystemOne({
@@ -969,7 +1139,7 @@ export function registerAiHandlers() {
         questions,
         timeoutMs: 20000,
       });
-      if (result.success) recordProviderCall(auth.session.user.id);
+      if (!result.success) refundProviderCall(auth.session.user.id, jevStamp);
       return result;
     } catch (err) {
       return { success: false, error: err.message };
@@ -1028,6 +1198,8 @@ export function registerAiHandlers() {
       if (streamId) forgetStream(streamId);
       if (senderAlive()) event.sender.send(doneCh, result);
     };
+    let acquiredStamp = null;
+    let meterUserId = null;
     try {
       const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
       if (!auth.ok) {
@@ -1065,19 +1237,27 @@ export function registerAiHandlers() {
         sendDone({ success: false, error: 'المساعد الذكي معطّل — فعّله من إعدادات الذكاء الاصطناعي' });
         return;
       }
-      if (isRateLimited(auth.session.user.id, settings)) {
+      meterUserId = auth.session.user.id;
+      acquiredStamp = acquireProviderCall(meterUserId, settings);
+      if (acquiredStamp === false) {
         sendDone({ success: false, error: rateLimitMessage() });
         return;
       }
 
       const apiKey = await resolveApiKey(companyId);
       if (!apiKey) {
+        refundProviderCall(meterUserId, acquiredStamp);
         sendDone({ success: false, error: 'لم يتم ضبط مفتاح API — افتح إعدادات الذكاء الاصطناعي' });
         return;
       }
 
       const primaryBaseUrl = settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;
-      const primaryModel = settings[MODEL_SETTING] || DEFAULT_MODEL;
+      const primaryModel = resolveDefaultModelMain({
+        model: settings[MODEL_SETTING],
+        baseUrl: primaryBaseUrl,
+        presetDefaults: PRESET_MODEL_BY_HOST,
+        globalDefault: DEFAULT_MODEL,
+      });
       // B3 failover needs the loop restartable: pre-chunk failures may
       // re-open on the fallback, post-chunk failures must not (no resume).
       let emitted = false;
@@ -1112,7 +1292,10 @@ export function registerAiHandlers() {
 
       try {
         const outcome = await runWith({ baseUrl: primaryBaseUrl, apiKey, model: primaryModel });
-        if (outcome === 'abandoned') return;
+        if (outcome === 'abandoned') {
+          refundProviderCall(meterUserId, acquiredStamp);
+          return;
+        }
       } catch (err) {
         // Pre-chunk transient failure ⇒ ONE fallback attempt from scratch.
         const host = mainHostOf(primaryBaseUrl);
@@ -1126,11 +1309,14 @@ export function registerAiHandlers() {
         if (!plan) throw err;
         console.warn(`[ai] failover: primary ${host} failed pre-stream — retrying once on ${plan.fallback.label}`);
         const retry = await runWith(plan.fallback);
-        if (retry === 'abandoned') return;
+        if (retry === 'abandoned') {
+          refundProviderCall(meterUserId, acquiredStamp);
+          return;
+        }
       }
-      recordProviderCall(auth.session.user.id);
       sendDone({ success: true });
     } catch (err) {
+      refundProviderCall(meterUserId, acquiredStamp);
       sendDone({ success: false, error: err.message });
     }
   });
@@ -1209,10 +1395,15 @@ export function registerAiHandlers() {
       if (!auth.ok) return { success: false, error: auth.error };
       const companyId = auth.session.user.companyId;
       const userId = auth.session.user.id;
-      const { sessionId, title, messages } = payload;
+      const { sessionId, title, messages, appendOnly } = payload;
       if (!isValidChatMessages(messages)) return { success: false, error: 'messages must be a valid chat array' };
       const safeTitle = typeof title === 'string' ? title.slice(0, 200) : null;
-      const sid = await persistSession({ companyId, userId, sessionId, title: safeTitle, messages });
+      // Phase-23 parity fix: appendOnly MUST reach persistSession. Dropping
+      // it here meant desktop re-saved only the un-persisted TAIL and
+      // DELETEd the whole transcript first — after the second turn a
+      // reload showed just the last messages (web honored the flag). The
+      // append-aware path in persistSession existed but was dead via IPC.
+      const sid = await persistSession({ companyId, userId, sessionId, title: safeTitle, messages, appendOnly: appendOnly === true });
       return { success: true, data: { sessionId: sid } };
     } catch (err) {
       return { success: false, error: err.message };
@@ -1321,701 +1512,310 @@ export function registerAiHandlers() {
   });
 
   // ─── Job queue (ai_job_batches + ai_job_items) ──────────────────────────
-  // Batches group many tool calls under ONE user approval. The renderer
-  // worker claims queued items (FOR UPDATE SKIP LOCKED) and executes each
-  // through the normal tool executor. Identity is session-derived, exactly
-  // like the chat channels above — never trusted from the payload.
+  // Phase-23: EVERY statement lives in the shared core
+  // (api/_lib/batchQueueCore.js) — the exact same implementation the web
+  // bridge executes against PGlite. This section is session auth + IPC
+  // shapes only; there is deliberately no SQL here any more. (The previous
+  // ~660-line copy had drifted from the web copy in user-visible ways: a
+  // 500-item "enqueue in chunks" rejection, a missing {{ref}} claim gate,
+  // and diverged result truncation — see the core's header.)
+  // Identity is session-derived, exactly like the chat channels above —
+  // never trusted from the payload.
 
-  // Flip a running batch to done/partial once nothing is queued or running.
-  // P3 defense-in-depth: the terminal flip is additionally scoped to the
-  // caller's own row. All callers verified company+user already; this only
-  // makes a cross-user flip impossible rather than merely unreachable.
-  async function finalizeBatch(pool, batchId, companyId, userId) {
-    const res = await pool.query(
-      `UPDATE ai_job_batches
-          SET status = CASE WHEN (failed_count + skipped_count) > 0 THEN 'partial' ELSE 'done' END,
-              updated_at = NOW()
-        WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid AND status = 'running'
-          AND NOT EXISTS (
-            SELECT 1 FROM ai_job_items
-            WHERE batch_id = $1::uuid AND status IN ('queued', 'running')
-          )
-        RETURNING status`,
-      [batchId, companyId, userId || null]
-    );
-    return res.rows.length > 0 ? res.rows[0].status : null;
+  function batchExec(pool) {
+    return {
+      query: (sql, params) => pool.query(sql, params).then((r) => r.rows),
+      transaction: async (fn) => {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const out = await fn((sql, params) => client.query(sql, params).then((r) => r.rows));
+          await client.query('COMMIT');
+          return out;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        } finally {
+          client.release();
+        }
+      },
+    };
   }
 
-  function isValidBatchItem(it) {
-    return (
-      it &&
-      typeof it.tool_name === 'string' && it.tool_name.trim() &&
-      it.args !== null && typeof it.args === 'object' && !Array.isArray(it.args) &&
-      typeof it.idempotency_key === 'string' && it.idempotency_key.trim() &&
-      (it.after_seq === null || it.after_seq === undefined || Number.isInteger(it.after_seq)) &&
-      (it.label === undefined || it.label === null || typeof it.label === 'string') &&
-      (it.ref === undefined || it.ref === null || typeof it.ref === 'string')
-    );
+  function batchAuth(event, payload) {
+    const auth = authenticateIpcSession(event, payload?.sessionToken, { permission: 'ai.use' });
+    if (!auth.ok) return { error: auth.error };
+    return { companyId: auth.session.user.companyId, userId: auth.session.user.id };
   }
 
-  // Create a batch header + its items atomically (idempotent re-enqueue via
-  // ON CONFLICT on (batch_id, idempotency_key)).
+  function batchPoolOrNull() {
+    const pool = getPool();
+    return pool || null;
+  }
+
   ipcMain.handle('ai:batch-create', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { title, kind, sessionId, items } = payload;
-      if (!Array.isArray(items) || items.length === 0) {
-        return { success: false, error: 'items must be a non-empty array' };
-      }
-      if (items.length > 500) {
-        return { success: false, error: 'items exceeds 500 per call — enqueue in chunks' };
-      }
-      if (!items.every(isValidBatchItem)) {
-        return { success: false, error: 'every item needs tool_name, args object and idempotency_key' };
-      }
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const header = await client.query(
-          `INSERT INTO ai_job_batches (company_id, user_id, session_id, kind, title, total_count, status)
-           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6, 'pending')
-           RETURNING id`,
-          [
-            companyId,
-            userId,
-            typeof sessionId === 'string' && sessionId ? sessionId : null,
-            typeof kind === 'string' ? kind.slice(0, 40) : 'mixed',
-            typeof title === 'string' ? title.slice(0, 200) : null,
-            items.length,
-          ]
-        );
-        const batchId = header.rows[0].id;
-        const placeholders = [];
-        const params = [batchId, companyId];
-        items.forEach((it, i) => {
-          const base = 2 + i * 7;
-          placeholders.push(
-            `($2::uuid, $1::uuid, $${base + 1}, $${base + 2}, $${base + 3}::jsonb, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`
-          );
-          params.push(
-            i,
-            String(it.tool_name).slice(0, 120),
-            JSON.stringify(it.args),
-            it.after_seq === null || it.after_seq === undefined ? null : it.after_seq,
-            String(it.idempotency_key).slice(0, 200),
-            typeof it.label === 'string' && it.label ? it.label.slice(0, 200) : null,
-            typeof it.ref === 'string' && it.ref ? it.ref.slice(0, 100) : null
-          );
-        });
-        const ins = await client.query(
-          `INSERT INTO ai_job_items
-             (company_id, batch_id, seq, tool_name, args, after_seq, idempotency_key, label, ref)
-           VALUES ${placeholders.join(', ')}
-           ON CONFLICT (batch_id, idempotency_key) DO NOTHING
-           RETURNING id`,
-          params
-        );
-        // P2 fix: total_count must equal the DEDUPED insert count, not
-        // items.length. Intra-payload idempotency collisions (same
-        // tool+args twice) silently dropped the duplicate while the header
-        // kept the pre-dedupe count — progress math then showed phantom
-        // 'remaining' on a done batch forever.
-        await client.query(
-          `UPDATE ai_job_batches SET total_count = $2, updated_at = NOW() WHERE id = $1::uuid`,
-          [batchId, ins.rows.length]
-        );
-        await client.query('COMMIT');
-        return { success: true, data: { batchId, total: ins.rows.length, inserted: ins.rows.length } };
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {});
-        throw err;
-      } finally {
-        client.release();
-      }
+      const data = await batchCore.createBatch(batchExec(pool), {
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        title: payload.title ?? null,
+        kind: payload.kind,
+        sessionId: payload.sessionId ?? null,
+        status: payload.status,
+        expectedCount: payload.expectedCount ?? null,
+        requestHash: payload.requestHash ?? null,
+        postRequested: payload.postRequested === true,
+        items: payload.items,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Claim the next ready items (deps satisfied) and mark them running.
-  // SKIP LOCKED keeps concurrent workers from stepping on each other.
+  // Phase-23 plan→append→commit: stage more items into a DRAFT batch.
+  ipcMain.handle('ai:batch-append', async (event, payload = {}) => {
+    try {
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.appendBatchItems(batchExec(pool), {
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        batchId: payload.batchId,
+        items: payload.items,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Phase-23: seal a draft (draft → pending) — the one approval point.
+  ipcMain.handle('ai:batch-commit', async (event, payload = {}) => {
+    try {
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.commitBatch(batchExec(pool), {
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        batchId: payload.batchId,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('ai:batch-claim', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId, limit } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      // P1 parity fix (mirrors browserBridge + BATCH_CLAIM_LIMIT=10): was 100,
-      // silently breaking the "cancel honored within ~9 items" guarantee and
-      // leaving 100-row running windows for recover on this transport only.
-      const take = Math.max(1, Math.min(Number(limit) || 10, 10));
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const res = await pool.query(
-        `WITH claimed AS (
-           SELECT i.id FROM ai_job_items i
-           WHERE i.batch_id = $1::uuid AND i.company_id = $2::uuid AND i.status = 'queued'
-             AND i.attempts < 4
-              AND (i.after_seq IS NULL OR i.after_seq IN (
-                SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'done'
-              ))
-             AND EXISTS (
-               SELECT 1 FROM ai_job_batches b
-               WHERE b.id = $1::uuid AND b.company_id = $2::uuid
-                 AND b.user_id = $4::uuid AND b.status IN ('pending', 'running')
-             )
-           ORDER BY i.seq LIMIT $3
-           FOR UPDATE SKIP LOCKED
-         ),
-         -- Lease protocol (migration 0028): touched refreshes THIS
-         -- worker's own running leases every round (no extra channel);
-         -- updated stamps new claims with (workerId, +30min). Recover
-         -- only fails EXPIRED leases, never a live worker's items.
-    touched AS (
-           UPDATE ai_job_items SET claim_expires_at = NOW() + INTERVAL '30 minutes', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-             AND $5::varchar IS NOT NULL AND claimed_by = $5::varchar
-         ),
-    updated AS (
-           UPDATE ai_job_items u SET status = 'running', attempts = u.attempts + 1,
-             claimed_by = $5::varchar,
-             claim_expires_at = CASE WHEN $5::varchar IS NULL THEN NULL ELSE NOW() + INTERVAL '30 minutes' END,
-             updated_at = NOW()
-           FROM claimed WHERE u.id = claimed.id
-           RETURNING u.id
-         ),
-         bh AS (
-           UPDATE ai_job_batches SET status = 'running', updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid AND status = 'pending'
-           RETURNING id
-         )
-         SELECT i.id, i.seq, i.tool_name, i.args, i.after_seq, i.label, i.ref, i.attempts
-           FROM ai_job_items i JOIN updated ON updated.id = i.id
-          ORDER BY i.seq`,
-        (()=>{ const w = typeof payload.workerId === 'string' && payload.workerId ? String(payload.workerId).slice(0, 64) : null; return [batchId, companyId, take, userId, w]; })()
-      );
-      return {
-        success: true,
-        data: res.rows.map((r) => ({
-          id: r.id,
-          seq: Number(r.seq),
-          toolName: r.tool_name,
-          args: parseItemArgs(r.args),
-          afterSeq: r.after_seq === null ? null : Number(r.after_seq),
-          label: r.label || null,
-          ref: r.ref || null,
-          resultData: null,
-          status: 'running',
-          lastError: null,
-          errorCode: null,
-          resultRef: null,
-          attempts: Number(r.attempts) || 0,
-        })),
-      };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.claimBatch(batchExec(pool), {
+        companyId: ctx.companyId,
+        userId: ctx.userId,
+        batchId: payload.batchId,
+        limit: payload.limit,
+        workerId: payload.workerId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Mark one claimed item done and bump the batch counter.
   ipcMain.handle('ai:batch-item-done', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
       const { batchId, itemId, resultRef, resultData } = payload;
       if (!batchId || !itemId) return { success: false, error: 'batchId and itemId are required' };
-      const pool = getPool();
-      if (!pool) return { success: false, error: 'Database not available' };
-      // P3 fix: truncate (ids first) instead of nulling oversized payloads.
-      // Mirrors truncateScalarsForPersist() in src/modules/ai/engine/
-      // batchQueue.ts (the canonical version — keep the two in sync).
-      // NULL result_data orphaned dependents on resume (UNRESOLVED_REF
-      // despite a succeeded parent).
-      let resultJson = null;
-      try {
-        const srcObj = typeof resultData === 'string' ? JSON.parse(resultData) : (resultData ?? null);
-        const rankKey = (k) => (k === 'id' ? 0 : /Id$/.test(k) ? 1 : /Number$/.test(k) ? 2 : 3);
-        const entries = (srcObj && typeof srcObj === 'object' && !Array.isArray(srcObj)) ? Object.entries(srcObj) : [];
-        entries.sort((a, b) => rankKey(a[0]) - rankKey(b[0]) || String(a[1]).length - String(b[1]).length);
-        const shrunk = {};
-        for (const [k, v] of entries) {
-          const trial = JSON.stringify({ ...shrunk, [k]: v });
-          if (trial.length <= 2000) { shrunk[k] = v; continue; }
-          if (typeof v === 'string' && rankKey(k) <= 2) {
-            const room = 2000 - JSON.stringify(shrunk).length - k.length - 8;
-            if (room > 12) shrunk[k] = v.slice(0, room);
-          }
-        }
-        const raw = Object.keys(shrunk).length > 0 ? JSON.stringify(shrunk) : null;
-        resultJson = raw && raw.length <= 2000 ? raw : null;
-      } catch { resultJson = null; }
-      const upd = await pool.query(
-        `WITH upd AS (
-           UPDATE ai_job_items SET status = 'done', result_ref = $4, result_data = $6::jsonb, updated_at = NOW()
-           WHERE id = $1::uuid AND batch_id = $2::uuid AND company_id = $3::uuid AND status = 'running'
-           RETURNING id
-         )
-         UPDATE ai_job_batches b SET done_count = done_count + (SELECT COUNT(*) FROM upd), updated_at = NOW()
-         WHERE b.id = $2::uuid AND b.company_id = $3::uuid AND b.user_id = $5::uuid
-         RETURNING (SELECT COUNT(*) FROM upd) AS updated`,
-        [itemId, batchId, companyId, typeof resultRef === 'string' ? resultRef.slice(0, 200) : null, userId, resultJson]
-      );
-      if (!upd.rows.length || Number(upd.rows[0].updated) === 0) {
-        return { success: false, error: 'Item not found or not running' };
-      }
-      const finalStatus = await finalizeBatch(pool, batchId, companyId, userId);
-      return { success: true, data: { finalStatus } };
+      const data = await batchCore.itemDone(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId, itemId, resultRef, resultData,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Mark one claimed item failed (or requeue for retry) and skip everything
-  // downstream of it — dependents can never become ready once their parent
-  // fails permanently, so they must not linger as queued forever.
   ipcMain.handle('ai:batch-item-fail', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
       const { batchId, itemId, error, errorCode, retryable } = payload;
       if (!batchId || !itemId) return { success: false, error: 'batchId and itemId are required' };
-      const pool = getPool();
-      if (!pool) return { success: false, error: 'Database not available' };
-      const cur = await pool.query(
-        `SELECT i.seq, i.attempts FROM ai_job_items i
-          JOIN ai_job_batches b ON b.id = i.batch_id
-         WHERE i.id = $1::uuid AND i.batch_id = $2::uuid AND i.company_id = $3::uuid
-           AND b.user_id = $4::uuid AND i.status = 'running'`,
-        [itemId, batchId, companyId, userId]
-      );
-      if (cur.rows.length === 0) return { success: false, error: 'Item not found or not running' };
-      const attempts = Number(cur.rows[0].attempts) || 0;
-      const safeError = typeof error === 'string' ? error.slice(0, 2000) : 'خطأ غير معروف';
-      const safeCode = typeof errorCode === 'string' ? errorCode.slice(0, 40) : null;
-      if (retryable !== false && attempts < 4) {
-        await pool.query(
-          `UPDATE ai_job_items SET status = 'queued', last_error = $2, error_code = $3, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $4::uuid`,
-          [itemId, safeError, safeCode, companyId]
-        );
-        return { success: true, data: { retried: true, attempts } };
-      }
-      // P2 fix: fail + doomed-skip + counters in ONE statement (was three
-      // separate queries — a crash between the fail UPDATE and the skip
-      // left queued orphans with a failed parent that nothing could ever
-      // clean: unclaimable, invisible to recover, stuck running forever).
-      // The embedded status guard + failed_n check preserve the
-      // 'not running' contract when a concurrent actor moved the row.
-      const doneRes = await pool.query(
-        `WITH RECURSIVE failed AS (
-           UPDATE ai_job_items SET status = 'failed', last_error = $2, error_code = $3, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $4::uuid AND status = 'running'
-           RETURNING seq
-         ),
-         doomed(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $5::uuid AND after_seq IN (SELECT seq FROM failed)
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN doomed d ON i.after_seq = d.seq
-           WHERE i.batch_id = $5::uuid
-         ),
-         skipped AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: فشل عنصر يعتمد عليه', updated_at = NOW()
-           WHERE batch_id = $5::uuid AND company_id = $4::uuid AND status = 'queued'
-             AND seq IN (SELECT seq FROM doomed)
-           RETURNING seq
-         ),
-         cnt AS (
-           UPDATE ai_job_batches SET failed_count = failed_count + (SELECT COUNT(*) FROM failed),
-             skipped_count = skipped_count + (SELECT COUNT(*) FROM skipped), updated_at = NOW()
-           WHERE id = $5::uuid AND company_id = $4::uuid AND user_id = $6::uuid
-         )
-         SELECT (SELECT COUNT(*) FROM failed) AS failed_n, (SELECT COUNT(*) FROM skipped) AS skipped_n`,
-        [itemId, safeError, safeCode, companyId, batchId, userId]
-      );
-      const failedN = Number(doneRes.rows?.[0]?.failed_n || 0);
-      const skippedN = Number(doneRes.rows?.[0]?.skipped_n || 0);
-      if (failedN === 0) return { success: false, error: 'Item not found or not running' };
-      const finalStatus = await finalizeBatch(pool, batchId, companyId, userId);
-      return { success: true, data: { retried: false, skipped: skippedN, finalStatus } };
+      const data = await batchCore.itemFail(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId, itemId, error, errorCode, retryable,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Pause / resume / cancel a batch. Cancel also parks every queued item as
-  // skipped so no worker can pick them up afterwards.
   ipcMain.handle('ai:batch-set-status', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId, status } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      const allowed = {
-        paused: ['pending', 'running'],
-        running: ['paused'],
-        cancelled: ['pending', 'running', 'paused'],
-      };
-      if (!allowed[status]) return { success: false, error: 'status must be paused, running or cancelled' };
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const upd = await pool.query(
-        `UPDATE ai_job_batches SET status = $3, updated_at = NOW()
-         WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $4::uuid
-           AND status = ANY ($5)
-         RETURNING status`,
-        [batchId, companyId, status, userId, allowed[status]]
-      );
-      if (upd.rows.length === 0) return { success: false, error: 'Batch not found or transition not allowed' };
-      let skipped = 0;
-      if (status === 'cancelled') {
-        // P1 fix: park QUEUED items only — running items belong to a live
-        // worker's in-flight chunk; flipping them to skipped while the write
-        // executes produced ledger-vs-record lies. In-flight items finish
-        // honestly via itemDone (bounded: 10-item chunks).
-        const res = await pool.query(
-          `UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: أُلغيت الدفعة', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'queued'
-           RETURNING seq`,
-          [batchId, companyId]
-        );
-        skipped = res.rows.length;
-        await pool.query(
-          `UPDATE ai_job_batches SET skipped_count = skipped_count + $2, updated_at = NOW()
-           WHERE id = $1::uuid AND company_id = $3::uuid`,
-          [batchId, skipped, companyId]
-        );
-      }
-      return { success: true, data: { status, skipped } };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.setBatchStatus(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId,
+        batchId: payload.batchId, status: payload.status,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Zero the whole queue: cancel every live batch (pending/running/paused),
-  // park their queued items as skipped, and close stuck partial batches.
-  // Failed/done item rows are preserved as history — only their actionability
-  // ends (no more resume banners, no orphan workers: the claim gate refuses
-  // cancelled batches and live loops exit on the header flip).
   ipcMain.handle('ai:batch-clear', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const cleared = await pool.query(
-        `WITH live AS (
-           UPDATE ai_job_batches SET status = 'cancelled', updated_at = NOW()
-           WHERE company_id = $1::uuid AND user_id = $2::uuid AND status IN ('pending', 'running', 'paused')
-           RETURNING id
-         ),
-         parked AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: صُفّر الطابور العام', updated_at = NOW()
-           WHERE batch_id IN (SELECT id FROM live) AND company_id = $1::uuid AND status = 'queued'
-           RETURNING batch_id
-         ),
-         bump AS (
-           UPDATE ai_job_batches b SET skipped_count = skipped_count + c.n, updated_at = NOW()
-           FROM (SELECT batch_id, COUNT(*) AS n FROM parked GROUP BY batch_id) c
-           WHERE b.id = c.batch_id
-           RETURNING b.id
-         )
-         SELECT (SELECT COUNT(*) FROM live) AS cancelled, (SELECT COUNT(*) FROM parked) AS skipped`,
-        [companyId, userId]
-      );
-      const stuck = await pool.query(
-        `UPDATE ai_job_batches SET status = 'cancelled', updated_at = NOW()
-         WHERE company_id = $1::uuid AND user_id = $2::uuid AND status = 'partial'
-         RETURNING id`,
-        [companyId, userId]
-      );
-      return {
-        success: true,
-        data: {
-          cancelled: Number(cleared.rows?.[0]?.cancelled || 0),
-          skipped: Number(cleared.rows?.[0]?.skipped || 0),
-          cleared: stuck.rows.length,
-        },
-      };
+      const data = await batchCore.clearQueue(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Requeue failed items of a partial batch (attempts reset) and reopen it.
   ipcMain.handle('ai:batch-retry-failed', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const requeued = await pool.query(
-        `UPDATE ai_job_items SET status = 'queued', attempts = 0,
-           last_error = NULL, error_code = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'failed'
-         RETURNING seq`,
-        [batchId, companyId]
-      );
-      if (requeued.rows.length === 0) return { success: false, error: 'No failed items to retry' };
-      // P2 fix: reverse the doomed cascade. The fail path transitively
-      // SKIPPED every dependent of the failed items; requeueing the failed
-      // ones alone left the whole downstream chain skipped FOREVER (the
-      // user had to rebuild the batch by hand). Un-skip every skipped item
-      // whose dependency chain now resolves to done-or-queued (all failed
-      // ancestors were just requeued above, so only genuinely-blocked
-      // items — e.g. depending on a still-running row — stay skipped).
-      const unskipped = await pool.query(
-        `WITH RECURSIVE revived(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'skipped'
-             AND (after_seq IS NULL OR after_seq IN (SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status IN ('done', 'queued')))
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN revived r ON i.after_seq = r.seq
-           WHERE i.batch_id = $1::uuid AND i.company_id = $2::uuid AND i.status = 'skipped'
-         )
-         UPDATE ai_job_items SET status = 'queued', attempts = 0,
-           last_error = NULL, error_code = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'skipped'
-           AND seq IN (SELECT seq FROM revived)
-         RETURNING seq`,
-        [batchId, companyId]
-      );
-      await pool.query(
-        `UPDATE ai_job_batches SET status = 'running',
-           failed_count = failed_count - $2, skipped_count = skipped_count - $3, updated_at = NOW()
-         WHERE id = $1::uuid AND company_id = $4::uuid AND user_id = $5::uuid
-           AND status IN ('partial', 'paused')`,
-        [batchId, requeued.rows.length, unskipped.rows.length, companyId, userId]
-      );
-      return { success: true, data: { requeued: requeued.rows.length, unskipped: unskipped.rows.length } };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.retryFailedBatch(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Crash recovery: items stuck 'running' belong to a dead worker (reload /
-  // crash / killed tab). They are FAILED — never silently requeued, so a
-  // half-executed financial write can never run twice — and their transitive
-  // dependents skip via the standard cascade. No-op when nothing is stale.
-  // Called by the worker before every run (cheap when clean).
   ipcMain.handle('ai:batch-recover', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const res = await pool.query(
-        `WITH RECURSIVE stale AS (
-           UPDATE ai_job_items SET status = 'failed',
-             last_error = 'توقف التنفيذ — انقطع الـ worker (تعطل الجلسة أو إغلاق التطبيق)',
-             error_code = 'INTERRUPTED', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-            -- Lease gate (migration 0028): only EXPIRED leases are dead workers.
-            AND (claim_expires_at IS NULL OR claim_expires_at < NOW())
-           RETURNING seq
-         ),
-         doomed(seq) AS (
-           SELECT seq FROM ai_job_items WHERE batch_id = $1::uuid AND after_seq IN (SELECT seq FROM stale)
-           UNION
-           SELECT i.seq FROM ai_job_items i JOIN doomed d ON i.after_seq = d.seq
-           WHERE i.batch_id = $1::uuid
-         ),
-         skipped AS (
-           UPDATE ai_job_items SET status = 'skipped',
-             last_error = 'تخطي: توقف عنصر يعتمد عليه', updated_at = NOW()
-           WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'queued'
-             AND seq IN (SELECT seq FROM doomed)
-           RETURNING seq
-         )
-         UPDATE ai_job_batches b
-            SET failed_count = failed_count + (SELECT COUNT(*) FROM stale),
-                skipped_count = skipped_count + (SELECT COUNT(*) FROM skipped),
-                updated_at = NOW()
-          WHERE b.id = $1::uuid AND b.company_id = $2::uuid AND b.user_id = $3::uuid
-            AND b.status IN ('pending', 'running', 'paused')
-         RETURNING (SELECT COUNT(*) FROM stale) AS failed,
-                   (SELECT COUNT(*) FROM skipped) AS skipped`,
-        [batchId, companyId, userId]
-      );
-      const row = res.rows[0] || { failed: '0', skipped: '0' };
-      const finalStatus = await finalizeBatch(pool, batchId, companyId, userId);
-      return {
-        success: true,
-        data: {
-          recoveredFailed: Number(row.failed) || 0,
-          recoveredSkipped: Number(row.skipped) || 0,
-          finalStatus,
-        },
-      };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.recoverBatch(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // P1 stop-wedge fix: release claimed-but-unstarted items back to `queued`
-  // WITHOUT burning an attempt (mirrors browserBridge.batchRelease). Scoped
-  // to OUR workerId — a concurrent live worker's leases are never touched.
-  // The renderer worker calls this on cooperative stop so the next resume
-  // claims immediately instead of wedging behind live 30-minute leases.
+  // Release claimed-but-unstarted items back to `queued` WITHOUT burning an
+  // attempt (cooperative stop) — scoped to the caller's workerId in core.
   ipcMain.handle('ai:batch-release', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId, workerId, itemIds } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      const ids = Array.isArray(itemIds) ? itemIds.filter((x) => typeof x === 'string' && x) : [];
-      if (ids.length === 0) return { success: true, data: { released: 0 } };
-      if (ids.length > 10) return { success: false, error: 'too many itemIds' };
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const inList = ids.map((_, i) => `$${i + 5}::uuid`).join(', ');
-      const res = await pool.query(
-        `UPDATE ai_job_items SET status = 'queued', claimed_by = NULL,
-           claim_expires_at = NULL, updated_at = NOW()
-         WHERE batch_id = $1::uuid AND company_id = $2::uuid AND status = 'running'
-           AND claimed_by = $4::varchar
-           AND id IN (${inList})
-           AND EXISTS (
-             SELECT 1 FROM ai_job_batches b
-             WHERE b.id = $1::uuid AND b.company_id = $2::uuid AND b.user_id = $3::uuid
-           )
-         RETURNING id`,
-        [batchId, companyId, userId, typeof workerId === 'string' ? workerId.slice(0, 64) : null, ...ids]
-      );
-      return { success: true, data: { released: res.rows.length } };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.releaseBatchItems(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId,
+        batchId: payload.batchId, workerId: payload.workerId, itemIds: payload.itemIds,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Full batch state (header + items in seq order) for progress UI + resume.
+  // Lightweight append index (seq/ref/key only — no args payloads).
+  ipcMain.handle('ai:batch-index', async (event, payload = {}) => {
+    try {
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.batchIndex(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Cross-batch twin lookup for the re-entry guard (same request_hash).
+  ipcMain.handle('ai:batch-find-twin', async (event, payload = {}) => {
+    try {
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
+      if (!pool) return { success: false, error: 'Database not available' };
+      const data = await batchCore.findDoneTwin(batchExec(pool), {
+        companyId: ctx.companyId,
+        requestHash: payload.requestHash ?? null,
+        postRequested: payload.postRequested === true,
+        idempotencyKey: payload.idempotencyKey ?? null,
+        excludeBatchId: payload.excludeBatchId,
+      });
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('ai:batch-get', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { batchId } = payload;
-      if (!batchId) return { success: false, error: 'batchId is required' };
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const header = await pool.query(
-        `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-                status, created_at, updated_at
-           FROM ai_job_batches
-          WHERE id = $1::uuid AND company_id = $2::uuid AND user_id = $3::uuid`,
-        [batchId, companyId, userId]
-      );
-      if (header.rows.length === 0) return { success: false, error: 'Batch not found' };
-      const items = await pool.query(
-        `SELECT id, seq, tool_name, args, after_seq, label, ref, status, attempts,
-                last_error, error_code, result_ref, result_data
-           FROM ai_job_items
-          WHERE batch_id = $1::uuid AND company_id = $2::uuid
-          ORDER BY seq ASC`,
-        [batchId, companyId]
-      );
-      const h = header.rows[0];
-      return {
-        success: true,
-        data: {
-          id: h.id,
-          kind: h.kind,
-          title: h.title,
-          totalCount: Number(h.total_count) || 0,
-          doneCount: Number(h.done_count) || 0,
-          failedCount: Number(h.failed_count) || 0,
-          skippedCount: Number(h.skipped_count) || 0,
-          status: h.status,
-          createdAt: h.created_at,
-          updatedAt: h.updated_at,
-          items: items.rows.map((r) => ({
-            id: r.id,
-            seq: Number(r.seq),
-            toolName: r.tool_name,
-            args: parseItemArgs(r.args),
-            afterSeq: r.after_seq === null ? null : Number(r.after_seq),
-            label: r.label || null,
-            ref: r.ref || null,
-            status: r.status,
-            attempts: Number(r.attempts) || 0,
-            lastError: r.last_error,
-            errorCode: r.error_code,
-            resultRef: r.result_ref,
-            resultData: parseResultData(r.result_data),
-          })),
-        },
-      };
+      if (!payload.batchId) return { success: false, error: 'batchId is required' };
+      const data = await batchCore.getBatch(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, batchId: payload.batchId,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // Batches of the caller (newest first) — powers resume-after-restart.
   ipcMain.handle('ai:batch-list', async (event, payload = {}) => {
     try {
-      const auth = authenticateIpcSession(event, payload.sessionToken, { permission: 'ai.use' });
-      if (!auth.ok) return { success: false, error: auth.error };
-      const companyId = auth.session.user.companyId;
-      const userId = auth.session.user.id;
-      const { status } = payload || {};
-      const pool = getPool();
+      const ctx = batchAuth(event, payload);
+      if (ctx.error) return { success: false, error: ctx.error };
+      const pool = batchPoolOrNull();
       if (!pool) return { success: false, error: 'Database not available' };
-      const params = [companyId, userId];
-      let where = 'WHERE company_id = $1::uuid AND user_id = $2::uuid';
-      if (typeof status === 'string' && status) {
-        params.push(status.slice(0, 20));
-        where += ` AND status = $3`;
-      }
-      const res = await pool.query(
-        `SELECT id, kind, title, total_count, done_count, failed_count, skipped_count,
-                status, created_at, updated_at
-           FROM ai_job_batches ${where}
-          ORDER BY updated_at DESC
-          LIMIT 20`,
-        params
-      );
-      return {
-        success: true,
-        data: res.rows.map((h) => ({
-          id: h.id,
-          kind: h.kind,
-          title: h.title,
-          totalCount: Number(h.total_count) || 0,
-          doneCount: Number(h.done_count) || 0,
-          failedCount: Number(h.failed_count) || 0,
-          skippedCount: Number(h.skipped_count) || 0,
-          status: h.status,
-          createdAt: h.created_at,
-          updatedAt: h.updated_at,
-        })),
-      };
+      const data = await batchCore.listBatches(batchExec(pool), {
+        companyId: ctx.companyId, userId: ctx.userId, status: payload.status,
+      });
+      return { success: true, data };
     } catch (err) {
       return { success: false, error: err.message };
     }

@@ -6,12 +6,13 @@ import { normalizeArabic } from '@/core/utils/normalizeArabic';
 import { normalizeDateArg } from '../engine/argNormalizers';
 
 /**
- * Fixed-asset tools — سجل الأصول الثابتة (3 أدوات).
+ * Fixed-asset tools — سجل الأصول الثابتة (5 أدوات).
  *
- * Reads stay behind accounting.view. Creation posts its capitalization JE
- * atomically inside the API (Dr 12101 / Cr treasury|payables|opening), and
- * disposal posts the gain/loss JE — both are write-gated with
- * confirmation-card summaries.
+ * Reads stay behind accounting.view (list, register summary + GL
+ * reconciliation, depreciation preview). Creation posts its capitalization
+ * JE atomically inside the API (Dr 12101 / Cr treasury|payables|opening),
+ * and disposal posts catch-up depreciation + gain/loss JE — both are
+ * write-gated with confirmation-card summaries.
  */
 
 const METHODS = ['straight_line', 'declining_balance'] as const;
@@ -42,6 +43,66 @@ export const fixedAssetTools: ToolDefinition[] = [
           status: a.status,
         })),
         total: (res.data ?? []).length,
+      };
+    },
+  },
+
+  {
+    name: 'accounting.fixed_assets_summary',
+    labelAr: 'ملخص سجل الأصول والمطابقة',
+    descriptionAr: 'يعيد مجاميع سجل الأصول كاملة (تكلفة/مجمع/قيمة دفترية، عدد المستهلك بالكامل، ضمانات قاربت الانتهاء) مع مطابقة السجل لدفتر الأستاذ (حسابا 12101/12102) وحالة التوازن.',
+    permission: 'accounting.view',
+    dangerLevel: 'read',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+    execute: async (_args, ctx) => {
+      const [sum, rec] = await Promise.all([
+        fixedAssetsApi.getFixedAssetsSummary(ctx.companyId),
+        fixedAssetsApi.reconcileFixedAssets(ctx.companyId),
+      ]);
+      if (!sum.success) return { error: sum.error || 'فشل جلب ملخص الأصول' };
+      return {
+        summary: sum.data,
+        reconciliation: rec.success ? rec.data : { error: rec.error },
+      };
+    },
+  },
+
+  {
+    name: 'accounting.preview_depreciation',
+    labelAr: 'معاينة إهلاك شهر',
+    descriptionAr: 'معاينة قراءة فقط لما سيُرحّله تشغيل إهلاك شهر معين (بنود كل أصل وإجمالي الشهر) دون ترحيل أي شيء — استخدمها قبل أي تشغيل. الافتراضي الشهر الحالي.',
+    permission: 'accounting.view',
+    dangerLevel: 'read',
+    parameters: {
+      type: 'object',
+      properties: {
+        year: { type: 'number', description: 'السنة (افتراضي السنة الحالية)' },
+        month: { type: 'number', description: 'الشهر 1-12 (افتراضي الشهر الحالي)' },
+      },
+    },
+    execute: async (args, ctx) => {
+      const today = localToday();
+      const year = args.year === undefined ? Number(today.slice(0, 4)) : Number(args.year);
+      const month = args.month === undefined ? Number(today.slice(5, 7)) : Number(args.month);
+      if (!Number.isInteger(year) || year < 2000 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+        return { error: 'سنة/شهر غير صالحين (2000-2100 / 1-12)' };
+      }
+      const res = await fixedAssetsApi.previewDepreciationRun(ctx.companyId, year, month);
+      if (!res.success) return { error: res.error || 'فشل معاينة الإهلاك' };
+      return {
+        year,
+        month,
+        total: res.data?.total,
+        skipped: res.data?.skipped,
+        lines: (res.data?.lines ?? []).map((l) => ({
+          code: l.code,
+          nameAr: l.nameAr,
+          charge: l.charge,
+          nbvAfter: l.nbvAfter,
+        })),
       };
     },
   },
@@ -190,7 +251,7 @@ export const fixedAssetTools: ToolDefinition[] = [
         ctx.userId
       );
       if (!res.success) return { error: res.error || 'فشل استبعاد الأصل' };
-      return { disposed: true, assetId, reference: res.data?.reference, gain: res.data?.gain, loss: res.data?.loss };
+      return { disposed: true, assetId, reference: res.data?.reference, gain: res.data?.gain, loss: res.data?.loss, catchUpDepreciation: res.data?.catchUpDepreciation };
     },
   },
 ];

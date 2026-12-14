@@ -186,6 +186,8 @@ const HR_POLICY_SETTINGS = [
   { key: 'hr.lateGraceMinutes', value: '15' },
   { key: 'hr.eos.firstYearsMultiplier', value: '0.5' },
   { key: 'hr.eos.beyondYearsMultiplier', value: '1' },
+  { key: 'hr.workStartTime', value: '08:00' },
+  { key: 'hr.payroll.deductUnpaidAbsences', value: 'true' },
   { key: 'hr.payroll.grossUpPosting', value: 'true' },
 ];
 
@@ -539,7 +541,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
   const sequences = [
     // Sales
     { type: 'sales_invoice',     prefix: 'INV-',  start: 1, current: 0,  pad: 6 },
-    { type: 'sales_return',      prefix: 'SRT-',  start: 1, current: 0,  pad: 4 },
+    { type: 'sales_return', prefix: 'SR-', start: 1, current: 0, pad: 4 },
     { type: 'quotation',         prefix: 'QOT-',  start: 1, current: 0,  pad: 4 },
     // POS
     { type: 'pos_receipt',       prefix: 'POS-',  start: 1, current: 0,  pad: 6 },
@@ -831,8 +833,11 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
   for (const c of customerCodes) { const id = await lookupIdByCode('customers', c); if (id) custIds.push({ code: c, id }); }
   const prodInfos = [];
   for (const c of productCodes) {
-    const r = await client.query(`SELECT id, sale_price FROM products WHERE company_id = $1::uuid AND code = $2::text`, [companyId, c]);
-    if (r.rows[0]) prodInfos.push({ code: c, id: r.rows[0].id, price: r.rows[0].sale_price });
+    const r = await client.query(`SELECT id, sale_price, cost_price FROM products WHERE company_id = $1::uuid AND code = $2::text`, [companyId, c]);
+    // cost is carried into the invoice lines as unit_cost — the profit
+    // analysis report computes COGS from qty × unit_cost, so a line without
+    // it makes the whole report read "no data".
+    if (r.rows[0]) prodInfos.push({ code: c, id: r.rows[0].id, price: r.rows[0].sale_price, cost: r.rows[0].cost_price });
   }
   if (custIds.length >= 5 && prodInfos.length >= 9) {
     const sampleInvoices = [
@@ -847,25 +852,23 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
       const vatAmount = Math.round(subtotal * VAT_RATE);
       const totalAmount = subtotal + vatAmount;
       const insRes = await client.query(
-        `INSERT INTO sales_invoices (company_id, invoice_number, customer_id, date, subtotal, vat_amount, total_amount, status, notes, created_by, updated_by)
-         SELECT $1::uuid, $2::text, $3::uuid, $4::date, $5::numeric, $6::numeric, $7::numeric, 'posted', 'فاتورة تجريبية', $8::uuid, $8::uuid
+        `INSERT INTO sales_invoices (company_id, invoice_number, customer_id, date, subtotal, vat_amount, total_amount, currency_code, exchange_rate, base_currency_amount, status, notes, created_by, updated_by)
+         SELECT $1::uuid, $2::text, $3::uuid, $4::date, $5::numeric, $6::numeric, $7::numeric, 'YER', 1, $7::numeric, 'posted', 'فاتورة تجريبية', $8::uuid, $8::uuid
          WHERE NOT EXISTS (SELECT 1 FROM sales_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text)
          RETURNING id;`,
         [companyId, inv.number, custIds[inv.custIdx].id, inv.date, subtotal, vatAmount, totalAmount, adminId]
       );
-      let invId = insRes.rows[0]?.id;
-      if (!invId) {
-        const sel = await client.query(`SELECT id FROM sales_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text`, [companyId, inv.number]);
-        invId = sel.rows[0]?.id;
-      }
+      const invId = insRes.rows[0]?.id;
+      // Phase-25: header NOT EXISTS means it already exists (with lines) —
+      // re-inserting lines on every demo re-run silently duplicated them.
       if (invId) {
         for (const line of inv.lines) {
           const p = prodInfos[line.prodIdx];
           const lineTotal = parseFloat(p.price) * line.qty;
           await client.query(
-            `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total)
-             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, 0, 15, $5::numeric);`,
-            [invId, p.id, line.qty, p.price, lineTotal]
+            `INSERT INTO sales_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_cost)
+             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, $5::numeric, 'YER', 1, $5::numeric, $6::numeric);`,
+            [invId, p.id, line.qty, p.price, lineTotal, p.cost]
           );
         }
       }
@@ -892,11 +895,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, po.number, supIds[po.supIdx].id, po.date, total, adminId]
       );
-      let poId = insRes.rows[0]?.id;
-      if (!poId) {
-        const sel = await client.query(`SELECT id FROM purchase_orders WHERE company_id = $1::uuid AND order_number = $2::text`, [companyId, po.number]);
-        poId = sel.rows[0]?.id;
-      }
+      const poId = insRes.rows[0]?.id;
       if (poId) {
         for (const line of po.lines) {
           await client.query(
@@ -922,22 +921,18 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
       const vatAmount = Math.round(subtotal * VAT_RATE);
       const total = subtotal + vatAmount;
       const insRes = await client.query(
-        `INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, date, subtotal, vat_amount, total_amount, status, notes, created_by, updated_by)
-         SELECT $1::uuid, $2::text, $3::uuid, $4::date, $5::numeric, $6::numeric, $7::numeric, 'posted', 'فاتورة مشتريات تجريبية', $8::uuid, $8::uuid
+        `INSERT INTO purchase_invoices (company_id, invoice_number, supplier_id, date, subtotal, vat_amount, total_amount, currency_code, exchange_rate, base_currency_amount, status, notes, created_by, updated_by)
+         SELECT $1::uuid, $2::text, $3::uuid, $4::date, $5::numeric, $6::numeric, $7::numeric, 'YER', 1, $7::numeric, 'posted', 'فاتورة مشتريات تجريبية', $8::uuid, $8::uuid
          WHERE NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text)
          RETURNING id;`,
         [companyId, pi.number, supIds[pi.supIdx].id, pi.date, subtotal, vatAmount, total, adminId]
       );
-      let piId = insRes.rows[0]?.id;
-      if (!piId) {
-        const sel = await client.query(`SELECT id FROM purchase_invoices WHERE company_id = $1::uuid AND invoice_number = $2::text`, [companyId, pi.number]);
-        piId = sel.rows[0]?.id;
-      }
+      const piId = insRes.rows[0]?.id;
       if (piId) {
         for (const line of pi.lines) {
           await client.query(
-            `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total)
-             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, $5::numeric);`,
+            `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total)
+             VALUES ($1::uuid, $2::uuid, $3::numeric, $4::numeric, $5::numeric, 'YER', 1, $5::numeric);`,
             [piId, prodInfos[line.prodIdx].id, line.qty, line.price, line.qty * line.price]
           );
         }
@@ -964,11 +959,7 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
          RETURNING id;`,
         [companyId, q.number, custIds[q.custIdx].id, q.date, Math.round(total), adminId]
       );
-      let qId = insRes.rows[0]?.id;
-      if (!qId) {
-        const sel = await client.query(`SELECT id FROM quotations WHERE company_id = $1::uuid AND quotation_number = $2::text`, [companyId, q.number]);
-        qId = sel.rows[0]?.id;
-      }
+      const qId = insRes.rows[0]?.id;
       if (qId) {
         for (const line of q.lines) {
           const p = prodInfos[line.prodIdx];

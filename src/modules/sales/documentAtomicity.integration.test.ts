@@ -170,3 +170,69 @@ describe('document rewrite atomicity on a real engine (PGlite)', () => {
     expect(Number(after.head.total_amount)).toBe(Number(before.head.total_amount));
   }, 60_000);
 });
+
+describe('updateQuotation + updateReturn atomicity on a real engine (PGlite)', () => {
+  it('updateQuotation: successful edit swaps lines; failed re-insert leaves intact', async () => {
+    const q = await salesApi.createQuotation({
+      companyId, customerId, quotationNumber: 'TX-Q-1', date: '2026-09-24',
+      subtotal: 100, vatAmount: 0, totalAmount: 100, status: 'draft',
+      lines: [{ productId: productA, quantity: 1, unitPrice: 100, discountPercent: 0, lineTotal: 100 }],
+    } as never);
+    expect(q.success, q.error).toBe(true);
+    const qid = String(q.id);
+
+    const ok = await salesApi.updateQuotation(qid, companyId, {
+      companyId, totalAmount: 250,
+      lines: [
+        { productId: productB, quantity: 2, unitPrice: 100, discountPercent: 0, lineTotal: 200 },
+        { productId: productA, quantity: 1, unitPrice: 50, discountPercent: 0, lineTotal: 50 },
+      ],
+    } as never);
+    expect(ok.success, ok.error).toBe(true);
+    let lines = await query(`SELECT product_id FROM quotation_lines WHERE quotation_id = $1::uuid`, [qid]);
+    expect(lines.rows).toHaveLength(2);
+
+    const before = await query(`SELECT total_amount FROM quotations WHERE id = $1::uuid`, [qid]);
+    const bad = await salesApi.updateQuotation(qid, companyId, {
+      companyId, totalAmount: 999,
+      lines: [{ productId: 'not-a-uuid', quantity: 1, unitPrice: 999, discountPercent: 0, lineTotal: 999 }],
+    } as never);
+    expect(bad.success).toBe(false);
+    lines = await query(`SELECT product_id FROM quotation_lines WHERE quotation_id = $1::uuid`, [qid]);
+    const after = await query(`SELECT total_amount FROM quotations WHERE id = $1::uuid`, [qid]);
+    expect(lines.rows).toHaveLength(2); // unchanged
+    expect(Number((after.rows![0] as Record<string, unknown>).total_amount)).toBe(Number((before.rows![0] as Record<string, unknown>).total_amount));
+  }, 60_000);
+
+  it('updateReturn: successful edit swaps lines; failed re-insert leaves intact', async () => {
+    const r = await salesApi.createReturn({
+      companyId, customerId, returnNumber: 'TX-R-1', date: '2026-09-24',
+      subtotal: 100, vatAmount: 0, totalAmount: 100, reason: 'test', status: 'draft',
+      lines: [{ productId: productA, quantity: 1, unitPrice: 100, lineTotal: 100 }],
+    } as never);
+    expect(r.success, r.error).toBe(true);
+    const rid = String(r.id);
+
+    const ok = await salesApi.updateReturn(rid, companyId, {
+      companyId, totalAmount: 250,
+      lines: [
+        { productId: productB, quantity: 2, unitPrice: 100, lineTotal: 200 },
+        { productId: productA, quantity: 1, unitPrice: 50, lineTotal: 50 },
+      ],
+    } as never);
+    expect(ok.success, ok.error).toBe(true);
+    let lines = await query(`SELECT product_id FROM sales_return_lines WHERE return_id = $1::uuid`, [rid]);
+    expect(lines.rows).toHaveLength(2);
+
+    const before = await query(`SELECT total_amount FROM sales_returns WHERE id = $1::uuid`, [rid]);
+    const bad = await salesApi.updateReturn(rid, companyId, {
+      companyId, totalAmount: 999,
+      lines: [{ productId: 'not-a-uuid', quantity: 1, unitPrice: 999, lineTotal: 999 }],
+    } as never);
+    expect(bad.success).toBe(false);
+    lines = await query(`SELECT product_id FROM sales_return_lines WHERE return_id = $1::uuid`, [rid]);
+    const after = await query(`SELECT total_amount FROM sales_returns WHERE id = $1::uuid`, [rid]);
+    expect(lines.rows).toHaveLength(2); // unchanged
+    expect(Number((after.rows![0] as Record<string, unknown>).total_amount)).toBe(Number((before.rows![0] as Record<string, unknown>).total_amount));
+  }, 60_000);
+});

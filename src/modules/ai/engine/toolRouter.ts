@@ -1,5 +1,6 @@
 import type { LlmMessage } from '../types';
 import { getVisibleTools } from '../tools/registry';
+import { normalizeArabic } from '@/core/utils/normalizeArabic';
 
 /**
  * Tool router — selects a bounded subset of tools to advertise to the LLM
@@ -127,7 +128,7 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
     // P1 (JEV): jev.score_stock rides the inventory intent.
     // Phase 1: search.* removed from advertisement (see sales group note).
     prefixes: [
-      'inventory.', 'read.inventory_kpis', 'read.inventory_valuation', 'jev.score_stock',
+      'inventory.', 'jev.score_stock',
     ],
     keywords: [
       'مخزن', 'مخازن', 'مخزون', 'منتج', 'منتجات', 'صنف', 'أصناف', 'مستودع', 'مستودعات',
@@ -136,7 +137,7 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
   },
   {
     prefixes: [
-      'hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service', 'read.hr_kpis',
+      'hr.', 'read.attendance_summary', 'read.employee_payroll_history', 'read.end_of_service',
     ],
     keywords: [
       'موظف', 'موظفين', 'موظفون', 'راتب', 'رواتب', 'مسير', 'حضور', 'غياب', 'انصراف',
@@ -278,6 +279,25 @@ function recentCalledToolNames(messages: LlmMessage[], lookback: number): string
   return out;
 }
 
+/**
+ * Phase-2 keyword matching on NORMALIZED Arabic (ة/ه، أ/ا folds + lowercase):
+ * "فاتوره" now matches keyword "فاتورة". Short keywords (≤2 chars after
+ * normalization, e.g. "لم" / "z") match only as WHOLE TOKENS — substring
+ * matching made "لم" fire inside علم/حلم/مكالمة and "z" inside Latin names
+ * and UUID fragments, dragging whole domains in on noise.
+ */
+const normalizedKeywordCache = new Map<string, string>();
+function keywordMatches(normText: string, tokens: Set<string>, keywordRaw: string): boolean {
+  let k = normalizedKeywordCache.get(keywordRaw);
+  if (!k) {
+    k = normalizeArabic(keywordRaw);
+    normalizedKeywordCache.set(keywordRaw, k);
+  }
+  if (!k) return false;
+  if (k.length <= 2) return tokens.has(k);
+  return normText.includes(k);
+}
+
 /** Compute the routed tool set for a cycle. */
 export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: ReadonlySet<string> = new Set()): RoutedTools {
   const visible = getVisibleTools();
@@ -295,8 +315,10 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
   let routedByIntent = false;
   const matchedGroups: DomainGroup[] = [];
   if (intentText.trim().length > 0) {
+    const intentNorm = normalizeArabic(intentText);
+    const intentTokens = new Set(intentNorm.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
     for (const group of DOMAIN_GROUPS) {
-      const matches = group.keywords.some((k) => intentText.includes(k));
+      const matches = group.keywords.some((k) => keywordMatches(intentNorm, intentTokens, k));
       if (!matches) continue;
       routedByIntent = true;
       matchedGroups.push(group);

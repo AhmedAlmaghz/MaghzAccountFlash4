@@ -1,9 +1,8 @@
 import type { ToolDefinition } from '../types';
-import { localToday, localDateParts } from '../engine/dateUtils';
+import { localToday } from '../engine/dateUtils';
 import { toDateString } from '@/core/utils/mapPgRow';
 import { accountingApi } from '@/modules/accounting/api';
 import { accountingService } from '@/modules/accounting/services';
-import { salesApi } from '@/modules/sales/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { hrApi } from '@/modules/hr/api';
@@ -15,6 +14,7 @@ import {
   dateRange,
   BASE_AMOUNT_SUM,
 } from './reportCommon';
+import { getDefaultAccountId } from '@/core/utils/journalEntryGenerator';
 
 const EMPTY_PARAMS: Record<string, unknown> = { type: 'object', properties: {} };
 async function fetchInvoiceAnalysis(companyId: string, from: string, to: string) {
@@ -99,37 +99,7 @@ export const reportTools: ToolDefinition[] = [
   // ═══════════════════════════════════════════════════════════════════════════
   // المحاسبة — Accounting Reports
   // ═══════════════════════════════════════════════════════════════════════════
-  {
-    name: 'accounting.trial_balance',
-    labelAr: 'ميزان المراجعة',
-    descriptionAr: 'يعرض ميزان المراجعة لكافة الحسابات حتى تاريخ معين: دين، دائن، ورصيد لكل حساب.',
-    permission: 'accounting.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        asOfDate: { type: 'string', description: 'تاريخ حتى (YYYY-MM-DD، اختياري — افتراضياً حتى اليوم)' },
-      },
-    },
-    execute: async (args, _ctx) => {
-      // Use service layer instead of direct API for better business logic enforcement
-      const res = await accountingService.getTrialBalance(typeof args.asOfDate === 'string' ? args.asOfDate : undefined);
-      if (!res.success || !res.data) return { error: 'فشل جلب ميزان المراجعة' };
-      const totalDebit = res.data.reduce((s: number, r: Record<string, unknown>) => s + num(r.debit), 0);
-      const totalCredit = res.data.reduce((s: number, r: Record<string, unknown>) => s + num(r.credit), 0);
-      return {
-        accountCount: res.data.length,
-        totalDebit: Math.round(totalDebit * 100) / 100,
-        totalCredit: Math.round(totalCredit * 100) / 100,
-        isBalanced: Math.abs(totalDebit - totalCredit) < 0.01,
-        accounts: res.data.slice(0, 100).map((a: Record<string, unknown>) => ({
-          code: String(a.code), name: String(a.account_name),
-          debit: num(a.debit), credit: num(a.credit), balance: num(a.balance),
-        })),
-        note: res.data.length > 100 ? `أول 100 حساب من ${res.data.length}` : undefined,
-      };
-    },
-  },
+
 
   {
     name: 'accounting.balance_sheet',
@@ -161,62 +131,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'accounting.profit_loss',
-    labelAr: 'قائمة الأرباح والخسائر',
-    descriptionAr: 'يعرض قائمة الدخل (الأرباح والخسائر) لفترة محددة: الإيرادات، المصروفات، وصافي الربح مع المقارنة بالفترة السابقة.',
-    permission: 'accounting.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        startDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD (اختياري)' },
-        endDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD (اختياري)' },
-      },
-    },
-    execute: async (args, _ctx) => {
-      const { from, to } = dateRange(args.startDate as string | undefined, args.endDate as string | undefined);
-      // Use service layer instead of direct API for better business logic enforcement
-      const res = await accountingService.getProfitLoss(from, to);
-      if (!res.success || !res.data) return { error: 'فشل جلب قائمة الدخل' };
 
-      const revenues = res.data.filter((a: Record<string, unknown>) => a.type === 'revenue');
-      const expenses = res.data.filter((a: Record<string, unknown>) => a.type === 'expense');
-      const totalRevenue = revenues.reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-      const totalExpenses = expenses.reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-
-      // Previous period for comparison (same length, prior period)
-      const daysDiff = (new Date(to).getTime() - new Date(from).getTime()) / (1000 * 86400);
-      const prevTo = new Date(from);
-      prevTo.setDate(prevTo.getDate() - 1);
-      const prevFrom = new Date(prevTo);
-      prevFrom.setDate(prevFrom.getDate() - Math.max(Math.round(daysDiff), 1));
-      const prevRes = await accountingService.getProfitLoss(
-        toDateString(prevFrom) ?? localToday(), toDateString(prevTo) ?? localToday());
-
-      let prevRevenue = 0;
-      let prevExpenses = 0;
-      if (prevRes.success && prevRes.data) {
-        prevRevenue = prevRes.data.filter((a: Record<string, unknown>) => a.type === 'revenue').reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-        prevExpenses = prevRes.data.filter((a: Record<string, unknown>) => a.type === 'expense').reduce((s: number, a: Record<string, unknown>) => s + num(a.balance), 0);
-      }
-
-      return {
-        period: { from, to },
-        totalRevenue: Math.round(totalRevenue * 100) / 100,
-        totalExpenses: Math.round(totalExpenses * 100) / 100,
-        netProfit: Math.round((totalRevenue - totalExpenses) * 100) / 100,
-        revenueChange: prevRevenue > 0 ? Math.round(((totalRevenue - prevRevenue) / prevRevenue) * 10000) / 100 : undefined,
-        expenseChange: prevExpenses > 0 ? Math.round(((totalExpenses - prevExpenses) / prevExpenses) * 10000) / 100 : undefined,
-        revenueCount: revenues.length, expenseCount: expenses.length,
-        // P3 fix: the service returns RAW snake_case rows (name_ar/balance) —
-        // the old mapping read camelCase nameAr and rendered every account
-        // name as undefined (totals were right, labels were not).
-        revenues: revenues.slice(0, 50).map(a => ({ code: a.code, name: (a.name_ar ?? a.nameAr) as unknown, amount: a.balance })),
-        expenses: expenses.slice(0, 50).map(a => ({ code: a.code, name: (a.name_ar ?? a.nameAr) as unknown, amount: a.balance })),
-      };
-    },
-  },
 
   {
     name: 'accounting.account_ledger',
@@ -404,67 +319,12 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'sales.customer_statement',
-    labelAr: 'كشف حساب عميل',
-    descriptionAr: 'يعرض كشف حساب مفصل لعميل معين: الفواتير، سندات القبض، والرصيد المستحق مع تفصيل الأعمار.',
-    permission: 'sales.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        customerId: { type: 'string', description: 'معرف العميل (مطلوب)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const customerId = typeof args.customerId === 'string' && args.customerId ? args.customerId : '';
-      if (!customerId) return { error: 'معرف العميل مطلوب' };
 
-      const [stmtRes, agingRes] = await Promise.all([
-        salesApi.getCustomerStatement(customerId, ctx.companyId),
-        salesApi.getCustomerArAging(ctx.companyId),
-      ]);
-
-      if (!stmtRes.success) return { error: stmtRes.error || 'فشل جلب كشف الحساب' };
-      const stmt = stmtRes.data || [];
-
-      const totalDebit = stmt.reduce((s, r) => s + num(r.debit), 0);
-      const totalCredit = stmt.reduce((s, r) => s + num(r.credit), 0);
-
-      const agingBuckets: { label: string; amount: number }[] = [];
-      if (agingRes.success && agingRes.data) {
-        // Aggregate buckets from all customers for the company
-        for (const a of agingRes.data) {
-          if (a.customerId === customerId) {
-            for (const b of a.buckets) {
-              agingBuckets.push({ label: b.period, amount: b.amount });
-            }
-          }
-        }
-      }
-
-      return {
-        customerId,
-        statement: stmt.slice(0, 100).map(r => ({
-          date: r.date,
-          documentNumber: r.documentNumber,
-          documentType: r.documentType,
-          debit: num(r.debit),
-          credit: num(r.credit),
-          balance: num(r.balance),
-        })),
-        totalDebit: Math.round(totalDebit * 100) / 100,
-        totalCredit: Math.round(totalCredit * 100) / 100,
-        outstanding: Math.round((totalDebit - totalCredit) * 100) / 100,
-        aging: agingBuckets,
-      };
-    },
-  },
 
   {
     name: 'sales.vat_summary',
     labelAr: 'ملخص ضريبة القيمة المضافة',
-    descriptionAr: 'يعرض ملخص ضريبة القيمة المضافة للفترة: ضريبة المخرجات والمدخلات والصافي. وظيفة محاسبية تمتد على المبيعات والمشتريات معاً.',
+    descriptionAr: 'يعرض ملخص ضريبة القيمة المضافة للفترة من أرجل القيود المرحّلة على حسابي ضريبة المخرجات والمدخلات (نفس تعريف tax.vat_return، صافي المرتجعات) — المسودات لا تدخل. للإقرار الرسمي لفترات مسجّلة استخدم tax.vat_return.',
     // P2 decision: VAT filing is accounting's job and this tool aggregates
     // BOTH sales output-VAT and purchase input-VAT — sales.view alone would
     // expose purchase-side aggregates. Gated accounting.view (documented
@@ -480,71 +340,51 @@ export const reportTools: ToolDefinition[] = [
     },
     execute: async (args, ctx) => {
       const { from, to } = dateRange(args.startDate as string | undefined, args.endDate as string | undefined);
-      
 
-      // Sales VAT
-      const salesRes = await guardedQuery(`
-        SELECT COALESCE(SUM(subtotal), 0) AS taxable, COALESCE(SUM(vat_amount), 0) AS vat
-        FROM sales_invoices WHERE company_id = $1::uuid AND date BETWEEN $2 AND $3 AND status != 'cancelled'
-      `, [ctx.companyId, from, to]);
+      // Phase-1 canonical VAT definition — identical to tax.vat_return
+      // (computeVatReturn in modules/tax/engine): posted journal legs on
+      // the default output/input VAT accounts, net of return reversals.
+      // The old header-sum (status != 'cancelled') counted DRAFTS and
+      // missed return netting, so the same question got two answers.
+      const [outId, inId] = await Promise.all([
+        getDefaultAccountId(ctx.companyId, 'default_vat_output'),
+        getDefaultAccountId(ctx.companyId, 'default_vat_input'),
+      ]);
+      if (!outId || !inId) {
+        return { error: 'حسابات الضريبة الافتراضية غير مُهيأة (default_vat_output/default_vat_input) — عيّنها من إعدادات الحسابات أو استخدم tax.vat_return بعد التهيئة' };
+      }
+      const legsRes = await guardedQuery(`
+        SELECT je.account_id, COALESCE(SUM(je.credit), 0) AS cr, COALESCE(SUM(je.debit), 0) AS dr
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+         WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
+           AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
+         GROUP BY je.account_id
+      `, [ctx.companyId, outId, inId, from, to]);
+      if (!legsRes.success) return { error: legsRes.error || 'فشل حساب ملخص الضريبة' };
 
-      // Purchases VAT
-      const purchasesRes = await guardedQuery(`
-        SELECT COALESCE(SUM(subtotal), 0) AS taxable, COALESCE(SUM(vat_amount), 0) AS vat
-        FROM purchase_invoices WHERE company_id = $1::uuid AND date BETWEEN $2 AND $3 AND status != 'cancelled'
-      `, [ctx.companyId, from, to]);
-
-      const salesTaxable = num(salesRes.rows?.[0]?.taxable || 0);
-      const salesVat = num(salesRes.rows?.[0]?.vat || 0);
-      const purchTaxable = num(purchasesRes.rows?.[0]?.taxable || 0);
-      const purchVat = num(purchasesRes.rows?.[0]?.vat || 0);
+      const legOf = (accountId: string) =>
+        (legsRes.rows || []).find((r: Record<string, unknown>) => String(r.account_id) === String(accountId)) || {};
+      const outRow = legOf(outId) as Record<string, unknown>;
+      const inRow = legOf(inId) as Record<string, unknown>;
+      const salesVat = Math.round(((num(outRow.cr) - num(outRow.dr))) * 100) / 100;
+      const purchVat = Math.round(((num(inRow.dr) - num(inRow.cr))) * 100) / 100;
 
       return {
         period: { from, to },
+        basis: 'posted journal legs on default VAT accounts (net of returns) — same definition as tax.vat_return',
         salesVat: {
-          taxableAmount: Math.round(salesTaxable * 100) / 100,
-          vatAmount: Math.round(salesVat * 100) / 100,
-          effectiveRate: salesTaxable > 0 ? Math.round((salesVat / salesTaxable) * 10000) / 100 : 0,
+          vatAmount: salesVat,
         },
         inputVat: {
-          taxableAmount: Math.round(purchTaxable * 100) / 100,
-          vatAmount: Math.round(purchVat * 100) / 100,
-          effectiveRate: purchTaxable > 0 ? Math.round((purchVat / purchTaxable) * 10000) / 100 : 0,
+          vatAmount: purchVat,
         },
         netVatPayable: Math.round((salesVat - purchVat) * 100) / 100,
       };
     },
   },
 
-  {
-    name: 'sales.invoice_register',
-    labelAr: 'سجل فواتير المبيعات',
-    descriptionAr: 'يعرض سجل تفصيلي لفواتير المبيعات مع إمكانية التصفية حسب الحالة أو العميل. يشمل بنود كل فاتورة.',
-    permission: 'sales.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 20، أقصى 50)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 20, 1), 50);
-      const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await salesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
-      return {
-        total: res.data.total,
-        invoices: res.data.items.map(i => ({
-          number: i.invoiceNumber, customer: i.customer?.name,
-          date: i.date, total: i.totalAmount, paid: i.paidAmount,
-          outstanding: (i.totalAmount || 0) - (i.paidAmount || 0),
-          status: i.status, currency: i.currencyCode,
-        })),
-      };
-    },
-  },
+
 
   {
     name: 'sales.top_customers',
@@ -674,7 +514,7 @@ export const reportTools: ToolDefinition[] = [
       if (!stmtRes.success) return { error: stmtRes.error || 'فشل جلب كشف الحساب' };
       const stmt = stmtRes.data || [];
 
-      // P2 fix: sum ALL row types (mirrors sales.customer_statement). The old
+      // P2 fix: sum ALL row types (mirrors sales.get_customer_statement full mode). The old
       // code filtered to invoice/payment only, so `outstanding` diverged from
       // the statement's own running balance whenever an opening balance or a
       // posted return existed (the unified statement starts with an OPENING
@@ -707,34 +547,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'purchases.purchase_register',
-    labelAr: 'سجل فواتير المشتريات',
-    descriptionAr: 'يعرض سجل تفصيلي لفواتير المشتريات مع التصفية حسب الحالة أو المورد.',
-    permission: 'purchases.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 20)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 20, 1), 50);
-      const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await purchasesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
-      return {
-        total: res.data.total,
-        invoices: res.data.items.map(i => ({
-          number: i.invoiceNumber, supplier: i.supplier?.name,
-          date: i.date, total: i.totalAmount, paid: i.paidAmount,
-          status: i.status,
-        })),
-      };
-    },
-  },
+
 
   {
     name: 'purchases.top_suppliers',
@@ -841,71 +654,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'inventory.stock_movement_report',
-    labelAr: 'تقرير حركة المخزون',
-    descriptionAr: 'يعرض حركة المخزون لفترة: الإدخالات، الإخراجات، التسويات، والتحويلات مع تحليل شهري.',
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        fromDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD' },
-        toDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const { from, to } = dateRange(args.fromDate as string | undefined, args.toDate as string | undefined);
-      
 
-      const res = await guardedQuery(`
-        SELECT sm.id, sm.type, sm.quantity, sm.created_at,
-               p.name_ar AS product_name, p.code AS product_code,
-               w.name AS warehouse_name
-        FROM stock_movements sm
-        LEFT JOIN products p ON sm.product_id = p.id
-        LEFT JOIN warehouses w ON sm.warehouse_id = w.id
-        WHERE sm.company_id = $1::uuid AND sm.created_at::date BETWEEN $2 AND $3
-        ORDER BY sm.created_at DESC
-        LIMIT 200
-      `, [ctx.companyId, from, to]);
-
-      if (!res.success) return { error: res.error || 'فشل جلب حركة المخزون' };
-      const rows = res.rows || [];
-
-      // Aggregates over the WHOLE period (the list above is a 200-row page).
-      const agg = await guardedQuery(
-        `SELECT type,
-                COUNT(*)::int AS cnt,
-                COALESCE(SUM(CASE WHEN type IN ('in', 'adjustment_in', 'adjustment')
-                                  THEN quantity ELSE -quantity END), 0) AS qty
-           FROM stock_movements
-          WHERE company_id = $1::uuid AND created_at::date BETWEEN $2 AND $3
-          GROUP BY type`,
-        [ctx.companyId, from, to],
-      );
-      if (!agg.success) return { error: agg.error || 'فشل تجميع حركة المخزون' };
-      const aggRows = (agg.rows || []) as Array<Record<string, unknown>>;
-      const totalMovements = aggRows.reduce((s, r) => s + num(r.cnt), 0);
-
-      return {
-        period: { from, to },
-        totalMovements,
-        listedMovements: rows.length,
-        byType: aggRows.map((r) => ({
-          type: String(r.type || 'unknown'),
-          count: num(r.cnt),
-          totalQuantity: Math.round(num(r.qty) * 100) / 100,
-          percentage: pct(num(r.cnt), totalMovements),
-        })),
-        movements: rows.slice(0, 100).map((r: Record<string, unknown>) => ({
-          date: r.created_at, type: r.type,
-          product: r.product_name, code: r.product_code,
-          warehouse: r.warehouse_name, quantity: num(r.quantity),
-        })),
-      };
-    },
-  },
 
   {
     name: 'inventory.low_stock_alert',
@@ -972,21 +721,30 @@ export const reportTools: ToolDefinition[] = [
         productId: { type: 'string', description: 'معرف المنتج (مطلوب)' },
         fromDate: { type: 'string', description: 'تاريخ البداية YYYY-MM-DD' },
         toDate: { type: 'string', description: 'تاريخ النهاية YYYY-MM-DD' },
+        sortDir: { type: 'string', enum: ['asc', 'desc'], description: 'ترتيب العرض (الرصيد الجاري يُحسب دائماً زمنياً صاعداً)' },
       },
     },
     execute: async (args, ctx) => {
       const productId = typeof args.productId === 'string' && args.productId ? args.productId : '';
       if (!productId) return { error: 'معرف المنتج مطلوب' };
       const { from, to } = dateRange(args.fromDate as string | undefined, args.toDate as string | undefined);
+      const presentDesc = args.sortDir === 'desc';
 
       
       const res = await guardedQuery(`
-        SELECT sm.type, sm.quantity, sm.created_at,
+        SELECT sm.type, sm.quantity, sm.created_at, sm.reference,
                w.name AS warehouse_name,
-               p.name_ar AS product_name, p.code AS product_code
+               p.name_ar AS product_name, p.code AS product_code,
+               CASE WHEN sm.type='out' AND si.id IS NOT NULL THEN c.name
+                    WHEN sm.type='in'  AND pi.id IS NOT NULL THEN s.name
+                    ELSE NULL END AS party
         FROM stock_movements sm
         LEFT JOIN warehouses w ON sm.warehouse_id = w.id
         JOIN products p ON sm.product_id = p.id
+        LEFT JOIN sales_invoices si ON sm.reference IS NOT NULL AND sm.type='out' AND sm.reference=si.invoice_number AND si.company_id=sm.company_id
+        LEFT JOIN customers c ON si.customer_id=c.id
+        LEFT JOIN purchase_invoices pi ON sm.reference IS NOT NULL AND sm.type='in' AND sm.reference=pi.invoice_number AND pi.company_id=sm.company_id
+        LEFT JOIN suppliers s ON pi.supplier_id=s.id
         WHERE sm.company_id = $1::uuid AND sm.product_id = $2::uuid AND sm.created_at::date BETWEEN $3 AND $4
         ORDER BY sm.created_at ASC
       `, [ctx.companyId, productId, from, to]);
@@ -1005,16 +763,19 @@ export const reportTools: ToolDefinition[] = [
         return {
           date: r.created_at, type: r.type,
           warehouse: r.warehouse_name || '',
+          party: r.party || '', reference: r.reference || '',
           quantityChange: qty, runningBalance: Math.round(runningQty * 100) / 100,
         };
       });
 
+      const currentBalance = movements.length > 0 ? movements[movements.length - 1].runningBalance : 0;
+      if (presentDesc) movements.reverse();
       return {
         productName: rows.length > 0 ? rows[0].product_name : '',
         productCode: rows.length > 0 ? rows[0].product_code : '',
         period: { from, to },
         totalMovements: movements.length,
-        currentBalance: movements.length > 0 ? movements[movements.length - 1].runningBalance : 0,
+        currentBalance,
         movements: movements.slice(0, 200),
       };
     },
@@ -1057,6 +818,7 @@ export const reportTools: ToolDefinition[] = [
 
       const kpi = kpiRes.data;
       return {
+        kpis: kpi ?? undefined,
         stockValue: kpi ? Math.round(kpi.stockValue * 100) / 100 : 0,
         lowStockItems: kpi?.lowStockItems || 0,
         warehouseCount: num(warehouseRes.rows?.[0]?.count || 0),
@@ -1240,48 +1002,7 @@ export const reportTools: ToolDefinition[] = [
     },
   },
 
-  {
-    name: 'hr.attendance_report',
-    labelAr: 'تقرير الحضور والانصراف',
-    descriptionAr: 'يعرض تقرير الحضور ليوم محدد: عدد الحاضرين، الغائبين، المتأخرين.',
-    permission: 'hr.view',
-    dangerLevel: 'read',
-    parameters: {
-      type: 'object',
-      properties: {
-        date: { type: 'string', description: 'التاريخ YYYY-MM-DD (اختياري — افتراضياً اليوم)' },
-      },
-    },
-    execute: async (args, ctx) => {
-      const dateStr = typeof args.date === 'string' && args.date ? args.date : localToday();
-      // Parse locally (no UTC shift): new Date('YYYY-MM-DD') is UTC midnight
-      // and reads the wrong month/year in western timezones.
-      const parts = localDateParts(dateStr);
-      if (!parts) return { error: 'صيغة التاريخ غير صحيحة — استخدم YYYY-MM-DD' };
-      const { month, year } = parts;
 
-      const res = await hrApi.getAttendance(ctx.companyId, month, year);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب تقرير الحضور' };
-
-      const dayRecords = res.data.filter(a => a.date === dateStr);
-      const present = dayRecords.filter(a => a.status === 'present').length;
-      const late = dayRecords.filter(a => a.status === 'late').length;
-      const absent = dayRecords.filter(a => a.status === 'absent').length;
-      const onLeave = dayRecords.filter(a => a.status === 'on_leave').length;
-
-      // Get total employees from KPIs
-      const kpiRes = await hrApi.getHrKpis(ctx.companyId);
-      const totalEmployees = kpiRes.data?.totalEmployees || dayRecords.length;
-
-      return {
-        date: dateStr,
-        present, late, absent, onLeave,
-        total: totalEmployees,
-        recorded: dayRecords.length,
-        attendanceRate: pct(present + late, totalEmployees),
-      };
-    },
-  },
 
   {
     name: 'hr.leaves_report',
@@ -1365,6 +1086,9 @@ export const reportTools: ToolDefinition[] = [
       return {
         totalEmployees: hrKpi?.totalEmployees ?? num(a.total),
         activeEmployees: num(a.active),
+        // Phase-11 merge (read.hr_kpis removed): raw KPI fields ride along.
+        pendingLeaves: hrKpi?.pendingLeaves ?? 0,
+        totalPayrollAmount: hrKpi?.totalPayrollAmount ?? 0,
         departments,
         averageBaseSalary: Math.round(num(a.avg_salary) * 100) / 100,
       };

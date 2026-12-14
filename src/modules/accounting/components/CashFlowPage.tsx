@@ -12,6 +12,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { useAsyncData } from '@/core/hooks/useAsyncData';
 import { useSettings } from '@/core/utils/useSettings';
 import { cn } from '@/core/utils';
+import { toDateString } from '@/core/utils/mapPgRow';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, Legend } from 'recharts';
 
 interface CFRow {
@@ -51,8 +52,8 @@ function defaultFromDate(fiscalYearStart?: string): string {
 }
 
 function defaultToDate(): string {
-  const d = new Date();
-  return d.toISOString().split('T')[0];
+  // Local calendar day — toISOString() is UTC and can shift to yesterday for GMT+ users.
+  return toDateString(new Date()) ?? '';
 }
 
 const COLORS = ['#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#ef4444'];

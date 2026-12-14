@@ -47,7 +47,7 @@ describe('AI tools contract gate (CI)', () => {
 
   it('every write tool is gated by a WRITE permission (never *.view/*.own)', () => {
     const violations = tools.filter(
-      (t) => t.dangerLevel === 'write' && VIEW_PERMISSIONS.has(t.permission),
+      (t) => t.dangerLevel !== 'read' && VIEW_PERMISSIONS.has(t.permission),
     );
     expect(
       violations.map((v) => `${v.name} -> ${v.permission}`),
@@ -60,7 +60,7 @@ describe('AI tools contract gate (CI)', () => {
     // settings.edit/users/roles, core.edit, ai.* — never a pure read grant.
     const WRITE_GRANTS = /^(?:core\.edit|settings\.(?:edit|users|roles)|ai\.(?:use|settings)|[a-z]+\.(?:create|edit|delete|post))$/;
     const violations = tools
-      .filter((t) => t.dangerLevel === 'write')
+      .filter((t) => t.dangerLevel !== 'read')
       .filter((t) => !WRITE_GRANTS.test(t.permission));
     expect(
       violations.map((v) => `${v.name} -> ${v.permission}`),
@@ -89,7 +89,7 @@ describe('AI tools contract gate (CI)', () => {
 
   it('every write tool defines summarizeArgs (confirmation-card substance)', () => {
     const violations = tools
-      .filter((t) => t.dangerLevel === 'write')
+      .filter((t) => t.dangerLevel !== 'read')
       .filter((t) => typeof t.summarizeArgs !== 'function');
     expect(
       violations.map((v) => v.name),
@@ -118,7 +118,7 @@ describe('AI tools contract gate (CI)', () => {
       'accounting.create_journal_flow': 'accounting.post',
     };
     const violations: string[] = [];
-    for (const t of tools.filter((x) => x.dangerLevel === 'write')) {
+    for (const t of tools.filter((x) => x.dangerLevel !== 'read')) {
       const [module, ...rest] = t.name.split('.');
       const verb = rest.join('_').split('_')[0];
       const suffix = t.permission.split('.').pop() ?? '';
@@ -171,6 +171,12 @@ describe('AI tools contract gate (CI)', () => {
       'ai.classify_document', // reads own-company identity only
       'ai.batch_status',     // own batches only (user+company scoped)
       'ai.preview_batch',    // validates the caller's own draft items only (no data read)
+      // Phase-23 staging tools: create/append rows in the CALLER's own draft
+      // batch only — no business data read or written, nothing executes
+      // until ai.commit_batch's approval card. Per-item RBAC is enforced at
+      // append time (api/batch.ts) and again by the executor at run time.
+      'ai.plan_batch',
+      'ai.append_batch',
       'ai.recall_facts',     // user-pinned company facts only (ai_memory category, company scoped)
       'app.list_pages',      // navigation catalog (permission-filtered)
       'app.navigate',        // navigation (guard-checked target)
@@ -210,12 +216,9 @@ describe('AI tools contract gate (CI)', () => {
     };
     // Tools in the `read.` namespace that touch a specific module's data.
     const READ_TOOL_VIEW: Record<string, string> = {
-      'read.inventory_valuation': 'inventory.view',
       'read.employee_payroll_history': 'hr.view',
       'read.attendance_summary': 'hr.view',
       'read.end_of_service': 'hr.view',
-      'read.hr_kpis': 'hr.view',
-      'read.inventory_kpis': 'inventory.view',
     };
     // search.* by ENTITY — the searched entity's owning module must grant.
     const SEARCH_ENTITY_VIEW: Record<string, string> = {

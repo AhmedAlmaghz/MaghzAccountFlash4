@@ -200,6 +200,28 @@ describe('SQL composers (whitelisted identifiers, parameterized values)', () => 
     expect(insert!.params).not.toContain('deleted-user');
   });
 
+  // Regression (2026-12-13): restoring a backup whose ai_usage_log rows
+  // referenced a user absent from the target died with
+  // `ai_usage_log_user_id_fkey` — user_id was the one users-FK column
+  // missing from USER_REF_COLUMNS.
+  it('re-attributes ai_usage_log.user_id like every other user reference', () => {
+    const tables = {
+      ai_usage_log: [
+        { id: 'log1', company_id: 'co1', user_id: 'known-user', total_tokens: 10 },
+        { id: 'log2', company_id: 'co1', user_id: 'ghost-from-backup', total_tokens: 20 },
+      ],
+    };
+    const { statements } = composeRestoreBatch('co1', tables, {
+      knownUserIds: new Set(['known-user']),
+      fallbackUserId: 'restorer',
+    });
+    const insert = statements.find((s) => /INSERT INTO ai_usage_log\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.params).toContain('known-user');
+    expect(insert!.params).toContain('restorer');
+    expect(insert!.params).not.toContain('ghost-from-backup');
+  });
+
   it('wipes every planned table even when absent from the payload (old backups)', () => {
     // A pre-POS backup lacks pos_payments/pos_shifts — restore must still
     // delete them so stale RESTRICT-referenced rows cannot block the DELETE
@@ -218,5 +240,45 @@ describe('SQL composers (whitelisted identifiers, parameterized values)', () => 
   it('refuses to wipe anything for a payload with no planned tables', () => {
     const { statements } = composeRestoreBatch('co1', { not_a_table: [{ x: 1 }] });
     expect(statements).toEqual([]);
+  });
+
+  it('remapCompanyId rewrites company_id to the target company and preserves the target company row', () => {
+    // Backup taken by company "coA", restored into company "coB".
+    const tables = {
+      companies: [{ id: 'coA', name: 'شركة المصدر', currency: 'USD' }],
+      customers: [{ id: 'c1', company_id: 'coA', name: 'عميل' }],
+    };
+    const { statements, warnings } = composeRestoreBatch('coB', tables, { remapCompanyId: 'coB' });
+
+    // The source company row is never imported (the target's profile stays).
+    expect(statements.some((s) => /INSERT INTO companies\b/.test(s.sql))).toBe(false);
+    expect(warnings.some((w) => w.startsWith('companies:'))).toBe(true);
+
+    // Every other row lands in the TARGET company.
+    const insert = statements.find((s) => /INSERT INTO customers\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    const cidIdx = insert!.sql.match(/INSERT INTO customers \(([^)]+)\)/)?.[1]?.split(',').map((c) => c.trim()).indexOf('company_id');
+    expect(cidIdx).toBeGreaterThanOrEqual(0);
+    expect(insert!.params[cidIdx!]).toBe('coB');
+  });
+
+  it('remapCompanyId adds company_id to rows that omit it (deletes still scope the target)', () => {
+    // Legacy row shape without an explicit company_id — the remap must still
+    // fill it in, otherwise the row is invisible to every company-scoped read.
+    const tables = { customers: [{ id: 'c9', name: 'عميل قديم' }] };
+    const { statements } = composeRestoreBatch('coB', tables, { remapCompanyId: 'coB' });
+    const insert = statements.find((s) => /INSERT INTO customers\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.sql).toContain('company_id');
+    expect(insert!.params).toContain('coB');
+  });
+
+  it('without remapCompanyId, rows keep their original company ids (same-company restore unchanged)', () => {
+    const tables = { customers: [{ id: 'c1', company_id: 'co1', name: 'عميل' }] };
+    const { statements } = composeRestoreBatch('co1', tables);
+    const insert = statements.find((s) => /INSERT INTO customers\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.params).toContain('co1');
+    expect(statements.some((s) => /INSERT INTO companies\b/.test(s.sql))).toBe(false);
   });
 });

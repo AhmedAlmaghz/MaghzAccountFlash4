@@ -801,6 +801,11 @@ export const posApi = {
       const cashAccountId = input.cashAmount > 0
         ? await getCashBoxGLAccountId(input.companyId, input.cashBoxId)
         : null;
+      // Fail fast with an actionable reason — a missing GL link would otherwise
+      // put NULL in journal_entries.account_id and surface as a raw DB error.
+      if (input.cashAmount > 0 && !cashAccountId) {
+        return { success: false, error: 'الخزينة غير مرتبطة بحساب محاسبي — اربطها من إعدادات النقدية والخزائن ثم أعد الدفع' };
+      }
 
       const safeUser = await resolveExistingUserId(adapter, userId, input.companyId);
       const invoiceId = crypto.randomUUID();
@@ -903,11 +908,11 @@ export const posApi = {
         input.subtotal, input.discountAmount ?? 0, input.vatAmount ?? 0,
         input.totalAmount, paidAmount, currencyCode, 1,
         input.totalAmount, paidAmount, paymentType, boxIdOrNull,
-        input.notes ?? null, safeUser, safeUser, input.shiftId,
+        input.notes ?? null, safeUser, safeUser, input.shiftId, input.reference ?? null,
       ];
       let sql = `WITH inv AS (INSERT INTO sales_invoices
-        (id, company_id, invoice_number, customer_id, date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, is_pos, shift_id)
-        VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::varchar, $12::numeric, $13::numeric, $14::numeric, 'draft', $15::varchar, $16::uuid, $17, $18::uuid, $19::uuid, true, $20::uuid)
+        (id, company_id, invoice_number, customer_id, date, subtotal, discount_amount, vat_amount, total_amount, paid_amount, currency_code, exchange_rate, base_currency_amount, base_currency_paid, status, payment_type, cash_box_id, notes, created_by, updated_by, is_pos, shift_id, reference)
+        VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5::date, $6::numeric, $7::numeric, $8::numeric, $9::numeric, $10::numeric, $11::varchar, $12::numeric, $13::numeric, $14::numeric, 'draft', $15::varchar, $16::uuid, $17, $18::uuid, $19::uuid, true, $20::uuid, $21)
         RETURNING id)`;
       const lineValues: string[] = [];
       for (const line of input.lines) {
@@ -917,13 +922,13 @@ export const posApi = {
         // the single source of truth; costByProduct is legacy fallback handled
         // by posUnitCosts itself, so only one VALUES row per line.
         const lineUnitCost = posUnitCosts.get(String(line.productId)) || 0;
-        lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::numeric)`);
-        params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.discountPercent ?? 0, line.vatPercent ?? 0, line.lineTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity ?? line.quantity, lineUnitCost);
+        lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::uuid, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::numeric)`);
+        params.push(invoiceId, line.productId, line.quantity, line.unitPrice, line.lineTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity ?? line.quantity, lineUnitCost);
       }
       sql += `, lines_ins AS (INSERT INTO sales_invoice_lines
-        (invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, unit_id, unit_factor, base_quantity, unit_cost)
-        SELECT v.invoice_id, v.product_id, v.quantity, v.unit_price, v.discount_percent, v.vat_percent, v.line_total, v.unit_id, v.unit_factor, v.base_quantity, v.unit_cost
-        FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id, product_id, quantity, unit_price, discount_percent, vat_percent, line_total, unit_id, unit_factor, base_quantity, unit_cost) ON true)`;
+        (invoice_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, unit_cost)
+        SELECT v.invoice_id, v.product_id, v.quantity, v.unit_price, v.line_total, v.unit_id, v.unit_factor, v.base_quantity, v.unit_cost
+        FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, unit_cost) ON true)`;
       sql += ' SELECT id FROM inv';
 
       // Guard TOCTOU: re-validate shift is still open INSIDE the atomic transaction

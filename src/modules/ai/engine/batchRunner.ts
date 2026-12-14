@@ -13,6 +13,7 @@ import {
 import type { JobBatchDetail, JobBatchItem, JobBatchSummary } from '../api/batchTypes';
 import { BATCH_CLAIM_LIMIT } from '../api/batchTypes';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
+import { isPostingToolName, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * B1 wave width: independent items per parallel flight. 3 is deliberate —
@@ -35,6 +36,39 @@ export const BATCH_WAVE_CONCURRENCY = 3;
  * preserved inside each wave; a cycle (impossible — enqueue enforces
  * backward-only DAG) degrades to one sequential tail wave, never a hang.
  */
+export function doomedSeqs(items: JobBatchItem[], failedSeq: number): Set<number> {
+  const byRef = new Map<string, number>();
+  const bySeq = new Map<string, number>();
+  items.forEach((it) => {
+    if (it.ref) byRef.set(it.ref, it.seq);
+    bySeq.set(String(it.seq), it.seq);
+  });
+  const parentsOf = (it: JobBatchItem): Set<number> => {
+    const out = new Set<number>();
+    if (typeof it.afterSeq === 'number') out.add(it.afterSeq);
+    for (const name of extractRefNames(it.args ?? {})) {
+      let p: number | undefined;
+      if (byRef.has(name)) p = byRef.get(name);
+      else if (bySeq.has(name)) p = bySeq.get(name);
+      else if (/^\d+$/.test(name)) p = Number(name);
+      if (p !== undefined && p !== it.seq) out.add(p);
+    }
+    return out;
+  };
+  const doomed = new Set<number>([failedSeq]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const it of items) {
+      if (doomed.has(it.seq)) continue;
+      for (const p of parentsOf(it)) {
+        if (doomed.has(p)) { doomed.add(it.seq); changed = true; break; }
+      }
+    }
+  }
+  return doomed;
+}
+
 export function wavePartition(items: JobBatchItem[]): JobBatchItem[][] {
   if (items.length === 0) return [];
   const byRef = new Map<string, number>();
@@ -96,6 +130,14 @@ export function wavePartition(items: JobBatchItem[]): JobBatchItem[][] {
 export interface BatchRunCallbacks {
   /** Fired after every executed chunk with the fresh header state. */
   onProgress?: (detail: JobBatchDetail) => void;
+  /**
+   * Phase-23: heartbeat tick during long waits (rate-limit windows and
+   * retry backoff can reach 300s — the same length as the chat stall
+   * watchdog, which used to kill healthy batches mid-wait because no
+   * progress ever touched the heartbeat). The awaiter wires this to its
+   * progress stamper; absent in tests/raw calls.
+   */
+  onWaitTick?: () => void;
   /** Cooperative stop — checked between items (e.g. user pressed stop). */
   shouldStop?: () => boolean;
   /**
@@ -201,11 +243,16 @@ const RATE_LIMIT_WINDOW_MS = 60_000;
  * stop button for a full minute). Returns false when stopped mid-wait.
  * Exported for tests (they inject a short window instead of 60s).
  */
-export async function sleepRateLimitWindow(shouldStop?: () => boolean, windowMs = RATE_LIMIT_WINDOW_MS): Promise<boolean> {
+export async function sleepRateLimitWindow(shouldStop?: () => boolean, windowMs = RATE_LIMIT_WINDOW_MS, onTick?: () => void): Promise<boolean> {
   const deadline = Date.now() + windowMs;
+  let slices = 0;
   while (Date.now() < deadline) {
     if (shouldStop?.()) return false;
     await sleep(1000);
+    slices += 1;
+    // Heartbeat at ~15s cadence: a 60s rate-limit window or a 300s retry
+    // backoff must never look like a stalled turn to the watchdog.
+    if (onTick && slices % 15 === 0) onTick();
   }
   return true;
 }
@@ -257,10 +304,16 @@ async function releaseIds(
 ): Promise<void> {
   const pending = ids.filter(Boolean);
   if (pending.length === 0) return;
-  try {
-    await aiApi.batchRelease(companyId, userId, batchId, workerId, pending);
-  } catch {
-    // best-effort: the loop exit proceeds regardless
+  // Phase-23: chunk releases (the core accepts ≤500/call; 100 keeps each
+  // IPC payload modest). Sequential on purpose — order doesn't matter, but
+  // a failed chunk must be visible in logs rather than swallowed silently
+  // for the whole set.
+  for (let i = 0; i < pending.length; i += 100) {
+    try {
+      await aiApi.batchRelease(companyId, userId, batchId, workerId, pending.slice(i, i + 100));
+    } catch {
+      // best-effort: the loop exit proceeds regardless
+    }
   }
 }
 
@@ -283,6 +336,12 @@ async function runBatchInner(
 
   let detail = await refresh(companyId, userId, batchId);
   if (!detail) return null;
+
+  // Phase-23: a draft is staged, never runnable — refuse immediately
+  // instead of spinning on empty claims (the claim gate requires
+  // pending/running, so without this the loop would burn the empty-claim
+  // streak and exit with a misleading still-'running' detail).
+  if (detail.status === 'draft') return detail;
 
   // Completed outputs (persisted result_data) seed the substitution map, so
   // resumed runs resolve refs exactly like fresh ones. Keyed by ref name
@@ -323,11 +382,42 @@ async function runBatchInner(
   // the honest current detail instead of burning the thread.
   let emptyClaimStreak = 0;
   const EMPTY_CLAIM_STREAK_LIMIT = 20;
+  // Phase-23: claim ERRORS (DB hiccup every round) were uncapped — a
+  // persistently failing claim channel hung the turn until the stall
+  // watchdog killed it. Same streak discipline as empty claims: exit
+  // honestly with the current detail; the batch row stays resumable.
+  let claimFailStreak = 0;
   // Claim-lease owner for this run (migration 0028). Every batchClaim call
   // below carries it: new claims are stamped, and our own running leases
   // are refreshed each round — so a concurrent recover in another window
   // only fails EXPIRED (dead-worker) rows, never our in-flight items.
   const workerId = newWorkerId();
+
+  // B-1: when an item fails, transitively mark every dependent item
+  // (after_seq + {{ref}}/@ref) as failed/skipped so the batch doesn't spin
+  // waiting on deps that will never complete. Best-effort per dependent:
+  // one dependent's DB failure must not abort the whole batch.
+  const failDoomedDependents = async (failedSeq: number): Promise<void> => {
+    if (!detail) return;
+    const doomed = doomedSeqs(detail.items, failedSeq);
+    for (const seq of doomed) {
+      if (seq === failedSeq) continue;
+      const it = detail.items.find((i) => i.seq === seq);
+      if (!it || !it.id) continue;
+      try {
+        const failed = await aiApi.batchItemFail(
+          companyId, userId, batchId, it.id,
+          'عنصر معتمد فشل (doomed cascade)',
+          'DOOMED_DEPENDENT',
+          false,
+        );
+        if (failed.success && failed.data?.finalStatus) {
+          detail = (await refresh(companyId, userId, batchId)) ?? detail;
+          callbacks.onProgress?.(detail);
+        }
+      } catch { /* best-effort */ }
+    }
+  };
 
   const executeGuardedItem = async (
     toolName: string,
@@ -336,6 +426,19 @@ async function runBatchInner(
     blocked: boolean;
     outcome: Awaited<ReturnType<typeof executeToolCall>>;
   }> => {
+    // POST GATE FIRST (Phase-24): the batch's PERSISTED intent decides —
+    // never the current session's text (a restart/resume must not gain
+    // posting rights the original command never granted). Legacy NULL =
+    // false. Checked before JEV so a blocked posting item never spends a
+    // guard call; the JEV-posting tests stamp postRequested:true.
+    const postRequested = detail?.postRequested === true;
+    const toolDef = getTool(toolName);
+    if (!postRequested && (toolDef?.dangerLevel === 'post' || isPostingToolName(toolName))) {
+      return {
+        blocked: true,
+        outcome: { ok: false, error: POST_BLOCKED_MESSAGE },
+      };
+    }
     const postingCheck = await checkJevPostingTool(companyId, toolName, getTool(toolName), args);
     if (postingCheck.result.verdict === 'block') {
       return {
@@ -348,7 +451,9 @@ async function runBatchInner(
     }
     return {
       blocked: false,
-      outcome: await executeToolCall(toolName, args, { companyId, userId }),
+      outcome: await executeToolCall(toolName, args, {
+        companyId, userId, postRequested,
+      }),
     };
   };
 
@@ -367,6 +472,11 @@ async function runBatchInner(
 
     const claim = await aiApi.batchClaim(companyId, userId, batchId, BATCH_CLAIM_LIMIT, workerId);
     if (!claim.success || !claim.data) {
+      claimFailStreak += 1;
+      if (claimFailStreak >= EMPTY_CLAIM_STREAK_LIMIT) {
+        detail = (await refresh(companyId, userId, batchId)) ?? detail;
+        return detail;
+      }
       // Claim failed (DB hiccup) — back off one round and re-check the
       // header (cheap). No full re-read: nothing could have progressed
       // without a successful claim.
@@ -399,6 +509,7 @@ async function runBatchInner(
       continue;
     }
     emptyClaimStreak = 0;
+    claimFailStreak = 0;
     // Narrowed once: non-empty from the checks above. Closures below must
     // use this binding (not claim.data) or TS18048 trips on the closure.
     const chunk = claim.data;
@@ -444,6 +555,7 @@ async function runBatchInner(
           chunkState.detail.failedCount += 1;
           chunkState.detail.skippedCount += failed.data?.skipped ?? 0;
           callbacks.onProgress?.(chunkState.detail);
+          await failDoomedDependents(item.seq);
         }
       } else {
         // P1 RATE_LIMIT fix: the 60/min write budget is shared by the whole
@@ -455,9 +567,58 @@ async function runBatchInner(
         // stays claimed (30-min lease), no fail call, no attempt burned
         // beyond the claim itself, no dependent cascade. Bounded: a second
         // consecutive RATE_LIMIT falls through to the normal fail path.
+        // Phase-23 re-entry twin guard: the SAME user request (request_hash)
+        // already executed this exact item (same idempotency key) in an
+        // earlier batch — e.g. the command re-entered in a new session
+        // whose in-memory ledger is empty. Skip execution honestly instead
+        // of writing the financial document twice. Different requests are
+        // never affected (the hash must match too), so legitimately
+        // repeated identical operations in different requests still run.
+        const twinKey = item.idempotencyKey ?? null;
+        const reqHash = chunkState.detail.requestHash;
+        if (twinKey && reqHash) {
+          // Best-effort guard: a lookup failure must NEVER sink execution
+          // (business-layer idempotency remains the backstop) — fail open.
+          let twin: { batchId: string; seq: number } | null = null;
+          try {
+            if (typeof aiApi.batchFindTwin === 'function') {
+              const twinRes = await aiApi.batchFindTwin(companyId, userId, reqHash, twinKey, batchId);
+              twin = twinRes?.success ? (twinRes.data ?? null) : null;
+            }
+          } catch { twin = null; }
+          if (twin) {
+            const failed = await aiApi.batchItemFail(
+              companyId, userId, batchId, item.id,
+              `نُفّذ سابقاً في الدفعة ${String(twin.batchId).slice(0, 8)} (العنصر ${twin.seq + 1}) — نفس الطلب الأصلي، فتم تخطي التكرار بدل إعادة التنفيذ`,
+              'DUPLICATE_DONE',
+              false,
+            );
+            if (failed.success && failed.data?.finalStatus) {
+              chunkState.detail = (await refresh(companyId, userId, batchId)) ?? chunkState.detail;
+              callbacks.onProgress?.(chunkState.detail);
+              return { terminal: chunkState.detail, breakRound: false };
+            }
+            if (failed.success) {
+              chunkState.detail.failedCount += 1;
+              chunkState.detail.skippedCount += failed.data?.skipped ?? 0;
+              callbacks.onProgress?.(chunkState.detail);
+              await failDoomedDependents(item.seq);
+            }
+            return { terminal: null, breakRound: false };
+          }
+        }
+
         let execution = await executeGuardedItem(item.toolName, sub.args);
-        if (!execution.blocked && execution.outcome.errorClass?.code === 'RATE_LIMIT') {
-          const waited = await sleepRateLimitWindow(callbacks.shouldStop, callbacks.rateLimitWindowMs);
+        // Phase-23: wait out the shared write window up to 3 times before
+        // falling to the fail path. The old single wait meant the tail of
+        // any >60-item batch (60 writes/min budget) burned attempts at
+        // 30s/300s backoffs far shorter than the window, died permanently,
+        // and forced a manual resume cycle. Waiting burns NO attempt (the
+        // row stays claimed) and now heartbeats via onWaitTick.
+        let rateWaits = 0;
+        while (!execution.blocked && execution.outcome.errorClass?.code === 'RATE_LIMIT' && rateWaits < 3) {
+          rateWaits += 1;
+          const waited = await sleepRateLimitWindow(callbacks.shouldStop, callbacks.rateLimitWindowMs, callbacks.onWaitTick);
           if (!waited) {
             // Stopped during the cooldown — release the never-started
             // remainder (this item included: it never executed — it IS in
@@ -502,7 +663,7 @@ async function runBatchInner(
           // honest result_data record + audit trail keep the truth.
           const isTimeout = !execution.blocked && outcome.errorClass?.code === 'TIMEOUT';
           const toolDef = getTool(item.toolName);
-          const isWrite = toolDef?.dangerLevel === 'write';
+          const isWrite = toolDef ? toolDef.dangerLevel !== 'read' : false; // write|post: timeout may have committed
           const retryable = execution.blocked
             ? false
             : isTimeout && isWrite
@@ -535,6 +696,7 @@ async function runBatchInner(
             chunkState.detail.failedCount += 1;
             chunkState.detail.skippedCount += failed.data?.skipped ?? 0;
             callbacks.onProgress?.(chunkState.detail);
+            await failDoomedDependents(item.seq);
           }
         }
       }
@@ -583,7 +745,7 @@ async function runBatchInner(
     // to 10s, and without blocking siblings inside the loop. Sleep once
     // after the chunk if any item was retried.
     if (chunkState.chunkRetryDelay > 0) {
-      const waited = await sleepRateLimitWindow(callbacks.shouldStop, chunkState.chunkRetryDelay);
+      const waited = await sleepRateLimitWindow(callbacks.shouldStop, chunkState.chunkRetryDelay, callbacks.onWaitTick);
       if (!waited) {
         detail = (await refresh(companyId, userId, batchId)) ?? detail;
         return detail;

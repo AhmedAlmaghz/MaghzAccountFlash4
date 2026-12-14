@@ -38,6 +38,9 @@ export interface PreparedAttachment {
   meta: ChatAttachmentMeta;
   /** Downscaled image / original audio as data URL. Null when expired or text-only. */
   dataUrl: string | null;
+  /** Phase-4: rendered PDF page images (scanned PDFs with no text layer),
+   *  ridden as vision parts on the send turn only. Never persisted. */
+  extraImageDataUrls?: string[];
 }
 
 /** Intake caps — documented, enforced in extract.ts, surfaced in Arabic errors. */
@@ -49,6 +52,8 @@ export const ATTACHMENT_LIMITS = {
   MAX_PDF_BYTES: 10 * 1024 * 1024,
   /** Only the first pages are text-extracted; the rest travel as vision. */
   PDF_MAX_PAGES: 5,
+  /** Scanned/textless PDFs: rendered page images attached for vision models. */
+  PDF_RENDER_MAX_PAGES: 3,
   MAX_SHEET_BYTES: 10 * 1024 * 1024,
   /** Draft preview rows; the full grid stays out of the context window. */
   SHEET_DRAFT_ROWS: 15,

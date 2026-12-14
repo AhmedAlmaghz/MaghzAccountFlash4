@@ -2,10 +2,15 @@ import { getTool, getAllTools } from '../tools/registry';
 import { useAuthStore } from '@/modules/auth/store';
 import { logAudit } from '@/core/utils/auditLogger';
 import { sanitizeToolArgs } from './argNormalizers';
+import { validateToolArgs } from './argValidator';
 import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
 import { classifyToolError, type ToolErrorClassification } from './errorTaxonomy';
-import type { ToolContext, ToolDefinition } from '../types';
+import type { ToolContext, ToolDefinition, ToolDangerLevel } from '../types';
+import { isWriteDanger } from '../types';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
+import { stableStringify } from './stableStringify';
+import { buildIdempotencyKey } from './batchQueue';
+import { isPostingToolName, argsForcePostedStatus, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * Tool result cache — avoids redundant read queries within a session.
@@ -35,13 +40,7 @@ function cacheKey(namespace: string, name: string, args: Record<string, unknown>
   return `${namespace}:${name}:${stableStringify(args)}`;
 }
 
-/** Minimal stable stringify (sorted keys, recursive) — mirrors batchQueue. */
-function stableStringify(v: unknown): string {
-  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? '';
-  if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`;
-  const o = v as Record<string, unknown>;
-  return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(',')}}`;
-}
+// stableStringify imported from ./stableStringify (single source).
 
 export function getCachedToolResult(
   namespace: string,
@@ -103,7 +102,11 @@ export function resolveTool(name: string): ToolDefinition | undefined {
 }
 
 export function canExecute(tool: ToolDefinition): boolean {
-  return useAuthStore.getState().hasPermission(tool.permission);
+  const { hasPermission } = useAuthStore.getState();
+  return (
+    hasPermission(tool.permission) &&
+    (tool.alsoRequires ?? []).every((p) => hasPermission(p))
+  );
 }
 
 /**
@@ -135,10 +138,12 @@ function userRateKey(ctx: ToolContext, dangerLevel: string): string {
   return `${ctx.userId}:${dangerLevel}`;
 }
 
-function allowCall(ctx: ToolContext, dangerLevel: 'read' | 'write'): boolean {
-  const limit = dangerLevel === 'write' ? TOOL_RATE_LIMIT_WRITE_PER_MINUTE : TOOL_RATE_LIMIT_READ_PER_MINUTE;
+function allowCall(ctx: ToolContext, dangerLevel: ToolDangerLevel): boolean {
+  // Phase-4: 'post' shares the WRITE bucket (60/min combined write+post),
+  // never the generous read bucket.
+  const limit = isWriteDanger(dangerLevel) ? TOOL_RATE_LIMIT_WRITE_PER_MINUTE : TOOL_RATE_LIMIT_READ_PER_MINUTE;
   const now = Date.now();
-  const key = userRateKey(ctx, dangerLevel);
+  const key = userRateKey(ctx, dangerLevel === 'read' ? 'read' : 'write');
   const stamps = (callCounter.get(key) || []).filter((t) => now - t < TOOL_RATE_WINDOW_MS);
   if (stamps.length >= limit) return false;
   stamps.push(now);
@@ -199,7 +204,8 @@ export async function executeToolCall(
   }
 
   if (!canExecute(tool)) {
-    const error = `ليس لديك صلاحية تنفيذ هذه العملية (${tool.permission})`;
+    const needed = [tool.permission, ...(tool.alsoRequires ?? [])].join(' + ');
+    const error = `ليس لديك صلاحية تنفيذ هذه العملية (${needed})`;
     return { ok: false, error, errorClass: classifyToolError(error) };
   }
 
@@ -208,7 +214,41 @@ export async function executeToolCall(
   // tool sees them — present and future tools inherit this for free.
   const { args: cleanArgs } = sanitizeToolArgs(args);
 
-  if (!isTest && tool.dangerLevel === 'write') {
+  // POST GATE (2026-12-10): posting requires an explicit user request.
+  // ctx.postRequested is stamped by the engine from the originating text
+  // (batch worker: from the persisted batch intent) — the model cannot
+  // set it. Catches posting tools AND create-with-posted-status smuggles
+  // on every path incl. the batch worker (runToolCalls refuses earlier
+  // with a card-less tool result; this is the execution backstop).
+  // Post gate is NOT test-skipped: it is a product invariant, and its own
+  // flow tests must exercise the real refusal (unlike rate limits).
+  if (!ctx.postRequested) {
+    const isPosting = tool.dangerLevel === 'post' || isPostingToolName(name);
+    if (isPosting) {
+      return { ok: false, error: POST_BLOCKED_MESSAGE, errorClass: classifyToolError(POST_BLOCKED_MESSAGE, 'PERMISSION') };
+    }
+    if (isWriteDanger(tool.dangerLevel) && argsForcePostedStatus(cleanArgs)) {
+      // A create that tries to land directly in 'posted': force the draft
+      // status instead of refusing — drafts are the default outcome of
+      // every non-posting command, and the tool layer also defaults to
+      // draft (defense in depth, silent downgrade is safe here because
+      // 'draft' is the documented default product behavior).
+      cleanArgs.status = 'draft';
+    }
+  }
+
+  // Phase-1 schema gate: validate against the tool's DECLARED parameters
+  // (required/enum/container types) before any execution path — a malformed
+  // call self-corrects in one round-trip instead of executing with silently
+  // dropped/garbage args. Conservative by design (see argValidator.ts):
+  // undeclared alias keys and coercible scalars pass untouched.
+  const argIssues = validateToolArgs(tool.parameters, cleanArgs);
+  if (argIssues.length > 0) {
+    const error = `وسائط غير صالحة لأداة "${tool.labelAr}": ${argIssues.join('؛ ')}. صحّح الوسائط وفق مخطط الأداة ثم أعد الاستدعاء.`;
+    return { ok: false, error, errorClass: classifyToolError(error, 'INVALID_VALUE') };
+  }
+
+  if (!isTest && isWriteDanger(tool.dangerLevel)) {
     try {
       const postingCheck = await checkJevPostingTool(ctx.companyId, name, tool, cleanArgs);
       if (postingCheck.result.verdict === 'block') {
@@ -233,8 +273,22 @@ export async function executeToolCall(
   }
 
   try {
-    const budget = tool.dangerLevel === 'write' ? WRITE_TIMEOUT_MS : TOOL_TIMEOUT_MS;
-    const result = await withTimeout(tool.execute(cleanArgs, ctx), budget, tool.labelAr, tool.dangerLevel);
+    const budget = isWriteDanger(tool.dangerLevel) ? WRITE_TIMEOUT_MS : TOOL_TIMEOUT_MS;
+    const controller = new AbortController();
+    const execCtx: ToolContext =
+      isWriteDanger(tool.dangerLevel)
+        ? { ...ctx, idempotencyKey: buildIdempotencyKey(name, cleanArgs) }
+        : { ...ctx };
+    // Pass an abort signal to tools that support cancellation. Timeout still
+    // returns an honest error; adapters that cannot abort are NOT assumed to
+    // have rolled back, so we never auto-retry a write.
+    const result = await withTimeout(
+      tool.execute(cleanArgs, execCtx, controller.signal),
+      budget,
+      tool.labelAr,
+      tool.dangerLevel,
+      controller,
+    );
 
     // Honesty gate: tools signal failure by RETURNING { error } (not by
     // throwing) — every tool in the registry follows this convention. A
@@ -260,8 +314,8 @@ export async function executeToolCall(
       };
     }
 
-    if (tool.dangerLevel === 'write') {
-      // Invalidate all cache after write — data may have changed
+    if (isWriteDanger(tool.dangerLevel)) {
+      // Invalidate all cache after write/post — data may have changed
       invalidateToolCache();
 
       const user = useAuthStore.getState().user;
@@ -350,13 +404,14 @@ export function auditActionFor(toolName: string): 'create' | 'update' | 'delete'
  * the unhandled-rejection path is guarded by the .catch(() => {}) noop so a
  * late failure after timeout can never crash the renderer.
  */
-function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: 'read' | 'write'): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, labelAr: string, dangerLevel?: ToolDangerLevel, controller?: AbortController): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
       const secs = Math.round(ms / 1000);
-      const hint = dangerLevel === 'write'
-        ? ` — إن تكرر، قسّم الدفعة لأجزاء أصغر أو أعد المحاولة لاحقاً`
+      const hint = isWriteDanger(dangerLevel)
+        ? ` — إن تكرر، أعد المحاولة لاحقاً (الدفعة نفسها تُستأنف ولا تُقسَّم أبداً)`
         : ` — جرّب طلباً أصغر أو أعِد المحاولة`;
+      try { controller?.abort(); } catch { /* abort is best-effort */ }
       reject(new Error(`انتهت مهلة تنفيذ الأداة "${labelAr}" (${secs} ثانية) — قد يكون الاتصال بقاعدة البيانات بطيئاً${hint}.`));
     }, ms);
     p.then(

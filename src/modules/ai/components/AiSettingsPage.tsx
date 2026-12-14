@@ -1,11 +1,11 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff } from 'lucide-react';
+import { ArrowRight, Save, Wifi, WifiOff, Loader2, Eye, EyeOff, RefreshCw, ExternalLink } from 'lucide-react';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useAppStore } from '@/core/store';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
 import { aiApi } from '../api';
-import { PROVIDER_PRESETS } from '../api/providers';
+import { PROVIDER_PRESETS, providerLinkForBaseUrl } from '../api/providers';
 import type { AiPublicConfig } from '../types';
 import { getJevConfig, setJevSetting, JEV_DEFAULT_MODEL, JEV_SETTINGS_KEYS } from '../jev/jevConfig';
 import { getJevMetricsSummary, getLastJevRoute, getLastJevError, getLastJevTransport, isJevProxyAvailable, isElectronShell, subscribeJevMetrics } from '../jev/jevMetrics';
@@ -15,7 +15,7 @@ import { Input } from '@/core/ui/components/Input';
 import { useToastStore } from '@/core/store/toastStore';
 import { cn } from '@/core/utils';
 
-const PROVIDERS = PROVIDER_PRESETS.map((p) => ({ id: p.id, label: `ai.settings.presets.${p.id}`, baseUrl: p.baseUrl }));
+const PROVIDERS = PROVIDER_PRESETS.map((p) => ({ id: p.id, label: `ai.settings.presets.${p.id}`, baseUrl: p.baseUrl, defaultModel: p.defaultModel }));
 
 export default function AiSettingsPage() {
   const { t } = useTranslation();
@@ -29,6 +29,10 @@ export default function AiSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  // Phase-25 live catalog (GET /models): fetched ids drive a <select>.
+  const [modelCatalog, setModelCatalog] = useState<string[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   // Browser/PGlite mode stores the API key UNENCRYPTED in the local settings
   // table (no OS safeStorage outside Electron) — warn the user explicitly.
@@ -111,6 +115,9 @@ export default function AiSettingsPage() {
   // not only after save. Subscription is module-local (in-memory metrics).
   useEffect(() => subscribeJevMetrics(() => setJevMetricsTick((x) => x + 1)), []);
 
+  // Quick presets are OPTIONAL shortcuts (2026-12-13): clicking one only
+  // prefills the base URL. The model field is NEVER touched — the user is
+  // free to type any model name, any base URL, any provider.
   const handleProviderChange = useCallback((id: string) => {
     setProvider(id);
     const preset = PROVIDERS.find((p) => p.id === id);
@@ -193,6 +200,33 @@ export default function AiSettingsPage() {
       setRevoking(false);
     }
   }, [company?.id, revokeArmed, addToast, t]);
+
+  const handleFetchModels = useCallback(async () => {
+    if (!company?.id) return;
+    setCatalogLoading(true);
+    setCatalogError(null);
+    try {
+      const res = await aiApi.listModels({
+        companyId: company.id,
+        baseUrl,
+        apiKey: apiKey || undefined,
+      });
+      if (res.success && res.data) {
+        setModelCatalog(res.data);
+        if (res.data.length === 0) {
+          setCatalogError(t('ai.settings.modelsEmpty'));
+        }
+        // Free choice: the catalog only feeds datalist SUGGESTIONS — the
+        // model text is never overwritten (2026-12-13).
+      } else {
+        setCatalogError(res.error || t('ai.settings.modelsFailed'));
+      }
+    } catch {
+      setCatalogError(t('ai.settings.modelsFailed'));
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, [company?.id, baseUrl, apiKey, t]);
 
   const handleTest = useCallback(async () => {
     if (!company?.id) return;
@@ -392,6 +426,11 @@ export default function AiSettingsPage() {
     );
   }
 
+  // Direct "create API key" pages, resolved from whatever host the user
+  // actually pointed at (preset chips are optional; free URLs work too).
+  const primaryKeyLink = providerLinkForBaseUrl(baseUrl);
+  const fbKeyLink = providerLinkForBaseUrl(fbBaseUrl);
+
   return (
     <div className="max-w-2xl mx-auto p-4 sm:p-6 space-y-6">
       {/* Header */}
@@ -409,17 +448,18 @@ export default function AiSettingsPage() {
         </div>
       </div>
 
-      {/* Provider Presets */}
+      {/* Quick provider presets — OPTIONAL shortcuts that only prefill the
+          base URL. Every field below stays fully editable/free-form. */}
       <Card>
         <CardTitle>{t('ai.settings.provider')}</CardTitle>
-        <CardDescription>{t('ai.settings.subtitle')}</CardDescription>
-        <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <CardDescription>{t('ai.settings.quickPresetsHint')}</CardDescription>
+        <div className="mt-4 flex flex-wrap gap-2">
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
               onClick={() => handleProviderChange(p.id)}
               className={cn(
-                'px-3 py-2.5 min-h-10 text-xs font-semibold rounded-xl border transition-all active:scale-95',
+                'px-3 py-1.5 min-h-9 text-xs font-semibold rounded-full border transition-all active:scale-95',
                 provider === p.id
                   ? 'bg-primary-50 dark:bg-primary-950/50 border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300 shadow-card'
                   : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:border-primary-200 dark:hover:border-primary-800'
@@ -442,13 +482,40 @@ export default function AiSettingsPage() {
             placeholder={PROVIDERS.find((p) => p.id === provider)?.baseUrl || 'https://...'}
           />
 
-          {/* Model */}
-          <Input
-            label={t('ai.settings.model')}
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder="gpt-4o, claude-3.5-sonnet, ..."
-          />
+          {/* Model — live catalog picker when fetched, freeform otherwise */}
+          <div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <Input
+                  label={t('ai.settings.model')}
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={PROVIDERS.find((p) => p.id === provider)?.defaultModel || 'gpt-4o-mini'}
+                  list="ai-model-catalog"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleFetchModels()}
+                disabled={catalogLoading}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-700 disabled:opacity-50 h-[42px]"
+              >
+                {catalogLoading ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                {t('ai.settings.fetchModels')}
+              </button>
+            </div>
+            {modelCatalog.length > 0 && (
+              <datalist id="ai-model-catalog">
+                {modelCatalog.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            )}
+            {catalogError && (
+              <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">{catalogError}</p>
+            )}
+            {!model && (
+              <p className="mt-1 text-xs text-zinc-400">{t('ai.settings.modelDefaultHint')}</p>
+            )}
+          </div>
 
           {/* API Key */}
           <div className="relative">
@@ -476,6 +543,17 @@ export default function AiSettingsPage() {
                   ? t('ai.settings.apiKeyEnv')
                   : t('ai.settings.apiKeySet', { key: config.maskedKey || '****' })}
               </p>
+            )}
+            {primaryKeyLink && (
+              <a
+                href={primaryKeyLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
+              >
+                <ExternalLink size={12} />
+                {t('ai.settings.getApiKey')}
+              </a>
             )}
           </div>
 
@@ -577,6 +655,15 @@ export default function AiSettingsPage() {
                 </span>
               </label>
             </>
+          )}
+          {/* Key encrypted by the OTHER transport's vault — unreadable here
+              (browser→desktop moves hit this on DESKTOP too, where the
+              browser-only warnings above never render). Show in both modes;
+              re-entering the key overwrites the row in this format. */}
+          {config?.keyStorage === 'foreign-envelope' && (
+            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 rounded-xl p-3 leading-relaxed">
+              ⚠️ {t('ai.settings.foreignEnvelopeNote')}
+            </p>
           )}
           {/* Key revocation (two-click confirm) — works in BOTH modes whenever
               a company key is stored (browser vault row / Electron safeStorage
@@ -738,13 +825,13 @@ export default function AiSettingsPage() {
       <Card>
         <CardTitle>{t('ai.settings.fallbackTitle')}</CardTitle>
         <CardDescription>{t('ai.settings.fallbackSubtitle')}</CardDescription>
-        <div className="mt-4 grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <div className="mt-4 flex flex-wrap gap-2">
           {PROVIDERS.map((p) => (
             <button
               key={p.id}
               onClick={() => handleFbProviderChange(p.id)}
               className={cn(
-                'px-3 py-2.5 min-h-10 text-xs font-semibold rounded-xl border transition-all active:scale-95',
+                'px-3 py-1.5 min-h-9 text-xs font-semibold rounded-full border transition-all active:scale-95',
                 fbProvider === p.id
                   ? 'bg-primary-50 dark:bg-primary-950/50 border-primary-300 dark:border-primary-700 text-primary-700 dark:text-primary-300 shadow-card'
                   : 'bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800 hover:border-primary-200 dark:hover:border-primary-800'
@@ -778,6 +865,17 @@ export default function AiSettingsPage() {
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
               {t('ai.settings.apiKeySet', { key: config.maskedFallbackKey || '****' })}
             </p>
+          )}
+          {fbKeyLink && (
+            <a
+              href={fbKeyLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
+            >
+              <ExternalLink size={12} />
+              {t('ai.settings.getApiKey')}
+            </a>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-3 mt-6 pt-4 border-t border-zinc-200/70 dark:border-zinc-800">

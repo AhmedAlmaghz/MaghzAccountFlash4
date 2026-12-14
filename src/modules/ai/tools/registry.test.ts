@@ -84,7 +84,8 @@ describe('AI Tool Registry', () => {
       expect(llm[0].type).toBe('function');
       expect(llm[0].function.name).toBe('sales.get_invoices');
       expect(llm[0].function.description).toContain('وصف');
-      expect(llm[0].function.parameters).toEqual({ type: 'object', properties: {} });
+      // Phase-1: closed schemas on the wire (additionalProperties: false).
+      expect(llm[0].function.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
     });
 
     it('preserves Arabic descriptions', () => {

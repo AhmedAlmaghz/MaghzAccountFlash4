@@ -61,17 +61,35 @@ describe('enqueueBatch', () => {
     expect(mockedApi.batchCreate).not.toHaveBeenCalled();
   });
 
-  it('rejects batches over the 500-item chunk cap', async () => {
+  it('accepts oversized lists as ONE batch (no 500 cap, no splitting — Phase-22)', async () => {
+    mockedApi.batchCreate.mockResolvedValue({
+      success: true,
+      data: { batchId: 'b-big', total: 501, inserted: 501, deduped: 0 },
+    });
     const items = Array.from({ length: 501 }, (_, i) => ({ tool: 'sales.create_invoice', args: { i } }));
     const res = await enqueueBatch({ items });
-    expect(res.success).toBe(false);
-    expect(res.error).toMatch(/500/);
+    expect(res.success).toBe(true);
+    expect(mockedApi.batchCreate).toHaveBeenCalledOnce();
+    const payload = mockedApi.batchCreate.mock.calls[0][0] as { items: unknown[] };
+    expect(payload.items).toHaveLength(501);
   });
 
   it('rejects unknown tools before writing anything', async () => {
     const res = await enqueueBatch({ items: [{ tool: 'nope.missing', args: {} }] });
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/غير معروفة/);
+    expect(mockedApi.batchCreate).not.toHaveBeenCalled();
+  });
+
+  it('Phase-24: rejects posting items when the request did not ask to post', async () => {
+    const res = await enqueueBatch({
+      items: [
+        { tool: 'sales.create_invoice', args: { x: 1 } },
+        { tool: 'sales.post_invoice', args: { x: 2 } },
+      ],
+    });
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/ترحيل ممنوع|أداة ترحيل/);
     expect(mockedApi.batchCreate).not.toHaveBeenCalled();
   });
 
@@ -101,9 +119,13 @@ describe('enqueueBatch', () => {
 
   it('creates the batch with resolved seq + idempotency keys', async () => {
     mockedApi.batchCreate.mockResolvedValue({ success: true, data: { batchId: 'b1', total: 2, inserted: 2 } });
+    // Phase-24: posting items require the ORIGINATING request's explicit
+    // posting intent — this fixture stamps it (the real stamp comes from
+    // the engine's text detector via ctx).
     const res = await enqueueBatch({
       title: 'دفعة اختبار',
       kind: 'sales_invoice',
+      postRequested: true,
       items: [
         { tool: 'sales.create_invoice', args: { x: 1 }, ref: 'first' },
         { tool: 'sales.post_invoice', args: { x: 2 }, after: 'first' },

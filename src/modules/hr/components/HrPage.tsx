@@ -1,11 +1,11 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import { Users, UserCheck, Banknote, Calendar, LogOut, HeartHandshake, Sparkles, Sliders, Building2 } from 'lucide-react';
 import { cn } from '@/core/utils';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { Card } from '@/core/ui/components';
 import { useAppStore } from '@/core/store';
-import { useEmployeesPaginated, useLeavesPaginated, usePayrollRunsPaginated, useEndOfServicesPaginated } from '../hooks/useHr';
+import { useHrKpis, usePayrollRunsPaginated, useEndOfServicesPaginated } from '../hooks/useHr';
 
 export const HrPage: React.FC = () => {
   const location = useLocation();
@@ -14,11 +14,14 @@ export const HrPage: React.FC = () => {
   const activeCompany = useAppStore((s) => s.activeCompany);
   const companyId = activeCompany?.id || '';
 
-  const { employees: employeeItems, total: employeesTotal } = useEmployeesPaginated(companyId, {});
-  const { total: pendingLeavesTotal } = useLeavesPaginated(companyId, useMemo(() => ({ status: 'pending' }), []));
+  // Full-table aggregates — KPI cards must never be derived from the
+  // current paginated page (they under-reported past 25 employees).
+  const { kpis } = useHrKpis(companyId);
   const { total: payrollTotal } = usePayrollRunsPaginated(companyId, {});
   const { total: eosTotal } = useEndOfServicesPaginated(companyId, {});
-  const activeEmployees = useMemo(() => employeeItems.filter((e) => e.isActive).length, [employeeItems]);
+  const employeesTotal = kpis?.totalEmployees ?? 0;
+  const activeEmployees = kpis?.activeEmployees ?? 0;
+  const pendingLeavesTotal = kpis?.pendingLeaves ?? 0;
 
   const hrMenu: Array<{ id: string; labelKey: string; desc: string; icon: React.ElementType; path: string; color: string; bg: string; count: number | null }> = [
     { id: 'employees', labelKey: 'hr.page.menu.employees', desc: t('hr.hub.employeesDesc'), icon: Users, path: '/hr/employees', color: 'from-indigo-600 to-indigo-700', bg: 'bg-indigo-50 dark:bg-indigo-900/20', count: employeesTotal },

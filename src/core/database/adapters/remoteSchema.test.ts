@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import type { DbAdapter } from './types';
 import { ensureRemoteSchema, isWakeRetryableError, wakeRemoteDatabase } from './remoteSchema';
 import { splitMigrationStatements } from '@root/api/_lib/dbCore.js';
@@ -42,6 +44,41 @@ describe('getBundledMigrations / splitMigrationStatements', () => {
   });
   it('keeps a file without markers as one statement', () => {
     expect(splitMigrationStatements('SELECT 1')).toHaveLength(1);
+  });
+  // Phase-27 (42601 regression): marker-less additive files must split on
+  // top-level terminators — the prepared-statement transports (Neon HTTP /
+  // relay pg) reject multi-command strings outright.
+  it('splits marker-less files on top-level semicolons (0004 regression)', () => {
+    const parts = splitMigrationStatements(
+      'ALTER TABLE a ADD COLUMN IF NOT EXISTS x integer;\nALTER TABLE b ADD COLUMN IF NOT EXISTS y integer;',
+    );
+    expect(parts).toHaveLength(2);
+    expect(parts[0]).toContain('ALTER TABLE a');
+    expect(parts[1]).toContain('ALTER TABLE b');
+  });
+  it('does not split inside strings, comments, or DO blocks', () => {
+    const sql = [
+      `-- banner; with semicolon`,
+      `INSERT INTO t VALUES ('a;b');`,
+      `DO $$ BEGIN PERFORM 1; PERFORM 2; END $$;`,
+      `SELECT $tag$x;y$tag$;`,
+      `/* block ; comment */ SELECT 3;`,
+    ].join('\n');
+    const parts = splitMigrationStatements(sql);
+    expect(parts).toHaveLength(4);
+    expect(parts[1]).toContain('END $$');
+  });
+  it('every bundled marker-less migration splits into single statements', () => {
+    // 0004/0007/0012 carry many statements; 0016 is legitimately ONE.
+    for (const [name, min] of [['0004_doc_version_columns', 20], ['0007_remove_line_discount_vat', 2], ['0012_idempotency_keys', 2], ['0016_ai_batch_post_intent', 1]] as const) {
+      const sql = readFileSync(join(process.cwd(), 'drizzle', `${name}.sql`), 'utf8');
+      const parts = splitMigrationStatements(sql);
+      expect(parts.length, name).toBeGreaterThanOrEqual(min);
+      for (const p of parts) {
+        // No part may itself contain a second top-level terminator.
+        expect(splitMigrationStatements(p), `${name} part`).toHaveLength(1);
+      }
+    }
   });
 });
 

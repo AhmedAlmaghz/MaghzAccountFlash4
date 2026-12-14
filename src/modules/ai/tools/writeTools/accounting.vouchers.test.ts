@@ -239,9 +239,12 @@ describe('accounting.create_*_voucher — payment allocation', () => {
   });
 
   it('receipt: applies the outstanding amount by default and links the invoice', async () => {
+    // Phase-24: allocation (paid_amount/status) happens AT POSTING — this
+    // fixture stamps explicit intent + posted status, mirroring a command
+    // that asked to post the receipt.
     const res = (await findTool('accounting.create_receipt_voucher').execute(
-      { customerId: 'cust-1', amount: 1000, invoiceId: 'inv-1' },
-      ctx,
+      { customerId: 'cust-1', amount: 1000, invoiceId: 'inv-1', status: 'posted' },
+      { ...ctx, postRequested: true },
     )) as Record<string, unknown>;
 
     expect(res.created).toBe(true);
@@ -275,8 +278,8 @@ describe('accounting.create_*_voucher — payment allocation', () => {
 
   it('payment: applies the outstanding amount to a supplier invoice', async () => {
     const res = (await findTool('accounting.create_payment_voucher').execute(
-      { supplierId: 'sup-1', amount: 800, invoiceId: 'inv-1' },
-      ctx,
+      { supplierId: 'sup-1', amount: 800, invoiceId: 'inv-1', status: 'posted' },
+      { ...ctx, postRequested: true },
     )) as Record<string, unknown>;
 
     expect(res.created).toBe(true);

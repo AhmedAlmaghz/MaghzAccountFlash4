@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+﻿import React, { useState, useMemo, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Users,
   Plus,
@@ -15,7 +16,7 @@ import {
   TrendingUp,
   AlertCircle,
 } from 'lucide-react';
-import { Card, Button, Table, Input, Modal, PageHeader, FilterBar } from '@/core/ui/components';
+import { Card, Button, DynamicTable, Input, Modal, PageHeader, FilterBar } from '@/core/ui/components';
 import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { DuplicateWarningDialog } from '@/core/ui/components/DuplicateWarningDialog';
 import { detectDuplicates } from '@/core/utils/duplicateDetection';
@@ -44,6 +45,7 @@ type FormErrors = Partial<Record<'name' | 'phone' | 'email' | 'code', string>>;
 
 export const CustomersPage: React.FC = () => {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const addToast = useToastStore((s) => s.addToast);
   const activeCompany = useAppStore((state) => state.activeCompany);
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
@@ -99,9 +101,9 @@ export const CustomersPage: React.FC = () => {
   });
   const [formErrors, setFormErrors] = useState<FormErrors>({});
   const [saving, setSaving] = useState(false);
-  const { getNextNumber } = useDocumentSequence();
+  const { getNextNumber } = useDocumentSequence(); void getNextNumber;
 
-  // Duplicate guard — يمنع صمت التكرار
+  // Duplicate guard — منع تكرار العميل
   const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [duplicateInputName, setDuplicateInputName] = useState('');
   const [duplicateExact, setDuplicateExact] = useState<{ name: string; code?: string } | null>(null);
@@ -116,37 +118,16 @@ export const CustomersPage: React.FC = () => {
 
   const validateForm = useCallback((): boolean => {
     const errors: FormErrors = {};
-    if (!formData.name.trim()) errors.name = t('validation.required') || 'مطلوب';
+    if (!formData.name.trim()) errors.name = t('validation.required') || 'ظ…ط·ظ„ظˆط¨';
     if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) errors.email = t('validation.invalidEmail');
     if (formData.phone && formData.phone.length < 7) errors.phone = t('validation.invalidPhone');
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
   }, [formData, t]);
 
-  const openCreate = async () => {
-    resetForm();
-    if (activeCompany) {
-      const seq = await getNextNumber('customer', activeCompany.id);
-      if (seq?.number) setFormData((prev) => ({ ...prev, code: seq.number || '' }));
-    }
-    setFormOpen(true);
-  };
+  const openCreate = () => navigate('/sales/customers/new');
   const openEdit = (c: Customer) => {
-    setEditingId(c.id);
-    setFormData({
-      code: c.code || '',
-      name: c.name,
-      phone: c.phone || '',
-      email: c.email || '',
-      address: c.address || '',
-      taxNumber: c.taxNumber || '',
-      creditLimit: String(c.creditLimit || ''),
-      openingBalance: c.openingBalancePosted ? String(c.openingBalance || '') : '',
-      openingDate: c.openingDate ? String(c.openingDate).slice(0, 10) : '',
-      isActive: c.isActive,
-    });
-    setFormErrors({});
-    setFormOpen(true);
+    navigate(`/sales/customers/${c.id}`);
   };
 
   const openDetail = async (c: Customer) => {
@@ -159,7 +140,7 @@ export const CustomersPage: React.FC = () => {
   const handleSave = async () => {
     if (!activeCompany) return;
     if (!validateForm()) {
-      addToast('error', t('validation.required') || 'يرجى تصحيح الحقول المطلوبة');
+      addToast('error', t('validation.required') || 'يرجى تعبئة الحقول المطلوبة');
       return;
     }
     const inputName = formData.name.trim();
@@ -252,7 +233,7 @@ export const CustomersPage: React.FC = () => {
   const handleDelete = (c: Customer) => {
     setConfirmConfig({
       title: t('sales.customer.deleteTitle'),
-      message: `${t('sales.customer.deleteConfirm')} "${c.name}"؟`,
+      message: `${t('sales.customer.deleteConfirm')} "${c.name}"طں`,
       variant: 'danger',
       onConfirm: async () => {
         setConfirmOpen(false);
@@ -641,7 +622,7 @@ export const CustomersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <Table<Customer> data={customers} columns={customerColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} />
+            <DynamicTable<Customer> tableKey="sales.customers" data={customers} columns={customerColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>
@@ -1059,7 +1040,7 @@ function CustomerStatementTab({ customerId }: { customerId: string }) {
             <EmptyState icon="search" title={t('sales.customer.noTransactions')} description={t('sales.customer.noTransactionsDesc')} />
           </div>
         ) : (
-          <Table data={rows} columns={columns} keyExtractor={(_r, i) => String(i)} />
+          <DynamicTable tableKey="sales.customers" data={rows} columns={columns} keyExtractor={(_r, i) => String(i)} />
         )}
       </Card>
     </div>
@@ -1128,3 +1109,4 @@ function CustomerAgingTab({
 }
 
 export default CustomersPage;
+

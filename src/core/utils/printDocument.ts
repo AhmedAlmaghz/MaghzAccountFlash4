@@ -1,5 +1,6 @@
 import { escapeHtml } from '@/core/utils/html';
 import { formatDateValue, getCompanyDecimalPlaces } from '@/core/utils/locale';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 
 export interface PrintLine {
   description: string;
@@ -51,6 +52,8 @@ export interface PrintDocumentData {
   /** Pre-translated status ribbon (e.g. مدفوعة / مرحّل / مسودة). */
   statusBadge?: string;
   statusTone?: 'success' | 'warning' | 'muted';
+  /** Paper reference number entered alongside the printed document. */
+  reference?: string;
   currency?: string;
   paymentType?: string;
   paymentMethod?: string;
@@ -120,11 +123,12 @@ function escapeLineBreaks(value: string): string {
   return escapeHtml(value).replaceAll('\n', '<br />');
 }
 
-function generateHtml(data: PrintDocumentData, t?: PrintT): string {
+export function generateHtml(data: PrintDocumentData, t?: PrintT): string {
   // Document labels follow the UI language when the caller passes its t();
   // without it every label falls back to the Arabic original (unchanged output).
+  // {default} removed: keys must exist in i18n (ar/en); fallback only when no t passed.
   const T = (key: string, fallback: string): string =>
-    t ? t(key, { default: fallback }) : fallback;
+    t ? t(key) : fallback;
   const color = typeColors[data.type];
   const title = T(typeTitleKeys[data.type] || 'print.docStatement', typeTitleFallbacks[data.type] || data.type);
   const isInvoice = data.type === 'sales-invoice' || data.type === 'purchase-invoice' || data.type === 'purchase-order' || data.type === 'purchase-return' || data.type === 'sales-return' || data.type === 'quotation';
@@ -225,7 +229,7 @@ function generateHtml(data: PrintDocumentData, t?: PrintT): string {
 <head>
   <meta charset="UTF-8">
   <title>${escapeHtml(title)} - ${escapeHtml(data.docNumber)}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <!-- local fonts only; no external Google Fonts -->
   <style>
     @page { margin: 15mm; size: A4; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -569,14 +573,18 @@ function generateHtml(data: PrintDocumentData, t?: PrintT): string {
       font-size: 8px;
       color: #9ca3af;
     }
+    /* force colors/backgrounds + A4; hide app chrome + non-printable; keep blocks intact */
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     @media print {
       body { background: white; padding: 0; }
       .page { box-shadow: none; max-width: 100%; border-radius: 0; }
       .page-accent-bar { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
       table.items thead th { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
       table.items tbody tr { break-inside: avoid; }
-      .print-btn { display: none !important; }
+      /* hide app chrome / non-printable controls */
+      .print-btn, .no-print, button, nav, aside, header.print-hide, [data-print-hide] { display: none !important; }
       .page-inner { padding: 12mm 15mm; }
+      .no-break, .totals-section, .signatures, .meta-card { break-inside: avoid; }
       @page { size: A4; margin: 10mm; }
     }
     @media screen and (max-width: 768px) {
@@ -623,6 +631,7 @@ function generateHtml(data: PrintDocumentData, t?: PrintT): string {
             ${data.partyTaxNumber ? `<div class="side-row"><span class="side-label">${T('print.partyTaxNumber', 'الرقم الضريبي')}</span><span class="side-value small">${escapeHtml(data.partyTaxNumber)}</span></div>` : ''}
             ${data.partyAddress ? `<div class="side-row"><span class="side-value small">${escapeHtml(data.partyAddress)}</span></div>` : ''}
             <div class="side-row"><span class="side-label">${T('print.date', 'التاريخ')}</span><span class="side-value">${formatDateValue(data.date)}</span></div>
+            ${data.reference ? `<div class="side-row"><span class="side-label">${T('common.reference', 'المرجع')}</span><span class="side-value small">${escapeHtml(data.reference)}</span></div>` : ''}
             ${data.dueDate ? `<div class="side-row"><span class="side-label">${T('print.dueDate', 'الاستحقاق')}</span><span class="side-value">${formatDateValue(data.dueDate)}</span></div>` : ''}
           </div>
         </div>
@@ -735,16 +744,10 @@ function generateHtml(data: PrintDocumentData, t?: PrintT): string {
 }
 
 export function printDocument(data: PrintDocumentData, autoPrint = false, t?: PrintT): void {
+  // Universal: Electron → printToPDF → blob download (no popups);
+  // Web/mobile → native print dialog (no popups). The old window.open path
+  // broke on Electron (blocked) and mobile (opens new tab).
   const html = generateHtml(data, t);
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) {
-    alert(t ? t('print.popupBlocked', { default: 'يرجى السماح بفتح النوافذ المنبثقة للطباعة' }) : 'يرجى السماح بفتح النوافذ المنبثقة للطباعة');
-    return;
-  }
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
-  if (autoPrint) {
-    setTimeout(() => printWindow.print(), 600);
-  }
+  printHtmlDocument(html, `${data.docNumber || 'document'}.pdf`);
+  void autoPrint; // auto-print now: Electron exports, web prints the dialog
 }

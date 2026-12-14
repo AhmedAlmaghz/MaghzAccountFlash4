@@ -7,6 +7,7 @@ import {
   LEDGER_MAX_CHARS,
 } from './taskLedger';
 import type { ChatMessage } from '../types';
+import { buildIdempotencyKey } from './batchQueue';
 
 function msg(partial: Partial<ChatMessage> & { id: string }): ChatMessage {
   return {
@@ -135,6 +136,41 @@ describe('TaskLedger', () => {
     const block = ledger.render() ?? '';
     expect(block).toContain('سعر التكلفة 16000');
     expect(block).toContain('استمر');
+  });
+
+  it('Phase-9: rebuild registers REAL idempotency keys for successful writes (Arabic summaries included)', () => {
+    const ledger = new TaskLedger();
+    const args = { name: 'الشجاع للتجارة', openingBalance: 204000 };
+    ledger.rebuildFromMessages([
+      msg({
+        id: 't1', role: 'assistant', kind: 'tool', content: '',
+        toolCall: {
+          callId: 'c1', toolName: 'purchases.create_supplier', label: 'إضافة مورد',
+          args, status: 'success', dangerLevel: 'write',
+          resultSummary: '✅ تم: الشجاع للتجارة (id: sup-1)',
+        },
+      } as ChatMessage),
+    ]);
+    // The key the executor/batch guard will compute for the identical call.
+    expect(ledger.hasCompletedKey?.(buildIdempotencyKey('purchases.create_supplier', args))).toBe(true);
+    // And the old placeholder format must NOT be what got registered.
+    expect(ledger.hasCompletedKey?.('purchases.create_supplier::restored')).toBe(false);
+  });
+
+  it('Phase-9: rebuild does NOT register failed/rejected writes', () => {
+    const ledger = new TaskLedger();
+    const args = { name: 'مؤسسة غدرة' };
+    ledger.rebuildFromMessages([
+      msg({
+        id: 't2', role: 'assistant', kind: 'tool', content: '',
+        toolCall: {
+          callId: 'c2', toolName: 'sales.create_customer', label: 'إضافة عميل',
+          args, status: 'error', dangerLevel: 'write',
+          resultSummary: 'خطأ: فشل الإنشاء',
+        },
+      } as ChatMessage),
+    ]);
+    expect(ledger.hasCompletedKey?.(buildIdempotencyKey('sales.create_customer', args))).toBeFalsy();
   });
 
   it('keeps the rendered block within the system-prompt budget', () => {

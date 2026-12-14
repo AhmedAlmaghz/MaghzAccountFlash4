@@ -57,6 +57,15 @@ export interface ReportMeta {
   direction?: 'rtl' | 'ltr';
   /** Accent color for headers/footers. Defaults to brand emerald. */
   accent?: string;
+  /** Optional localized labels (callers pass already-translated strings). */
+  labels?: ReportPrintLabels;
+}
+
+/** Printed-document labels; defaults match `direction`. */
+export interface ReportPrintLabels {
+  taxNumber?: string;
+  noData?: string;
+  generatedBy?: string;
 }
 
 /** Optional totals footer row, keyed by column key. */
@@ -68,7 +77,7 @@ export interface ReportTotals {
 
 export interface ReportSpec {
   columns: ReportColumnDef[];
-  rows: Record<string, unknown>[];
+  rows: object[];
   meta: ReportMeta;
   branding?: ReportBranding;
   /** File base name (without extension). */

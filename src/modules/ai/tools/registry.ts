@@ -30,7 +30,9 @@ export function getAllTools(): ToolDefinition[] {
 /** Tools the current user is allowed to use — only these reach the LLM. */
 export function getVisibleTools(): ToolDefinition[] {
   const { hasPermission } = useAuthStore.getState();
-  return [...tools.values()].filter((t) => hasPermission(t.permission));
+  return [...tools.values()].filter(
+    (t) => hasPermission(t.permission) && (t.alsoRequires ?? []).every((p) => hasPermission(p)),
+  );
 }
 
 /** Convert tool definitions to the OpenAI-compatible wire format. */
@@ -40,7 +42,14 @@ export function toLlmTools(defs: ToolDefinition[]): LlmTool[] {
     function: {
       name: t.name,
       description: t.descriptionAr,
-      parameters: t.parameters,
+      // Phase-1: advertise closed schemas so the model stops inventing
+      // properties (typo'd args were silently dropped by execute()s). The
+      // executor's validator stays lenient about undeclared alias keys —
+      // this only steers generation toward the declared spellings.
+      parameters:
+        t.parameters && (t.parameters as { type?: unknown }).type === 'object'
+          ? { ...t.parameters, additionalProperties: false }
+          : t.parameters,
     },
   }));
 }

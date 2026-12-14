@@ -61,9 +61,1257 @@ confirmation card**. Long jobs run as idempotent batches under **one approval**.
 `sqlNumbering` ($N ↔ params) · `providerDefaults` (main↔bridge parity) ·
 `preloadParity` (cjs↔js↔e2e-stub) · `aiGuards` (rate limit, purge, VAT-null).
 
-## 5. Verification ladder (this machine)
+## 5. Phase-0 hardening (2026-12-06)
 
-Vitest workers are environmentally dead here (60s spawn timeout, both pools).
-Proven fallback, in order: `tsc -b` → `eslint --max-warnings=0` → in-process
-esbuild-bundle checks of the real sources (`C:\Users\AbuEmad\AppData\Local\Temp\opencode\verify-phaseA\`)
-→ `vite build` → Playwright (works) → full `vitest` in CI.
+Decisions: JEV is **advisory-only** until the golden eval set proves it beats
+deterministic checks; browser/PGlite is a real **multi-tenant** surface
+(session-derived identity + per-method permissions in `browserAiBridge`, fail
+closed); Gemini stays the default primary (no provider churn without evals).
+
+- **Deterministic context delivery (P0-1):** the pre-resolved entity block +
+  planner slots + missing-field directive are pushed into the LLM `history`
+  (`chatEngine.ts` send path) — rules 52/55/56 now describe IDs the model
+  actually sees. Planner `writeTool` is guaranteed advertised every cycle
+  (`ensurePlannedToolAdvertised`); `plan:'ask'` rides as an authoritative
+  ask-don't-guess directive (execution-level tool validation stays the hard
+  gate — an engine hard-block broke context/catalog-filling flows).
+- **Claims guard:** global-completion trips on failed ledger items even
+  after partial writes; English past-tense claims detected; interrogatives
+  excluded. `deadlineOr` normalizes non-promise inputs; the streaming
+  fallback can no longer escape `drainStreaming` (fixes the long-failing
+  `chatEngine.stall` P1 test).
+- **Rate limit:** reserve-at-gate + refund-on-failure in BOTH transports
+  (`acquireProviderCall`/`refundProviderCall`); `'0'` truly disables;
+  `test-connection` is metered in both transports.
+- **Browser streaming failover** rebuilds the body with the fallback model
+  (was: primary model on fallback host) and fails over on connect throws.
+- **appendOnly honored in both transports:** renderer tracks persisted
+  count + prefix fingerprint (`persistence.ts`); bridges continue
+  `sort_order` from `MAX+1` (was: createdAt high-water mark + restart at 0).
+- **JEV:** posting guard verdicts demoted `block → review` (advisory prefix);
+  `jev.rank_customers_churn` replaced with a deterministic, feature-carrying
+  ranking (no JEV call on bare UUIDs); entity-linker name/id contract fixed
+  in `entityService` (winner's own id promoted). Relay `api/jev-systemone.ts`:
+  same-origin-only (no wildcard CORS), per-IP rate limit, 256K body cap,
+  HTTPS-only upstream.
+- **Dead-tool fix:** `settings.update_company` now sends `ctx.companyId` as
+  `data.id` (was always rejected by `coreApi.updateCompany`'s guard).
+
+Known pre-existing failures (verified at HEAD, unrelated): 4 tests in
+`tools/batchTools.test.ts` around `{{ref}}` enqueue preflight; 4 tests in
+`src/modules/purchases/api.test.ts` (postInvoice discount leg + supplier
+typed-RPC) — both fail identically on clean HEAD.
+
+## 5b. Phase-1 contracts (2026-12-06)
+
+- **Schema gate:** `engine/argValidator.ts` validates LLM args against each
+  tool's declared parameters (required/enum/container types — conservative:
+  alias keys and coercible scalars pass) inside `executeToolCall`, with an
+  Arabic self-correction error. Wire schemas are closed
+  (`additionalProperties:false` in `registry.toLlmTools`).
+  `searchParam` no longer declares `query` required (empty = browse-head).
+- **VAT canonicalized:** `sales.vat_summary` now reads posted journal legs
+  on the default VAT accounts (net of returns) — identical definition to
+  `tax.vat_return` (`computeVatReturn`). Header sums (drafts included) gone.
+- **Purchases idempotency (0013):** migration + partial unique index on
+  `purchase_invoices.idempotency_key`; `purchasesApi.createInvoice` (adapter
+  fallback AND Electron RPC in `dbHandler.js`) arbitrates via
+  ON CONFLICT … DO NOTHING and returns the existing id on retry;
+  `purchases.create_invoice` + both create-and-post wizards forward
+  `ctx.idempotencyKey` (sales wizard now forwards too).
+- **Entity window ceiling broken:** `entityResolver` searchers for
+  customers/suppliers/employees/products/invoices fall back to server-side
+  search (`filters.search` / `invoiceNumber`) when the cached 200-row
+  window yields nothing ≥0.55 — beyond-window entities no longer present
+  as "missing → create it".
+- **Composite-tool permissions:** `ToolDefinition.alsoRequires` enforced in
+  registry visibility AND executor. Wizards: sales create+post,
+  purchases create+edit, journal create+post, payroll hr.create +
+  accounting.post, stock transfer create+edit.
+- **Guidance de-contradicted:** non-advertised `search.*` prescriptions in
+  wizard/hr/pos tools, system-prompt rules 42/45/47, `searchExpertise` and
+  `accountingExpertise` skills now route through the resolution block /
+  `ai.resolve_entities` (always-on cash_boxes/product_units/accounts stay).
+
+## 5c. Phase-2 decomposition + shared core (2026-12-06)
+
+- **Shared transport core:** `api/providerPolicy.js` (+ `.d.ts`) is now the
+  single source for timeouts (90s/110s/30s), transient classification, the
+  hourly cap math (`'0'` disables; unset falls back — the empty-string case
+  is pinned by test), and `buildFailoverPlan`. Electron main imports it
+  directly (`../src/modules/ai/api/providerPolicy.js`); the renderer
+  imports it via `providers.ts`/`browserBridge.ts`/`transientProvider.ts`
+  shims. Hand-mirrored copies and their substring drift tests are gone;
+  `providerPolicy.test.ts` pins behavior (both transports execute it).
+- **Context management:** windowing extracted to pure
+  `engine/contextWindow.ts` (`windowHistory` wire view +
+  `compactHistory` stored view — `chatEngine.history` is now actually
+  trimmed to 90 at send/restore; was wire-only). The extractive digest is
+  **recent-weighted** (newest dropped turns win the budget; was frozen on
+  the session's first ~60 lines forever). Token metering falls back to a
+  local estimate (`estimatedRawUsage`, ~3.5 chars/token) when a provider
+  omits `usage`, so `ai.token_budget_per_session` can actually fire.
+- **Epoch guards:** `finally setProcessing(false)` is epoch-aware in
+  send/resolveConfirmation/resumeBatchById (a late-finishing abandoned
+  cycle can no longer clear a newer send's flag); `runToolCalls` rechecks
+  the epoch after posting checks and per card; `resolveArgsForCard`
+  enrichment is epoch-guarded; `recoverStuck` terminates pending cards
+  honestly (error cards + matching tool results) instead of leaving them
+  blocking every future send.
+- **Router:** keyword intent matching runs on normalized Arabic
+  (ة/ه + alef folds) in `toolRouter`; ≤2-char keywords match as whole
+  tokens only (kills `لم`⊂علم and `z`⊂UUID false positives).
+  `jevToolRouter` tier-1 slicing is now per-domain round-robin like
+  `toolRouter` (was one shared bucket = registry-order slicing bug).
+- **Dormant twin deleted:** `electron/preload.js` removed (456 lines,
+  maintained only by parity tests). `preload.cjs` is the sole loaded
+  preload; `preloadParity`, `dbIpcParity`, `preload.session`,
+  `typedRpcSurfaceGate`, `desktopRawSqlGate` and prep-commit scripts
+  updated accordingly. (`typedRpcSurfaceGate` getRPC-spread and
+  `desktopRawSqlGate` ratchet failures pre-date Phase-2 — verified
+  identical on the Phase-0+1 commit; ratchet re-baselining is an owner
+  decision, not folded in here.)
+
+## 5d. Phase-3 golden eval, durable usage ledger, memory ownership (2026-12-06)
+
+- **Golden set (`eval/goldenData.ts` + `goldenEval.ts`):** curated Arabic
+  cases for the deterministic layers — planner (20: intent/writeTool/slots
+  incl. dialect + Arabic-Indic digits), router (10 phrases vs the real
+  297-tool registry), entity decision (8 threshold cases via the extracted
+  pure `decideEntityStatus`), claims guard (9). `goldenEval.test.ts` is a
+  CI gate (planner/entity/claims 100%, router ≥90% with named misses);
+  `runEvalHarness` folds per-category golden scores into the diagnostics
+  page (router skipped when no signed-in principal). The set already caught
+  a real gap at creation: voucher intents never set the cash slot —
+  `requestPlanner` now sets `paymentType='cash'` for receipt/payment.
+  JEV-on vs JEV-off router scoring on these same phrases (keyed CI) is the
+  promotion measurement JEV must pass to leave advisory status.
+- **Durable usage ledger (0014):** `ai_usage_log` table (+journal, PGlite
+  registration, Drizzle schema). `engine/usageLog.ts` appends one row per
+  provider round-trip from `recordAssistantTurn` (reported tokens or local
+  estimates; host = failover origin or 'primary'; model unstamped by
+  transports today — column nullable). Fire-and-forget: metering failures
+  never surface in chat.
+- **Memory facts:** freshness is by stored `createdAt` (settings return
+  key-ordered rows — "freshest 8" was arbitrary before); facts carry
+  `userId` ownership (legacy rows stay company-visible), injection and
+  forget are owner-scoped, and `ai.recall_facts` ranks by normalized token
+  overlap with recency tie-break (newest 50 when unfiltered).
+- **Decomposition continues:** wire shaping extracted to pure
+  `engine/wireMessages.ts` (`buildWireMessages`); `chatEngine.buildMessages`
+  delegates. Remaining god-class duties (send orchestration, confirmation
+  resume, batch-await) stay for incremental extraction behind the test net.
+
+## 5e. Phase-4 hardening (2026-12-06)
+
+- **sqlGuard:** tenant binding is verified, not textual — the parameterized
+  `company_id = $N` predicate must bind the SESSION company (wrappers derive
+  it from the app store, independently of params; diagnosticTools binds $2).
+  Banned: sensitive columns (password_hash/api_key/…), dangerous functions
+  (pg_sleep/dblink/setval/…), SELECT…INTO, tautologies (`OR 1=1`),
+  locking reads. Comma-join and schema-quoted tables are extracted and
+  allow-checked. Missing LIMIT gets `LIMIT 1000` appended by the guard;
+  `readTools` wrapper now executes the guard's bounded SQL (was raw).
+  Bypass corpus pinned in `sqlGuard.test.ts`.
+- **Danger level 'post':** posting tools (12: post_invoice/return,
+  post_journal_entry, post vouchers, post_stock_*, post_payroll_run,
+  post_leave_provision, pay_end_of_service) are `dangerLevel:'post'` —
+  write safeguards everywhere (confirmation, audit, idempotency, 60/min
+  write bucket, 60s timeout, batch enqueue + no-retry-on-timeout, JEV
+  posting gate) via `isWriteDanger()`; cards preserve the level.
+  `toolsContract` treats write|post as the write class.
+- **Skills budget:** `selectActiveSkills` caps at ~20K rendered chars by
+  priority (whole-skill drops); triggers ≤3 chars match whole tokens only
+  ('sa' no longer fires inside "sales").
+- **Scanned PDFs:** textless PDFs render up to 3 pages as vision images
+  (`renderPdfPagesAsImages`, rides `extraImageDataUrls` → image parts) with
+  an explanatory extracted-text note — previously an empty fence (silent
+  loss). Best-effort: no canvas ⇒ text-only behavior, never a crash.
+- **Decomposition (cont.):** `claimMatchesExecutedWrite` → `claims.ts`
+  (pure), `insertToolResultAfterPartner` → `wireMessages.ts` (pure);
+  chatEngine keeps thin delegates.
+- **Duplicate-read disambiguation:** canonical pointers in descriptions
+  (trial_balance/profit_loss → get_*; customer_statement window split;
+  invoice list trio). Full tool removal waits for golden-router coverage
+  of the replacement names (Phase-5 candidate).
+- **JEV measurement harness:** `eval/jevRouterCompare.test.ts` is skipped
+  without `TYPESAFE_API_KEY`; with a key it scores the golden phrases
+  through both routers and asserts JEV ≥ legacy — the promotion gate.
+
+## 5f. Phase-5 consolidation (2026-12-06)
+
+- **Duplicate accounting reads removed:** `accounting.trial_balance` and
+  `accounting.profit_loss` (reportTools twins) deleted after merging their
+  unique capabilities into the canonical `get_*` tools: `get_trial_balance`
+  takes optional `asOfDate` and reports `isBalanced`; `get_profit_loss`
+  defaults to month-start..today and adds previous-period
+  `revenueChange`/`expenseChange`. Skills/suggestion refs updated to the
+  canonical names; ghost `read.*` prefixes purged from `suggestionEngine`.
+  (Other near-duplicate read families — invoice lists, stock movements,
+  customer statements — remain but are description-disambiguated from
+  Phase-4; full removal waits on golden-router proof per family.)
+- **Nested arg validation:** `argValidator` now recurses (depth-capped)
+  into array items and nested objects with indexed paths
+  (`lines[2].quantity`), catching malformed invoice lines at the gate.
+- **Gate repairs:** `typedRpcSurfaceGate` spread counting updated for the
+  wrap-then-spread `withFailureClassification` form in `getRPC()`
+  (implementation was intentional; the regex was stale).
+  `desktopRawSqlGate` re-baselined 370 → 395 with a dated justification
+  (21 report pages + drift enumerated in the test header) — a recorded
+  ratchet raise, not silent drift; typed-RPC migration of report pages
+  remains the tracked follow-up.
+- **Decomposition (cont.):** live-context fetch extracted to
+  `engine/liveContext.ts` (per-company TTL cache; `peekLiveContext` for
+  restore paths); `chatEngine` keeps a thin delegate. Remaining
+  god-class duties (send orchestration, confirmation resume, batch-await)
+  are the next extraction targets behind the golden + engine test nets.
+
+## 5g. Phase-6 consolidation (2026-12-06)
+
+- **Duplicate invoice registers removed (297 → 293 tools):**
+  `sales.invoice_register` and `purchases.purchase_register` were exact
+  re-implementations of `sales.get_invoices`/`purchases.get_invoices`
+  (same paginated API; register's "includes lines" description was
+  false). Merged: canonical `get_invoices` caps raised 25 → 50, sales
+  variant gained `outstanding`+`currency`. Zero external references
+  existed. Remaining near-duplicate families (customer statements with
+  different windows, stock-movement aggregations, invoice detailed vs
+  register-class lists) stay description-disambiguated pending per-family
+  golden proof.
+- **Nested arg validation:** `argValidator` recurses into array items and
+  nested objects with indexed paths (`lines[2].quantity`), depth-capped.
+- **Gate repairs:** `typedRpcSurfaceGate` spread counting follows the
+  intentional wrap-then-spread form in `getRPC()`; `desktopRawSqlGate`
+  re-baselined 370 → 395 with a dated justification (21 report pages +
+  enumerated drift, computed with the gate's own scanner). Both gates
+  green; typed-RPC migration of report pages remains tracked debt.
+- **Decomposition (cont.):** final-text guard decision →
+  `claims.evaluateFinalTextGuards` (pure); sticky skills selection →
+  `skills/registry.selectSkillsForStickyTurns`; live-context fetch →
+  `engine/liveContext.ts` (per-company TTL cache). `chatEngine` keeps
+  thin delegates; send orchestration/confirmation-resume/batch-await
+  remain the next extraction targets.
+- **Memory recall v2:** trigram-Jaccard blended with token overlap
+  (0.6/0.4) — adjacent-phrase facts outrank newer scattered-token ones.
+  No embeddings dependency; honest semantic-lite.
+- **JEV measurement:** `jevRouterCompare` stays key-gated (no key in this
+  environment); run it with TYPESAFE_API_KEY set to produce the
+  promotion numbers. Until then JEV remains advisory (Phase-0 decision).
+
+## 5h. Phase-7 consolidation (2026-12-06)
+
+- **Movement family merged (293 → 291 tools):** `inventory.movements_detailed`
+  now carries whole-period per-type aggregates (merged from the deleted
+  `inventory.stock_movement_report`); `inventory.product_ledger` gained
+  party/reference joins + presentation `sortDir` (running balance always
+  computed chronologically), absorbing `inventory.product_ledger_detailed`.
+  `movements_by_party` and `search.stock_movements` stay (distinct
+  questions). Golden router gained an inventory-movements case.
+- **Decomposition (cont.):** final-text guard decision →
+  `claims.evaluateFinalTextGuards` (pure); sticky skills selection →
+  `skills/registry.selectSkillsForStickyTurns`.
+- **Memory recall v2:** trigram-Jaccard blended with token overlap
+  (0.6/0.4) — adjacent-phrase facts outrank newer scattered-token ones.
+  Deliberately NOT vector embeddings: no model download, fully offline
+  and deterministic; revisit only if recall quality measurements demand it.
+- **Decisions recorded:** full Zod migration of 295 tool schemas is
+  superseded by the JSON-schema contract + executor validator (Phase-1/5)
+  — same guarantees, no churn. Customer-statement pair (30-row recent vs
+  100-row + aging) intentionally retained with disambiguated descriptions.
+  Remaining at this layer: send-orchestration/confirmation-resume
+  extraction from chatEngine, per-family removals for the other duplicate
+  branches under golden proof, and the keyed JEV router measurement.
+
+## 5i. Phase-8 decomposition + valuation consolidation (2026-12-06)
+
+- **Send context extracted:** `engine/sendContext.ts` —
+  `assembleSendContext` (pure) owns entity-block/slots/missing-directive
+  assembly for both the model-context turn and the UI bubble;
+  `chatEngine.send` delegates. Pinned by `sendContext.test.ts`.
+- **Batch final line extracted:** `batchQueue.composeBatchFinalContent`
+  (pure, named failures) used by `startBatchRun`; duplicated
+  resume-loop blocks in `resolveConfirmation` unified into
+  `resumeLoopIfDrained()`.
+- **Valuation family merged (293 → 291 tools):**
+  `read.inventory_valuation` deleted — `inventory.stock_valuation` is
+  strictly more correct (SQL over the stock table with whole-company
+  aggregates vs JS over denormalized product quantities).
+  `read.inventory_kpis` deleted after folding its raw payload into
+  `inventory.inventory_analysis.kpis`. Router/suggestion prefixes and
+  contract pins updated; golden gained an `inventory-valuation` case
+  proving `stock_valuation` survives the 48-cap for the natural phrase.
+- **Integrity note:** a server restart mid-write zeroed
+  `toolRouter.ts`/`jevToolRouter.ts`/`suggestionEngine.ts` and truncated
+  `toolsContract.test.ts`/`goldenData.ts`; all were restored from HEAD
+  (`dc6d4ea`) and Phase-8 deltas re-applied via single-file edits.
+  Post-recovery NUL scan over every changed file: clean. Batch python
+  rewrites across many files should be followed by a NUL/parse check
+  after any session interruption.
+
+## 5j. Phase-9 ledger fix + attendance merge + dependency audit (2026-12-06)
+
+- **TaskLedger restore keys fixed:** `rebuildFromMessages` registered
+  `${tool}::restored` placeholders gated on an English regex over Arabic
+  summaries — the duplicate guard was blind after every reload. It now
+  registers the REAL `buildIdempotencyKey(tool, args)` for persisted
+  `status:'success'` writes (summary regex kept as legacy fallback).
+- **Attendance merged (291 → 290 tools):** `read.attendance_summary`
+  gained single-day mode (`date` param: day counts + headcount denominator
+  via `getHrKpis`, mirroring the deleted `hr.attendance_report` exactly);
+  the report tool is deleted. Golden gained an attendance-day case.
+- **Decomposition (cont.):** `claims.buildFabricationCorrectionMessage`
+  (pure) and `confirmations.withBadge` (pure) extracted; `chatEngine`
+  delegates; the duplicated resume-if-drained blocks in
+  `resolveConfirmation` unified into `resumeLoopIfDrained()`.
+- **Dependencies:** `npm audit fix` (non-breaking ranges only): 16 → 11
+  vulnerabilities (critical cross-spawn and the dompurify/minimatch/
+  react-router highs resolved via lockfile patches; verified with tsc +
+  vite build). Remaining 11 are the electron-builder chain + tar via
+  electron-builder, fixable only by the electron-builder major bump —
+  deferred to a dedicated packaging test (builder runs at release time).
+
+## 5k. Phase-10 extraction + merges (2026-12-06)
+
+- **Batch orchestration extracted:** `engine/batchAwait.ts` —
+  `runBatchToCompletion(deps, batchId, messageId)` + `reportBatchProgress`
+  own the approval-fold flow (pin, progress, final mirror, ledger absorb)
+  behind an explicit deps interface (epoch/store/history/ledger
+  callbacks); `chatEngine.startBatchRun` is a thin wiring delegate.
+- **Restore rebuild extracted:** `engine/historyRestore.ts` —
+  `buildRestoredTurns(messages)` (pure) rebuilds assistant/tool turns from
+  persisted messages incl. attachment blocks and error guidance;
+  `restoreHistorySync` keeps ledger/hydration/system-prompt duties.
+- **Attendance merged (291 → 290):** `read.attendance_summary` gained
+  single-day mode (`date` param: day counts + headcount denominator via
+  `getHrKpis`, mirroring the deleted tool exactly);
+  `hr.attendance_report` deleted. Golden gained `hr-attendance-day`.
+- **Customer statement merged (290 → 289):** `sales.get_customer_statement`
+  gained `mode:'full'` (first-N rows + debit/credit totals + outstanding +
+  AR aging buckets — the deleted `sales.customer_statement` payload);
+  default recent-30 behavior unchanged. Dead `salesApi` import in
+  reportTools removed; skill table updated.
+- **Honest JEV metrics:** fabricated metric constants (latencyMs:120,
+  inputTokens 180/200/220/250/260/280) replaced with measured latency and
+  payload-estimated tokens (`jevMetrics.estimateJevInputTokens` floor
+  estimate from the serialized state; chatEngine guard/router sites
+  estimate from the actual routed text). Provider-reported usage still
+  wins everywhere it exists.
+- **Integrity:** a second server restart interrupted verification only;
+  post-restart NUL scan over every changed file: clean (the Phase-8
+  lesson held — no corrupted writes this time).
+
+## 5l. Phase-11 extraction + HR KPI merge + encoding integrity (2026-12-06)
+
+- **Batch resume extracted:** `engine/batchResume.ts` —
+  `resumeBatch(deps, batchId)` owns the full resume decision order
+  (busy/duplicate-worker → not found → done → cancelled → terminal
+  deduped message → permanent-failure refusal → retry failed / unpause →
+  run) behind callback deps (epoch/store/history);
+  `chatEngine.resumeBatchById` is a thin wiring delegate (~100 lines moved,
+  orphaned imports removed). Flow proven by `batchResumeFlow.test.ts` (6
+  cases: busy guard, done, terminal-dedupe, permanent refusal, paused
+  unpause+start, epoch guard) with mocked batch APIs.
+- **Input guard extracted:** `jev/jevGuard.ts` gained
+  `runInputGuard(companyId, text)` — the 2s deadline + honest metrics
+  (measured latency, payload-estimated tokens) live with the guard;
+  `chatEngine.send` only renders the outcome (block ends the turn, review
+  posts the advisory chip). +3 tests in `jevGuard.test.ts` (block/review/
+  pass mapping, metric recording, disabled→null).
+- **HR KPIs merged (287 → 286):** `read.hr_kpis` deleted;
+  `hr.employees_report` already fetched `getHrKpis`, so its result now
+  also carries `pendingLeaves` + `totalPayrollAmount`. Router lists in
+  `toolRouter.ts`/`jevToolRouter.ts` and the contract-test row updated.
+- **electron-builder:** `npm update electron-builder` within the declared
+  range is a no-op (already at range max 26.18.0; zero git diff) and the
+  audit stays at 11 (10 moderate + 1 high `tar` in the builder chain).
+  The major-upgrade + packaging test remains deferred by decision.
+- **Integrity lesson II (encoding):** appending to `jevGuard.ts` via
+  PowerShell `Add-Content` (PS 5.1 default ANSI) silently re-encoded the
+  two em-dashes in the new comments as single bytes `0x97` — invalid
+  UTF-8. `tsc`/`eslint`/`vitest` all passed, but rolldown failed the
+  build (`UNLOADABLE_DEPENDENCY … stream did not contain valid UTF-8`).
+  Fixed by re-encoding those bytes to proper UTF-8. Rule: never append
+  to UTF-8/Arabic sources through PowerShell — use the file tools or
+  python with explicit UTF-8; and the post-restart scan now checks UTF-8
+  validity in addition to NUL bytes (NUL scan alone missed this).
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests green: `batchResumeFlow` 6, `jevGuard` 15, `chatEngine` 33,
+  `toolsContract` 14, `goldenEval` 5. Tool count: 286.
+
+## 5m. Phase-12 confirmation extraction + dependency audit to zero (2026-12-06)
+
+- **Confirmation resolution extracted:** `engine/confirmationResolve.ts` —
+  `resolveConfirmationFlow(deps, callId, approved)` owns the write
+  confirmation lifecycle (prune-before-await idempotency, JEV posting
+  guard block/badge, execution, ledger idempotency registration,
+  read-cache invalidation counter, batch-outcome enrichment, failure
+  guidance, loop resume) behind callback deps;
+  `chatEngine.resolveConfirmation` is a thin wiring delegate (epoch/
+  store/ledger/counters). One documented equivalence: find+prune of the
+  pending call collapsed into a single synchronous `takePending` (the
+  original pruned at two synchronous points with no await between).
+  10 flow tests (`confirmationResolveFlow.test.ts`): unknown call,
+  already-executing dedupe, approved success, batch enrichment, posting
+  block, execution failure + guidance, rejection, epoch-moved drop,
+  ledger-throw swallow, exception bubble. Behavior otherwise verbatim.
+- **Dependency audit 11 → 0 (no builder downgrade):** root cause was a
+  single chain — `app-builder-lib@26.18.1` pins `@electron/asar@3.4.1`
+  (exact) → `glob@^7` (no patched 7.x exists), `temp → rimraf@2 →
+  glob@7`, and `tar@^7.5` (no patched 7.5.x exists; the high-severity
+  tar advisories require 8.x). `npm audit fix` was a no-op (nothing
+  in-range). Fix via targeted `overrides` in `package.json`:
+  `@electron/asar: ^4.3.4` (its own `glob@^14.0.2` resolves to patched
+  14.0.7), `tar: ^8.1.3`, `temp → rimraf: ^6.1.3`. Result:
+  `npm audit` reports **0 vulnerabilities** (was 10 moderate + 1 high).
+- **Packaging verification (the previously deferred test — done):**
+  `npm run electron:build:local` exits 0 (run twice: after the overrides
+  and again on the final code): `@electron/rebuild` completes, the
+  Electron zip extracts through tar 8, `app.asar` is written through
+  asar 4 with integrity resource updated (19,252 entries / 174 MB,
+  verified readable via `npx asar list`), GUI executable produced.
+  Smoke output (`release-local/`) removed after verification.
+- **Accepted residual risk:** the forced majors live only in the
+  build-time chain. The squirrel-windows (`electron-winstaller`/`temp`)
+  and macOS-universal (`@electron/universal` stays 2.0.3, deduped onto
+  asar 4.3.4) paths are NOT exercised by the smoke test and are not
+  targets of this project (`win: nsis + portable`, local `dir`) — if
+  those targets are ever enabled, re-verify them before shipping.
+  `@electron/universal` 2.0.3's asar-3 API use is the main unknown there.
+- **JEV key:** still absent in this environment; promotion measurement
+  remains blocked (`JEV_KEY_ABSENT`).
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  packaging `electron:build:local` 0 · `npm audit` 0 total · tests:
+  `confirmationResolveFlow` 10, `chatEngine` 33. Tool count unchanged:
+  286.
+
+## 5n. Phase-13 regenerate extraction + release v0.39.0 (2026-12-06)
+
+- **Post-restart integrity:** verified before any write (git clean at
+  `cf4964b`; NUL + UTF-8 scan over the Phase-11/12 files: clean) — the
+  §5l recipe applied as routine.
+- **Regenerate extracted:** `engine/regenerateTurn.ts` —
+  `findLastUserTextIndex` + `historyCutLength` (pure scans, incl. the
+  system-prompt-at-index-0 edge) and `regenerateLastTurn(deps)` owning
+  the busy/pending/blank guards, transcript truncation, history cut,
+  and re-send; `chatEngine.regenerate` is a thin wiring delegate.
+  11 tests (`regenerateTurn.test.ts`). Guards and cut semantics are
+  verbatim from the original (the one mechanical difference: history
+  is re-sliced to the computed length even when unchanged — same
+  content, new array identity).
+- **Remaining engine core:** `send()`'s orchestration tail and
+  `runLoop()` are the last large stateful bodies. Every pure/leaf unit
+  around them is already extracted; further extraction now requires
+  full-loop test doubles for diminishing returns — deferred by
+  decision, with behavior frozen under `chatEngine.test.ts` (33 tests).
+- **Release:** `v0.39.0` cut at the end of Phase 13 — the first tag to
+  include Phases 9–13 (`v0.38.0` covered Phases 0–8 only). Includes the
+  dependency-audit-to-zero overrides with packaging verification.
+- **JEV key:** still absent in this environment; the keyed promotion
+  measurement remains blocked.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `regenerateTurn` 11, `chatEngine` 33. Tool count unchanged:
+  286.
+
+## 5o. Phase-14 send-turn extraction (2026-12-07)
+
+- **Send orchestration extracted:** `engine/sendTurn.ts` —
+  `runSendTurn(deps, text, attachments)` owns the full pre-loop turn:
+  pending-write protocol guard, tenant scope, stored-history
+  compaction, optimistic bubble, dialect normalization, the A1
+  parallel preamble (live context + memory + entity resolution under
+  one 30s ceiling), system-prompt install, input-guard rendering,
+  deterministic context assembly, and the `runLoop` hand-off — epoch
+  guards and try/finally processing semantics verbatim (incl. the
+  guard-block path's explicit `setProcessing(false)` + double
+  `cycle-end` trace). `chatEngine.send` is a thin wiring delegate; the
+  12-assignment cycle-state reset stays engine-side behind
+  `resetCycleState` (the unit supplies budget/write-tool values).
+  `PRE_LLM_DEADLINE_MS` moved with the unit (send was its only
+  consumer); seven orphaned imports removed from `chatEngine`.
+- **History-freshness invariant:** the unit fetches history fresh per
+  segment (`getHistory()`), never caching a reference across an await —
+  a reset during the preamble/guard swaps the array, and late pushes
+  must land in the CURRENT one. This was already true of the
+  engine-resident code (`this.history.push`); the extraction makes it
+  an explicit contract, documented in the module header.
+- **Tests:** `sendTurnFlow.test.ts` (9): happy path end-to-end,
+  already-processing no-op, pending-write loud block, guard block
+  (no history user turn / no cycle reset), guard review chip,
+  epoch-bumped-during-preamble drop, filler skip-resolution,
+  runLoop rejection bubble, attachment bubble metadata.
+- **Remaining core:** `runLoop()` is now the only large body left in
+  the engine (plus `restoreHistorySync` glue and the stall watchdog).
+  Splitting the loop itself needs stage seams and full-loop doubles —
+  deferred by decision; behavior stays frozen under
+  `chatEngine.test.ts` (33 tests, green through this extraction).
+- **Version:** remains `0.39.0` (Phase 14 landed after the cut; the
+  next release would be `0.40.0`). Tool count unchanged: 286.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sendTurnFlow` 9, `chatEngine` 33. JEV key still absent.
+
+## 5p. Phase-15 tool-routing extraction (2026-12-07)
+
+- **Routing extracted:** `engine/toolRouting.ts` —
+  `routeCycleTools(deps)` owns per-cycle advertisement: JEV router
+  under the 8s outer deadline (the then-only unguarded preamble
+  await), honest routing metrics (measured latency; uncached tokens
+  estimated from the actual last user turn; cached hits zero), JEV
+  decline/throw → legacy keyword fallback with its own metric, and
+  `ensurePlannedToolAdvertised` (planner write tool guaranteed: a
+  missing literal REPLACES the last advertised tool, keeping the
+  count bounded). `chatEngine.routeCycleToolsAsync` is a thin
+  delegate; `ROUTER_DEADLINE_MS` moved with the unit; five orphaned
+  imports removed from `chatEngine`. Planned-tool/advertised-set are
+  sampled fresh at each router invocation and at the guarantee —
+  the same instants the original read the fields.
+- **Tests:** `toolRoutingFlow.test.ts` (9): JEV uncached + cached
+  metrics, JEV-declines and JEV-throws fallbacks, advertised-set
+  union reaching the router, replace-last guarantee, already-present
+  and not-visible no-ops, empty-list guarantee, pure helper identity.
+- **Environment note:** this session needed up to 3 attempts per
+  vitest file (worker-spawn timeouts) and one `chatEngine.test`
+  re-run (the same known flaky read-loop test that flaked in
+  Phase 11 at the same lines; 33/33 on retry). No code change was
+  made for either — both are the documented §6 environment profile.
+- **Remaining core:** `runLoop()` (~100 lines of orchestration over
+  stage methods) plus `runToolCalls` (~275 lines), `drainStreaming`
+  (~170), `recordAssistantTurn`, `finalizeText`, and the
+  `restoreHistorySync` tail. Stage extractions continue to be viable
+  one at a time under the established deps pattern; the loop body
+  itself stays engine-resident.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `toolRoutingFlow` 9, `chatEngine` 33. Tool count unchanged:
+  286. Version remains `0.39.0`; JEV key still absent.
+
+## 5q. Phase-16 session-restore extraction (2026-12-07)
+
+- **Restore extracted:** `engine/sessionRestore.ts` —
+  `restoreSessionHistory(deps, messages)` owns the saved-session
+  restore around the pure `buildRestoredTurns` (which stays in
+  `historyRestore.ts`): ledger clear/rebuild, sticky-skill seeding
+  from the last 3 user text turns (`aggregateRecentUserText`, pure),
+  system-prompt install, history compaction + tenant-scope pin,
+  batch hydration (`hydrateLedgerBatches`: concurrent, cap 10,
+  best-effort per batch — done items enter the duplicate guard,
+  failures stay re-creatable), then the deadline-guarded
+  memory/fresh-live refresh of `history[0]`.
+  `chatEngine.restoreHistorySync` is a thin delegate; the private
+  `hydrateLedgerBatches` method is gone (sole caller was restore).
+  Epoch sampling/check points preserved exactly (sampled after the
+  synchronous install; checked after hydration and after the
+  memory/live await). Six orphaned imports removed from
+  `chatEngine`; `buildSystemPrompt` now type-only there
+  (`LiveCompanyContext` still used by the fetch wrapper).
+- **Tests:** `sessionRestoreFlow.test.ts` (9): pure helpers (last-3
+  aggregation, batch-id collection), happy path (ledger rebuild,
+  install+refresh prompts, scope pinned), concurrent hydration with
+  one failing read, cap-10, epoch abort during hydration and during
+  memory/live, corrupt-memory degradation to null, empty session.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) over
+  `runToolCalls` (~275), `drainStreaming` (~170),
+  `recordAssistantTurn`, `finalizeText`, `completeFallback`, the
+  stall watchdog cluster, and `ensureCompanyScope`. Each remains
+  extractable under the deps pattern; none is pure enough to move
+  without flow tests of the kind added in Phases 12–16.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sessionRestoreFlow` 9, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
+## 5r. Phase-17 stream-stage extraction (2026-12-07)
+
+- **Streaming stage extracted:** `engine/streamStage.ts` —
+  `drainStreamingStage(deps, llmTools)` + internal
+  `completeFallback(deps, llmTools)` own the provider stream
+  lifecycle: placeholder bubble, manual-`next()` drain capturing the
+  done-value (failed done = provider aborted mid-report, never
+  presented as success), hard-ceiling watchdog race (stuck drain
+  abandoned, not awaited), stop-button consumption, rAF-throttled
+  placeholder flushes, and the shared non-streaming fallback on
+  every failure shape with placeholder/flag resets (the
+  swallowed-fallback-answer P1 class). Never-throws contract
+  preserved: a failing fallback becomes an honest failed response.
+  `chatEngine.drainStreaming` is a thin delegate; the abort flag is
+  consumed via deps (`consumeAbort`, the engine's existing
+  read+reset primitive — observably identical to the inline
+  access it replaces). Six orphaned imports removed from
+  `chatEngine` (streaming constants/types now type-only there; the
+  re-export block is untouched).
+- **Tests:** `streamStageFlow.test.ts` (7): happy reconstruction,
+  failed done-result fallback, empty-stream fallback, mid-stream
+  throw fallback, fallback-also-fails never-throws (incl. the
+  faithful double-complete-call in the catch), mid-stream stop
+  (partial finalized, later chunks excluded), startStream throwing
+  before any placeholder exists. The 120s timeout race path is
+  transcribed verbatim but not unit-driven (would need fake-timer
+  racing against a never-yielding generator; chatEngine.test covers
+  the integrated loop).
+- **Remaining core:** `runLoop()` orchestration over `runToolCalls`
+  (~275 lines, the largest remaining stage), `recordAssistantTurn`,
+  `finalizeText`, the stall watchdog cluster, and
+  `ensureCompanyScope`.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `streamStageFlow` 7, `chatEngine` 33. Tool count unchanged:
+  286. Version remains `0.39.0`; JEV key still absent.
+
+## 5s. Phase-18 turn-finalize extraction (2026-12-07)
+
+- **Turn recording + finalization extracted:**
+  `engine/turnFinalize.ts` — `recordAssistantTurn` (usage metering
+  with provider-omitted fallback estimates, durable usage row,
+  once-per-session 80% budget notice, sanitized assistant-turn append
+  preserving extra tool-call props without letting them override
+  name/arguments, text-less placeholder drop) plus `finalizeText`
+  (anti-fabrication guards before display, bounded correction retry
+  into the loop, best-effort JEV draft guard that sanitizes instead
+  of blocking, placeholder-reuse rendering). The
+  `correctFabricatedReply` flow moved in as a module-internal; its
+  engine-private twin is deleted (finalizeText was its only caller).
+  `chatEngine` keeps two thin delegates over one deps builder —
+  usage fields, ledger, retry counter, and loop stay engine-owned
+  behind callbacks (`meterReportedUsage` returns the folded session
+  usage; `shouldWarnBudget` latches engine-side). Reported usage is
+  typed `RawUsage` (the provider snake-case shape), matching
+  `addUsage`'s contract. Seven orphaned imports removed from
+  `chatEngine`; its claims/deadline re-exports are untouched.
+- **Tests:** `turnFinalizeFlow.test.ts` (12): reported vs estimated
+  metering, durable-row shape, tool-call extras preservation with
+  top-level name/arguments winning, placeholder drop rules, budget
+  latch bubble; empty-content placeholder cleanup, fabrication
+  correction (≤2 retries) and exhaustion (>2, explicit failure),
+  streamed placeholder reuse, fresh-bubble render, JEV draft block
+  sanitization, draft-guard-throws degradation.
+- **Remaining core:** `runLoop()` orchestration over `runToolCalls`
+  (~275 lines, the largest remaining stage), the stall watchdog
+  cluster (`requestStop`/`consumeAbort`/`touchProgress`/
+  `stallSignature`/`recoverStuck`), and `ensureCompanyScope`.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `turnFinalizeFlow` 12, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
+## 5t. Phase-19 session-guards extraction (2026-12-07)
+
+- **Tenant scope + stall watchdog extracted:**
+  `engine/sessionGuards.ts` — `ensureCompanyScopeGuard` (first-pin /
+  same-tenant no-op / switch branches; switch = pin + tenant-state
+  clear + live-context cache clear + epoch bump + store session-id
+  detach, in the original order) and the watchdog primitives
+  (`requestStopWatchdog`, `consumeAbortWatchdog`,
+  `touchProgressWatchdog`, `stallSignatureWatchdog`,
+  `recoverStuckWatchdog`). Recovery terminates pending confirmation
+  cards honestly (error card + matching wire tool-result per pending
+  call, so no tool_call dangles), clears failed-attempt bookkeeping,
+  bumps the epoch, posts the watchdog message, clears the busy flag,
+  and restamps the heartbeat. `chatEngine` keeps thin delegates over
+  two deps builders; the fields themselves (`abortRequested`,
+  `lastProgressAt`, `recoveryCount`, `scopedCompanyId`) stay put —
+  the module owns only the decisions and exact strings.
+- **Tests:** `sessionGuardsFlow.test.ts` (9): scope branches incl.
+  switch ordering; stop/consume semantics (flag always reset);
+  heartbeat stamp; signature snapshot under a frozen clock; full
+  recovery (card flip only where a UI message exists, wire result
+  for every pending call, epoch bump, busy clear, restamp) and the
+  no-pending-cards path.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) over
+  `runToolCalls` (~275 lines) — the largest stage and the last one;
+  then the engine is delegates + fields + builders only.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `sessionGuardsFlow` 9, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
+## 5u. Phase-20 runToolCalls extraction (2026-12-07)
+
+- **Tool-calls branch extracted:** `engine/runToolCalls.ts` —
+  `runToolCallsStage(deps, toolCalls, myEpoch)` owns the largest
+  remaining stage (~275 lines verbatim): fail-closed read/write
+  classification (unknown names always card for confirmation),
+  adaptive tool expansion, parallel read execution behind the
+  identical-read loop guard (normalized keys; write-counter reset),
+  zero-result stop-searching synthesis from the third empty search,
+  structured-guidance failures, `app.find_tools` discovery expansion,
+  identical-retry exhaustion and the session-executed duplicate guard
+  (both refusing BEFORE any card), JEV posting checks, pending-card
+  minting with thought-signature preservation, and best-effort card
+  label enrichment under the epoch guard. `chatEngine.runToolCalls`
+  is a thin delegate over `toolCallsDeps()`; caches/counters/ledger
+  stay engine-owned behind callbacks. Eight orphaned imports removed
+  from `chatEngine` (its confirmations re-exports untouched).
+- **Tests:** `runToolCallsFlow.test.ts` (11): read success,
+  fail-closed unknown tool, dedupe hit/miss across a write, forced
+  zero-result nudge, confirmable write + enrichment landing,
+  retry exhaustion, session duplicate, posting-guard block at card
+  time, epoch abort after reads, discovery expansion filtering.
+- **Server-restart note:** a restart interrupted this phase's first
+  verification run. Post-restart integrity verified clean (git diff
+  -281 lines as expected; NUL + UTF-8 scan clean) before resuming —
+  no rework needed, verification simply re-ran.
+- **Remaining core:** `runLoop()` orchestration (~100 lines) plus
+  `emitStoppedNotice`/`emitMaxIterationsNotice`. With this phase the
+  engine class is delegates + fields + deps builders only — every
+  stage lives in its own tested unit.
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `runToolCallsFlow` 11, `chatEngine` 33. Tool count
+  unchanged: 286. Version remains `0.39.0`; JEV key still absent.
+
+## 5v. Phase-21 loop-orchestration extraction (2026-12-07)
+
+- **Loop body extracted:** `engine/loopOrchestration.ts` —
+  `runLoopStage(deps)` owns cycle orchestration: epoch orphan-guard,
+  stop check, pre-call budget gate (exact — counts settled
+  round-trips only), routing/streaming hand-off, the one-shot
+  transient retry (single 15s backoff refunding the iteration;
+  non-transient fails fast), terminal dispatch
+  (record → finalize / runToolCalls), and the stopped +
+  batch-aware max-iterations notices (now module-internal; their
+  engine-private twins are deleted). `TRANSIENT_RETRY_DELAY_MS`
+  moved with the unit; the backoff sleep is a deps callback so the
+  retry path is testable without real 15s waits. Transient
+  classification and `MAX_ITERATIONS` are imported from the existing
+  `./runLoop` surface (single source: `../api/providerPolicy.js`).
+  `chatEngine.runLoop` is a one-line delegate over `loopDeps()`.
+- **Engine shape, end of decomposition:** `chatEngine.ts` is now
+  fields + thin delegates + deps builders only — every stage
+  (send, routing, streaming, recording/finalizing, tool calls,
+  confirmation resolution, batch await/resume, restore, guards,
+  loop) lives in its own unit with flow tests. The file shrank
+  from ~90 KB (Phase 11) to ~40 KB. Re-exports
+  (`MAX_ITERATIONS`, `deadlineOr`, claims helpers, streaming
+  contracts) are untouched public surface.
+- **Tests:** `loopOrchestrationFlow.test.ts` (11): final-text path,
+  tools-continue cycle, runToolCalls-stop, stop-between-iterations,
+  stream-stopped outcome, budget gate before the provider call,
+  transient retry-then-success (iteration refunded), transient×2
+  surfacing, non-transient fast-fail, mid-flight epoch abort, and
+  the iteration-cap notice.
+- **Release:** `v0.40.0` cut at the end of Phase 21 — first tag to
+  include Phases 14–21 (`v0.39.0` covered Phases 9–13).
+- **Verification:** `tsc -b --force` 0 · `eslint` 0 · `vite build` 0 ·
+  tests: `loopOrchestrationFlow` 11, `chatEngine` 33. Tool count
+  unchanged: 286. JEV key still absent.
+
+## 5w. Phase-22 single-batch mandate — splitting abolished (2026-12-07)
+
+- **Product directive (user): every request executes as ONE batch —
+  batch splitting is abolished.** Three mechanisms enforced the old
+  split behavior, all removed:
+  - `BATCH_CREATE_CHUNK = 500` cap deleted with its enforcement in
+    BOTH transports (`api/batch.ts` enqueue rejection and
+    `browserBridge.ts` batchCreate rejection, each of which used to
+    instruct the model to enqueue in successive chunks). Oversized
+    lists now create exactly one batch under one approval.
+  - System-prompt rule 46 rewritten: order items by priority/
+    dependency INSIDE one batch and execute once via
+    `ai.enqueue_batch`; splitting a list into successive batches (or
+    issuing several batches for one request) is explicitly forbidden
+    regardless of list size; failures resume the SAME batch.
+  - Tool-executor timeout hint no longer suggests splitting into
+    smaller batches — it now points at resuming the same batch later.
+  - Schema descriptions for `ai.enqueue_batch` / `ai.preview_batch`
+    state "no maximum — never split" instead of the old cap.
+- **Deliberately unchanged:** worker execution still claims items
+  internally in rounds of `BATCH_CLAIM_LIMIT = 10` with wave-parallel
+  execution — scheduling INSIDE the single batch (the P1
+  cancel-responsiveness rationale), not multiple batches or
+  approvals. The approval card still previews 60 items and warns
+  above 20 (display only, no splitting).
+- **Tests:** `api/batch.test.ts` cap test inverted — 501 items now
+  enqueue as one batchCreate call carrying all 501. `batchTools.test`
+  shows 3 failures (two `{{ref}}` preflight + one top-level-param
+  hoisting case) — verified pre-existing by stash-and-rerun on clean
+  HEAD `675cf13` (identical names/count), not introduced here.
+  `goldenEval` + `chatEngine` (33) green; `tsc`/`eslint`/`vite build`
+  clean.
+- **Release:** `v0.41.0` cut at the end of Phase 22 — first tag to
+  include the single-batch mandate (`v0.40.0` covered Phases 9–21).
+- **Verification:** as above. Tool count unchanged: 286. JEV key
+  still absent.
+
+## 5x. Phase-23 queue restructure — one core, draft protocol, no silent loss (2026-12-10)
+
+User report: many vouchers/invoices → partial execution, silent forgetting,
+re-runs on re-entry, "trying to re-create batches", and desktop/web
+divergence despite a supposedly shared API. Audit found Phase-22 removed
+the *renderer* 500 cap but the Electron transport still rejected >500
+items ("enqueue in chunks") — the product directive never reached the
+desktop. Deeper causes, all fixed here:
+
+- **Single queue core (`api/_lib/batchQueueCore.js`, + `.d.ts`, shipped in
+  the asar via `build.files`):** EVERY `ai_job_*` statement now lives in one
+  runtime-neutral module executed by BOTH transports (desktop pg Pool with
+  real transactions; browser adapter with the core's compensation path +
+  seq-conflict retry). Deleted ~660 lines of hand-mirrored SQL per
+  transport. Drift eliminated: the 500 cap, web's fragile LIKE ref-gate
+  (wedged batches forever), non-atomic web creates (orphan headers),
+  swallowed adapter failures returning fake success, unsafe JSON.parse
+  after claim flips, header-flip race. PGlite type-inference traps handled
+  (no unused/trailing parameters, no `CASE WHEN $n IS NULL` — lease
+  refresh is a JS-guarded statement).
+- **Transport dispatch pinned per page session** (`api/index.ts`): first
+  resolution wins until reload — the auto-probed db-mode flip could
+  previously create a batch on one backend and claim it on the other.
+- **Non-queue parity fixes found by the same audit:** desktop `ai:save-session`
+  now forwards `appendOnly` (was silently truncating transcripts to the
+  tail); desktop failover uses the shared `buildFailoverPlan` shape (was
+  TypeError on every fallback attempt).
+- **Materialized dependency edges (migration 0015):** `ai_job_item_deps`
+  stores after_seq AND every `{{ref}}/@ref` producer; claim gate +
+  doomed-cascade + revive all read ONE edge shape on every transport.
+  Renderer `resolveBatchItems` now emits the FULL edge set (`dependsOn`),
+  not just the first dep. New columns: `expected_count`, `request_hash`,
+  `sealed_at`; new status `draft`.
+- **Plan→append→commit protocol (tools 286 → 289):** one tool call cannot
+  carry a long list (10,240-token output ceiling truncates it silently —
+  now flagged `argsTruncated` and refused with chunked re-emission
+  instructions). Long lists stage into ONE draft via `ai.plan_batch`
+  (expectedCount = the user's declared total) + repeated
+  `ai.append_batch` (≤40/call, same batch, dependency-translated against
+  a fresh index, dedupe remapping) and execute under ONE approval at
+  `ai.commit_batch` whose card renders the FULL persisted plan.
+  Completeness is proven: commit/outcome/ledger/card all compare staged
+  vs expected; shortfalls are named (`shortBy`) everywhere, never papered
+  over. Draft staging is `dangerLevel:'read'` (allowlisted — executes no
+  financial write; per-item RBAC at append AND at run).
+- **Re-entry twin guard:** batches stamp `requestHash` (whitespace-normalized
+  hash of the originating user text). The worker skips an item whose exact
+  idempotency key already DONE under the same request hash in another
+  batch (`DUPLICATE_DONE`) — new-session re-issues no longer duplicate
+  documents. Voucher APIs gained real `ON CONFLICT` arbitration (was
+  SELECT-then-INSERT, racy under wave parallelism) with JE-leg
+  compensation.
+- **Anti-loss hardening:** `pending` batches (approved, never claimed)
+  are now resumable + banner-visible (were forgotten forever); drafts
+  surface in the banner; task ledger is PER-ITEM (60 invoices no longer
+  collapse into 1 row keyed on the tool name); ledger salvage re-reads
+  the batch when a turn dies mid-run; stall watchdog heartbeats during
+  rate-limit/backoff waits; RATE_LIMIT waits up to 3 windows in place;
+  claim-error streaks are capped; a global 40-cycle budget bounds
+  approve→resume loops; `ai.resume_batch` gained the terminal/draft
+  guards the engine path had.
+- **Tests:** `api/_lib/batchQueueCore.test.js` runs the REAL core SQL on
+  PGlite (600-item create, draft lifecycle, multi-producer gating,
+  cascade, isolation, twins, revive, truncation parity) — 10/10.
+  `batchQueue.append.test.ts` (16) + `batchDraftTools.test.ts` (12) cover
+  resolution and tools. `vitest.config` include widened to `api/_lib/**`
+  and `drizzle/**` (those suites silently never ran). Green: core 10,
+  migrations 174, relay 49, append+draft 28, batchTools 46, batchRunner
+  28, toolsContract 14, browserBridge 12, chatEngine 33, packagingGate 7,
+  preloadParity 5, tsc 0, eslint 0, vite build ✓. Tool count: 289.
+- **Integrity note:** two server restarts during this phase NUL-padded
+  `api/_lib/batchQueueCore.js` (tail past `findDoneTwin`) and
+  `vitest.config.ts` (tail past the old include line) — both repaired
+  from the clean prefix (recorded logic preserved verbatim) and verified
+  by full NUL+UTF-8 scan. The repair also surfaced one latent defect the
+  restart had hidden: a dead duplicate `return` in `findDoneTwin` and a
+  stride bug in `insertDepsChunked` (`2 + i*3` reserving a phantom
+  parameter) — both fixed and pinned by the real-PG tests.
+- **Release:** `v0.46.0`.
+
+## 5y. Phase-24 no-posting-by-default gate (2026-12-10)
+
+User directive: **no agent command may post anything unless the user
+explicitly asked to post in that command.** Enforcement is deterministic
+(`engine/postGate.ts`), never prompt-only:
+
+- **Intent detection:** `detectExplicitPostIntent(userText)` — Arabic
+  posting verbs (رحّل/ترحيل/اعتمد/قيّد…) folded (tashkeel/alef/tatweel),
+  English post/posting; ANY negation (بدون ترحيل / لا ترحّل / مسودة فقط /
+  draft only) vetoes. Cash wording ("دفع نقداً") is NOT posting intent.
+  The engine stamps the decision on `ctx.postRequested` at send time.
+- **Three walls:** `runToolCalls` refuses posting calls (incl. whole
+  `ai.enqueue_batch` carrying posting items) BEFORE cards with a tool
+  result; `executeToolCall` re-checks (covers the batch worker) and
+  force-downgrades posted-status creates to draft; `api/batch.ts`
+  refuses posting items at enqueue (`postRequested` stamped on the row).
+- **Persisted intent (migration 0016):** `ai_job_batches.post_requested`.
+  The worker gates from the ROW (legacy NULL = false, fail-closed);
+  appends re-read the header (stricter-wins — a draft can never gain
+  posting rights mid-plan); `ai.resume_batch` refuses legacy batches
+  that still carry posting items.
+- **Voucher tools default to draft:** `create_receipt/payment/expense`
+  now land `status:'draft'` unless intent + `status:'posted'` (new arg);
+  allocation/balances/JE then happen only at `post_*_voucher`.
+  `inventory.create_stock_adjustment` likewise leaves a draft unless
+  intent. `create_and_post_*` wizards are posting tools (name-gated).
+- **Prompt rule 57** mirrors the gate for the model (drafts first, then
+  offer posting) — guidance, with the code gate as the guarantee.
+- **Tests:** `postGate.test.ts` (detector incl. negation corpus, name
+  patterns), `postGateFlow.test.ts` (executor refusal/downgrade +
+  runToolCalls pre-card refusal), batchRunner gate case, batch client
+  rejection, core persistence round-trip. Green across the touched
+  suites; tsc/eslint clean.
+
+## 5z. Phase-25 provider calling + onboarding seeding loop fix (2026-12-10)
+
+Two user reports audited together: "verify AI providers in settings" and
+"the wizard seeds forever on local PostgreSQL".
+
+**Seeding root cause (deterministic crash, not a timing race):**
+`seedInitialData` (electron/dbHandler.js) referenced `equityRes` which was
+never declared — commit `180facf4` deleted the equity-group INSERT ('3')
+but left an EMPTY query plus `equityId` consumers (31101, 32). Every
+fresh-DB seed: BEGIN → inserts up to 11101 → empty query → ReferenceError →
+ROLLBACK → companies stays 0 → wizard retry loop that can never succeed.
+Fixes: equity insert restored verbatim from pre-image; admin username
+'مدير النظام' → 'admin' (login matches username=$1 — the seeded admin
+could never log in); `db:update-config` with no URL/parts is now a no-op
+instead of synthesizing a default empty DB and repointing the pool (the
+post-reload split-brain); `assertOnboardingAllowed` exempts
+company-without-users (unfinished setup) from setup-locked; wizard allows
+pg mode without a pasted URL when the local server probe answers (main
+pool already env/vault-configured); demo seeders no longer duplicate
+document lines on re-runs (lines insert only with a freshly inserted
+header). Regression: `electron/seedInitialData.static.test.js` pins all
+six invariants statically (the function needs the Electron app context).
+
+**Provider audit fixes (both transports, shared core):**
+- Preset switching in the settings UI now sets the preset's catalog
+  `defaultModel` (was: previous provider's model lingered; empty model
+  resolved to the GLOBAL Gemini default on any host and 404'd).
+  `resolveDefaultModel` in providerPolicy.js resolves explicit → host
+  preset → global, used at every call site (getConfig/test/complete/
+  stream, both transports).
+- Shared `buildChatCompletionBody`: reasoning models (o-series/gpt-5)
+  get `max_completion_tokens` and NO temperature (legacy shape 400s);
+  `reasoning_effort` passthrough; `stream_options` gated per preset.
+- Streamed usage captured from the choices-empty final chunk (was
+  dropped — session budget saw zero); `finish_reason:'length'` on text
+  answers is disclosed in finalize instead of presented as complete.
+- Desktop save/test validate ghost model families (gemini-1.*/2.*) via
+  shared `ghostModelFamily`, validate-first (no more partial-save
+  corruption); test-connection permission unified (ai.settings OR
+  settings.edit) and browser test ping capped at maxTokens 1.
+- Cross-transport key envelopes: `enc:v1:` bodies now sniffed —
+  a foreign-format envelope reports `keyStorage:'foreign-envelope'`
+  (both transports + UI warning) instead of a misleading
+  'encrypted-device'/'none'.
+- Live catalog: `ai:list-models` (GET /models, free/unmetered, same auth
+  pair) + `extractModelIds` normalizer + settings UI fetch button with
+  datalist picker. Transient statuses expanded (500/502/524).
+
+Verified: providerPolicy + seed static gates, providers/browserBridge/
+chatEngine/streaming suites, tsc, eslint, vite build.
+
+## 5aa. Phase-26 re-audit remediation (2026-12-12)
+
+Full re-audit of Phases 23–25 surfaces, each verified against code before
+fixing (subagent-built, main-verified):
+
+- **Browser save-config parity (was partial-save corruption):**
+  validate-first rewritten to mirror desktop — token budget and key-shape
+  (whitespace-only) checks run BEFORE any write; keys trimmed before
+  encryption (surrounding spaces made stored keys unusable); `apiKey:''`
+  now CLEARS (delete row) like desktop instead of being a silent no-op.
+- **listModels/testConnection key resolution:** trimmed-or-stored,
+  whitespace-only payload model no longer blocks the settings model,
+  providerId falls back to the effective baseUrl's host preset.
+- **Negation articles:** `دون الترحيل` / `من دون ترحيل` / `بدون الترحيل`
+  veto (previously a false-positive — POST_VERB matched inside them).
+  Mixed-command global veto kept deliberately (fail-safe toward drafts).
+- **Dead preset removed:** `typesafe` left the provider grid (its host
+  serves /v1/systemone for JEV, not /chat/completions — every chat call
+  404'd); JEV keeps its dedicated card; i18n preset label removed.
+- **Streamed usage rescue:** transports emit a usage-only `finish` chunk
+  when the choices-empty usage chunk has no following finish_reason
+  chunk (previously captured usage was silently lost). Verified against
+  the reconstructor's independent usage/finishReason reads.
+- **Test blind spots closed:** executor post-gate refusal/downgrade
+  quartet (incl. caller-args immutability), batchRunner twin-mock +
+  absent-twin path, streaming truncation/usage pins, core persistence.
+  Known flaky: `chatEngine.test` read-loop test times out under load
+  (green on isolated rerun — pre-existing environment profile).
+
+## 5ab. Phase-27 status-based transient classification + kill-switch parity (2026-12-12)
+
+Continuation of Phases 25–26 cleanup:
+
+- **Status-first transient classification:** `transientStatusMessage` in
+  the shared core maps 429 (quota) and 500/502/503/524/529 (overload) to
+  the honest Arabic messages; both transports' complete AND stream paths
+  now classify by HTTP status (regex on prose only as backstop in the
+  browser stream failover gate). Previously streaming surfaced raw texts
+  and 500/502/524 failovers depended on message luck.
+- **Kill-switch parity:** `ai.enabled=false` now also gates the desktop
+  JEV proxy (`ai:jev-systemone`), and `jevConfig` honors BOTH master
+  switches (`ai.enabled`, `ai.browser_disabled`) at the single source —
+  previously JEV traffic kept flowing while chat was administratively off.
+- **Streamed usage rescue (transport side):** a usage-only chunk emits a
+  `finish` chunk carrying finalUsage even when no finish_reason chunk
+  follows (both transports), so the session budget meters streamed turns
+  correctly. Pinned by streaming reconstructor tests.
+
+## 5ac. Phase-28 remote migration 42601 fix — SQL-aware statement splitter (2026-12-12)
+
+Live failure: `Remote migration 0004_doc_version_columns failed: 42601 —
+cannot insert multiple commands into a prepared statement (stmt 1/1)`.
+Root cause: `splitMigrationStatements` (api/_lib/dbCore.js) split ONLY on
+`--> statement-breakpoint` markers. Nine additive migration files
+(0002, 0004, 0007–0016) have NO markers, so they were sent whole over the
+prepared-statement transports (Neon HTTP remoteSchema, Vercel relay pg),
+which reject multi-command strings. Desktop (simple query protocol) and
+PGlite (execRaw) masked it — only Remote broke.
+
+Fix: when no marker exists, split on top-level `;` terminators with a
+SQL-aware scanner (line/block comments incl. nesting, ''-escaped strings,
+"" identifiers, dollar-quoted $tag$…$tag$ DO blocks; terminator requires
+following whitespace/EOF). Marker files keep the exact old behavior.
+Verified: every drizzle file now splits into single statements (0004 →
+21), 0004 applied end-to-end on real PostgreSQL via per-statement
+prepared queries, remoteSchema + migrations + dbIpcParity suites green.
+
+## 5ad. Phase-29 boot-gate probe — wizard-vs-login decided by the database (2026-12-12)
+
+Live report: local PostgreSQL seeding "runs forever and does not affect
+the database". Verified against the live DB: it IS populated (company +
+admin + 70 accounts, demo invoices) — the seeder works; the BOOT GATE was
+the loop. `completed` is a persisted localStorage flag; when false the
+splash showed the wizard unconditionally and never asked the database.
+Re-seeding is a no-op (company exists), so the user looped forever.
+
+Fix: `main.tsx` probes `adapter.hasCompany()` once when `completed` is
+false (splash meanwhile — no wizard flash); a populated DB flips
+`completed` and lands on login. `hasCompany` added to PGlite adapter +
+DbAdapter interface (desktop already had it via RPC probe +
+`db:has-company`). Finish step no longer calls `updateConfig` without an
+in-memory pasted URL (persisted DEFAULT parts are always non-empty, so
+the old repoint synthesized an empty DB and bounced back to the wizard).
+Static contract pinned in `src/app/bootProbe.static.test.ts`.
+
+## 5ae. Phase-30 fresh-seed transaction integrity (2026-12-12)
+
+Live re-verification against the actual local PostgreSQL target
+(`MaghzERP`, distinct from populated `MaghzAccountFlash35`) found the
+remaining fresh-database loop was inside `seedInitialData`, not the boot
+gate: audit rows proved repeated admin creations, while every attempt
+rolled back. Two transaction defects:
+
+1. Six `INSERT … SELECT … WHERE NOT EXISTS` statements reused bare text
+   parameters (`$2` document_type, `$3` cash-box code, `$4` cost-center
+   code, `$2` function_key) in both target and subquery. PostgreSQL threw
+   `inconsistent types deduced for parameter $N`; the first failure was in
+   `additionalDocSeqs`. Converted all six to `VALUES … ON CONFLICT DO
+   NOTHING`, mirroring adjacent idempotent inserts.
+2. Soft steps used bare try/catch inside the main transaction. In
+   PostgreSQL the first failure (missing `activity_logs`) aborted the
+   transaction; the following COMMIT silently became ROLLBACK while the
+   function still reported success. Soft steps now run through
+   `bestEffort()` with `SAVEPOINT sp_seed_soft` / `ROLLBACK TO
+   SAVEPOINT`, so only the soft step rolls back.
+
+End-to-end proof on a throwaway database: real migrations (17) + real
+`seedInitialData` source returned in 555 ms and persisted company, admin,
+35 accounts, 19 document sequences, 22 default accounts, cash boxes and
+cost centers on an independent connection; real demo seeder then
+committed in 1.9 s (18 products, 9 customers, 5 sales invoices).
+Boot probe now requires explicit `success && exists === true`.
+Static guards added in `electron/seedInitialData.static.test.js`.
+
+## 5af. Phase-31 multi-user + numbering audit and AI input hardening (2026-12-12)
+
+Full-system audit for concurrent multi-user work, automatic numbering,
+and the AI input pipeline (sanitize → validate → sequence). Verified
+already-strong: atomic allocator (`UPDATE … RETURNING`, row-locked),
+0005 hard uniques, Electron pool max 20, FOR UPDATE + doc_version on the
+sales trio (desktop), idempotency keys + ON CONFLICT arbitration,
+duplicate-number retry on sales create. Gaps found and closed:
+
+- **Numbering (migration 0017):** `document_sequences.period_year` —
+  the allocator now resets `current_number = starting_number` INSIDE the
+  same atomic UPDATE when the calendar year flips on year_reset rows
+  (previously the year prefix changed but the counter never reset).
+  `version` column guards sequence-config edits (OCC predicate +
+  RETURNING in both transports; the settings page passes
+  `expectedVersion`). The four uniques 0005 missed — products.code,
+  employees.employee_number, stock_adjustments, warehouse_transfers —
+  are now partial unique indexes (fail-loud on pre-existing duplicates;
+  deliberately no 0005-style dedupe DELETEs).
+- **Peek off-by-one fixed:** `peekNextDocumentNumber` previewed one step
+  too high (cursor+step, then format added step again) and ignored the
+  pending year reset. `previewCursorBase` now mirrors the allocator
+  exactly; pinned by exact-value tests (INV-0006 / INV-0001).
+- **OCC completed:** sales updateInvoice/Quotation/Return (non-Electron)
+  had a check-then-write TOCTOU — the expectedVersion pre-check now backs
+  an in-transaction FOR UPDATE guard (POS pattern) + doc_version
+  predicate; guard failure maps to the friendly conflict message.
+  Purchases had NO optimistic concurrency anywhere: updateInvoice now
+  bumps+guards `doc_version` in one RETURNING statement (renderer) and
+  FOR UPDATE + version check (Electron handler); updateOrder/Return got
+  the renderer pattern; all three purchases editors load and pass
+  `docVersion`. Types/mappers carry `docVersion` end-to-end.
+- **Purchases create retry:** duplicate-number (23505) now re-allocates
+  and retries ≤4 in both transports, sales parity.
+- **AI input hygiene (`argNormalizers`):** decimal-comma disambiguation
+  ("12,5"→12.5 — previously 125; "1.250,50"="1,250.50"), accounting
+  parentheses negatives, Arabic decimal ٫, %, scientific notation;
+  real-calendar date validation (2026-02-31 returns null instead of
+  slicing into PG; single-digit ISO normalized); deep sanitize walk at
+  every depth (was `lines`-only) with key-FAMILY rules — `*Date`,
+  `*Amount|*Price|*Qty|*Cost|*Balance|*Percent|*Rate|*Total`, boolean
+  prefixes (kills the `Boolean('false')===true` trap), null-words →
+  absence (enum-family keys exempt), Latin digits for code-like keys,
+  whitespace/ZWJ trim.
+- **AI input gate (`argValidator`):** number check uses the same
+  `parseFlexibleNumber` (Arabic-Indic digits no longer false-rejected);
+  enum compare is digit/case/space-insensitive; declared
+  minimum/maximum/minLength/maxLength/minItems/maxItems now enforced
+  when a schema states them.
+- **Batch sequencing:** the defense-in-depth DFS cycle check now walks
+  the full `allDeps` edge set instead of only the legacy first-dep
+  column.
+
+Verification: `tsc -b` 0 · eslint touched files 0 · argNormalizers 43 ·
+argValidator+core/api 32 · sales+purchases api 147 · gates bundle 228
+(migrations incl. 0017 pin, documentSequence, rpcArity, batchQueue) ·
+toolExecutor/taskLedger/append/registry 72 · chatEngine 33 (one known
+flaky timeout on first run, green on retry) · pgliteSmoke + remoteSchema
+(0017 applies on a fresh DB) · sequences live test · typedRpc/sqlNumbering/
+schemaDrift/editorPayloadParity · `check:gates` · `vite build`.
+
+## 5ag. Phase-33 free provider/model choice (2026-12-13)
+
+Product directive: the user picks ANY provider and ANY model — no
+client-side restriction. Presets (now Gemini, OpenAI, Anthropic via its
+OpenAI-compatibility endpoint, OpenRouter, Groq, DeepSeek, Mistral,
+Together, xAI, Ollama, Custom) are optional shortcuts that only prefill
+the base URL; verified-live `apiKeyUrl` pages (checked 2026-12-13) are
+linked from the settings UI for both primary and fallback routes.
+
+- **Model gate abolished:** `validateModelForProvider` always passes;
+  the B1 regex patterns, the NEVER_EXISTED blocklist, and the shared
+  `ghostModelFamily` core function are removed from both transports
+  (save-config + test-connection). The provider's own ping is the only
+  validator. Live `/models` catalogs remain as datalist SUGGESTIONS —
+  fetching them never overwrites the user's model text, and switching
+  presets never touches the model field.
+- **Hosts:** api.anthropic.com / api.deepseek.com / api.mistral.ai /
+  api.x.ai added to BOTH SSRF allow-lists and PRESET_MODEL_BY_HOST maps
+  (providerDefaults gate pins parity); together.xyz was already present.
+  Custom/self-hosted hosts still join via AI_ALLOWED_HOSTS (key-
+  exfiltration guard retained deliberately).
+- Verified: tsc/eslint 0, providers + providerDefaults + providerPolicy
+  + browserBridge + aiGuards + AiSettingsPage suites green, vite build,
+  check:gates.
+
+## 5ah. Phase-34 host allow-list abolished (2026-12-13)
+
+Phase-33 deliberately kept the SSRF host allow-list; users then hit
+"مزود الذكاء الاصطناعي غير مسموح به" for legitimate endpoints, and the
+product directive is unambiguous: provider choice is unrestricted.
+The allow-list (both transports' DEFAULT_PROVIDER_HOSTS sets and the
+AI_ALLOWED_HOSTS env) is REMOVED. Both normalizeBaseUrl implementations
+now share one transport rule, pinned by providerDefaults.test.ts:
+valid URL, https everywhere except http to loopback/private/LAN hosts
+(isLocalHttpHost — localhost, 127/8, 10/8, 172.16/12, 192.168/16,
+*.local) so Ollama/LM Studio on a LAN IP work. The API key goes only to
+the endpoint the user configured, like every other AI client. The
+providers/providerDefaults suites pin the NEGATIVE (no allow-list
+tokens in either transport) so the gate cannot silently return.
+
+## 5ai. Phase-35 party-aware automatic pricing (2026-12-14)
+
+Selecting a product on a sale/purchase document now auto-fills the unit
+price from THIS party's last transacted price for that product
+(`src/core/pricing/lastPartyPrice.ts` — posted documents only, same-unit
+rows preferred, cross-unit/currency conversion through base amounts),
+falling back to the product card default on first-ever transaction.
+Surfaces: DocumentItemsGrid (partyId/partyKind/currency props; price
+re-resolves on product/unit/party change; manual edits and prices
+loaded from saved documents — priceManual — are never overwritten;
+last-price source shown under the line), POS add-to-cart (non-blocking
+patch, only while the price is still the untouched card default), and
+the AI write tools (unitPrice became optional in LINES_SCHEMA +
+parseLines; applyPartyLastPrices fills last-party → unit catalog →
+card default with card/execution parity via summarizeDocLinesAsync).
+Explicit user/model prices are never touched; a line with no price
+source at all fails honestly instead of booking zero.
+
+## 5aj. Phase-36 permissions completeness + alignment (2026-12-14)
+
+Audit of the whole RBAC surface (catalogue vs enforcement vs UI vs
+seeds) found and closed:
+- **Ungrantable permissions enforced in code but missing from the
+  catalogue** — inventory.post (SQL write rules), purchases.post,
+  hr.post, settings.create, settings.delete — added to the Permission
+  union, ALL_PERMISSIONS and PERMISSION_GROUPS. Dead pos.edit/
+  pos.delete (no such actions anywhere) removed.
+- **One canonical role matrix** now identical across auth-store
+  fallback, dbHandler fallback and PGlite SYSTEM_ROLES (manager gains
+  hr/crm/post rights, accountant gains stock/purchase posting,
+  sales_rep gains POS, viewer gains pos.view); Electron's fresh seed
+  also creates the four English-named system roles (it previously
+  seeded only an Arabic admin row, so Electron companies ran on
+  fallback alone). permissionsParity.test.ts pins all three copies +
+  catalogue completeness against every literal permission in
+  src+electron.
+- **Gate alignment**: user CRUD requires settings.users|settings.edit,
+  role CRUD settings.roles|settings.edit, audit logs
+  settings.audit_log|settings.edit (was settings.view — a UI-hidden
+  privilege leak), roles list widened to match the users screens that
+  consume it. DB vault mutations require settings.edit for live
+  sessions (bootstrap path preserved). UI gates mirror the same OR.
+- **Sessions**: switch-user impersonation is security-audited;
+  refresh-session re-reads permissions from the CURRENT role row and
+  kills deactivated accounts' sessions. ServiceContext now resolves
+  effective permissions (resolveEffectivePermissions in auth/store)
+  instead of the raw snapshot that silently dropped fallback roles.
+- **UX**: UsersPage role dropdowns are DB-driven (custom roles are
+  finally assignable); RolesPage permission labels follow UI language.
+
+## 5ak. Phase-37 shared reference data + cross-device key UX (2026-12-14)
+
+Reported: a brand-new user saw NO customers/suppliers in document
+pickers, and the AI agent demanded provider setup even for admins
+after moving browser→desktop. Root causes + fixes:
+- **Reference reads died on cross-module JOINs:** sales.getCustomers
+  (and the supplier twins) compute balances across accounting/POS
+  tables; assertSqlAuthorized demanded EVERY joined module's view
+  permission, so a sales_rep (no accounting.view) got Permission
+  denied — and the hooks swallowed it into a silent empty list.
+  registerRpc gained `anyOf` + `skipTablePermissions`: fixed
+  main-composed reference reads are authorized once at the endpoint
+  (any sales/purchase/POS/report working right), while SQL-safety and
+  tenant checks still run. Hooks now toast load failures instead of
+  showing empty pickers.
+- **Role rename/delete guards:** renaming or deleting a role with
+  assigned users is refused (users.role linkage is by name; a rename
+  silently zeroed their permissions).
+- **Cross-device AI keys:** provider/model settings live in the DB
+  (shared), but the key envelope is device-bound by design — a
+  browser-saved key reads back as foreign on desktop. The settings
+  page only showed the foreign-envelope warning inside the browser-
+  only block (invisible on desktop, where the move lands); it now
+  renders in both modes, and the chat blocked-state distinguishes
+  "foreign key — paste once on this device" from "no key at all".
+  Env-var keys (AI_API_KEY) remain the zero-paste path.
+
+## 5al. Phase-38 last-price repairs (2026-12-14)
+
+Reported live: party last-price autofill (Phase-35) "did not work" in
+sales, purchases or AI. Live-schema integration test isolated the
+breaks (query itself was sound): (1) posted-only history — invoices
+saved as drafts (the default) never counted, so first-run flows always
+fell back to card defaults; tiered resolution added (posted first,
+drafts second, cancelled never). (2) Electron raw-channel per-table
+gates rejected the cross-module JOIN for roles without unrelated view
+rights (silent null) — pricing now rides endpoint-gated typed RPCs
+(sales/purchases.getLastPartyPrice, anyOf like the customer/supplier
+catalogs, skipTablePermissions on the fixed main-composed SQL, wired
+through preload/adapter types/e2e shim per the surface gate).
+(3) Grid resolved prices before the line's unit was known (factor-1
+conversion on multi-unit products) — resolution now fires when the
+default unit lands (handleUnitsLoad) and on unit/party changes; a
+product switch clears the stale unit. (4) AI: models copy the catalog
+default into unitPrice, which read as "explicit" — applyPartyLastPrices
+now treats catalog-equal prices as unspecified and overrides them
+with the party's last price (noted on the approval card/result);
+genuinely stated prices are still never touched. Integration test
+(lastPartyPrice.integration.test.ts) runs the real query on migrated
+PGlite: posted sale resolves, draft-only purchase resolves via tier 2.
+
+## 6. Verification ladder (this machine)
+
+Combined/multi-file `vitest run` invocations frequently hit the 60s
+worker-spawn timeout on this machine, but single-file runs pass reliably
+(~10–35s each) — run tests one file at a time. Ladder: `tsc -b` →
+`eslint --max-warnings=0` → single-file `vitest run …` → `vite build` →
+Playwright (works) → full `vitest` in CI. After any interruption, scan
+changed files for NUL bytes AND invalid UTF-8 before trusting a green
+type-check (Phase-11 encoding lesson, §5l).

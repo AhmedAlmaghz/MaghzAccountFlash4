@@ -125,11 +125,19 @@ function mapSupplier(row: Record<string, unknown>): Supplier {
   };
 }
 
+// Mirror of sales/api.ts: the DB rejects duplicate document numbers (0005
+// uniques); on a 23505 the caller re-allocates a fresh number and retries
+// instead of surfacing a raw constraint error to a second concurrent user.
+const isDuplicateKeyError = (err: string | undefined): boolean =>
+  !!err && /23505|duplicate key|unique constraint/i.test(err);
+const OCC_CONFLICT_MESSAGE_P = 'Document was modified by another user — reload the form';
+
 function mapInvoice(row: Record<string, unknown>): PurchaseInvoice {
   return {
     id: String(row.id),
     companyId: String(row.company_id || row.companyId),
     invoiceNumber: String(row.invoice_number || row.invoiceNumber || ''),
+    reference: row.reference ? String(row.reference) : undefined,
     supplierId: String(row.supplier_id || row.supplierId),
     supplier: row.supplier_name
       ? { id: String(row.supplier_id || row.supplierId), companyId: String(row.company_id || row.companyId), name: String(row.supplier_name), balance: 0, isActive: true }
@@ -152,6 +160,7 @@ function mapInvoice(row: Record<string, unknown>): PurchaseInvoice {
     notes: row.notes ? String(row.notes) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -173,9 +182,11 @@ function mapInvoiceLine(row: Record<string, unknown>): PurchaseInvoiceLine {
     description: row.description ? String(row.description) : undefined,
     quantity: toNum(row.quantity),
     unitPrice: toNum(row.unit_price || row.unitPrice),
-    discountPercent: toNum(row.discount_percent ?? row.discountPercent),
-    vatPercent: toNum(row.vat_percent ?? row.vatPercent),
+    // Per-line discount/VAT removed from purchase_invoice_lines (0007) —
+    // discount/VAT now live on the invoice head only.
     lineTotal: toNum(row.line_total || row.lineTotal),
+    discountPercent: 0,
+    vatPercent: 0,
     currencyCode: row.currency_code ? String(row.currency_code) : YER_CODE,
     exchangeRate: row.exchange_rate !== undefined ? toNum(row.exchange_rate) : 1,
     baseCurrencyLineTotal: row.base_currency_line_total !== undefined ? toNum(row.base_currency_line_total) : 0,
@@ -187,6 +198,7 @@ function mapOrder(row: Record<string, unknown>): PurchaseOrder {
     id: String(row.id),
     companyId: String(row.company_id || row.companyId),
     orderNumber: String(row.order_number || row.orderNumber || ''),
+    reference: row.reference ? String(row.reference) : undefined,
     supplierId: String(row.supplier_id || row.supplierId),
     supplier: row.supplier_name
       ? { id: String(row.supplier_id || row.supplierId), companyId: String(row.company_id || row.companyId), name: String(row.supplier_name), balance: 0, isActive: true }
@@ -200,6 +212,7 @@ function mapOrder(row: Record<string, unknown>): PurchaseOrder {
     notes: row.notes ? String(row.notes) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -231,6 +244,7 @@ function mapReturn(row: Record<string, unknown>): PurchaseReturn {
     id: String(row.id),
     companyId: String(row.company_id || row.companyId),
     returnNumber: String(row.return_number || row.returnNumber || ''),
+    reference: row.reference ? String(row.reference) : undefined,
     invoiceId: row.invoice_id ? String(row.invoice_id) : undefined,
     invoiceNumber: row.invoice_number ? String(row.invoice_number) : undefined,
     supplierId: String(row.supplier_id || row.supplierId),
@@ -248,6 +262,7 @@ function mapReturn(row: Record<string, unknown>): PurchaseReturn {
     reason: row.reason ? String(row.reason) : undefined,
     createdAt: row.created_at ? String(row.created_at) : undefined,
     updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    docVersion: row.doc_version !== undefined && row.doc_version !== null ? toNum(row.doc_version) : 1,
     lines: [],
   };
 }
@@ -421,11 +436,16 @@ export const purchasesApi = {
       if (!validation.success) return { success: false, error: validation.error };
       // Document-number generation stays here (document_sequences) so the main
       // process never owns the sequence table — one implementation only.
-      let supplierData = data;
-      if (!data.code) {
-        const seq = await getNextDocumentNumber(data.companyId, 'supplier');
+      // validation.data carries Zod defaults (isActive=true, balance=0) — raw
+      // `data` would send undefined → NOT NULL violation on is_active.
+      // Defensive: a {success:true} without data (partial mocks, future
+      // validators) must not crash code reads below — fall back to the
+      // caller's payload, which is what the defaults were filling anyway.
+      let supplierData = validation.data ?? data;
+      if (!supplierData.code) {
+        const seq = await getNextDocumentNumber(supplierData.companyId, 'supplier');
         if (seq.success && seq.number) {
-          supplierData = { ...data, code: seq.number };
+          supplierData = { ...supplierData, code: seq.number };
         }
       }
       let result;
@@ -446,7 +466,7 @@ export const purchasesApi = {
         result = await adapter.query(
           `INSERT INTO suppliers (company_id, code, name, phone, email, address, tax_number, balance, is_active, created_by, updated_by)
           VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid, $11::uuid) RETURNING id`,
-          [supplierData.companyId, supplierData.code, supplierData.name, supplierData.phone, supplierData.email, supplierData.address, supplierData.taxNumber, supplierData.balance, supplierData.isActive, safeUserId(_userId), safeUserId(_userId)]
+          [supplierData.companyId, supplierData.code, supplierData.name, supplierData.phone ?? null, supplierData.email ?? null, supplierData.address ?? null, supplierData.taxNumber ?? null, Number(supplierData.balance) || 0, supplierData.isActive ?? true, safeUserId(_userId), safeUserId(_userId)]
         );
       }
       if (result.success && result.rows?.[0]) {
@@ -458,7 +478,7 @@ export const purchasesApi = {
         const opening = Number(supplierData.openingBalance) || 0;
         if (opening > 0 && !supplierData.openingBalancePosted) {
           const { postSupplierOpening } = await import('@/core/utils/openingBalance');
-          const posted = await postSupplierOpening(data.companyId, { id: supplierId, name: supplierData.name, amount: opening, openingDate: supplierData.openingDate });
+          const posted = await postSupplierOpening(supplierData.companyId, { id: supplierId, name: supplierData.name, amount: opening, openingDate: supplierData.openingDate });
           if (posted && posted.success === false) {
             return { success: true, id: supplierId, warning: `تعذّر ترحيل الرصيد الافتتاحي: ${posted.error || 'سبب غير معروف'}` };
           }
@@ -619,17 +639,21 @@ export const purchasesApi = {
       const adapter = await getDbAdapter();
       // Aging = opening + outstanding invoices - posted payments - posted returns.
       const result = await adapter.query(
-        `SELECT COALESCE(due_date, date) AS aging_date, (total_amount - COALESCE(paid_amount,0)) AS due_amount
+        // Canonical non-double-counted aging (PGlite-verified, purchase mirror):
+        // invoice base - paid [incl applied + paidAmount-init] + NOT-cash +
+        // -ON-ACCOUNT payment (amount - applied) + -return(base) + opening; no
+        // NULL; status; no '>0'. 
+        `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
         FROM purchase_invoices
-        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount,0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
+        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
         UNION ALL
-        SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, opening_balance AS due_amount
-        FROM suppliers WHERE id = $1 AND company_id = $2 AND opening_balance > 0
+        SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
+        FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
         UNION ALL
-        SELECT date AS aging_date, -amount AS due_amount
+        SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
         FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
         UNION ALL
-        SELECT date AS aging_date, -total_amount AS due_amount
+        SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
         FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
         [supplierId, companyId]
       );
@@ -654,10 +678,10 @@ export const purchasesApi = {
       const adapter = await getDbAdapter();
       // Full AP = opening + outstanding invoices - posted payments - posted returns.
       const result = await adapter.query(
-        `SELECT COALESCE(SUM(total_amount - COALESCE(paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid') AND (total_amount - COALESCE(paid_amount, 0)) > 0 AND COALESCE(payment_type, 'credit') <> 'cash'
-         UNION ALL SELECT COALESCE(SUM(opening_balance),0) FROM suppliers WHERE company_id = $1 AND opening_balance > 0
-         UNION ALL SELECT -COALESCE(SUM(amount),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-         UNION ALL SELECT -COALESCE(SUM(total_amount),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+         UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+         UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
+         UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
         [companyId, companyId, companyId, companyId]
       );
       if (!result.success) return { success: false, error: result.error };
@@ -768,7 +792,7 @@ export const purchasesApi = {
       // codes need no Arabic normalization; ILIKE is exact here.
       if (filters?.invoiceNumber) {
         params.push(filters.invoiceNumber);
-        conditions.push(`i.invoice_number ILIKE '%' || $${params.length} || '%'`);
+        conditions.push(`(i.invoice_number ILIKE '%' || $${params.length} || '%' OR i.reference ILIKE '%' || $${params.length} || '%')`);
       }
       const where = conditions.join(' AND ');
 
@@ -854,21 +878,46 @@ export const purchasesApi = {
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.totalAmount * exchangeRate);
       const baseCurrencyPaid = data.baseCurrencyPaid ?? ((data.paidAmount ?? 0) * exchangeRate);
       if (isElectronPg()) {
-        const result = await invokePurchasesRpc('createInvoice', {
+        let result = await invokePurchasesRpc('createInvoice', {
           ...data,
           currencyCode,
           exchangeRate,
           baseCurrencyAmount,
           baseCurrencyPaid,
         });
+        // Sales parity: retry with a freshly allocated number on a unique
+        // conflict (two users creating invoices in the same second).
+        let attempts = 0;
+        while (!result.success && attempts < 4 && isDuplicateKeyError(result.error)) {
+          const num = await getNextDocumentNumber(data.companyId, 'purchase_invoice');
+          if (!num.success || !num.number) break;
+          data.invoiceNumber = num.number;
+          result = await invokePurchasesRpc('createInvoice', {
+            ...data,
+            currencyCode,
+            exchangeRate,
+            baseCurrencyAmount,
+            baseCurrencyPaid,
+          });
+          attempts++;
+        }
         return result.success
           ? { success: true, id: firstId(result.rows) }
           : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
       const invoiceId = crypto.randomUUID();
-      const params: unknown[] = [invoiceId, data.companyId, data.invoiceNumber, data.supplierId, data.purchaseOrderId || null, data.date, data.dueDate, data.subtotal, data.discountAmount, data.vatAmount, data.totalAmount, data.paidAmount, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyPaid, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId)];
-      let sql = `WITH inv AS (INSERT INTO purchase_invoices (id,company_id,invoice_number,supplier_id,purchase_order_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::uuid,$20,$21::uuid,$22::uuid) RETURNING id)`;
+      // Phase-1 idempotency (0013, parity with sales): when the caller
+      // supplies a key, the partial unique index arbitrates retries —
+      // ON CONFLICT must repeat the WHERE predicate to be inferable.
+      const idemKey = data.idempotencyKey || null;
+      const idemCol = idemKey ? ',idempotency_key' : '';
+      const idemVal = idemKey ? ',$24::varchar' : '';
+      const idemConflict = idemKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING'
+        : '';
+      const params: unknown[] = [invoiceId, data.companyId, data.invoiceNumber, data.supplierId, data.purchaseOrderId || null, data.date, data.dueDate, data.subtotal, data.discountAmount, data.vatAmount, data.totalAmount, data.paidAmount, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyPaid, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null, ...(idemKey ? [idemKey] : [])];
+      let sql = `WITH inv AS (INSERT INTO purchase_invoices (id,company_id,invoice_number,supplier_id,purchase_order_id,date,due_date,subtotal,discount_amount,vat_amount,total_amount,paid_amount,currency_code,exchange_rate,base_currency_amount,base_currency_paid,status,payment_type,cash_box_id,notes,created_by,updated_by,reference${idemCol}) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7::date,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::uuid,$20,$21::uuid,$22::uuid,$23${idemVal})${idemConflict} RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -877,14 +926,12 @@ export const purchasesApi = {
           const lb = line.baseCurrencyLineTotal ?? (line.lineTotal * lr);
           const usnap = snapshotLineUnit(line);
           const off = params.length;
-          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::numeric,$${off + 7}::numeric,$${off + 8}::varchar,$${off + 9}::numeric,$${off + 10}::numeric,$${off + 11}::uuid,$${off + 12}::numeric,$${off + 13}::numeric)`);
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::varchar,$${off + 7}::numeric,$${off + 8}::numeric,$${off + 9}::uuid,$${off + 10}::numeric,$${off + 11}::numeric)`);
           params.push(
             invoiceId,
             line.productId,
             line.quantity,
             line.unitPrice,
-            line.discountPercent ?? 0,
-            line.vatPercent ?? 0,
             line.lineTotal,
             lc,
             lr,
@@ -894,12 +941,35 @@ export const purchasesApi = {
             usnap.baseQuantity,
           );
         }
-        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id,product_id,quantity,unit_price,discount_percent,vat_percent,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) SELECT v.invoice_id,v.product_id,v.quantity,v.unit_price,v.discount_percent,v.vat_percent,v.line_total,v.currency_code,v.exchange_rate,v.base_currency_line_total,v.unit_id,v.unit_factor,v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id,product_id,quantity,unit_price,discount_percent,vat_percent,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) ON true)`;
+        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) SELECT v.invoice_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.currency_code,v.exchange_rate,v.base_currency_line_total,v.unit_id,v.unit_factor,v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(',')}) v(invoice_id,product_id,quantity,unit_price,line_total,currency_code,exchange_rate,base_currency_line_total,unit_id,unit_factor,base_quantity) ON true)`;
       }
       sql += ' SELECT id FROM inv';
-      const result = await adapter.query(sql, params);
+      let result = await adapter.query(sql, params);
+      // Sales parity: re-allocate + retry on a unique-number conflict.
+      // Invoice number is $3 in params; the idempotency arbiter (when a key
+      // is present) still wins first via ON CONFLICT DO NOTHING above.
+      let attempts = 0;
+      while (!result.success && isDuplicateKeyError(result.error) && attempts < 4) {
+        const num = await getNextDocumentNumber(data.companyId, 'purchase_invoice');
+        if (!num.success || !num.number) break;
+        data.invoiceNumber = num.number;
+        (params as unknown[])[2] = num.number;
+        result = await adapter.query(sql, params);
+        attempts++;
+      }
       if (result.success && result.rows?.[0]) {
         return { success: true, id: result.rows[0].id as string };
+      }
+      // ON CONFLICT DO NOTHING skipped the insert — an idempotent retry:
+      // return the EXISTING invoice id instead of an error (sales parity).
+      if (idemKey) {
+        const existing = await adapter.query(
+          'SELECT id FROM purchase_invoices WHERE idempotency_key = $1::varchar AND company_id = $2::uuid',
+          [idemKey, data.companyId]
+        );
+        if (existing.success && existing.rows?.[0]) {
+          return { success: true, id: String(existing.rows[0].id) };
+        }
       }
       // Surface the PG error verbatim so the UI toast can show it
       // (constraint name, column name, etc.). Without this, the user only
@@ -912,7 +982,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateInvoice(id: string, companyId: string, data: Partial<PurchaseInvoice>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateInvoice(id: string, companyId: string, data: Partial<PurchaseInvoice> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -960,6 +1030,7 @@ export const purchasesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
 
       fields.push(`updated_by = $${idx++}::uuid`);
@@ -967,11 +1038,23 @@ export const purchasesApi = {
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC (2026-12-12 audit — purchases had none): bump doc_version
+      // and, when the editor supplied the version it loaded, land the write
+      // only if it is still current. One statement = no TOCTOU window;
+      // RETURNING distinguishes landed / conflict / gone.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Invoice not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1157,15 +1240,11 @@ export const purchasesApi = {
       // mirroring sales postInvoice.
       const subtotal = Number(inv.subtotal) || 0;
       const discountAmount = Math.round((Number(inv.discount_amount) || 0) * 100) / 100;
-      const lineDiscRes = await adapter.query(
-        `SELECT COALESCE(SUM(quantity * unit_price * COALESCE(discount_percent, 0) / 100), 0) AS line_disc
-           FROM purchase_invoice_lines WHERE invoice_id = $1::uuid`,
-        [id]
-      );
-      if (!lineDiscRes.success) return { success: false, error: lineDiscRes.error };
-      const lineDiscRow = (lineDiscRes.rows?.[0] || {}) as Record<string, unknown>;
-      const lineDiscount = Math.round((Number(lineDiscRow.line_disc) || 0) * 100) / 100;
-      const grossSubtotal = Math.round((subtotal + lineDiscount) * 100) / 100;
+      // The editor stores the NET subtotal (after the header discount; line
+      // discounts already reduce line_total), so gross = net + header
+      // discount and inventory is debited at gross — the old
+      // `gross = subtotal` left the entry short by the header discount.
+      const grossSubtotal = Math.round((subtotal + (discountAmount > 0 ? discountAmount : 0)) * 100) / 100;
 
       // Resolve discount account if needed
       let discountId: string | undefined;
@@ -1409,8 +1488,8 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       const orderId = crypto.randomUUID();
-      const params: unknown[] = [orderId, data.companyId, data.orderNumber, data.supplierId, data.date, data.expectedDate, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId)];
-      let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid) RETURNING id)`;
+      const params: unknown[] = [orderId, data.companyId, data.orderNumber, data.supplierId, data.date, data.expectedDate, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null];
+      let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -1432,7 +1511,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateOrder(id: string, companyId: string, data: Partial<PurchaseOrder>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateOrder(id: string, companyId: string, data: Partial<PurchaseOrder> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1448,17 +1527,27 @@ export const purchasesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
       fields.push(`updated_by = $${idx++}::uuid`);
       values.push(safeUserId(_userId));
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC — same single-statement pattern as updateInvoice above.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Order not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1538,8 +1627,6 @@ export const purchasesApi = {
           unitFactor: l.unitFactor,
           baseQuantity: l.baseQuantity,
           unitPrice: l.unitPrice,
-          discountPercent: 0,
-          vatPercent: 0,
           lineTotal: l.lineTotal,
         })),
       };
@@ -1704,8 +1791,10 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       const returnId = crypto.randomUUID();
-      const params: unknown[] = [returnId, data.companyId, data.returnNumber, data.invoiceId || null, data.supplierId, data.date, data.subtotal, data.vatAmount, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, data.reason, safeUserId(_userId), safeUserId(_userId)];
-      let sql = `WITH ret AS (INSERT INTO purchase_returns (id,company_id,return_number,invoice_id,supplier_id,date,subtotal,vat_amount,total_amount,status,payment_type,cash_box_id,notes,reason,created_by,updated_by) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$15::uuid,$16::uuid) RETURNING id)`;
+      const prRate = Number(data.exchangeRate) > 0 ? Number(data.exchangeRate) : 1;
+      const prBase = data.baseCurrencyAmount !== undefined ? Number(data.baseCurrencyAmount) : Number(data.totalAmount) * prRate;
+      const params: unknown[] = [returnId, data.companyId, data.returnNumber, data.invoiceId || null, data.supplierId, data.date, data.subtotal, data.vatAmount, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, data.reason, safeUserId(_userId), safeUserId(_userId), data.reference || null, data.currencyCode || 'YER', prRate, prBase];
+      let sql = `WITH ret AS (INSERT INTO purchase_returns (id,company_id,return_number,invoice_id,supplier_id,date,subtotal,vat_amount,total_amount,status,payment_type,cash_box_id,notes,reason,created_by,updated_by,reference,currency_code,exchange_rate,base_currency_amount) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$15::uuid,$16::uuid,$17,$18,$19::numeric,$20::numeric) RETURNING id)`;
       if (data.lines?.length) {
         const lineValues: string[] = [];
         for (const line of data.lines) {
@@ -1727,7 +1816,7 @@ export const purchasesApi = {
     }
   },
 
-  async updateReturn(id: string, companyId: string, data: Partial<PurchaseReturn>, _userId?: string): Promise<{ success: boolean; error?: string }> {
+  async updateReturn(id: string, companyId: string, data: Partial<PurchaseReturn> & { expectedVersion?: number }, _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
@@ -1763,6 +1852,7 @@ export const purchasesApi = {
       if (data.status !== undefined) { fields.push(`status = $${idx++}`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
+      if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
       if (data.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(data.notes); }
       if (data.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(data.reason); }
 
@@ -1771,11 +1861,20 @@ export const purchasesApi = {
       fields.push('updated_at = NOW()');
 
       if (fields.length === 2) return { success: true };
+      // 0004 OCC — same single-statement pattern as updateInvoice above.
+      const expectedVersion = (data as { expectedVersion?: number }).expectedVersion ?? null;
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
       values.push(id);
       values.push(companyId);
+      values.push(expectedVersion);
 
-      const result = await adapter.query(`UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`, values);
-      return { success: result.success, error: result.error };
+      const result = await adapter.query(`UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND ($${idx + 2}::int IS NULL OR doc_version = $${idx + 2}::int) RETURNING id`, values);
+      if (!result.success) return { success: false, error: result.error };
+      if (result.rows?.length) return { success: true };
+      const exists = await adapter.query('SELECT 1 AS found FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
+      return exists.success && exists.rows?.length
+        ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+        : { success: false, error: 'Return not found' };
     } catch (e) {
       return { success: false, error: String(e) };
     }

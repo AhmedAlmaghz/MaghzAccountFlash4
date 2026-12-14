@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import { config } from 'dotenv';
 import { registerAuthHandlers, registerDatabaseHandlers, registerOnboardingHandlers } from './dbHandler.js';
 import { registerAiHandlers } from './aiHandler.js';
+import { registerGoogleDriveHandlers } from './googleDrive.js';
 import { runDrizzleMigrations } from './migrationRunner.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -107,6 +108,9 @@ app.whenReady().then(async () => {
 
   // Register AI Harness IPC handlers (LLM proxy — key stays in main process)
   registerAiHandlers();
+
+  // Register Google Drive backup handlers (OAuth tokens stay in main process)
+  registerGoogleDriveHandlers();
 
   // ─── App version + updater IPC (must be before window) ──────────────────
   ipcMain.handle('app:getVersion', () => app.getVersion());

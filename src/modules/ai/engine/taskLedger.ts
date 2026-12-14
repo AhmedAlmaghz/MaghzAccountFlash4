@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types';
+import { buildIdempotencyKey } from './batchQueue';
 
 /**
  * سجل المهمة الدائم (Session Task Ledger) — ذاكرة المهمة خارج نافذة السياق.
@@ -99,6 +100,8 @@ interface TaskEntry {
   title: string;
   name: string;
   status: string; // done | failed | skipped | queued | running
+  /** Batch seq when the entry came from a batch item (per-item identity). */
+  seq?: number;
 }
 
 interface CreatedEntity {
@@ -255,21 +258,33 @@ export class TaskLedger {
    */
   recordBatchTaskTable(
     title: string | null | undefined,
-    items: Array<{ toolName?: string; args?: Record<string, unknown>; status?: string }>,
+    items: Array<{ toolName?: string; args?: Record<string, unknown>; status?: string; seq?: number; label?: string | null }>,
   ): void {
     const safeTitle = String(title ?? '').trim() || 'بدون عنوان';
     for (const it of items) {
       const status = String(it.status ?? 'unknown');
       if (!['done', 'failed', 'skipped'].includes(status)) continue; // جارٍ/مطلوب = بطاقة حية
-      let name = typeof it.toolName === 'string' ? it.toolName : 'عنصر';
+      const toolName = typeof it.toolName === 'string' ? it.toolName : 'عنصر';
       const entity = extractLedgerEntity({ tool: it.toolName, args: it.args });
+      // Phase-23: entries are PER ITEM, not per tool. The old key
+      // (title::name with name=toolName for documents) collapsed 60
+      // invoices into ONE entry whose status was simply the LAST item's —
+      // a failure at seq 3 vanished behind 57 later successes, blinding
+      // both the user's diff and the global-completion claims guard.
+      // Display name prefers the item label, then entity name, then
+      // "tool #seq" so every row stays distinguishable.
+      let name = toolName;
       if (entity?.name) name = entity.name;
-      const key = `${safeTitle}::${name}`;
-      const existing = this.taskEntries.find((t) => `${t.title}::${t.name}` === key);
+      if (typeof it.label === 'string' && it.label.trim()) name = it.label.trim();
+      else if (!entity?.name && typeof it.seq === 'number') name = `${toolName} #${it.seq + 1}`;
+      const key = typeof it.seq === 'number' ? `${safeTitle}::${name}#${it.seq}` : `${safeTitle}::${name}`;
+      const existing = this.taskEntries.find(
+        (t) => `${t.title}::${t.name}${typeof t.seq === 'number' ? `#${t.seq}` : ''}` === key,
+      );
       if (existing) {
         existing.status = status;
       } else {
-        this.taskEntries.push({ title: safeTitle, name, status });
+        this.taskEntries.push({ title: safeTitle, name, status, ...(typeof it.seq === 'number' ? { seq: it.seq } : {}) });
       }
     }
     if (this.taskEntries.length > 120) {
@@ -291,7 +306,8 @@ export class TaskLedger {
     failedCount?: number;
     skippedCount?: number;
     totalCount?: number;
-    items?: Array<{ toolName?: string; args?: Record<string, unknown>; status?: string }>;
+    expectedCount?: number | null;
+    items?: Array<{ toolName?: string; args?: Record<string, unknown>; status?: string; seq?: number; label?: string | null }>;
   }): void {
     const items = detail.items ?? [];
     const done = items.filter((i) => i.status === 'done');
@@ -305,6 +321,19 @@ export class TaskLedger {
       entities,
     });
     this.recordBatchTaskTable(detail.title, items);
+    // Phase-23 completeness: declared > staged means part of the user's
+    // list never entered the batch at all (truncated emission). Register
+    // it as a FAILED task-table entry so the global-completion claims
+    // guard (`hasFailedTasks`) trips on any "كل المهام اكتملت" claim and
+    // the rendered ledger names the shortfall instead of hiding it.
+    const expected = typeof detail.expectedCount === 'number' ? detail.expectedCount : null;
+    if (expected !== null && expected > total) {
+      this.taskEntries.push({
+        title: String(detail.title ?? '').trim() || 'بدون عنوان',
+        name: `نقص إلحاق: ${total} من ${expected} عملية دخلت الدفعة (${expected - total} لم تُلحق أصلاً)`,
+        status: 'failed',
+      });
+    }
   }
 
   /** إعادة بناء الطلبات من رسائل الجلسة المحفوظة (استعادة بعد إعادة الفتح). */
@@ -322,10 +351,16 @@ export class TaskLedger {
         const entity = extractLedgerEntity({ tool: tc.toolName, args: tc.args });
         if (entity) this.registerEntities([entity]);
         const summary = typeof tc.resultSummary === 'string' ? tc.resultSummary : '';
-        if (/created|done|success/i.test(summary)) {
-          // Persisted summary contains the idempotency evidence — recover
-          // a stable key so the cross-batch guard survives reload.
-          this.registerCompletedKeys([`${tc.toolName}::restored`]);
+        // Phase-9 fix: register the REAL idempotency key (buildIdempotencyKey
+        // sanitizes internally, matching the executor's key for the same
+        // call). The old `${tool}::restored` placeholder never matched any
+        // lookup, and the English-only summary regex missed Arabic success
+        // summaries — the duplicate guard went blind after every reload.
+        // Persisted status is authoritative; the regex is the legacy fallback.
+        if (tc.status === 'success' || /created|done|success/i.test(summary)) {
+          this.registerCompletedKeys([
+            buildIdempotencyKey(tc.toolName, (tc.args ?? {}) as Record<string, unknown>),
+          ]);
         }
       }
     }

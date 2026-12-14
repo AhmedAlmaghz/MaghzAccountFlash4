@@ -85,8 +85,75 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * moved behind `guardedQuery` (ai guardedQuery gate) — net −2 desktop-
  * reachable raw statements (the wrapper lives in reportCommon, already
  * counted once).
+ *
+ * Raised 370 -> 395 (2026-12-06, Phase-5 re-baseline after a drift audit):
+ * +21 report pages at 1 statement each (direct adapter reads that became
+ * desktop-reachable before this baseline was last updated) + accounting/api
+ * +3, inventory/api +2, databaseSetup +1, ai/engine/usageLog +1 (Phase-3
+ * usage ledger writer), offset by sales/api -1 and purchases/api -1.
+ * Every counted statement is company-scoped and parameterized; migrating
+ * the report pages to typed RPC remains the tracked follow-up — this
+ * re-baseline records reality, it does not bless new raw SQL.
+ *
+ * Raised 395 -> 398 (HR hardening pass): hr/api +3 — the period
+ * unpaid/absent loaders (2, shared by payroll preview + create so the two
+ * paths can never diverge again), the createLeave employee-exists probe
+ * (1, friendly Arabic error instead of a raw FK failure) and the
+ * createEndOfService duplicate guard (1), net of the OT aggregation
+ * collapsing from two call sites to one shared builder (−1). All four are
+ * company-scoped parameterized reads in the same pre-RPC loader pattern
+ * loadHrPolicy/loadPayrollComponents already use; the typed-RPC migration
+ * for HR remains the tracked follow-up. The same edit catches up
+ * ai/engine/liveContext.ts (+1, landed in 7ad9871 without a baseline
+ * update — recorded here, not blessed).
+ *
+ * Raised 398 -> 413 (assets/periods/tax hardening): yearEnd 15 -> 23
+ * (fiscal-close checklist aggregates + all-covering-period gate reads +
+ * re-close delta legs + open-subperiod guard), assets 12 -> 18 (register
+ * summary aggregate, GL reconciliation, shared depreciation-preview loader,
+ * delete-reversal probes), tax/engine 9 -> 10 (sequential probe in the
+ * fallback; desktop mirrors it in dbHandler's tax.setPeriodStatus RPC).
+ * Every new statement is company-scoped and parameterized, and each new
+ * posting path (capitalize/depreciate/dispose/delete-reversal) now passes
+ * BOTH period gates like every other GL path. The typed-RPC migration for
+ * period/asset management remains the tracked follow-up.
+ *
+ * Raised 413 -> 415 (settlement + forecast): tax/engine 10 -> 11 (VATSET
+ * duplicate probe; the settlement JE rides runTransaction) and assets
+ * 18 -> 19 (depreciation-forecast read). Both company-scoped.
+ *
+ * Lowered 415 -> 411 (assets RPC tranche): the register summary,
+ * reconciliation totals/legs and forecast rows moved behind the typed
+ * `assets.*` RPC surface (session company in dbHandler, preload twin,
+ * adapter surface, e2e shim) — four statements leave the desktop-reachable
+ * set while their PGlite fallbacks stay for the in-browser DB, so
+ * `rawSqlRatchetGate` correctly does not move.
+ *
+ * Lowered 411 -> 405 (assets RPC tranche 2): list, by-id, paginated
+ * count+rows and the depreciation-preview rows/refs moved behind the same
+ * surface — six more statements leave the reachable set (assets 15 -> 9).
+ *
+ * Lowered 405 -> 400 (close-checklist RPC): the five fiscal-close
+ * checklist aggregates (trial diff, drafts, sub-periods, active asset
+ * basis rows, overlapping tax periods) moved behind
+ * accounting.closeChecklistCore/Assets (yearEnd 23 -> 18). The pending-
+ * depreciation math stays renderer-side (shared helper), exactly like the
+ * forecast rows.
+ *
+ * Lowered 400 -> 393 (period-reads RPC): fiscalYearStart, coveringPeriods,
+ * periodList, closePreviewRows and the two sequencing-guard probes moved
+ * behind the accounting surface (yearEnd 18 -> 11).
+ *
+ * Lowered 393 -> 382 (pre-write reads RPC): the CLS existence/legs/refs
+ * probes, the annual-status and closed-annual-id lookups, the asset
+ * txByReference/txLegs probes and the update/dispose/delete current-row
+ * reads moved behind the accounting/assets surfaces (yearEnd 11 -> 6,
+ * assets 9 -> 3). The 11-statement drop exceeds those 9 because the gate's
+ * segmenter also credits the closeFiscalYear pre-check segment as guarded
+ * once its probes route via RPC — recorded from the measured total, not
+ * derived. Pre-write READS only; mutations and journals stay guarded.
  */
-const CEILING = 370;
+const CEILING = 382;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -110,29 +177,29 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 35,
-  'src/modules/accounting/api.ts': 32,
+  'src/modules/accounting/api.ts': 35,
+  'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
-  'src/modules/inventory/api.ts': 24,
-  'src/modules/purchases/api.ts': 19,
+  'src/modules/inventory/api.ts': 26,
+  'src/modules/purchases/api.ts': 18,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/sales/api.ts': 14,
+  'src/modules/accounting/yearEnd.ts': 6,
+  'src/modules/sales/api.ts': 13,
+  'src/modules/accounting/assets.ts': 3,
   'src/core/services/postingService.ts': 10,
-  'src/modules/accounting/assets.ts': 12,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
   'src/modules/crm/api.ts': 9,
   'src/modules/reports/ProfitAnalysisReport.tsx': 9,
+  'src/modules/tax/engine.ts': 11,
   'src/core/utils/useSettings.ts': 7,
-  'src/modules/tax/engine.ts': 9,
-  'src/modules/accounting/yearEnd.ts': 15,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
-  'src/core/utils/stockPolicy.ts': 5,
-  'src/core/api.ts': 4,
   'src/core/backup/backupService.ts': 5,
   'src/core/database/adapters/remoteSchema.ts': 5,
+  'src/core/utils/stockPolicy.ts': 5,
+  'src/core/api.ts': 4,
   'src/core/utils/openingBalance.ts': 4,
   'src/modules/reports/LeadConversionReport.tsx': 4,
   'src/modules/reports/StockValuationReport.tsx': 4,
@@ -151,23 +218,46 @@ const BASELINE: Record<string, number> = {
   'src/core/api/company.ts': 1,
   'src/core/audit/auditLogger.ts': 1,
   'src/core/database/adapters/types.ts': 1,
+  'src/core/database/databaseSetup.ts': 1,
   'src/core/database/tx.ts': 1,
   'src/core/utils/useCurrencyDisplay.ts': 1,
   'src/core/utils/userIdValidator.ts': 1,
   'src/modules/ai/engine/chatEngine.ts': 1,
+  'src/modules/ai/engine/liveContext.ts': 1,
+  'src/modules/ai/engine/usageLog.ts': 1,
   'src/modules/ai/jev/jevConfig.ts': 1,
   'src/modules/ai/jev/jevTools.ts': 1,
   'src/modules/ai/tools/readTools.ts': 1,
   'src/modules/ai/tools/reportCommon.ts': 1,
   'src/modules/auth/components/UsersPage.tsx': 1,
   'src/modules/auth/store.ts': 1,
+  'src/modules/inventory/components/ProductEditorPage.tsx': 1,
   'src/modules/pos/components/PosReportsPage.tsx': 1,
   'src/modules/pos/components/PosTerminalPage.tsx': 1,
+  'src/modules/reports/AttendanceReportPage.tsx': 1,
+  'src/modules/reports/CashBoxDetailedReport.tsx': 1,
   'src/modules/reports/components/CustomReportBuilder.tsx': 1,
   'src/modules/reports/CustomerStatementReport.tsx': 1,
+  'src/modules/reports/DocInvoiceDetailsPage.tsx': 1,
+  'src/modules/reports/EndOfServiceReportPage.tsx': 1,
+  'src/modules/reports/FixedAssetsDepreciationReportPage.tsx': 1,
+  'src/modules/reports/GeneralLedgerReport.tsx': 1,
   'src/modules/reports/InventoryAnalysisReport.tsx': 1,
+  'src/modules/reports/InventoryDetailedReport.tsx': 1,
+  'src/modules/reports/InventoryItemLedgerPage.tsx': 1,
+  'src/modules/reports/JournalEntryDetailedReport.tsx': 1,
+  'src/modules/reports/ManufacturingVariancePage.tsx': 1,
+  'src/modules/reports/PayrollReportPage.tsx': 1,
+  'src/modules/reports/ProductionCostReportPage.tsx': 1,
+  'src/modules/reports/PurchaseDetailedReport.tsx': 1,
+  'src/modules/reports/RepPerformancePage.tsx': 1,
   'src/modules/reports/SalesAnalysisReport.tsx': 1,
+  'src/modules/reports/SalesCommissionReportPage.tsx': 1,
+  'src/modules/reports/SalesDetailedReport.tsx': 1,
+  'src/modules/reports/StockDiffReportPage.tsx': 1,
   'src/modules/reports/SupplierStatementReport.tsx': 1,
+  'src/modules/reports/TrialBalancePage.tsx': 1,
+  'src/modules/reports/VoucherDetailedReport.tsx': 1,
 };
 
 /**
@@ -387,7 +477,7 @@ describe('desktop-reachable raw SQL is a ratchet', () => {
 
     expect(api, 'getUserById must consult the bridge before its raw fallback')
       .toContain('mainAuth.getUserById(id)');
-    for (const twin of ['electron/preload.cjs', 'electron/preload.js']) {
+    for (const twin of ['electron/preload.cjs']) {
       const p = readFileSync(join(ROOT, twin), 'utf8');
       expect(p, twin + ' must expose auth:get-user-by-id').toContain("'auth:get-user-by-id'");
     }

@@ -27,6 +27,7 @@ export const egProfile: CountryTaxProfile = {
   filing: {
     frequencies: ['monthly'],
     defaultFrequencyNote: 'إقرار شهري يقدم خلال الشهر التالي لانتهاء الفترة',
+    dueDayOfNextMonth: 31,
   },
   eInvoicing: {
     required: true,

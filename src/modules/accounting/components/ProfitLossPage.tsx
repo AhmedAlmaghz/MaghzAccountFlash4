@@ -11,6 +11,7 @@ import { BarChart3, FileDown, Calendar, TrendingUp, TrendingDown, Wallet, Percen
 import { useSettings } from '@/core/utils/useSettings';
 import type { Account } from '../types';
 import { cn } from '@/core/utils';
+import { toDateString } from '@/core/utils/mapPgRow';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 
 interface PnLRow {
@@ -38,8 +39,8 @@ function defaultFromDate(fiscalYearStart?: string): string {
 }
 
 function defaultToDate(): string {
-  const d = new Date();
-  return d.toISOString().split('T')[0];
+  // Local calendar day — toISOString() is UTC and can shift to yesterday for GMT+ users.
+  return toDateString(new Date()) ?? '';
 }
 
 export const ProfitLossReport: React.FC = () => {

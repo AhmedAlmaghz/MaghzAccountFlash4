@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '../types';
-import { localToday, localMonthStart } from '../engine/dateUtils';
+import { localToday, localMonthStart, localDateParts } from '../engine/dateUtils';
 import { guardSqlQuery } from '../security/sqlGuard';
 import { getDbAdapter } from '@/core/database/adapters';
 import { salesApi } from '@/modules/sales/api';
@@ -10,12 +10,16 @@ import { crmApi } from '@/modules/crm/api';
 import { hrApi } from '@/modules/hr/api';
 import { useAppStore } from '@/core/store';
 
-/** SELECT-only guarded query (same guard the report tools use). */
+/** SELECT-only guarded query (same guard the report tools use).
+ *  Phase-4: session-company binding verified by the guard, and the
+ *  guard's bounded SQL (LIMIT-appended) is what actually executes —
+ *  the old wrapper passed the raw sql through. */
 async function guardedQuery(sql: string, params: unknown[]): Promise<{ success: boolean; rows?: Array<Record<string, unknown>>; error?: string }> {
-  const verdict = guardSqlQuery(sql);
+  const expectedCompanyId = useAppStore.getState().activeCompany?.id || undefined;
+  const verdict = guardSqlQuery(sql, { params, companyId: expectedCompanyId });
   if (!verdict.ok) return { success: false, error: verdict.error };
   const adapter = await getDbAdapter();
-  return adapter.query(sql, params as []) as unknown as { success: boolean; rows?: Array<Record<string, unknown>>; error?: string };
+  return adapter.query(verdict.sql, params as []) as unknown as { success: boolean; rows?: Array<Record<string, unknown>>; error?: string };
 }
 
 /**
@@ -112,11 +116,11 @@ export const readTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة (اختياري)' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 25)' },
+        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 50)' },
       },
     },
     execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 25);
+      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 50); // Phase-6: register twins merged (cap was 50 there)
       const status = typeof args.status === 'string' && args.status ? args.status : undefined;
       const res = await salesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
@@ -129,6 +133,8 @@ export const readTools: ToolDefinition[] = [
           date: i.date,
           total: i.totalAmount,
           paid: i.paidAmount,
+          outstanding: (i.totalAmount || 0) - (i.paidAmount || 0),
+          currency: i.currencyCode,
           status: i.status,
         })),
       };
@@ -159,13 +165,15 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'sales.get_customer_statement',
     labelAr: 'كشف حساب عميل',
-    descriptionAr: 'يعرض كشف حساب عميل محدد (الفواتير والسندات والرصيد). يتطلب معرف العميل customerId — استخدم أداة search.customers لإيجاده من الاسم.',
+    descriptionAr: 'يعرض كشف حساب عميل محدد (الفواتير والسندات والرصيد). افتراضياً آخر 30 حركة؛ بوضع mode="full" يعرض أول limit حركة (افتراضي 100) مع مجاميع المدين/الدائن والمستحق وتفصيل أعمار الديون. يتطلب معرف العميل من كتلة الحل أو ai.resolve_entities.',
     permission: 'sales.view',
     dangerLevel: 'read',
     parameters: {
       type: 'object',
       properties: {
         customerId: { type: 'string', description: 'معرف العميل (UUID)' },
+        mode: { type: 'string', enum: ['recent', 'full'], description: 'recent = آخر 30 حركة (افتراضي)؛ full = أول limit حركة + مجاميع + أعمار ديون' },
+        limit: { type: 'number', description: 'عدد الحركات في وضع full (افتراضي 100، أقصى 200)' },
       },
       required: ['customerId'],
     },
@@ -175,10 +183,11 @@ export const readTools: ToolDefinition[] = [
       const res = await salesApi.getCustomerStatement(customerId, ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الكشف' };
       const rows = res.data;
-      return {
+      const full = args.mode === 'full';
+      const base = {
         rowsCount: rows.length,
         finalBalance: rows.length > 0 ? rows[rows.length - 1].balance : 0,
-        statement: rows.slice(-30).map((r) => ({
+        statement: (full ? rows.slice(0, Math.min(Math.max(num(args.limit) || 100, 1), 200)) : rows.slice(-30)).map((r) => ({
           date: r.date,
           type: r.documentType,
           number: r.documentNumber,
@@ -186,6 +195,28 @@ export const readTools: ToolDefinition[] = [
           credit: r.credit,
           balance: r.balance,
         })),
+      };
+      if (!full) return base;
+      // Phase-10 merge (sales.customer_statement removed): totals + aging.
+      const totalDebit = rows.reduce((s, r) => s + num(r.debit), 0);
+      const totalCredit = rows.reduce((s, r) => s + num(r.credit), 0);
+      const agingBuckets: { label: string; amount: number }[] = [];
+      try {
+        const agingRes = await salesApi.getCustomerArAging(ctx.companyId);
+        if (agingRes.success && agingRes.data) {
+          for (const a of agingRes.data) {
+            if (a.customerId === customerId) {
+              for (const b of a.buckets) agingBuckets.push({ label: b.period, amount: b.amount });
+            }
+          }
+        }
+      } catch { /* aging is supplementary — never fail the statement */ }
+      return {
+        ...base,
+        totalDebit: Math.round(totalDebit * 100) / 100,
+        totalCredit: Math.round(totalCredit * 100) / 100,
+        outstanding: Math.round((totalDebit - totalCredit) * 100) / 100,
+        aging: agingBuckets,
       };
     },
   },
@@ -201,11 +232,11 @@ export const readTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'] },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 25)' },
+        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 50)' },
       },
     },
     execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 25);
+      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 50); // Phase-6: register twins merged (cap was 50 there)
       const status = typeof args.status === 'string' && args.status ? args.status : undefined;
       const res = await purchasesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
@@ -241,12 +272,17 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'accounting.get_trial_balance',
     labelAr: 'ميزان المراجعة',
-    descriptionAr: 'يعرض ميزان المراجعة: إجمالي المدين والدائن وأكبر الحسابات رصيداً. استخدمه للأسئلة المالية العامة.',
+    descriptionAr: 'يعرض ميزان المراجعة: إجمالي المدين والدائن وتوازنهما وأكبر الحسابات رصيداً، حتى تاريخ اختياري (asOfDate). استخدمه للأسئلة المالية العامة.',
     permission: 'accounting.view',
     dangerLevel: 'read',
-    parameters: EMPTY_PARAMS,
-    execute: async (_args, ctx) => {
-      const res = await accountingApi.getTrialBalance(ctx.companyId);
+    parameters: {
+      type: 'object',
+      properties: {
+        asOfDate: { type: 'string', description: 'تاريخ حتى YYYY-MM-DD (اختياري — افتراضياً حتى اليوم)' },
+      },
+    },
+    execute: async (args, ctx) => {
+      const res = await accountingApi.getTrialBalance(ctx.companyId, typeof args.asOfDate === 'string' ? args.asOfDate : undefined);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الميزان' };
       const rows = res.data.map((r) => ({
         code: r.accountCode,
@@ -256,9 +292,12 @@ export const readTools: ToolDefinition[] = [
         balance: num(r.balance),
       }));
       const top = [...rows].sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)).slice(0, 15);
+      const totalDebit = rows.reduce((s, r) => s + r.debit, 0);
+      const totalCredit = rows.reduce((s, r) => s + r.credit, 0);
       return {
-        totalDebit: Math.round(rows.reduce((s, r) => s + r.debit, 0) * 100) / 100,
-        totalCredit: Math.round(rows.reduce((s, r) => s + r.credit, 0) * 100) / 100,
+        totalDebit: Math.round(totalDebit * 100) / 100,
+        totalCredit: Math.round(totalCredit * 100) / 100,
+        isBalanced: Math.abs(totalDebit - totalCredit) < 0.01,
         accountsCount: rows.length,
         topAccounts: top,
       };
@@ -278,8 +317,11 @@ export const readTools: ToolDefinition[] = [
       },
     },
     execute: async (args, ctx) => {
-      const from = typeof args.fromDate === 'string' ? args.fromDate : undefined;
-      const to = typeof args.toDate === 'string' ? args.toDate : undefined;
+      // Phase-5 merge (twin accounting.profit_loss removed): explicit ranges
+      // default to month-start..today (the API's own default is today-only),
+      // and the previous same-length period is fetched for change %.
+      const from = typeof args.fromDate === 'string' && args.fromDate ? args.fromDate : localMonthStart();
+      const to = typeof args.toDate === 'string' && args.toDate ? args.toDate : localToday();
       const res = await accountingApi.getProfitLoss(ctx.companyId, from, to);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب قائمة الدخل' };
       const rows = res.data.map((a) => ({
@@ -290,11 +332,31 @@ export const readTools: ToolDefinition[] = [
       }));
       const revenue = rows.filter((r) => r.type === 'revenue').reduce((s, r) => s + r.balance, 0);
       const expenses = rows.filter((r) => r.type === 'expense').reduce((s, r) => s + r.balance, 0);
+      // Previous-period comparison (merged from the removed twin).
+      let revenueChange: number | undefined;
+      let expenseChange: number | undefined;
+      try {
+        const daysDiff = Math.max(1, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 86400000));
+        const prevTo = new Date(from);
+        prevTo.setDate(prevTo.getDate() - 1);
+        const prevFrom = new Date(prevTo);
+        prevFrom.setDate(prevFrom.getDate() - daysDiff);
+        const fmt = (d: Date) => d.toISOString().slice(0, 10);
+        const prev = await accountingApi.getProfitLoss(ctx.companyId, fmt(prevFrom), fmt(prevTo));
+        if (prev.success && prev.data) {
+          const prevRevenue = prev.data.filter((a) => a.type === 'revenue').reduce((s, a) => s + num(a.balance), 0);
+          const prevExpenses = prev.data.filter((a) => a.type === 'expense').reduce((s, a) => s + num(a.balance), 0);
+          if (prevRevenue > 0) revenueChange = Math.round(((revenue - prevRevenue) / prevRevenue) * 10000) / 100;
+          if (prevExpenses > 0) expenseChange = Math.round(((expenses - prevExpenses) / prevExpenses) * 10000) / 100;
+        }
+      } catch { /* comparison is best-effort */ }
       return {
         period: { from, to },
         totalRevenue: Math.round(revenue * 100) / 100,
         totalExpenses: Math.round(expenses * 100) / 100,
         netProfit: Math.round((revenue - expenses) * 100) / 100,
+        revenueChange,
+        expenseChange,
         topAccounts: [...rows].sort((a, b) => Math.abs(b.balance) - Math.abs(a.balance)).slice(0, 12),
       };
     },
@@ -311,11 +373,11 @@ export const readTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         search: { type: 'string', description: 'نص البحث (اختياري)' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 25)' },
+        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 50)' },
       },
     },
     execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 25);
+      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 50); // Phase-6: register twins merged (cap was 50 there)
       const search = typeof args.search === 'string' && args.search ? args.search : undefined;
       const res = await inventoryApi.getProductsPaginated(ctx.companyId, 1, limit, { search });
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب المنتجات' };
@@ -499,33 +561,7 @@ export const readTools: ToolDefinition[] = [
   },
 
   // ─── AI Analytics Read Tools ─────────────────────────────────────────────
-  {
-    name: 'read.inventory_valuation',
-    labelAr: 'تقييم المخزون',
-    descriptionAr: 'يعرض تقييم المخزون: إجمالي قيمة المخزون حسب المنتج مع سعر التكلفة والكمية والقيمة الإجمالية لكل منتج.',
-    // P0-6 fix: this tool reads module data gated by inventory.view — ai.use alone
-    // leaked it to every AI user (e.g. sales_rep without hr.view).
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: EMPTY_PARAMS,
-    execute: async (_args, ctx) => {
-      const res = await inventoryApi.getProducts(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب المخزون' };
-      const withStock = res.data.filter((p) => num(p.quantity) > 0 || num(p.costPrice) > 0);
-      const totalValue = withStock.reduce((s, p) => s + num(p.quantity) * num(p.costPrice), 0);
-      return {
-        totalValue: Math.round(totalValue * 100) / 100,
-        productCount: withStock.length,
-        products: withStock.slice(0, 25).map((p) => ({
-          code: p.code,
-          name: p.nameAr || p.nameEn,
-          quantity: p.quantity,
-          costPrice: p.costPrice,
-          lineValue: Math.round(num(p.quantity) * num(p.costPrice) * 100) / 100,
-        })),
-      };
-    },
-  },
+
   {
     name: 'read.employee_payroll_history',
     labelAr: 'سجل رواتب الموظف',
@@ -571,7 +607,7 @@ export const readTools: ToolDefinition[] = [
   {
     name: 'read.attendance_summary',
     labelAr: 'ملخص الحضور',
-    descriptionAr: 'يعرض ملخص الحضور والانصراف لفترة محددة (عدد الحاضرين، الغائبين، المتأخرين، في إجازة ونسبة الحضور). يمكن تحديد الشهر والسنة.',
+    descriptionAr: 'يعرض ملخص الحضور والانصراف لفترة محددة (عدد الحاضرين، الغائبين، المتأخرين، في إجازة ونسبة الحضور). يمكن تحديد الشهر والسنة، أو تمرير date (YYYY-MM-DD) لعرض حضور يوم واحد مع إجمالي الموظفين.',
     // P0-6 fix: this tool reads module data gated by hr.view — ai.use alone
     // leaked it to every AI user (e.g. sales_rep without hr.view).
     permission: 'hr.view',
@@ -581,15 +617,45 @@ export const readTools: ToolDefinition[] = [
       properties: {
         month: { type: 'number', description: 'رقم الشهر (1-12، افتراضي الشهر الحالي)' },
         year: { type: 'number', description: 'السنة (افتراضي السنة الحالية)' },
+        date: { type: 'string', description: 'تاريخ محدد YYYY-MM-DD لعرض حضور يوم واحد بدل ملخص الشهر (اختياري)' },
       },
     },
     execute: async (args, ctx) => {
       const now = new Date();
-      const month = num(args.month) || (now.getMonth() + 1);
-      const year = num(args.year) || now.getFullYear();
+      const dateStr = typeof args.date === 'string' && args.date ? args.date : '';
+      const parsed = dateStr ? localDateParts(dateStr) : null;
+      if (dateStr && !parsed) return { error: 'صيغة التاريخ غير صالحة — استخدم YYYY-MM-DD' };
+      const month = parsed ? parsed.month : (num(args.month) || (now.getMonth() + 1));
+      const year = parsed ? parsed.year : (num(args.year) || now.getFullYear());
       const res = await hrApi.getAttendance(ctx.companyId, month, year);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الحضور' };
       const records = res.data;
+      // Phase-9 merge (hr.attendance_report removed): single-day mode with
+      // company headcount denominator, mirroring the deleted report exactly.
+      if (parsed) {
+        const dayRecords = records.filter((r) => r.date === dateStr);
+        const kpiRes = await hrApi.getHrKpis(ctx.companyId);
+        const totalEmployees = kpiRes.data?.totalEmployees || dayRecords.length;
+        const dPresent = dayRecords.filter((r) => r.status === 'present').length;
+        const dLate = dayRecords.filter((r) => r.status === 'late').length;
+        return {
+          date: dateStr,
+          present: dPresent,
+          late: dLate,
+          absent: dayRecords.filter((r) => r.status === 'absent').length,
+          onLeave: dayRecords.filter((r) => r.status === 'on_leave').length,
+          total: totalEmployees,
+          recorded: dayRecords.length,
+          attendanceRate: totalEmployees ? Math.round(((dPresent + dLate) / totalEmployees) * 10000) / 100 : 0,
+          details: dayRecords.slice(0, 50).map((r) => ({
+            employee: r.employeeName,
+            date: r.date,
+            checkIn: r.checkIn,
+            checkOut: r.checkOut,
+            status: r.status,
+          })),
+        };
+      }
       const present = records.filter((r) => r.status === 'present').length;
       const absent = records.filter((r) => r.status === 'absent').length;
       const late = records.filter((r) => r.status === 'late').length;
@@ -653,36 +719,7 @@ export const readTools: ToolDefinition[] = [
     },
   },
   // ─── HR: KPIs ────────────────────────────────────────────────────────────
-  {
-    name: 'read.hr_kpis',
-    labelAr: 'مؤشرات الموارد البشرية',
-    descriptionAr: 'يعرض مؤشرات HR الرئيسية: عدد الموظفين، نسبة الحضور، إجمالي مسيرات الرواتب، إلخ.',
-    permission: 'hr.view',
-    dangerLevel: 'read',
-    parameters: { type: 'object', properties: {}, required: [] },
-    execute: async (_args, ctx) => {
-      const res = await hrApi.getHrKpis(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب مؤشرات HR' };
-      return {
-        totalEmployees: res.data.totalEmployees,
-        activeEmployees: res.data.activeEmployees,
-        pendingLeaves: res.data.pendingLeaves,
-        totalPayrollAmount: res.data.totalPayrollAmount,
-      };
-    },
-  },
+
   // ─── Inventory: KPIs ─────────────────────────────────────────────────────
-  {
-    name: 'read.inventory_kpis',
-    labelAr: 'مؤشرات المخزون',
-    descriptionAr: 'يعرض مؤشرات المخزون الرئيسية: قيمة المخزون، عدد المنتجات منخفضة المخزون، عدد المستودعات، عدد حركات المخزون.',
-    permission: 'inventory.view',
-    dangerLevel: 'read',
-    parameters: { type: 'object', properties: {}, required: [] },
-    execute: async (_args, ctx) => {
-      const res = await inventoryApi.getInventoryKpis(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل جلب مؤشرات المخزون' };
-      return res.data;
-    },
-  },
+
 ];

@@ -24,7 +24,7 @@ import { cn } from '@/core/utils';
  * (provider 90s, renderer stream watchdog 120s) so only a genuinely wedged
  * cycle — zero heartbeat for this long while "processing" — is recovered.
  */
-const STALL_LIMIT_MS = 150_000;
+const STALL_LIMIT_MS = 300_000;
 const STALL_CHECK_MS = 10_000;
 
 export function ChatPanel() {

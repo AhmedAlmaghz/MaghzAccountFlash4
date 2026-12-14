@@ -10,6 +10,8 @@
 
 import { jevSystemOne } from './jevClient';
 import { getJevConfig } from './jevConfig';
+import { deadlineOr } from '../engine/deadline';
+import { estimateJevCost, estimateJevInputTokens, recordJevMetric } from './jevMetrics';
 
 export type GuardVerdict = 'safe' | 'review' | 'block';
 
@@ -105,4 +107,37 @@ export async function jevGuardCheck(
   else if (injection >= INJECTION_REVIEW || (askCitation && citationOk <= CITATION_REVIEW) || pii >= 0.5) verdict = 'review';
 
   return { verdict, scores, confidence: Math.max(injection, pii), jevUsed: true };
+}
+
+/** Outcome of the user-input guard stage in the send preamble. */
+export interface InputGuardOutcome {
+  action: 'pass' | 'block' | 'review';
+  injectionScore: number;
+}
+
+/**
+ * Run the input guard with its 2s deadline and record honest metrics
+ * (measured latency + payload-estimated tokens) — Phase-11 extraction
+ * from chatEngine.send. Returns null when JEV was not consulted
+ * (disabled/no key/timeout) — the turn proceeds unguarded, as before.
+ */
+export async function runInputGuard(companyId: string, text: string): Promise<InputGuardOutcome | null> {
+  const start = Date.now();
+  const guard = await deadlineOr<GuardResult | null>(
+    jevGuardCheck(companyId, text),
+    2000,
+    null,
+    'jev-guard-input',
+  );
+  if (!guard?.jevUsed) return null;
+  const estTokens = estimateJevInputTokens({ text });
+  recordJevMetric({
+    at: Date.now(), label: 'guard-input', latencyMs: Math.max(1, Date.now() - start),
+    inputTokens: estTokens, outputTokens: 0,
+    costUsd: estimateJevCost(estTokens), confidence: guard.scores.injection, jevUsed: true,
+  });
+  return {
+    action: guard.verdict === 'block' ? 'block' : guard.verdict === 'review' ? 'review' : 'pass',
+    injectionScore: guard.scores.injection,
+  };
 }

@@ -25,7 +25,14 @@ const AVAILABLE_TABLES: TableMeta[] = [
       { key: 'invoice_number', label: 'reports.customBuilder.col.invoiceNumber', type: 'string' },
       { key: 'customer_id', label: 'reports.customBuilder.col.customerId', type: 'string' },
       { key: 'date', label: 'reports.customBuilder.col.date', type: 'date' },
+      { key: 'due_date', label: 'reports.customBuilder.col.dueDate', type: 'date' },
+      { key: 'subtotal', label: 'reports.customBuilder.col.subtotal', type: 'number' },
+      { key: 'discount_amount', label: 'reports.customBuilder.col.discount', type: 'number' },
+      { key: 'vat_amount', label: 'reports.customBuilder.col.vat', type: 'number' },
       { key: 'total_amount', label: 'reports.customBuilder.col.totalAmount', type: 'number' },
+      { key: 'paid_amount', label: 'reports.customBuilder.col.paid', type: 'number' },
+      { key: 'currency_code', label: 'reports.customBuilder.col.currency', type: 'string' },
+      { key: 'base_currency_amount', label: 'reports.customBuilder.col.baseAmount', type: 'number' },
       { key: 'status', label: 'reports.customBuilder.col.status', type: 'string' },
     ],
   },
@@ -37,7 +44,14 @@ const AVAILABLE_TABLES: TableMeta[] = [
       { key: 'invoice_number', label: 'reports.customBuilder.col.invoiceNumber', type: 'string' },
       { key: 'supplier_id', label: 'reports.customBuilder.col.supplierId', type: 'string' },
       { key: 'date', label: 'reports.customBuilder.col.date', type: 'date' },
+      { key: 'due_date', label: 'reports.customBuilder.col.dueDate', type: 'date' },
+      { key: 'subtotal', label: 'reports.customBuilder.col.subtotal', type: 'number' },
+      { key: 'discount_amount', label: 'reports.customBuilder.col.discount', type: 'number' },
+      { key: 'vat_amount', label: 'reports.customBuilder.col.vat', type: 'number' },
       { key: 'total_amount', label: 'reports.customBuilder.col.totalAmount', type: 'number' },
+      { key: 'paid_amount', label: 'reports.customBuilder.col.paid', type: 'number' },
+      { key: 'currency_code', label: 'reports.customBuilder.col.currency', type: 'string' },
+      { key: 'base_currency_amount', label: 'reports.customBuilder.col.baseAmount', type: 'number' },
       { key: 'status', label: 'reports.customBuilder.col.status', type: 'string' },
     ],
   },
@@ -46,10 +60,15 @@ const AVAILABLE_TABLES: TableMeta[] = [
     label: 'reports.customBuilder.table.products',
     columns: [
       { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
+      { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
       { key: 'name_ar', label: 'reports.customBuilder.col.name', type: 'string' },
+      { key: 'name_en', label: 'reports.customBuilder.col.nameEn', type: 'string' },
       { key: 'sku', label: 'reports.customBuilder.col.sku', type: 'string' },
+      { key: 'barcode', label: 'reports.customBuilder.col.barcode', type: 'string' },
+      { key: 'unit', label: 'reports.customBuilder.col.unit', type: 'string' },
       { key: 'cost_price', label: 'reports.customBuilder.col.costPrice', type: 'number' },
       { key: 'sale_price', label: 'reports.customBuilder.col.salePrice', type: 'number' },
+      { key: 'standard_cost', label: 'reports.customBuilder.col.standardCost', type: 'number' },
       { key: 'is_active', label: 'reports.customBuilder.col.isActive', type: 'string' },
     ],
   },
@@ -82,8 +101,12 @@ const AVAILABLE_TABLES: TableMeta[] = [
       { key: 'id', label: 'reports.customBuilder.col.id', type: 'string' },
       { key: 'code', label: 'reports.customBuilder.col.code', type: 'string' },
       { key: 'name_ar', label: 'reports.customBuilder.col.name', type: 'string' },
+      { key: 'name_en', label: 'reports.customBuilder.col.nameEn', type: 'string' },
       { key: 'type', label: 'reports.customBuilder.col.type', type: 'string' },
+      { key: 'nature', label: 'reports.customBuilder.col.nature', type: 'string' },
       { key: 'balance', label: 'reports.customBuilder.col.balance', type: 'number' },
+      { key: 'opening_amount', label: 'reports.customBuilder.col.openingAmount', type: 'number' },
+      { key: 'is_active', label: 'reports.customBuilder.col.isActive', type: 'string' },
     ],
   },
 ];
@@ -139,6 +162,10 @@ export const CustomReportBuilder: React.FC = () => {
     setFilters((prev) => [...prev, { column: selectedTable.columns[0].key, operator: 'contains', value: '' }]);
   };
 
+  const setAggregate = (key: string, aggregate: SelectedColumn['aggregate']) => {
+    setSelectedColumns((prev) => prev.map((c) => (c.key === key ? { ...c, aggregate } : c)));
+  };
+
   const updateFilter = (index: number, field: keyof FilterRule, value: string) => {
     setFilters((prev) => prev.map((f, i) => (i === index ? { ...f, [field]: value } : f)));
   };
@@ -161,8 +188,66 @@ export const CustomReportBuilder: React.FC = () => {
         setIsLoading(false);
         return;
       }
-      const result = await adapter.query(`SELECT * FROM ${allowedTable.name} WHERE company_id = $1 LIMIT 500`, [activeCompany.id]);
-      let rows = (result.rows || []) as Record<string, unknown>[];
+      // Validate every column reference (filters + projection + grouping)
+      // against the table's known columns. `company_id` filter is mandatory.
+      const safeColumns = new Set(allowedTable.columns.map((c) => c.key));
+      const safeIdent = (c: string) => `"${c.replace(/"/g, '')}"`;
+
+      const effectiveColumns = selectedColumns.length
+        ? selectedColumns.filter((c) => safeColumns.has(c.key))
+        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+      const chosen = effectiveColumns.length
+        ? effectiveColumns
+        : allowedTable.columns.map((c) => ({ key: c.key, label: c.label, aggregate: 'none' as const }));
+
+      // Build WHERE with parameterized values (no string interpolation of values).
+      const params: unknown[] = [activeCompany.id];
+      const where: string[] = ['company_id = $1'];
+      let idx = 2;
+      for (const f of filters) {
+        if (!safeColumns.has(f.column)) continue; // ignore unknown/injected column names
+        const col = safeIdent(f.column);
+        const numeric = allowedTable.columns.find((c) => c.key === f.column)?.type === 'number';
+        switch (f.operator) {
+          case 'equals':
+            where.push(`${col} = $${idx}`); params.push(f.value); idx++; break;
+          case 'contains':
+            where.push(`${col}::text ILIKE $${idx}`); params.push(`%${f.value}%`); idx++; break;
+          case 'gt':
+          case 'lt':
+          case 'gte':
+          case 'lte': {
+            if (!numeric || f.value === '' || Number.isNaN(Number(f.value))) continue;
+            const op = f.operator === 'gt' ? '>' : f.operator === 'lt' ? '<' : f.operator === 'gte' ? '>=' : '<=';
+            where.push(`${col}::numeric ${op} $${idx}`); params.push(Number(f.value)); idx++; break;
+          }
+          default: break;
+        }
+      }
+
+      const hasAggregate = chosen.some((c) => c.aggregate && c.aggregate !== 'none');
+      const groupCols = chosen.filter((c) => !c.aggregate || c.aggregate === 'none');
+
+      let selectSql: string;
+      if (hasAggregate) {
+        selectSql = chosen.map((c) => {
+          const q = safeIdent(c.key);
+          if (!c.aggregate || c.aggregate === 'none') return q;
+          if (c.aggregate === 'count') return `COUNT(${q}) AS ${q}`;
+          if (c.aggregate === 'sum') return `COALESCE(SUM(${q}::numeric), 0) AS ${q}`;
+          if (c.aggregate === 'avg') return `COALESCE(AVG(${q}::numeric), 0) AS ${q}`;
+          return q;
+        }).join(', ');
+      } else {
+        selectSql = chosen.map((c) => safeIdent(c.key)).join(', ') || '*';
+      }
+
+      let sql = `SELECT ${selectSql} FROM ${allowedTable.name} WHERE ${where.join(' AND ')}`;
+      if (hasAggregate && groupCols.length) sql += ` GROUP BY ${groupCols.map((c) => safeIdent(c.key)).join(', ')}`;
+      sql += ` LIMIT 1000`;
+
+      const result = await adapter.query(sql, params);
+      const rows = (result.rows || []) as Record<string, unknown>[];
 
       if (!result.success) {
         setError(result.error || 'Query failed');
@@ -171,31 +256,7 @@ export const CustomReportBuilder: React.FC = () => {
         return;
       }
 
-      for (const f of filters) {
-        rows = rows.filter((r) => {
-          const val = String(r[f.column] ?? '').toLowerCase();
-          const comp = f.value.toLowerCase();
-          switch (f.operator) {
-            case 'equals': return val === comp;
-            case 'contains': return val.includes(comp);
-            case 'gt': return Number(r[f.column]) > Number(f.value);
-            case 'lt': return Number(r[f.column]) < Number(f.value);
-            case 'gte': return Number(r[f.column]) >= Number(f.value);
-            case 'lte': return Number(r[f.column]) <= Number(f.value);
-            default: return true;
-          }
-        });
-      }
-
-      const projected = rows.map((row) => {
-        const obj: Record<string, unknown> = {};
-        for (const col of selectedColumns.length ? selectedColumns : selectedTable.columns.map((c) => ({ key: c.key, label: c.label }))) {
-          obj[col.key] = row[col.key];
-        }
-        return obj;
-      });
-
-      setPreviewData(projected);
+      setPreviewData(rows);
       setStep('preview');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -347,8 +408,26 @@ export const CustomReportBuilder: React.FC = () => {
                 })}
               </div>
               {selectedColumns.length > 0 && (
-                <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg text-sm text-slate-600 dark:text-slate-300">
-                  {selectedColumns.length} {t('reports.selectColumns')} {t('reports.customBuilder.selected')}
+                <div className="mt-4 p-3 bg-slate-50 dark:bg-slate-800/50 rounded-lg text-sm space-y-2">
+                  <div className="text-slate-600 dark:text-slate-300">{selectedColumns.length} {t('reports.selectColumns')} {t('reports.customBuilder.selected')}</div>
+                  <div className="space-y-1.5">
+                    {selectedColumns.map((c) => (
+                      <label key={c.key} className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <span className="truncate">{t(c.label)}</span>
+                        <select
+                          value={c.aggregate ?? 'none'}
+                          onChange={(e) => setAggregate(c.key, e.target.value as SelectedColumn['aggregate'])}
+                          aria-label={t('reports.customBuilder.aggregate', { default: 'تجميع' })}
+                          className="text-xs border rounded px-2 py-1 bg-white dark:bg-slate-800 dark:border-slate-600"
+                        >
+                          <option value="none">{t('reports.customBuilder.aggregateNone', { default: 'بدون' })}</option>
+                          <option value="sum">{t('reports.customBuilder.aggregateSum', { default: 'مجموع' })}</option>
+                          <option value="avg">{t('reports.customBuilder.aggregateAvg', { default: 'متوسط' })}</option>
+                          <option value="count">{t('reports.customBuilder.aggregateCount', { default: 'عدّ' })}</option>
+                        </select>
+                      </label>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

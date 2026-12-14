@@ -392,8 +392,36 @@ export function useEmployeesPaginated(companyId: string, filters?: EmployeeFilte
   };
 }
 
+export type HrKpis = NonNullable<Awaited<ReturnType<typeof hrApi.getHrKpis>>['data']>;
+
+/**
+ * Company-wide HR aggregates (full-table counts from getHrKpis). Use this
+ * for KPI cards — NEVER derive counts from a paginated page's items.
+ */
+export function useHrKpis(companyId: string) {
+  const [kpis, setKpis] = useState<HrKpis | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!companyId) {
+      setKpis(null);
+      return;
+    }
+    setIsLoading(true);
+    const res = await hrApi.getHrKpis(companyId);
+    if (res.success && res.data) setKpis(res.data);
+    setIsLoading(false);
+  }, [companyId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  return { kpis, isLoading, reload: load };
+}
+
 /** Leave balances per type for one employee (entitlement − used this year). */
-export function useLeaveBalances(companyId: string, employeeId: string) {
+export function useLeaveBalances(companyId: string, employeeId: string, year?: number) {
   const [balances, setBalances] = useState<import('../payrollEngine').LeaveBalance[]>([]);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -403,10 +431,10 @@ export function useLeaveBalances(companyId: string, employeeId: string) {
       return;
     }
     setIsLoading(true);
-    const res = await hrApi.getLeaveBalances(companyId, employeeId);
+    const res = await hrApi.getLeaveBalances(companyId, employeeId, year);
     if (res.success && res.data) setBalances(res.data);
     setIsLoading(false);
-  }, [companyId, employeeId]);
+  }, [companyId, employeeId, year]);
 
   useEffect(() => {
     load();

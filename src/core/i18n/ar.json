@@ -149,8 +149,9 @@
     "pgNotAvailable": "خدمة PostgreSQL غير متوفرة. تأكد من تشغيل Electron.",
     "adminUsername": "اسم مستخدم المدير",
     "adminPassword": "كلمة مرور المدير",
-    "adminPasswordHint": "تُستخدم كلمة المرور هذه لتسجيل الدخول كمدير النظام بعد التهيئة.",
+    "adminPasswordHint": "تُستخدم كلمة المرور هذه لتسجيل الدخول كمدير النظام بعد التهيئة. يجب أن تكون 12 حرفاً على الأقل مع حرف ورقم.",
     "adminPasswordRequired": "يرجى إدخال كلمة مرور المدير قبل المتابعة.",
+    "adminPasswordWeak": "كلمة مرور المدير ضعيفة: 12 حرفاً على الأقل مع حرف ورقم.",
     "generatedPasswordNotice": "تم إنشاء كلمة مرور تلقائية للمدير (استخدمها لتسجيل الدخول):",
     "resetConfirmLabel": "أتفهم أن هذا الإجراء سيمسح جميع البيانات بشكل نهائي",
     "resetConfirmRequired": "يرجى التأكيد على المسح النهائي قبل المتابعة.",
@@ -179,6 +180,14 @@
     "dataDefaultDesc": "شجرة حسابات، إعدادات VAT، فروع، مستخدم، وعملة (موصى به)",
     "dataDemo": "البيانات الوهمية (Demo)",
     "dataDemoDesc": "كل ما سبق + عملاء، موردين، منتجات، فواتير، موظفين، مهام...",
+    "existingDbOpt": "اتصال بقاعدة بيانات موجودة (بدون بذر)",
+    "existingDbDesc": "تسجيل دخول للنظام (نظام واحد، مستخدمون قائمون — بدون بذر)",
+    "existingDbWaiting": "يتحقق النظام من القاعدة المتصلة...",
+    "existingDbReady": "قاعدة جاهزة: {{db}} — اضغط 'التالي' للدخول.",
+    "existingDbEmpty": "القاعدة المتصلة فارغة (لا توجد شركة أو مستخدمين). اختر خيار التثبيت أو تأكد من الجل المتصل.",
+    "existingDbNoUsers": "القاعدة موجودة ولكنها تحتوي على صفر مستخدم — تأكد من الجل المتصل أو أضف مستخدمين قبل المتابعة.",
+    "existingDbFailed": "فشل الاتصال أو القاعدة غير جاهزة: {{error}}",
+    "existingDbNext": "ادخال النظام",
     "skip": "تخطي",
     "seedAndNext": "بذر البيانات والتالي",
     "seedingDefault": "جارٍ بذر البيانات الافتراضية...",
@@ -259,7 +268,7 @@
     },
     "manufacturing": {
       "title": "التصنيع",
-      "boms": "فاتير المواد",
+      "boms": "فاتورة المواد",
       "workOrders": "أوامر التشغيل",
       "costReport": "تحليل التكاليف",
       "varianceReport": "تحليل الانحرافات"
@@ -293,7 +302,19 @@
       "profitAnalysis": "تحليل الأرباح",
       "customBuilder": "تقرير مخصص",
       "leadConversion": "تحويل العملاء المحتملين",
-      "opportunityPipeline": "خط أنابيب الفرص"
+      "opportunityPipeline": "خط أنابيب الفرص",
+      "trialBalance": "قائمة الحسابات (رصيد الميزانية)",
+      "payroll": "قائمة الرواتب والاستقطاعات",
+      "attendance": "قائمة الحضور والانصراف",
+      "endOfService": "قائمة إنهاء الخدمة (EOS)",
+      "repPerformance": "أداء المندوبين",
+      "salesCommission": "قائمة العمولات",
+      "inventoryItemLedger": "قائمة حركة المخزون (Item Ledger)",
+      "stockDiff": "فرق المخزون (Stock Diff)",
+      "manufacturingVariance": "تحليل تفاوت إنتاج",
+      "productionCost": "تكلفة الإنتاج",
+      "docInvoices": "تفاصيل الفواتير (Docs)",
+      "fixedAssetsDepreciation": "تقرير الاستهلاك الخطي"
     },
     "settings": {
       "title": "الإعدادات",
@@ -371,6 +392,8 @@
     "notConfiguredNoCompanyDesc": "اختر شركة من الإعدادات ثم افتح المساعد مجدداً.",
     "notConfiguredNoKey": "لم يتم ضبط مفتاح API",
     "notConfiguredNoKeyDesc": "أدخل مفتاح API في إعدادات الذكاء الاصطناعي ثم احفظ — المفاتيح القديمة غير المشفرة تُقبل الآن تلقائياً.",
+    "notConfiguredForeignKey": "المفتاح محفوظ على جهاز آخر",
+    "notConfiguredForeignKeyDesc": "إعدادات المزود والنموذج محفوظة ومشتركة على قاعدة البيانات، لكن مفتاح API مشفّر بصيغة جهاز/متصفح آخر ولا يمكن قراءته هنا. الصق المفتاح مرة واحدة في إعدادات الذكاء الاصطناعي على هذا الجهاز وسيعمل المساعد فوراً.",
     "notConfiguredDisabled": "المساعد معطّل",
     "notConfiguredDisabledDesc": "المساعد معطّل لهذه الشركة — فعّله من إعدادات الذكاء الاصطناعي.",
     "goToSettings": "فتح إعدادات الذكاء الاصطناعي",
@@ -497,12 +520,18 @@
       "presets": {
         "gemini": "Gemini",
         "openai": "OpenAI",
+        "anthropic": "Claude",
         "openrouter": "OpenRouter",
         "groq": "Groq",
+        "deepseek": "DeepSeek",
+        "mistral": "Mistral",
+        "together": "Together",
+        "xai": "xAI",
         "ollama": "Ollama (محلي)",
-        "typesafe": "JEV / TypeSafe",
         "custom": "مخصص"
       },
+      "quickPresetsHint": "مزودات سريعة اختيارية — تملأ رابط المزود فقط. عدّل أي حقل بحرية: الرابط والنموذج والمفتاح لك كاملاً، بلا أي قائمة مقيدة.",
+      "getApiKey": "إنشاء مفتاح API من المزود",
       "noKey": "بلا مفتاح",
       "jevTitle": "تسريع JEV — قرارات فائقة السرعة",
       "jevSubtitle": "نموذج System One يتخذ قرارات مكتوبة في 70–500ms بثقة معايرة — يكمّل المزود الأساسي",
@@ -531,7 +560,12 @@
       "jevDiagOn": "JEV يعمل: آخر توجيه",
       "jevDiagOff": "JEV لا يقود الدردشة حالياً",
       "jevSearchLabel": "بحث موحد (JEV)",
-      "jevSearchHint": "يبحث في كل الكيانات (عملاء/موردون/منتجات/حسابات/فواتير/سندات/قيود/موظفون...) بطلب قرار واحد"
+      "jevSearchHint": "يبحث في كل الكيانات (عملاء/موردون/منتجات/حسابات/فواتير/سندات/قيود/موظفون...) بطلب قرار واحد",
+      "foreignEnvelopeNote": "المفتاح المحفوظ مشفَّر بصيغة النقل الآخر (نسخة الويب/سطح المكتب) ولا يمكن قراءته هنا — أعد إدخاله لحفظه بصيغة هذه النسخة (سيستبدل القديم).",
+      "fetchModels": "جلب النماذج",
+      "modelsEmpty": "المزود رد بقائمة فارغة — أدخل اسم النموذج يدوياً.",
+      "modelsFailed": "تعذّر جلب قائمة النماذج من المزود — تحقق من الرابط والمفتاح، أو أدخل الاسم يدوياً.",
+      "modelDefaultHint": "فارغ = نموذج المزوّد الافتراضي من القائمة أعلاه."
     },
     "errors": {
       "generic": "حدث خطأ أثناء معالجة طلبك",
@@ -653,7 +687,10 @@
       "item_running": "يُنفَّذ",
       "item_done": "تم",
       "item_failed": "فشل",
-      "item_skipped": "تُخطّي"
+      "item_skipped": "تُخطّي",
+      "status_draft": "مسودة — بانتظار الاعتماد",
+      "expected": "العدد المتوقع",
+      "missing": "ينقص"
     },
     "voiceBar": {
       "placeholder": "اكتب رسالتك أو تحدث صوتياً...",
@@ -676,6 +713,7 @@
     "users": {
       "title": "المستخدمين",
       "subtitle": "إدارة المستخدمين والأدوار والصلاحيات",
+      "sessions": "الجلسات",
       "new": "مستخدم جديد",
       "newButton": "مستخدم جديد",
       "edit": "تعديل مستخدم",
@@ -739,8 +777,11 @@
       "filterRole": "تصفية حسب الدور",
       "isActive": "مفعّل",
       "passwordPlaceholder": "أدخل كلمة مرور قوية",
-      "passwordPolicy": "8 أحرف على الأقل، وتشمل حرفاً ورقماً",
-      "passwordTooShort": "كلمة المرور يجب أن تكون 8 أحرف على الأقل",
+      "passwordPolicy": "12 حرفاً على الأقل، وتشمل حرفاً ورقماً",
+      "passwordTooShort": "كلمة المرور يجب أن تكون 12 حرفاً على الأقل مع حرف ورقم",
+      "pwCheckLength": "12 حرفاً على الأقل",
+      "pwCheckLetter": "يحوي حرفاً",
+      "pwCheckDigit": "يحوي رقماً",
       "updated": "تم تحديث المستخدم بنجاح",
       "usernameInvalid": "اسم المستخدم يجب أن يحتوي على أحرف وأرقام وشرطات سفلية فقط"
     },
@@ -1082,18 +1123,8 @@
       "deleted": "تم حذف القيد",
       "posted": "تم ترحيل القيد بنجاح"
     },
-    "receiptVoucher": {
-      "created": "تم إنشاء سند القبض بنجاح",
-      "updated": "تم تحديث سند القبض بنجاح",
-      "deleted": "تم حذف سند القبض",
-      "posted": "تم ترحيل سند القبض بنجاح"
-    },
-    "paymentVoucher": {
-      "created": "تم إنشاء سند الصرف بنجاح",
-      "updated": "تم تحديث سند الصرف بنجاح",
-      "deleted": "تم حذف سند الصرف",
-      "posted": "تم ترحيل سند الصرف بنجاح"
-    },
+    "receiptVoucher": "سند قبض",
+    "paymentVoucher": "سند صرف",
     "avgInvoiceValue": "متوسط قيمة الفاتورة",
     "form": {
       "hierarchy": "التسلسل الهرمي",
@@ -1128,7 +1159,7 @@
       "close": "إقفال السنة",
       "closeConfirm": "سيُرحَّل قيد الإقفال ويُقفل باب الترحيل في هذه السنة نهائياً. متابعة؟",
       "reopen": "إعادة فتح السنة",
-      "reopenConfirm": "سيُسمح بالترحيل في هذه السنة مجدداً — قيد الإقفال يبقى في الدفتر كأثر تدقيق. متابعة؟",
+      "reopenConfirm": "سيُسمح بالترحيل في هذه السنة مجدداً — قيد الإقفال يبقى في الدفتر كأثر تدقيق، وعند إعادة الإقفال يُرحَّل قيد جديد بالفارق فقط. متابعة؟",
       "reopenHint": "إعادة فتح سنة مقفلة (مُدقَّقة)",
       "reopened": "تمت إعادة فتح السنة المالية",
       "reportTitle": "تقرير إقفال السنة المالية",
@@ -1153,7 +1184,17 @@
       "period": "الفترة",
       "noActivity": "لا توجد حركة في هذه السنة — سيُقفل بدون قيد",
       "lines": "بنود الإقفال",
-      "account": "الحساب"
+      "account": "الحساب",
+      "checklist": "قائمة فحص الإقفال",
+      "checkTrial": "ميزان المراجعة متوازن في السنة",
+      "checkDrafts": "لا توجد قيود مسودة غير مرحّلة في السنة",
+      "checkSubs": "كل الفترات الفرعية في السنة مقفلة نهائياً",
+      "checkDepreciation": "إهلاك السنة مرحّل بالكامل",
+      "checkTax": "لا توجد فترات ضريبية مفتوحة متداخلة مع السنة",
+      "checkRetained": "حساب الأرباح المبقاة مُعرَّف",
+      "checkBlocked": "لا يمكن الإقفال بعد — عالج البنود الحاسمة في قائمة الفحص",
+      "reopenReason": "سبب إعادة الفتح (يُسجَّل في سجل التدقيق)",
+      "closeConfirmWithNet": "سيُرحَّل قيد إقفال صافي نتيجته {net} وتُقفل السنة نهائياً. متابعة؟"
     },
     "fixedAssets": {
       "title": "الأصول الثابتة",
@@ -1200,7 +1241,23 @@
       "schedCharge": "قسط الشهر",
       "salvageBelowCost": "القيمة التخريدية يجب أن تكون أقل من التكلفة",
       "exportError": "تعذر تصدير سجل الأصول",
-      "registerTitle": "سجل الأصول الثابتة"
+      "registerTitle": "سجل الأصول الثابتة",
+      "custodian": "العهدة",
+      "location": "الموقع",
+      "nameEn": "الاسم بالإنجليزية",
+      "notes": "ملاحظات",
+      "serialNumber": "الرقم التسلسلي",
+      "warrantyExpiry": "انتهاء الضمان",
+      "runPreview": "معاينة التشغيل",
+      "runPreviewHint": "راجع بنود الإهلاك قبل الترحيل — لن يتغير شيء الآن",
+      "fullyDepreciated": "مستهلك بالكامل",
+      "warrantySoon": "ينتهي ضمانه خلال 30 يوماً",
+      "reconWarning": "فروق بين سجل الأصول ودفتر الأستاذ (تكلفة {costVar} — مجمع {accVar}) — راجع المحاسب قبل الإقفال",
+      "disposeCatchUp": "إهلاك حتى تاريخ الاستبعاد",
+      "disposeNbv": "القيمة الدفترية عند الاستبعاد",
+      "reestimateWarning": "إعادة التقدير ستُنشئ إهلاكاً لاحقاً قدره {amount} في التشغيل القادم",
+      "exportAllHint": "التصدير يشمل كل النتائج المطابقة للفلتر لا الصفحة الحالية فقط",
+      "nextDepreciation": "إهلاك الشهر القادم المتوقع"
     },
     "month": "الشهر",
     "ledger": {
@@ -1298,6 +1355,26 @@
       "receiptClientSection": "العميل والربط",
       "checkNumberPlaceholder": "رقم الشيك",
       "notesPlaceholder": "ملاحظات إضافية..."
+    },
+    "account": "الحساب",
+    "journal": {
+      "balance": "ميزان القيد",
+      "balanced": "متوازن",
+      "unbalanced": "غير متوازن",
+      "difference": "الفرق",
+      "accountRequired": "يجب اختيار حساب لكل سطر"
+    },
+    "checkNumberRequired": "يرجى إدخال رقم الشيك",
+    "amountApplied": "المبلغ المُطبَّق",
+    "balanced": "متوازن",
+    "invoiceNumber": "رقم الفاتورة",
+    "unbalanced": "غير متوازن",
+    "payment": {
+      "cash": "نقدي",
+      "bank": "بنك",
+      "check": "شيك",
+      "credit": "آجل",
+      "partial": "جزئي"
     }
   },
   "inventory": {
@@ -1316,7 +1393,9 @@
       "editDesc": "تعديل بيانات المنتج",
       "createDesc": "إضافة منتج جديد — الحقول المميزة بـ * مطلوبة",
       "requiredFields": "* حقول مطلوبة",
-      "mediaSection": "الصورة والباركود"
+      "mediaSection": "الصورة والباركود",
+      "nameAr": "اسم المنتج بالعربية",
+      "nameEn": "الاسم (EN)"
     },
     "warehouses": "المستودعات",
     "stock": {
@@ -1334,7 +1413,9 @@
       "costBasis": "تكلفة",
       "searchHint": "منتج / كود / مستودع",
       "lowOnly": "منخفض فقط",
-      "tryDifferentSearch": "جرّب تغيير البحث أو الفلترة"
+      "tryDifferentSearch": "جرّب تغيير البحث أو الفلترة",
+      "minStock": "حد أدنى",
+      "quantity": "الكمية"
     },
     "stockCount": "الجرد",
     "transfers": "التحويلات",
@@ -1391,7 +1472,8 @@
       "stockItems": "{{count}} بند مخزني",
       "ofTotal": "من {{total}}",
       "itemsLabel": "الأصناف",
-      "valueLabel": "القيمة"
+      "valueLabel": "القيمة",
+      "title": "المستودع"
     },
     "branch": "الفرع",
     "lowStock": "مخزون منخفض",
@@ -1455,7 +1537,36 @@
       "noDifference": "لا يوجد فرق",
       "surplus": "زيادة",
       "shortage": "عجز",
-      "reasonPlaceholder": "سبب التسوية..."
+      "reasonPlaceholder": "سبب التسوية...",
+      "multiLine": "أصناف التسوية (أكثر من صنف)",
+      "addLine": "إضافة صنف",
+      "documentDetails": "بيانات التسوية",
+      "headerWarehouse": "المستودع",
+      "headerWarehouseHint": "يُطبَّق على كل الأصناف تلقائياً ويُحتسب على أساسه كمية النظام وسعر التكلفة.",
+      "lineDetails": "الأصناف",
+      "items": "عدد الأصناف",
+      "autoFilled": "كمية النظام وسعر التكلفة تلقائياً",
+      "autoSystemQty": "من رصيد المستودع",
+      "autoCost": "من بطاقة الصنف / المخزون",
+      "differenceAuto": "يُحسب تلقائياً",
+      "countedQty": "الكمية المعدودة",
+      "actualQtyHint": "أدخل الكمية الفعلية بعد الجرد",
+      "selectProductFirst": "اختر الصنف لتعبئة الكمية والتكلفة تلقائياً.",
+      "lineValue": "قيمة الفرق",
+      "summary": "ملخص التسوية",
+      "totalSystemQty": "إجمالي النظام",
+      "totalActualQty": "إجمالي الفعلي",
+      "totalDifference": "صافي الفرق",
+      "surplusValue": "قيمة الزيادة",
+      "shortageValue": "قيمة العجز",
+      "netVariance": "صافي قيمة الفرق",
+      "value": "قيمة الفرق",
+      "preview": "معاينة",
+      "print": "طباعة",
+      "autosaveOn": "الحفظ التلقائي مفعّل",
+      "autosaved": "تم حفظ المسودة تلقائياً",
+      "restoredDraft": "تم استعادة المسودة المحفوظة تلقائياً",
+      "editDesc": "تعديل مسودة تسوية مخزنية — كمية النظام والتكلفة تلقائياً والفرق محسوب"
     },
     "fromWarehouse": "من المستودع",
     "toWarehouse": "إلى المستودع",
@@ -1494,7 +1605,10 @@
     "product": {
       "created": "تم إنشاء المنتج بنجاح",
       "updated": "تم تحديث المنتج بنجاح",
-      "deleted": "تم حذف المنتج بنجاح"
+      "deleted": "تم حذف المنتج بنجاح",
+      "code": "كود المنتج",
+      "barcode": "الباركود",
+      "costPrice": "سعر التكلفة"
     },
     "transaction": {
       "created": "تم إنشاء الحركة بنجاح",
@@ -1736,6 +1850,7 @@
     "invoice": {
       "new": "فاتورة مبيعات جديدة",
       "edit": "تعديل فاتورة",
+      "docConflict": "عُدّل المستند من قبل مستخدم آخر — اعد تحميل النموذج قبل الحفظ.",
       "create": "فاتورة جديدة",
       "saveDraft": "حفظ كمسودة",
       "post": "ترحيل",
@@ -1778,7 +1893,9 @@
       "postedHint": "مرحل",
       "totalHint": "إجمالي",
       "collectedHint": "محصل",
-      "pendingHint": "بانتظار الترحيل"
+      "pendingHint": "بانتظار الترحيل",
+      "total": "الإجمالي",
+      "number": "رقم الفاتورة"
     },
     "quotation": {
       "new": "عرض سعر جديد",
@@ -1873,6 +1990,10 @@
       "open": "فتح",
       "tipsTitle": "نصائح المبيعات",
       "tipsDesc": "تابع الفواتير المسودة يومياً، ورحّلها لإنشاء القيود تلقائياً، واستخدم عروض الأسعار لتحويلها إلى فواتير بضغطة واحدة، وراقب مردودات العملاء وأثرها المخزني."
+    },
+    "payment": {
+      "cash": "نقداً",
+      "credit": "آجل"
     }
   },
   "purchases": {
@@ -2020,7 +2141,9 @@
       "updated": "تم تحديث فاتورة المشتريات بنجاح",
       "deleted": "تم حذف فاتورة المشتريات",
       "posted": "تم ترحيل فاتورة المشتريات بنجاح",
-      "outstanding": "المستحق للموردين"
+      "outstanding": "المستحق للموردين",
+      "productRequired": "يجب اختيار منتج لكل سطر",
+      "number": "رقم الفاتورة"
     },
     "order": {
       "new": "أمر شراء جديد",
@@ -2157,15 +2280,22 @@
       "negativeValuesError": "لا يمكن إدخال قيم سالبة — الكميات والتكاليف يجب أن تكون ≥ 0",
       "plannedDatesTitle": "الجدول الزمني المخطط",
       "actualDatesTitle": "الجدول الزمني الفعلي",
-      "costBreakdown": "تفاصيل التكلفة"
+      "costBreakdown": "تفاصيل التكلفة",
+      "batchNumber": "رقم الدفعة",
+      "batches": "عدد الدفعات",
+      "cancel": "إلغاء الأمر",
+      "complete": "إكمال الأمر",
+      "producedQuantity": "الكمية المنتجة",
+      "product": "اختر المنتج",
+      "start": "بدء التشغيل"
     },
     "bom": {
-      "title": "فاتير المواد",
-      "subtitle": "إدارة فاتير المواد (BOM) للمنتجات",
+      "title": "فاتورة المواد",
+      "subtitle": "إدارة فاتورة المواد (BOM) للمنتجات",
       "filterByStatus": "تصفية حسب الحالة",
       "newBom": "فاتورة مواد جديدة",
       "editBom": "تعديل فاتورة المواد",
-      "emptyTitle": "لا توجد فاتير مواد",
+      "emptyTitle": "لا توجد فواتير مواد",
       "emptyDescription": "يمكنك إنشاء فاتورة مواد جديدة الآن",
       "details": "تفاصيل فاتورة المواد",
       "deleteTitle": "حذف فاتورة المواد",
@@ -2179,8 +2309,8 @@
       "totalCost": "التكلفة الإجمالية",
       "total": "الإجمالي",
       "estimatedCost": "التكلفة التقديرية",
-      "searchPlaceholder": "بحث في فاتير المواد...",
-      "totalCount": "إجمالي الفاتير",
+      "searchPlaceholder": "بحث في فواتير المواد...",
+      "totalCount": "إجمالي الفواتير",
       "avgCost": "متوسط التكلفة",
       "availabilityTitle": "حاسبة توفر الخامات",
       "plannedQty": "الكمية المخططة",
@@ -2197,7 +2327,9 @@
       "maxBatches": "أقصى دفعات قابلة للإنتاج",
       "created": "تم إنشاء شجرة المواد بنجاح",
       "updated": "تم تحديث شجرة المواد بنجاح",
-      "requiredFields": "يرجى اختيار المنتج النهائي وإضافة مادة واحدة على الأقل"
+      "requiredFields": "يرجى اختيار المنتج النهائي وإضافة مادة واحدة على الأقل",
+      "finishedProduct": "اختر المنتج النهائي",
+      "outputQuantity": "كمية الإنتاج"
     },
     "production": "الإنتاج",
     "costs": {
@@ -2237,11 +2369,11 @@
     "noWorkOrders": "لا توجد أوامر تشغيل لإنشاء التقرير",
     "page": {
       "title": "التصنيع",
-      "subtitle": "إدارة الإنتاج وفاتير المواد"
+      "subtitle": "إدارة الإنتاج وفواتير المواد"
     },
     "tabs": {
       "workOrders": "أوامر التشغيل",
-      "boms": "فاتير المواد",
+      "boms": "فاتورة المواد",
       "costReport": "تحليل التكاليف",
       "varianceReport": "تحليل الانحرافات"
     },
@@ -2350,7 +2482,7 @@
     "activeEmployees": "الموظفين النشطين",
     "pendingLeaves": "الإجازات المعلقة",
     "totalPayroll": "إجمالي الرواتب",
-    "employees": "الموظفين",
+    "employees": "الموظفون",
     "attendance": "الحضور والانصراف",
     "payroll": {
       "autoPreview": "معاينة تلقائية",
@@ -2368,7 +2500,11 @@
       "month": "الشهر",
       "year": "السنة",
       "total": "المجموع",
-      "status": "الحالة",
+      "status": {
+        "draft": "مسودة",
+        "posted": "مرحّل",
+        "cancelled": "ملغى"
+      },
       "viewDetails": "عرض التفاصيل",
       "post": "ترحيل",
       "newPayroll": "مسير جديد",
@@ -2397,7 +2533,12 @@
       "invalidMonth": "الشهر يجب أن يكون بين 1 و 12",
       "invalidYear": "السنة يجب أن تكون بين 2000 و 2100",
       "noEmployees": "لا يوجد موظفين لإنشاء مسير الرواتب",
-      "postedShort": "مرحّلة"
+      "postedShort": "مرحّلة",
+      "employeeName": "اسم الموظف",
+      "overtimeHours": "ساعات إضافية",
+      "postConfirm": "سيتم ترحيل هذا المسير وإنشاء القيد المحاسبي (مدين مصروف الرواتب / دائن الرواتب المستحقة والاستقطاعات) بتاريخ نهاية فترة الرواتب. لا يمكن التراجع بعد الترحيل.",
+      "unpaidDaysLabel": "أيام بدون أجر/غياب",
+      "excessDeductionsLabel": "استقطاعات مؤجلة (تجاوزت الإجمالي)"
     },
     "leaves": {
       "balanceTitle": "أرصدة الإجازات",
@@ -2452,7 +2593,11 @@
       "requiredFields": "يرجى ملء الحقول المطلوبة",
       "invalidDates": "تاريخ النهاية يجب أن يكون بعد تاريخ البداية",
       "provision": "مخصص إجازات السنة الماضية",
-      "provisionPosted": "تم ترحيل مخصص الإجازات"
+      "provisionPosted": "تم ترحيل مخصص الإجازات",
+      "exceedsBalance": "الأيام المطلوبة تتجاوز الرصيد المتبقي لهذا النوع — سيُرفض الاعتماد ما لم تُقصَّر الإجازة أو تُغيَّر النوع",
+      "cancelConfirm": "إلغاء هذه الإجازة؟ سيتحرر رصيدها، ويمكن إعادة طلبها لاحقاً.",
+      "statusCancelled": "ملغاة",
+      "requestedDays": "الأيام المطلوبة"
     },
     "endOfService": "نهاية الخدمة",
     "departments": {
@@ -2531,7 +2676,21 @@
       "requiredFields": "يرجى ملء الحقول المطلوبة",
       "photoTooLarge": "حجم الصورة كبير جداً (الحد 2 ميجابايت)",
       "uploadPhoto": "تحميل صورة",
-      "payrollMass": "كتلة الرواتب"
+      "payrollMass": "كتلة الرواتب",
+      "terminationDate": "تاريخ نهاية الخدمة",
+      "terminationDateLabel": "تاريخ نهاية الخدمة:",
+      "statusLabel": "الحالة:",
+      "openingBalanceLabel": "السلفة الافتتاحية:",
+      "noDepartment": "بدون قسم",
+      "hireDateRequired": "تاريخ التعيين مطلوب",
+      "invalidEmail": "بريد إلكتروني غير صحيح",
+      "invalidSalary": "الراتب الأساسي لا يمكن أن يكون سالباً",
+      "invalidOpeningBalance": "السلفة الافتتاحية لا يمكن أن تكون سالبة",
+      "invalidDates": "تاريخ نهاية الخدمة قبل تاريخ التعيين",
+      "attachments": "المرفقات",
+      "attachmentPlaceholder": "اسم المستند أو رابطه (مثال: عقد العمل.pdf)",
+      "addAttachment": "إضافة",
+      "removePhoto": "إزالة الصورة"
     },
     "attendancePage": {
       "title": "الحضور والانصراف",
@@ -2565,7 +2724,10 @@
       "created": "تم إنشاء الحضور بنجاح",
       "updated": "تم تحديث الحضور بنجاح",
       "exportError": "فشل تصدير الحضور",
-      "autoDeriveHint": "يُحتسب التأخير والأوفر تايم تلقائياً وفق سياسات الشركة"
+      "autoDeriveHint": "يُحتسب التأخير والأوفر تايم تلقائياً وفق سياسات الشركة",
+      "monthlySummary": "ملخص الشهر لكل موظف",
+      "workedHours": "ساعات العمل",
+      "recordedDays": "أيام مسجلة"
     },
     "eos": {
       "payAction": "دفع المستحقات",
@@ -2587,7 +2749,13 @@
       "serviceYears": "سنوات الخدمة",
       "lastSalary": "آخر راتب",
       "eosAmount": "مبلغ نهاية الخدمة",
-      "status": "الحالة",
+      "status": {
+        "draft": "مسودة",
+        "approved": "معتمد",
+        "paid": "مدفوع",
+        "cancelled": "ملغي",
+        "title": "الحالة"
+      },
       "reportTitle": "تقرير نهاية الخدمة",
       "allRecords": "جميع السجلات",
       "draft": "مسودة",
@@ -2625,7 +2793,8 @@
       "requiredFields": "يرجى اختيار الموظف وتاريخ النهاية",
       "invalidDates": "تاريخ النهاية يجب أن يكون بعد تاريخ التعيين",
       "invalidServiceYears": "لا يمكن حساب سنوات الخدمة (تاريخ التعيين غير محدد)",
-      "totalAmount": "إجمالي المستحقات"
+      "totalAmount": "إجمالي المستحقات",
+      "approveConfirm": "الاعتماد سيحجز قيد استحقاق (مدين مصروف نهاية الخدمة / دائن المستحقات) ويعطّل بطاقة الموظف بتاريخ الانتهاء. المبلغ:"
     },
     "policy": {
       "title": "سياسات الموارد البشرية",
@@ -2636,8 +2805,11 @@
       "emergencyDays": "الإجازة الطارئة",
       "workTitle": "الدوام والأوفر تايم",
       "standardWorkHours": "ساعات العمل القياسية",
+      "workStartTime": "بداية الدوام الرسمية",
       "lateGraceMinutes": "مهلة التأخير (دقائق)",
       "overtimeRate": "معامل الأوفر تايم",
+      "deductUnpaid": "خصم الإجازة بدون أجر والغياب من الراتب",
+      "deductUnpaidHint": "عند التفعيل تُخصم أيام الإجازة بدون أجر المعتمدة وأيام الغياب من مسير الرواتب (الأجر اليومي = الأساسي ÷ 30)، مع تناسب الراتب لمن تعيّن أو غادر منتصف الشهر.",
       "eosTitle": "نهاية الخدمة",
       "eosFirstYearsMultiplier": "معامل أول 5 سنوات (من الراتب)",
       "eosBeyondYearsMultiplier": "معامل ما بعد 5 سنوات",
@@ -2655,12 +2827,16 @@
       "endOfServiceDesc": "حسابات نهاية الخدمة والمكافآت",
       "policiesDesc": "أرصدة الإجازات وساعات العمل ومعاملات نهاية الخدمة",
       "employeesTotal": "إجمالي الموظفين",
-      "activeSub": "على رأس العمل (بالصفحة الحالية)",
+      "activeSub": "على رأس العمل الآن",
       "pendingSub": "بانتظار الموافقة",
       "payrollSub": "مسيرات مسجلة",
       "open": "فتح",
       "tipsTitle": "نصائح الموارد البشرية",
       "tipsDesc": "سجّل الحضور يومياً لتغذية مسير الرواتب تلقائياً، وراجع طلبات الإجازات المعلقة أولاً، وعند إنشاء مسير رواتب راجعه ثم رحّله لإنشاء القيد المحاسبي، واحسب نهاية الخدمة قبل اعتماد أي إخلاء طرف."
+    },
+    "employee": {
+      "name": "الاسم",
+      "number": "رقم الموظف"
     }
   },
   "crm": {
@@ -3078,7 +3254,43 @@
         "desc": "الأصول، الالتزامات، حقوق الملكية، النقدية"
       },
       "availableCount": "{{count}} تقارير متاحة",
-      "openReport": "فتح التقرير"
+      "openReport": "فتح التقرير",
+      "trialBalance": {
+        "desc": "قائمة الحسابات (رصيد الميزانية) الحية"
+      },
+      "payroll": {
+        "desc": "قائمة رواتب الموظفين الحية"
+      },
+      "attendance": {
+        "desc": "قائمة حضور الحضور والغياب"
+      },
+      "endOfService": {
+        "desc": "قائمة إنهاء خدمة الموظفين"
+      },
+      "repPerformance": {
+        "desc": "أداء المندوبين (مبيعات + صفقات)"
+      },
+      "salesCommission": {
+        "desc": "عمولات المبيعات بنسبة محددة"
+      },
+      "inventoryItemLedger": {
+        "desc": "قائمة حركة المخزون الحية"
+      },
+      "stockDiff": {
+        "desc": "فروقات كميات المخزون بين تواريخ"
+      },
+      "mfgVariance": {
+        "desc": "تفاوت كميات إنتاج الأوامر"
+      },
+      "prodCost": {
+        "desc": "تكاليف الإنتاج (WIP + تام)"
+      },
+      "docDetails": {
+        "desc": "تفاصيل الفواتير (دون POS)"
+      },
+      "assetsDepr": {
+        "desc": "تقرير الاستهلاك الخطي (Fixed Assets)"
+      }
     },
     "months": {
       "jan": "يناير",
@@ -3192,7 +3404,7 @@
         "status": "الحالة",
         "supplierId": "معرف المورد",
         "name": "الاسم",
-        "nameEn": "الاسم بالإنجليزية",
+        "nameEn": "الاسم (EN)",
         "location": "الموقع",
         "custodian": "العهدة",
         "serialNumber": "الرقم التسلسلي",
@@ -3205,14 +3417,31 @@
         "type": "النوع",
         "phone": "الهاتف",
         "balance": "الرصيد",
-        "code": "الكود"
+        "code": "الكود",
+        "dueDate": "تاريخ الاستحقاق",
+        "subtotal": "المجموع الفرعي",
+        "vat": "الضريبة",
+        "paid": "المدفوع",
+        "currency": "العملة",
+        "baseAmount": "بالعملة الأساسية",
+        "barcode": "الباركود",
+        "unit": "الوحدة",
+        "standardCost": "التكلفة المعيارية",
+        "nature": "الطبيعة",
+        "openingAmount": "رصيد افتتاحي",
+        "discount": "الخصم"
       },
       "selected": "محددة",
       "contains": "يحتوي",
       "valuePlaceholder": "القيمة...",
       "noFilters": "لا توجد فلاتر. اضغط \"+ تصفية\" لإضافة فلتر.",
       "records": "سجل",
-      "tryDifferent": "جرب تعديل الفلاتر أو اختيار جدول آخر"
+      "tryDifferent": "جرب تعديل الفلاتر أو اختيار جدول آخر",
+      "aggregate": "تجميع",
+      "aggregateNone": "بدون",
+      "aggregateSum": "مجموع",
+      "aggregateAvg": "متوسط",
+      "aggregateCount": "عدّ"
     },
     "leadConversion": "تحليل تحويل العملاء المحتملين",
     "leadConversionDesc": "تحليل معدل تحويل العملاء المحتملين حسب المصدر والحالة",
@@ -3268,7 +3497,251 @@
     "sortDir": "اتجاه الترتيب",
     "desc": "تنازلي",
     "asc": "تصاعدي",
-    "rows": "صف"
+    "rows": "صف",
+    "loadError": "تعذّر تحميل التقرير",
+    "tb": {
+      "title": "قائمة الحسابات (رصيد الميزانية)",
+      "subtitle": "عدد الحسابات + أصول مقارنة مع رصيد ختامي",
+      "fromDate": "من تاريخ",
+      "toDate": "إلى تاريخ",
+      "allTypes": "كل الأنواع",
+      "totalDebit": "إجمالي المدين",
+      "totalCredit": "إجمالي الدائن",
+      "difference": "الفرق (د/إ)",
+      "accountsCount": "عدد الحسابات",
+      "total": "الإجمالي"
+    },
+    "payroll": {
+      "title": "قائمة الرواتب والاستقطاعات",
+      "subtitle": "رواتب فردية + استقطاعات حسب الفترة",
+      "allStatuses": "كل الحالات",
+      "totalNet": "إجمالي الصافي",
+      "totalDeductions": "إجمالي الاستقطاعات",
+      "totalAllowances": "إجمالي المكمّلات",
+      "totalOvertime": "إجمالي الساعات الإضافية",
+      "employeesCount": "عدد الموظفين",
+      "month": "الشهر",
+      "year": "السنة",
+      "total": "الإجمالي"
+    },
+    "attendance": {
+      "title": "قائمة الحضور والانصراف",
+      "subtitle": "أيام الغياب + التأخير والساعات الإضافية",
+      "from": "من",
+      "to": "إلى",
+      "status": "الحالة",
+      "presentDays": "الحضور/يوم عمل",
+      "absentDays": "أيام الغياب",
+      "lateDays": "أيام التأخير",
+      "totalOvertime": "إجمالي الساعات الإضافية",
+      "absent": "غائب",
+      "date": "التاريخ",
+      "lateMinutes": "دقائق التأخير",
+      "overtimeHours": "ساعات إضافية"
+    },
+    "eos": {
+      "title": "قائمة إنهاء الخدمة (EOS)",
+      "subtitle": "إنهاء الخدمة للموظفين المفروضة",
+      "allStatuses": "كل الحالات",
+      "totalEos": "إجمالي إنهاء الخدمة",
+      "employeesCount": "عدد الموظفين",
+      "avgEos": "متوسط المبلغ لكل عام",
+      "terminationDate": "تاريخ الإنهاء",
+      "serviceYears": "سنوات الخدمة",
+      "lastSalary": "الراتب الأخير",
+      "eosAmount": "مبلغ الإنهاء",
+      "reason": "السبب",
+      "total": "الإجمالي"
+    },
+    "repPerf": {
+      "title": "أداء المندوبين (Performance)",
+      "subtitle": "صفقات + مبيعات حسب المندوب والمصوب",
+      "allReps": "كل المندوبين",
+      "reps": "عدد المندوبين",
+      "totalWon": "إجمالي الصفقات الفازت بها",
+      "totalPipeline": "إجمالي بورباي حالية",
+      "repName": "اسم المندوب",
+      "deals": "عدد الصفقات",
+      "won": "الصفقات الفازت",
+      "lost": "الصفقات الخسرت",
+      "winRate": "نسبة الفوز",
+      "pipelineValue": "قيمة بورباي حالية",
+      "wonValue": "قيمة الصفقات الفازت",
+      "lossValue": "قيمة الصفقات الخسرة",
+      "avgDeal": "متوسط قيمة الصفقة",
+      "total": "الإجمالي"
+    },
+    "commission": {
+      "title": "قائمة العمولات (Sales Commission)",
+      "subtitle": "عمولات بنسبة محددة على الفواتير المبيعات",
+      "from": "من",
+      "to": "إلى",
+      "rate": "نسبة العمولة (%)",
+      "totalCommission": "إجمالي العمولات",
+      "invoicesCount": "عدد الفواتير",
+      "date": "التاريخ",
+      "invoice": "رقم الفاتورة",
+      "customer": "اسم العميل",
+      "invoiceTotal": "إجمالي الفاتورة",
+      "commissionAmount": "مبلغ العمولة",
+      "total": "الإجمالي"
+    },
+    "inventoryLedger": {
+      "title": "قائمة حركة المخزون (Item Ledger)",
+      "subtitle": "جميع حركات المخزون بتاريخ + مرجع",
+      "productFilter": "اختر المنتج",
+      "from": "من",
+      "to": "إلى",
+      "totalIn": "إجمالي الورودات",
+      "totalOut": "إجمالي المصروفات",
+      "totalAdjustment": "إجمالي التسويات",
+      "totalTransfer": "إجمالي التحويلات",
+      "date": "التاريخ",
+      "product": "المنتج",
+      "type": "النوع",
+      "warehouse": "المستودع",
+      "quantity": "الكمية",
+      "reference": "المرجع"
+    },
+    "stockDiff": {
+      "title": "فرق المخزون (Stock Diff)",
+      "subtitle": "مقارنة كميات بين نقطتي زمنيتين",
+      "from": "من",
+      "to": "إلى",
+      "allWarehouses": "كل المستودعات",
+      "totalDiff": "إجمالي الفرق",
+      "totalIn": "إجمالي الورودات",
+      "totalOut": "إجمالي المصروفات",
+      "product": "المنتج",
+      "warehouse": "المستودع",
+      "qtyBefore": "قبل",
+      "qtyAfter": "بعد",
+      "diff": "الفرق"
+    },
+    "mfgVariance": {
+      "title": "تحليل تفاوت إنتاج (Variance)",
+      "subtitle": "تفاوت planned vs actual في ساعات الإنتاج",
+      "allStatuses": "كل الحالات",
+      "overProduction": "إنتاج إضافي",
+      "underProduction": "نقص في الإنتاج",
+      "totalRows": "عدد الصفوف",
+      "orderNumber": "رقم الأمر",
+      "status": "الحالة",
+      "material": "المادة",
+      "plannedQuantity": "الكمية المخططة",
+      "actualQuantity": "الكمية الفعلية",
+      "plannedUnitCost": "تكلفة المخططة",
+      "actualUnitCost": "التكلفة الفعلية"
+    },
+    "prodCost": {
+      "title": "تكلفة الإنتاج (Production Cost)",
+      "subtitle": "تكلفة WIP + الإنتاج التام حسب الأوامر",
+      "productFilter": "اختر المنتج",
+      "orderNumber": "رقم الأمر",
+      "product": "المنتج",
+      "status": "الحالة",
+      "quantity": "الكمية",
+      "producedQty": "المنتج التام",
+      "wipCost": "تكلفة الخامات",
+      "totalCost": "إجمالي التكلفة",
+      "actualStart": "البداية الفعلية",
+      "actualEnd": "النهاية الفعلية",
+      "completedCount": "الأوامر المنتهية",
+      "inProgressCount": "الأوامر قيد التشغيل",
+      "total": "الإجمالي",
+      "totalProductionCost": "إجمالي تكلفة الإنتاج",
+      "totalWip": "إجمالي الأعمال قيد التنفيذ"
+    },
+    "docDetails": {
+      "title": "تفاصيل الفواتير (Doc Invoice Details)",
+      "subtitle": "فواتير دون POS + الدفعات + المرفقات",
+      "allTypes": "كل الأنواع",
+      "totalRevenue": "إجمالي الإيرادات",
+      "totalPaid": "إجمالي المدفوعات",
+      "totalAttachments": "إجمالي المرفقات",
+      "docsCount": "عدد الفواتير",
+      "date": "التاريخ",
+      "invoice": "رقم الفاتورة",
+      "customer": "اسم العميل",
+      "total": "الإجمالي",
+      "paid": "المدفوع",
+      "paymentType": "نوع الدفع",
+      "status": "الحالة",
+      "attachmentsCount": "عدد المرفقات"
+    },
+    "assetsDepr": {
+      "title": "تقرير الاستهلاك الخطي (Depreciation)",
+      "subtitle": "الأصول الثابتة + الاستهلاك حسب الحيات المتبقية",
+      "allStatuses": "كل الحالات",
+      "active": "نشط",
+      "disposed": "مُنهي",
+      "totalAssetsValue": "إجمالي قيمة الأصول",
+      "totalDeprAccumulated": "إجمالي الاستهلاك المتراكم",
+      "remainingValue": "القيمة المتبقية",
+      "assetsCount": "عدد الأصول",
+      "code": "الكود",
+      "name": "الاسم",
+      "category": "الفئة",
+      "purchaseDate": "تاريخ الشراء",
+      "cost": "التكلفة",
+      "accumulatedDepr": "الاستهلاك المتراكم",
+      "currentBalance": "الرصيد الحالي",
+      "method": "طريقة الإهلاك",
+      "status": "الحالة",
+      "total": "الإجمالي",
+      "fromDate": "من تاريخ"
+    },
+    "salesDetailed": {
+      "title": "تقرير المبيعات المفصّل",
+      "desc": "تفاصيل كل فاتورة مبيعات مع الإجماليات والضريبة والدفع والمرجع"
+    },
+    "purchaseDetailed": {
+      "title": "تقرير المشتريات المفصّل",
+      "desc": "تفاصيل كل فاتورة شراء مع الإجماليات والضريبة والدفع والمرجع"
+    },
+    "inventoryDetailed": {
+      "title": "تقرير المخازن المفصّل",
+      "desc": "تفاصيل كل منتج في كل مخزن مع الكميات والقيمة والحركات"
+    },
+    "generalLedger": {
+      "title": "تقرير الأستاذ العام",
+      "desc": "كل القيود المرحّلة عبر كل الحسابات مع رصيد تراكمي"
+    },
+    "voucherDetailed": {
+      "title": "تقرير السندات المفصّل",
+      "desc": "سندات القبض والصرف مع الطرف والمبلغ والمخصص والشيك والصندوق والمرجع"
+    },
+    "cashBoxDetailed": {
+      "title": "تقرير الصناديق المفصّل",
+      "desc": "كل صندوق مع الحساب المحاسبي والرصيد والحركات"
+    },
+    "journalDetailed": {
+      "title": "تقرير القيود المفصّل",
+      "desc": "كل أسطر القيود مع الحساب والمرجع والمدين/الدائن + فحص التوازن"
+    },
+    "sections": {
+      "finance": "المالية والمحاسبة",
+      "sales": "المبيعات",
+      "purchases": "المشتريات",
+      "inventory": "المخازن",
+      "manufacturing": "التصنيع",
+      "hr": "الموارد البشرية",
+      "crm": "علاقات العملاء",
+      "legal": "المستندات والتقارير المخصصة"
+    },
+    "accounts": "الحسابات",
+    "totalBoxes": "عدد الصناديق",
+    "totalEntries": "إجمالي القيود",
+    "totalInvoices": "عدد الفواتير",
+    "totalLines": "عدد السطور",
+    "totalVouchers": "عدد السندات",
+    "items": "العناصر",
+    "movementCount": "عدد الحركات",
+    "outstanding": "المستحق",
+    "stockValue": "قيمة المخزون",
+    "baseCurrency": "بالعملة الأساسية",
+    "glBalance": "رصيد دفتري",
+    "agingBucketCurrent": "غير مستحق (حالي)"
   },
   "settings": {
     "pageTitle": "الإعدادات",
@@ -3386,6 +3859,7 @@
       "connDelete": "حذف الاتصال",
       "connSaved": "تم حفظ الاتصال",
       "connDeleted": "تم حذف الاتصال",
+      "viewOnlyNote": "عرض فقط: إضافة الاتصالات وتفعيلها وحذفها تتطلب صلاحية تعديل إعدادات النظام.",
       "connActivated": "تم تفعيل الاتصال البعيد",
       "connActivateFailed": "تعذّر تفعيل الاتصال — بقيت على قاعدة البيانات الحالية.",
       "serverDetected": "تم اكتشاف خادم PostgreSQL ({{db}}) — اختر بطاقة PostgreSQL أدناه للاتصال به.",
@@ -3505,6 +3979,8 @@
       "showDiscountDesc": "عرض حقل الخصم في سطور الفاتورة وتحت المجموع الفرعي",
       "showVat": "إظهار ضريبة القيمة المضافة",
       "showVatDesc": "عرض عمود وحقل الضريبة واحتسابها على مستوى الفاتورة",
+      "showReference": "إظهار رقم المرجع الورقي",
+      "showReferenceDesc": "إظهار حقل وعمود رقم المرجع في الفواتير والسندات للفواتير الورقية",
       "invoiceSettingsSaved": "تم حفظ إعدادات عرض الفواتير",
       "invoiceSettingsHint": "عند الإخفاء، لن تظهر حقول الخصم/الضريبة في الفواتير، ولن تُحتسب في الإجمالي — مناسب للشركات المعفاة أو التي تفضل الفوترة المبسطة.",
       "unifiedRateTitle": "المعدل القياسي الموحّد",
@@ -3580,6 +4056,20 @@
       "periodOpened": "تم فتح الفترة الضريبية",
       "periodStatusSaved": "تم حفظ حالة الفترة",
       "returnError": "تعذر حساب الإقرار الضريبي",
+      "statusOpen": "مفتوحة",
+      "statusClosed": "مغلقة",
+      "statusFiled": "مقدَّمة",
+      "carryForward": "يُرحَّل للفترة التالية",
+      "generateYear": "توليد فترات السنة",
+      "generated": "تم توليد {created} فترة وتخطي {skipped}",
+      "closeConfirmTax": "إغلاق الفترة سيمنع أي ترحيل بتاريخ داخلها. متابعة؟",
+      "fileConfirmTax": "التقديم نهائي — ستُرحَّل تسوية (مقاصة) للإقرار بصافي {amount} ثم تُقفل الفترة نهائياً. متابعة؟",
+      "settledPayable": "تم التقديم والتسوية — الصافي المستحق {amount} باقٍ مستحقاً في حساب ضريبة المخرجات",
+      "settledCarryforward": "تم التقديم والتسوية — الفائض {amount} مرحّل في حساب ضريبة المدخلات",
+      "dueDate": "موعد التقديم القانوني",
+      "overdue": "متأخرة — تجاوزت موعد التقديم",
+      "reopenConfirmTax": "إعادة فتح الفترة المغلقة ستسمح بالترحيل داخلها مجدداً. متابعة؟",
+      "legsInfo": "قيود ضريبية مرحّلة: مخرجات {output} — مدخلات {input}",
       "countryYE": "اليمن",
       "countrySA": "السعودية",
       "countryAE": "الإمارات",
@@ -3666,7 +4156,7 @@
       "saveError": "حدث خطأ أثناء حفظ المستخدم",
       "cannotDeleteSelf": "لا يمكنك حذف حسابك الخاص",
       "deleteError": "حدث خطأ أثناء حذف المستخدم",
-      "passwordTooShort": "كلمة المرور يجب أن تكون 6 أحرف على الأقل",
+      "passwordTooShort": "كلمة المرور يجب أن تكون 12 حرفاً على الأقل مع حرف ورقم",
       "passwordInsecure": "كلمة المرور هذه غير آمنة",
       "passwordWeak": "كلمة المرور يجب أن تحوي حرفاً ورقماً",
       "passwordReset": "تم إعادة تعيين كلمة المرور بنجاح"
@@ -3718,9 +4208,9 @@
       "autoEnabledToast": "تم تفعيل النسخ التلقائي اليومي",
       "autoDisabledToast": "تم إيقاف النسخ التلقائي",
       "driveTitle": "Google Drive",
-      "driveDesc": "اربط حسابك لحفظ النسخ في السحابة واستعادتها من أي جهاز. التوكن يبقى في الذاكرة فقط.",
+      "driveDesc": "اربط حسابك لحفظ النسخ في السحابة واستعادتها من أي جهاز. على سطح المكتب يُحفظ الاتصال مشفراً في نظام التشغيل ويُجدّد تلقائياً؛ على الويب يبقى الرمز في الذاكرة ويُجدّد صامتاً عند الإمكان.",
       "clientId": "Google Client ID",
-      "clientIdDesc": "من Google Cloud Console ← APIs & Services ← Credentials ← OAuth client (Web). الصلاحية drive.file فقط: التطبيق لا يرى إلا ملفاته.",
+      "clientIdDesc": "من Google Cloud Console ← APIs & Services ← Credentials ← OAuth client ID. على سطح المكتب اختر نوع «تطبيق سطح مكتب»؛ على الويب اختر «تطبيق ويب» وسجّل عنوان التطبيق كـ Authorized redirect URI. الصلاحية drive.file فقط: التطبيق لا يرى إلا ملفاته.",
       "clientIdSaved": "تم حفظ Client ID",
       "clientIdRequired": "احفظ Google Client ID أولاً",
       "connect": "ربط الحساب",
@@ -3742,12 +4232,57 @@
       "verifyOk": "تم التحقق من سلامة الملف (بصمة SHA-256)",
       "encryptedHint": "ملف مشفّر — أدخل كلمة المرور للتحقق من المحتوى قبل الاستعادة",
       "manifestSummary": "{{tables}} جدول · {{rows}} صف · بتاريخ {{date}}",
-      "companyMismatch": "هذه النسخة لشركة أخرى — الاستعادة مرفوضة",
       "restoreConfirmTitle": "تأكيد الاستعادة الكاملة",
       "restoreConfirmMessage": "سيتم استبدال بيانات الشركة الحالية بمحتوى «{{name}}». عملية مدمرة — تأكد أن لديك نسخة حديثة أولاً.",
       "restoreSuccess": "تمت الاستعادة بنجاح ({{rows}} صف) — جارٍ تحديث الشاشات",
       "successWithWarnings": "تم بنجاح مع {{warnings}} تنبيهات (جداول مفقودة تم تخطيها)",
-      "historyEmpty": "لا توجد نسخ مسجلة بعد — أنشئ أول نسخة بالأعلى"
+      "historyEmpty": "لا توجد نسخ مسجلة بعد — أنشئ أول نسخة بالأعلى",
+      "companyMismatchTitle": "تنبيه: النسخة لشركة مختلفة",
+      "companyMismatchDesc": "معرف الشركة في النسخة الاحتياطية يختلف عن الشركة الحالية. عند الاستمرار سيتم تحويل البيانات إلى شركتك الحالية مع الحفاظ على ملف شركتك (الاسم والعملة والإعدادات).",
+      "companyMismatchConfirm": "الاستمرار رغم اختلاف معرف الشركة",
+      "companyMismatchWarning": "تنبيه: معرف الشركة في النسخة يختلف عن الشركة الحالية — سيتم تحويل البيانات إلى شركتك الحالية.",
+      "restoreAnyway": "استعادة رغم الاختلاف",
+      "scheduleTitle": "الجدولة التلقائية",
+      "scheduleDesc": "نسخ صامتة في الأوقات التي تختارها — تعمل أثناء فتح التطبيق، وتعوّض أي موعد فائت عند التشغيل التالي. لا نوافذ منبثقة أبداً.",
+      "scheduleEnable": "تفعيل النسخ المجدول",
+      "scheduleFrequency": "التكرار",
+      "freqDaily": "يومياً",
+      "freqWeekly": "أسبوعياً",
+      "freqInterval": "كل عدد ساعات",
+      "scheduleTime": "الوقت",
+      "scheduleWeekday": "اليوم",
+      "weekday0": "الأحد",
+      "weekday1": "الاثنين",
+      "weekday2": "الثلاثاء",
+      "weekday3": "الأربعاء",
+      "weekday4": "الخميس",
+      "weekday5": "الجمعة",
+      "weekday6": "السبت",
+      "scheduleIntervalHours": "كل (ساعة)",
+      "scheduleRetention": "الاحتفاظ بأحدث نسخ",
+      "retentionHint": "تُحذف الأقدم تلقائياً بعد تجاوز العدد.",
+      "scheduleDestinations": "وجهات النسخ المجدول",
+      "destDevice": "هذا الجهاز (تخزين داخلي)",
+      "scheduleEncrypt": "تشفير النسخ المجدولة بمفتاح التطبيق",
+      "scheduleEncryptDesc": "يُولّد مفتاح قوي مرة واحدة ويُحفظ مشفراً على هذا الجهاز — النسخ المجدولة تُشفّر به تلقائياً، ولا تحتاج كلمة سر يدوية.",
+      "scheduleSave": "حفظ الجدولة",
+      "scheduleSaved": "تم حفظ الجدولة",
+      "nextRun": "النسخة القادمة: {{date}}",
+      "noSchedule": "لا جدولة فعالة",
+      "lastScheduleError": "فشلت آخر محاولة مجدولة: {{error}}",
+      "driveSignIn": "تسجيل الدخول بـ Google",
+      "driveSignInDesc": "نقرة واحدة تفتح نافذة Google الرسمية — سجّل دخولك ووافق على الصلاحية، وسيتم الربط تلقائياً. التطبيق يرى فقط مجلد نسخه (drive.file).",
+      "driveConnectedAs": "متصل بـ {{email}}",
+      "driveReconnect": "انتهت الجلسة — أعد الربط",
+      "driveNotConfigured": "ربط Google غير مهيأ في هذه النسخة بعد — أكمل إعداد المسؤول بالأسفل مرة واحدة.",
+      "driveAdminSetup": "إعداد المسؤول (مرة واحدة)",
+      "driveAdminSetupDesc": "من Google Cloud Console: أنشئ مشروعاً ← OAuth consent screen (External) ← Credentials ← Create OAuth client ID بنوع «تطبيق سطح مكتب» (Desktop app)، ثم ألصق الـ Client ID هنا أو ضعه في متغير البيئة GOOGLE_DRIVE_CLIENT_ID عند بناء التطبيق. الـ Client ID علني بتصميمه — لا سرّ معه في تطبيقات سطح المكتب (PKCE).",
+      "driveAdvanced": "متقدم: Client ID خاص",
+      "schedKeyTitle": "مفتاح تشفير النسخ المجدولة",
+      "schedKeyDesc": "وُلّد مفتاح جديد وحُفظ مشفراً على هذا الجهاز. احتفظ بنسخة منه في مكان آمن — ستحتاجه لاستعادة النسخ المشفرة على جهاز آخر.",
+      "copyKey": "نسخ المفتاح",
+      "keySavedAck": "حفظته في مكان آمن",
+      "driveSigningIn": "بانتظار تسجيل الدخول في المتصفح…"
     },
     "language": "اللغة",
     "theme": "المظهر",
@@ -4050,7 +4585,24 @@
       "profile": "الملف الشخصي",
       "changePassword": "تغيير كلمة السر",
       "settings": "الإعدادات",
-      "logout": "تسجيل الخروج"
+      "logout": "تسجيل الخروج",
+      "currentUser": "المستخدم الحالي",
+      "manageSessions": "إدارة الجلسات",
+      "switchUser": "التبديل إلى:",
+      "noSwitchableUsers": "لا يوجد مستخدمون في هذه الشركة للتبديل إليهم",
+      "switchUserPassword": "كلمة المرور للمستخدم الجديد (إذا لم يكن مديراً):"
+    },
+    "sessions": {
+      "title": "جلسات التطبيق",
+      "description": "الجلسات المفتوحة في جميع الأجهزة — انقر على جلسة لعرض التفاصيل",
+      "current": "حالي",
+      "device": "الجهاز",
+      "created": "أُنشئت",
+      "lastActive": "آخر نشاط",
+      "expiresIn": "ينتهي في",
+      "revoke": "قطع الوصول",
+      "expired": "منتهية",
+      "none": "لا توجد جلسات نشطة"
     },
     "collapseSidebar": "طي القائمة"
   },
@@ -4068,7 +4620,11 @@
       "invalidText": "صيغة قيمة غير صحيحة",
       "serializationFailure": "تعارض في التزامن — أعد المحاولة",
       "deadlockDetected": "تعارض في معالجة الطلبات — أعد المحاولة",
-      "dbError": "خطأ في قاعدة البيانات"
+      "dbError": "خطأ في قاعدة البيانات",
+      "syntaxError": "خطأ في الصياغة — الاستعلام غير صالح",
+      "invalidConflictTarget": "تعارض في بنية الحفظ — فهرس التكرار غير مطابق (يحتاج ترقية قاعدة البيانات)",
+      "undefinedColumn": "قاعدة البيانات قديمة — عمود مفقود. شغّل تحديث المخطط ثم أعد المحاولة",
+      "undefinedTable": "قاعدة البيانات قديمة — جدول مفقود. شغّل تحديث المخطط ثم أعد المحاولة"
     }
   },
   "common": {
@@ -4080,6 +4636,8 @@
     "cancel": "إلغاء",
     "create": "إنشاء",
     "name": "الاسم",
+    "reference": "المرجع",
+    "referenceHint": "رقم المستند الورقي (اختياري)",
     "enterName": "أدخل الاسم...",
     "printFooter": "تم إصدار هذا المستند من نظام maghzaccount-pro",
     "printReportFooter": "تم إصدار هذا التقرير من نظام maghzaccount-pro",
@@ -4096,9 +4654,25 @@
     "totalInBase": "الإجمالي بالأساسية",
     "error": "خطأ",
     "close": "إغلاق",
+    "copy": "نسخ",
     "usePglite": "استخدام PGlite محلي (دون خادم)",
     "confirm": "تأكيد",
     "back": "رجوع",
+    "quantity": "الكمية",
+    "unitPrice": "سعر الوحدة",
+    "unit": "الوحدة",
+    "total": "الإجمالي",
+    "subtotal": "المجموع الفرعي",
+    "grandTotal": "الإجمالي النهائي",
+    "delete": "حذف",
+    "addLine": "إضافة سطر",
+    "noLines": "لا توجد بنود",
+    "baseUnit": "الوحدة الأساسية",
+    "lastSalePriceHint": "آخر سعر بيع لهذا العميل: {{price}} بتاريخ {{date}}",
+    "lastPurchasePriceHint": "آخر سعر شراء من هذا المورد: {{price}} بتاريخ {{date}}",
+    "unsavedChanges": "تغييرات غير محفوظة",
+    "unsavedChangesDesc": "لديك تغييرات غير محفوظة. مغادرة بدون حفظ؟",
+    "leave": "مغادرة",
     "view": "عرض",
     "preview": "معاينة",
     "actions": "إجراءات",
@@ -4112,7 +4686,35 @@
     "search": "بحث",
     "more": "المزيد",
     "excel": "Excel",
-    "pdf": "PDF"
+    "pdf": "PDF",
+    "address": "العنوان",
+    "credit": "دائن",
+    "date": "التاريخ",
+    "debit": "مدين",
+    "dueDate": "تاريخ الاستحقاق",
+    "edit": "تعديل",
+    "email": "البريد الإلكتروني",
+    "notes": "ملاحظات",
+    "notesPlaceholder": "اكتب ملاحظات…",
+    "paymentType": "نوع الدفع",
+    "phone": "الهاتف",
+    "post": "ترحيل",
+    "or": "أو",
+    "active": "نشط",
+    "activeOnly": "نشط فقط",
+    "code": "الكود",
+    "discount": "الخصم",
+    "exportHtml": "HTML",
+    "filter": "تصفية",
+    "inactive": "غير نشط",
+    "paid": "مدفوع",
+    "party": "الطرف",
+    "print": "طباعة",
+    "refresh": "تحديث",
+    "status": "الحالة",
+    "taxNumber": "الرقم الضريبي",
+    "type": "النوع",
+    "vat": "الضريبة"
   },
   "pagination": {
     "first": "الأولى",
@@ -4387,7 +4989,7 @@
       "passwordRequired": "كلمة المرور مطلوبة"
     },
     "passwordTooShort": {
-      "passwordTooShort": "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+      "passwordTooShort": "كلمة المرور يجب أن تكون 12 حرفاً على الأقل مع حرف ورقم"
     },
     "passwordReset": {
       "passwordReset": "تم إعادة تعيين كلمة المرور بنجاح"
@@ -4597,6 +5199,7 @@
     "categories": "الفئات",
     "allCategories": "الكل",
     "cart": "السلة",
+    "products": "المنتجات",
     "emptyCart": "السلة فارغة",
     "emptyCartDesc": "امسح باركود منتج أو اختر من الشبكة",
     "customer": "عميل",
@@ -4758,7 +5361,13 @@
     "exportPdf": "تصدير PDF",
     "print": "طباعة",
     "show": "عرض",
-    "recordsCount": "من {{count}} سجل"
+    "recordsCount": "من {{count}} سجل",
+    "filter": "فلترة",
+    "columns": "الأعمدة",
+    "reset": "إعادة ضبط",
+    "sort": "ترتيب",
+    "filterPage": "هذه الصفحة",
+    "pageFilterNotice": "التصفية أدناه تعمل على الصفحة الحالية فقط، لا على كل المستندات. للبحث في الكل استخدم خانة البحث أعلى الشاشة."
   },
   "validation": {
     "required": "مطلوب",

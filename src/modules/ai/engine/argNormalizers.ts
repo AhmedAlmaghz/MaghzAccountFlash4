@@ -32,14 +32,56 @@ export function parseFlexibleNumber(v: unknown): number | undefined {
 
   let s = toLatinDigits(v).trim();
   if (!s) return undefined;
+  // Accounting parentheses are negative: "(1,200)" → -1200 (previously the
+  // whole string was rejected and reached the tool as garbage text).
+  let negative = false;
+  if (/^\(.*\)$/.test(s)) {
+    negative = true;
+    s = s.slice(1, -1).trim();
+  }
+  if (s.endsWith('%')) s = s.slice(0, -1).trim();
   // Longest-first so "ريال" isn't eaten by the shorter "ر.ي" alternative
-  s = s.replace(/ريال|ر\.?\s?ي\.?|YER|SAR|USD/gi, '');
-  s = s.replace(/[٬,،\s]/g, '');
+  s = s.replace(/ريال|ر\.?\s?ي\.?|يمني|YER|SAR|USD|EGP|AED|KWD|QAR/gi, '');
+  s = s.replace(/٫/g, '.'); // Arabic decimal separator (U+066B)
+  s = s.replace(/[٬،\s]/g, ''); // Arabic thousands separators + inner spaces
+  s = resolveDecimalComma(s);
+  if (s.startsWith('.')) s = `0${s}`;
+  if (s.startsWith('-.')) s = `-0${s.slice(1)}`;
 
   // A lone trailing dot or stray non-numerics → reject cleanly
-  if (!/^[-+]?\d+(\.\d+)?$/.test(s)) return undefined;
+  if (!/^[-+]?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(s)) return undefined;
   const n = Number(s);
-  return Number.isFinite(n) ? n : undefined;
+  if (!Number.isFinite(n)) return undefined;
+  return negative ? -n : n;
+}
+
+/**
+ * Disambiguate the Latin comma. Arabic convention (comma = thousands) is
+ * preserved for "132,500", but a 1–2 digit fraction is a DECIMAL comma
+ * ("12,5" → 12.5, "0,75" → 0.75) — the old strip-commas rule silently
+ * turned those into 125 / 075. When both separators appear, the LAST one
+ * is the decimal separator ("1,250.50" US, "1.250,50" EU).
+ */
+function resolveDecimalComma(s: string): string {
+  if (!s.includes(',')) return s;
+  const commas = (s.match(/,/g) || []).length;
+  if (s.includes('.')) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) {
+      return s.replace(/\./g, '').replace(/,/g, '.');
+    }
+    return s.replace(/,/g, '');
+  }
+  if (commas > 1) return s.replace(/,/g, '');
+  const [int, frac] = s.split(',');
+  return frac.length === 3 ? s.replace(',', '') : `${int}.${frac}`;
+}
+
+/** Real-calendar check (leap-aware) — "2026-02-31" must never reach PG. */
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || m < 1 || m > 12 || d < 1) return false;
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+  return d <= daysInMonth;
 }
 
 /**
@@ -186,8 +228,18 @@ export function normalizeDateArg(value: unknown, today = new Date()): string | n
   const s = toLatinDigits(value.trim());
   if (!s) return null;
 
-  // Already canonical (or full ISO timestamp) → take the date part
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  // ISO form (canonical, single-digit fields, or full timestamp) → validate
+  // against the real calendar; impossible dates ("2026-02-31") return null
+  // so tool validation reports them instead of PG crashing on the insert.
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    const yy = Number(iso[1]);
+    const mm = Number(iso[2]);
+    const dd = Number(iso[3]);
+    return isValidYmd(yy, mm, dd)
+      ? `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`
+      : null;
+  }
 
   const y = today.getFullYear();
 
@@ -203,7 +255,7 @@ export function normalizeDateArg(value: unknown, today = new Date()): string | n
     let d = Number(dm[1]);
     let m = Number(dm[2]);
     if (m > 12 && d <= 12) [d, m] = [m, d];
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+    if (isValidYmd(y, m, d)) {
       return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
     }
     return null;
@@ -215,7 +267,7 @@ export function normalizeDateArg(value: unknown, today = new Date()): string | n
   const mDy = s.match(/^([^\s\d]+(?:\s+[^\s\d]+)?)\s+(\d{1,2})(?:\s+(\d{4}))?$/);
   const fromName = (day: number, nameToken: string, yearStr?: string): string | null => {
     const m = monthFromName(nameToken);
-    if (!m || day < 1 || day > 31) return null;
+    if (!m || !isValidYmd(Number(yearStr ?? y), m, day)) return null;
     return `${yearStr ?? y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   };
   if (mdY) return fromName(Number(mdY[1]), mdY[2], mdY[3]);
@@ -227,59 +279,144 @@ export function normalizeDateArg(value: unknown, today = new Date()): string | n
   return null;
 }
 
-/** Argument keys that carry dates on the built-in write/read tools. */
+/**
+ * Key-family rules (2026-12-12 input-hardening): instead of a closed list
+ * per tool generation, any key in the date/number/boolean FAMILY is
+ * normalized wherever it appears — top level, inside `lines[]`, or nested
+ * payloads (`data`, `components`, `entries`…). The explicit sets below pin
+ * the irregular names; the patterns cover the regular families so new
+ * tools inherit hygiene without touching this file. Coercion only happens
+ * when the value fully parses, so a text field that merely resembles a
+ * number/date is never mangled.
+ */
 const DATE_ARG_KEYS = new Set([
   'date', 'dueDate', 'expiryDate', 'expectedDate', 'checkDate',
   'fromDate', 'toDate', 'startDate', 'endDate', 'terminationDate',
-  // CRM activity log — used to reach PG raw ("12-8") and fail the insert.
-  'activityDate',
-  // Opening balances (customers/suppliers/products/accounts): the user may
-  // pass "15 أغسطس 2026" or a Hijri date — normalize once here so every
-  // write tool and API receives YYYY-MM-DD. Omitted ⇒ entry date.
-  'openingDate',
+  'activityDate', 'openingDate',
 ]);
+const isDateKey = (key: string): boolean => DATE_ARG_KEYS.has(key) || key.endsWith('Date');
 
-/** Argument keys that carry numbers (amounts, quantities, prices…). */
 const NUMBER_ARG_KEYS = new Set([
   'amount', 'amountApplied', 'quantity', 'unitPrice', 'openingBalance',
   'creditLimit', 'openingStockQty', 'totalAmount', 'debit', 'credit',
   'discountPercent', 'vatPercent', 'probability', 'durationMinutes',
-  'baseCurrencyAmount', 'exchangeRate', 'systemQty', 'actualQty',
+  'baseCurrencyAmount', 'baseCurrencyPaid', 'exchangeRate', 'systemQty', 'actualQty',
+  'paidAmount', 'subtotal', 'discountAmount', 'vatAmount', 'lineTotal',
+  'unitCost', 'costPrice', 'price', 'qty', 'balance', 'salary', 'basicSalary',
+  'grossSalary', 'netSalary', 'hours', 'workHours', 'days', 'durationDays',
+  'percentage', 'percent', 'total', 'grandTotal', 'paid', 'cost',
 ]);
+const NUMBER_KEY_RE = /(Amount|Price|Qty|Cost|Balance|Percent|Rate|Total)$/;
+const isNumberKey = (key: string): boolean => NUMBER_ARG_KEYS.has(key) || NUMBER_KEY_RE.test(key);
+
+/**
+ * Boolean-family keys. The "false"-string trap this prevents: the validator
+ * accepts 'false'/'yes' strings, then a tool doing Boolean(args.isActive)
+ * turns Boolean('false') into TRUE. Coercing here — once — kills the class.
+ */
+const BOOLEAN_KEY_RE = /^(is|has|allow|can|should|enable)[A-Z]/;
+const BOOLEAN_ARG_KEYS = new Set(['yearReset']);
+const isBooleanKey = (key: string): boolean => BOOLEAN_ARG_KEYS.has(key) || BOOLEAN_KEY_RE.test(key);
+
+function parseBooleanish(v: string): boolean | undefined {
+  const t = toLatinDigits(v).trim().toLowerCase();
+  if (['true', 'yes', 'y', '1', 'on'].includes(t)) return true;
+  if (['false', 'no', 'n', '0', 'off'].includes(t)) return false;
+  const ar = v.trim();
+  if (ar === 'نعم' || ar === 'صح') return true;
+  if (ar === 'لا') return false;
+  return undefined;
+}
+
+/** Placeholder words models emit for "absent" — treat as real absence. */
+const NULL_WORDS = new Set(['null', 'none', 'n/a', 'na', 'nil', 'undefined', '-', '--', 'غير محدد', 'لا يوجد', 'بدون']);
+const NULL_WORD_EXEMPT_RE = /(Type|Status|Mode|Kind|Direction)$/;
+
+/** Keys whose digits must be Latin (phones, codes, document numbers…). */
+const CODE_LIKE_RE = /(phone|mobile|tel|code|number|tax|iban|barcode|reference)/i;
+
+function trimText(s: string): string {
+  return s.replace(/^[\s\u200B-\u200D\uFEFF]+/, '').replace(/[\s\u200B-\u200D\uFEFF]+$/, '');
+}
 
 export interface SanitizedArgs {
-  /** Cleaned shallow copy — never mutates the caller's object. */
+  /** Cleaned deep copy — never mutates the caller's object. */
   args: Record<string, unknown>;
-  /** Top-level keys that were corrected (for debugging/audit). */
+  /** Top-level keys that were corrected anywhere beneath them. */
   changed: string[];
 }
 
+const MAX_SANITIZE_DEPTH = 5;
+
+function sanitizeValue(key: string, value: unknown, depth: number, markChanged: () => void): unknown {
+  if (typeof value === 'string') {
+    let v = trimText(value);
+    if (NULL_WORDS.has(v.toLowerCase()) && !NULL_WORD_EXEMPT_RE.test(key)) {
+      markChanged();
+      return null;
+    }
+    if (CODE_LIKE_RE.test(key)) v = toLatinDigits(v);
+    if (isDateKey(key)) {
+      const fixed = normalizeDateArg(v);
+      if (fixed !== null) {
+        if (fixed !== value) markChanged();
+        return fixed;
+      }
+    } else if (isNumberKey(key)) {
+      const fixed = parseFlexibleNumber(v);
+      if (fixed !== undefined) {
+        if ((fixed as unknown) !== value) markChanged();
+        return fixed;
+      }
+    } else if (isBooleanKey(key)) {
+      const b = parseBooleanish(v);
+      if (b !== undefined) {
+        if ((b as unknown) !== value) markChanged();
+        return b;
+      }
+    }
+    if (v !== value) markChanged();
+    return v;
+  }
+  if (typeof value === 'number' && isBooleanKey(key) && (value === 0 || value === 1)) {
+    markChanged();
+    return value === 1;
+  }
+  if (Array.isArray(value)) {
+    if (depth >= MAX_SANITIZE_DEPTH) return value;
+    // Lines/items keep THEIR keys: object items recurse by their own keys,
+    // scalar items inherit the array key's family (ids[], codes[]…).
+    let anyChanged = false;
+    const out = value.map((item) => sanitizeValue(key, item, depth + 1, () => { anyChanged = true; }));
+    if (anyChanged) markChanged();
+    return out;
+  }
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    if (depth >= MAX_SANITIZE_DEPTH) return value;
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeValue(k, val, depth + 1, markChanged);
+    }
+    return out;
+  }
+  return value;
+}
+
 /**
- * Coerce known date/number fields on a tool-call argument object.
- * Unknown keys are passed through untouched; unparseable values are left
- * as-is so tool-level validation reports them naturally.
+ * Coerce date/number/boolean families + text hygiene on a tool-call
+ * argument object, at ANY depth. Unparseable values are left as-is so
+ * tool-level validation reports them naturally. Execution and
+ * retry/idempotency keys both consume this output — one truth, seen by all.
  */
 export function sanitizeToolArgs(args: Record<string, unknown>): SanitizedArgs {
   if (!args || typeof args !== 'object') return { args: args ?? {}, changed: [] };
 
-  const out: Record<string, unknown> = { ...args };
+  const out: Record<string, unknown> = {};
   const changed: string[] = [];
-
-  for (const key of Object.keys(out)) {
-    if (DATE_ARG_KEYS.has(key)) {
-      const fixed = normalizeDateArg(out[key]);
-      if (fixed !== null && fixed !== out[key]) {
-        out[key] = fixed;
-        changed.push(key);
-      }
-    } else if (NUMBER_ARG_KEYS.has(key)) {
-      const fixed = parseFlexibleNumber(out[key]);
-      if (fixed !== undefined && fixed !== out[key]) {
-        out[key] = fixed;
-        changed.push(key);
-      }
-    }
+  for (const key of Object.keys(args)) {
+    let dirty = false;
+    out[key] = sanitizeValue(key, args[key], 0, () => { dirty = true; });
+    if (dirty) changed.push(key);
   }
-
   return { args: out, changed };
 }

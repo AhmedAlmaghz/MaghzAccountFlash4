@@ -41,5 +41,5 @@ export function ensureSkillsRegistered(): void {
   registered = true;
 }
 
-export { selectActiveSkills, renderSkillsBlock, getSkill, getAllSkills, clearSkillRegistry } from './registry';
+export { selectActiveSkills, selectSkillsForStickyTurns, renderSkillsBlock, getSkill, getAllSkills, clearSkillRegistry } from './registry';
 export type { Skill, SkillExample, SkillLoadingMode } from './types';

@@ -67,8 +67,13 @@ export const settingsWriteTools: ToolDefinition[] = [
       },
     },
     summarizeArgs: (a) => `تعديل بيانات الشركة: ${String((a as Record<string, unknown>).name || '').slice(0, 30)}`,
-    execute: async (args) => {
-      const data: Record<string, unknown> = {};
+    execute: async (args, ctx) => {
+      // Phase-0 fix: coreApi.updateCompany REQUIRES data.id (its guard
+      // rejects without it), but this tool never set it — the tool was
+      // dead in production while its mock-based test stayed green. The
+      // company comes from the executor-injected ctx, never from the LLM.
+      if (!ctx?.companyId) return { error: 'معرف الشركة غير متوفر في الجلسة' };
+      const data: Record<string, unknown> = { id: ctx.companyId };
       if (args.name !== undefined) data.name = str(args.name);
       // P1 fix: the Company field is taxNumber — the old data.taxId was
       // never read by any update path, so the tax number could never be set
@@ -78,8 +83,8 @@ export const settingsWriteTools: ToolDefinition[] = [
       if (args.address !== undefined) data.address = str(args.address);
       if (args.phone !== undefined) data.phone = str(args.phone);
       if (args.email !== undefined) data.email = str(args.email);
-      if (Object.keys(data).length === 0) return { error: 'يجب تمرير حقل واحد على الأقل للتعديل' };
-      const res = await coreApi.updateCompany(data);
+      if (Object.keys(data).length === 1) return { error: 'يجب تمرير حقل واحد على الأقل للتعديل' };
+      const res = await coreApi.updateCompany(data as Parameters<typeof coreApi.updateCompany>[0]);
       if (!res.success) return { error: res.error || 'فشل تعديل بيانات الشركة' };
       return { updated: true, ...data };
     },

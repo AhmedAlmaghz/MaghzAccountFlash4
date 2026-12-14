@@ -51,14 +51,38 @@ export const AttendancePage: React.FC = () => {
   const presentCount = filteredRecords.filter((r) => r.status === 'present').length;
   const absentCount = filteredRecords.filter((r) => r.status === 'absent').length;
   const lateCount = filteredRecords.filter((r) => r.status === 'late').length;
-  const totalHours = filteredRecords.reduce((sum, r) => {
-    if (r.checkIn && r.checkOut) {
-      const [inH, inM] = r.checkIn.split(':').map(Number);
-      const [outH, outM] = r.checkOut.split(':').map(Number);
-      return sum + (outH + outM / 60) - (inH + inM / 60);
+  const workedHoursOf = (r: AttendanceRecord) => {
+    if (!r.checkIn || !r.checkOut) return 0;
+    const [inH, inM] = r.checkIn.split(':').map(Number);
+    const [outH, outM] = r.checkOut.split(':').map(Number);
+    const diff = (outH + outM / 60) - (inH + inM / 60);
+    return diff > 0 ? diff : 0;
+  };
+  const totalHours = filteredRecords.reduce((sum, r) => sum + workedHoursOf(r), 0);
+
+  // Per-employee MONTH summary — the HR check before payroll: who was
+  // absent how many days, and whose overtime is actually on record.
+  const monthlySummary = useMemo(() => {
+    const byEmp = new Map<string, { employeeId: string; employeeName: string; present: number; absent: number; late: number; onLeave: number; overtime: number; worked: number; days: number }>();
+    for (const r of records) {
+      const name = r.employeeName || employees.find((e) => e.id === r.employeeId)?.fullName || r.employeeId;
+      const row = byEmp.get(r.employeeId) || { employeeId: r.employeeId, employeeName: name, present: 0, absent: 0, late: 0, onLeave: 0, overtime: 0, worked: 0, days: 0 };
+      row.days += 1;
+      if (r.status === 'present') row.present += 1;
+      else if (r.status === 'absent') row.absent += 1;
+      else if (r.status === 'late') row.late += 1;
+      else if (r.status === 'on_leave') row.onLeave += 1;
+      row.overtime += Number(r.overtimeHours) || 0;
+      if (r.checkIn && r.checkOut) {
+        const [inH, inM] = r.checkIn.split(':').map(Number);
+        const [outH, outM] = r.checkOut.split(':').map(Number);
+        const diff = (outH + outM / 60) - (inH + inM / 60);
+        if (diff > 0) row.worked += diff;
+      }
+      byEmp.set(r.employeeId, row);
     }
-    return sum;
-  }, 0);
+    return [...byEmp.values()].sort((a, b) => a.employeeName.localeCompare(b.employeeName, 'ar'));
+  }, [records, employees]);
 
   const [formRecords, setFormRecords] = useState<Record<string, DailyFormRecord>>({});
 
@@ -74,7 +98,9 @@ export const AttendancePage: React.FC = () => {
         overtime: String(r.overtimeHours || 0),
       };
     });
-    employees.forEach((emp) => {
+    // Inactive cards never join the daily sheet (existing records for them
+    // are already merged above from filteredRecords).
+    employees.filter((emp) => emp.isActive).forEach((emp) => {
       if (!existing[emp.id]) {
         existing[emp.id] = {
           employeeId: emp.id,
@@ -226,6 +252,30 @@ export const AttendancePage: React.FC = () => {
         </div>
       </Card>
 
+      {monthlySummary.length > 0 && (
+        <Card noPadding>
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+            <h3 className="font-bold text-sm text-slate-800 dark:text-slate-100">{t('hr.attendancePage.monthlySummary')}</h3>
+            <span className="text-xs text-slate-500 tabular-nums">{selectedYear}/{String(selectedMonth).padStart(2, '0')}</span>
+          </div>
+          <Table
+            data={monthlySummary}
+            columns={[
+              { key: 'employeeName', header: t('hr.attendancePage.table.employee'), mobile: 'title' as const },
+              { key: 'present', header: t('hr.attendancePage.status.present'), align: 'right' as const, render: (row) => <span className="tabular-nums text-emerald-600 font-semibold">{row.present}</span> },
+              { key: 'absent', header: t('hr.attendancePage.status.absent'), align: 'right' as const, render: (row) => <span className={`tabular-nums font-semibold ${row.absent > 0 ? 'text-rose-600' : 'text-slate-400'}`}>{row.absent}</span> },
+              { key: 'late', header: t('hr.attendancePage.status.late'), align: 'right' as const, render: (row) => <span className={`tabular-nums font-semibold ${row.late > 0 ? 'text-amber-600' : 'text-slate-400'}`}>{row.late}</span> },
+              { key: 'onLeave', header: t('hr.attendancePage.status.onLeave'), align: 'right' as const, render: (row) => <span className="tabular-nums">{row.onLeave}</span> },
+              { key: 'worked', header: t('hr.attendancePage.workedHours'), align: 'right' as const, render: (row) => <span className="tabular-nums">{row.worked.toFixed(1)}</span> },
+              { key: 'overtime', header: t('hr.attendancePage.table.overtime'), align: 'right' as const, render: (row) => <span className="tabular-nums font-semibold">{row.overtime.toFixed(2)}</span> },
+              { key: 'days', header: t('hr.attendancePage.recordedDays'), align: 'right' as const, render: (row) => <span className="tabular-nums text-slate-400">{row.days}</span> },
+            ]}
+            keyExtractor={(row) => row.employeeId}
+            emptyMessage={t('hr.attendancePage.emptyMessage')}
+          />
+        </Card>
+      )}
+
       {isOpen && (
         <Modal isOpen={isOpen} title={t('hr.attendancePage.title') + ' - ' + selectedDate} onClose={() => setIsOpen(false)} size="4xl">
           <div className="space-y-4">
@@ -268,7 +318,7 @@ export const AttendancePage: React.FC = () => {
                         </td>
                         <td className="px-3 py-2"><Input type="time" value={rec.checkIn} onChange={(e) => updateRecord(rec.employeeId, 'checkIn', e.target.value)} className="w-full" /></td>
                         <td className="px-3 py-2"><Input type="time" value={rec.checkOut} onChange={(e) => updateRecord(rec.employeeId, 'checkOut', e.target.value)} className="w-full" /></td>
-                        <td className="px-3 py-2"><Input type="number" value={rec.overtime} onChange={(e) => updateRecord(rec.employeeId, 'overtime', e.target.value)} className="w-full" /></td>
+                        <td className="px-3 py-2"><Input type="number" min={0} step="0.5" value={rec.overtime} onChange={(e) => updateRecord(rec.employeeId, 'overtime', e.target.value)} className="w-full" /></td>
                       </tr>
                     ))}
                   </tbody>

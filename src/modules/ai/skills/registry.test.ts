@@ -131,6 +131,29 @@ describe('skills/registry', () => {
     expect(active.map((s) => s.id)).toEqual(['trigger-finance', 'always']);
   });
 
+  it('Phase-4: short triggers match whole tokens only (no sa⊂sales false positive)', () => {
+    registerSkill({
+      id: 'tax-short',
+      nameAr: 'ضريبة',
+      descriptionAr: 'مهارة ضريبية',
+      loadingMode: 'trigger',
+      triggers: ['sa', 'ae'],
+      content: 'محتوى ضريبي',
+    });
+    expect(getTriggeredSkills('show me sales totals', []).map((s) => s.id)).toEqual([]);
+    expect(getTriggeredSkills('vat in sa this month', []).map((s) => s.id)).toEqual(['tax-short']);
+  });
+
+  it('Phase-4: skills budget drops lowest-priority skills whole, never truncates', () => {
+    const big = (id: string, priority: number, chars: number): Skill => ({
+      id, nameAr: id, descriptionAr: id, loadingMode: 'always', priority, content: 'x'.repeat(chars),
+    });
+    registerSkills([big('a', 30, 4000), big('b', 20, 4000), big('c', 10, 4000)]);
+    const active = selectActiveSkills({ userMessage: '', visibleTools: [], budgetChars: 9000 });
+    // a(4000+overhead) + b fit; c would exceed 9000 → dropped whole.
+    expect(active.map((s) => s.id)).toEqual(['a', 'b']);
+  });
+
   it('renderSkillsBlock returns empty string for no skills', () => {
     expect(renderSkillsBlock([])).toBe('');
   });

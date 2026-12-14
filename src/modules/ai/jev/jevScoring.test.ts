@@ -14,6 +14,7 @@ vi.mock('./jevClient', () => ({
 vi.mock('./jevMetrics', () => ({
   recordJevMetric: vi.fn(),
   estimateJevCost: (n: number) => n * 0.000000042,
+  estimateJevInputTokens: () => 100,
 }));
 
 import { jevScoreLead, LEAD_WEIGHTS } from './jevScoring';

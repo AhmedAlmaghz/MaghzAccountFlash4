@@ -35,6 +35,15 @@ export interface HrPolicy {
   eosFirstYearsMultiplier: number;
   /** EOS multiplier for service years beyond 5 (of monthly salary). Default 1. */
   eosBeyondYearsMultiplier: number;
+  /** Official work-day start "HH:mm" — the anchor for late derivation. Default '08:00'. */
+  workStartTime: string;
+  /**
+   * Deduct approved unpaid-leave days and absent days from payroll
+   * (daily rate = baseSalary / 30). Default true — unpaid leave and
+   * unexcused absence are not paid time. Companies that pay absences
+   * in full can switch this off in HR policies.
+   */
+  deductUnpaidAndAbsent: boolean;
 }
 
 export const DEFAULT_HR_POLICY: HrPolicy = {
@@ -46,6 +55,8 @@ export const DEFAULT_HR_POLICY: HrPolicy = {
   lateGraceMinutes: 15,
   eosFirstYearsMultiplier: 0.5,
   eosBeyondYearsMultiplier: 1,
+  workStartTime: '08:00',
+  deductUnpaidAndAbsent: true,
 };
 
 /** Leave entitlement key per leave type. `unpaid` has NO entitlement cap. */
@@ -75,13 +86,35 @@ export interface PayrollLineInput {
   baseSalary: number;
   /** Overtime hours worked (usually aggregated from attendance). */
   overtimeHours: number;
+  /**
+   * Days of this payroll period the employee actually serves (intersection
+   * of [hireDate, terminationDate] with the period month). Defaults to a
+   * full period — mid-month hires/leavers are prorated by
+   * payableDays / periodDays. Use computePayableDaysInPeriod to derive it.
+   */
+  payableDays?: number;
+  /** Calendar days in the period month (28–31). Defaults to 30. */
+  periodDays?: number;
+  /**
+   * Approved unpaid-leave days + absent days inside the period. Deducted at
+   * the daily rate (full base / 30) when policy.deductUnpaidAndAbsent is on.
+   * Silently capped at payableDays so a day can never be deducted twice
+   * (e.g. an absence recorded on top of an unpaid-leave day).
+   */
+  unpaidDays?: number;
 }
 
 export interface PayrollLineOverride {
   employeeId: string;
   /** Replace a component value for this employee (fixed amount). */
   components?: Partial<Record<string, number>>;
-  /** Direct allowances/deductions adjustments applied AFTER components. */
+  /**
+   * Signed allowances/deductions adjustments applied AFTER components
+   * (negative lowers the component total — this is how the UI sends
+   * "total I want − component total"). Final totals are clamped ≥ 0 and
+   * deductions are capped at gross, so a bad adjustment can never produce
+   * a negative allowance/deduction or a negative net.
+   */
   extraAllowances?: number;
   extraDeductions?: number;
 }
@@ -100,6 +133,17 @@ export interface ComputedPayrollLine {
   netSalary: number;
   /** Gross payroll expense = base + allowances + overtime (before deductions). */
   gross: number;
+  /** Days of the period actually served (proration input, echoed for the UI). */
+  payableDays: number;
+  /** Unpaid/absent days deducted from this line (0 when the policy is off). */
+  unpaidDays: number;
+  /**
+   * Deductions that exceeded gross and therefore could NOT be taken this
+   * period (deductions are capped at gross so the JE always balances and
+   * net never goes negative). > 0 means HR must carry the excess forward
+   * manually — the UI surfaces it as a warning.
+   */
+  excessDeductions: number;
 }
 
 export interface ComputedPayroll {
@@ -122,6 +166,25 @@ function toNum(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function toBool(v: unknown, fallback: boolean): boolean {
+  if (typeof v === 'boolean') return v;
+  if (v === null || v === undefined || v === '') return fallback;
+  const s = String(v).trim().toLowerCase();
+  if (s === 'true' || s === '1' || s === 'yes') return true;
+  if (s === 'false' || s === '0' || s === 'no') return false;
+  return fallback;
+}
+
+/** Validate/normalize an "HH:mm" work-start time; falls back to the default. */
+export function normalizeWorkStartTime(v: unknown): string {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(v ?? '').trim());
+  if (!m) return DEFAULT_HR_POLICY.workStartTime;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return DEFAULT_HR_POLICY.workStartTime;
+  return `${String(h).padStart(2, '0')}:${m[2]}`;
+}
+
 /** Coerce raw settings rows (strings from DB) into a full HrPolicy. */
 export function buildPolicy(rows: Record<string, unknown>): HrPolicy {
   return {
@@ -133,7 +196,57 @@ export function buildPolicy(rows: Record<string, unknown>): HrPolicy {
     lateGraceMinutes: toNum(rows['hr.lateGraceMinutes'], DEFAULT_HR_POLICY.lateGraceMinutes),
     eosFirstYearsMultiplier: toNum(rows['hr.eos.firstYearsMultiplier'], DEFAULT_HR_POLICY.eosFirstYearsMultiplier),
     eosBeyondYearsMultiplier: toNum(rows['hr.eos.beyondYearsMultiplier'], DEFAULT_HR_POLICY.eosBeyondYearsMultiplier),
+    workStartTime: normalizeWorkStartTime(rows['hr.workStartTime']),
+    deductUnpaidAndAbsent: toBool(rows['hr.payroll.deductUnpaidAbsences'], DEFAULT_HR_POLICY.deductUnpaidAndAbsent),
   };
+}
+
+/** Calendar days in a month (month is 1-based). */
+export function daysInMonth(year: number, month: number): number {
+  if (!Number.isFinite(year) || month < 1 || month > 12) return 30;
+  return new Date(year, month, 0).getDate();
+}
+
+function fmtLocalDate(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Days of the period month (year/month, month 1-based) covered by the
+ * employee's service window [hireDate, terminationDate]. A missing
+ * hireDate means "employed for the whole period" (legacy cards); a window
+ * that does not intersect the period returns 0 — the employee must not
+ * appear on that period's payroll at all.
+ */
+export function computePayableDaysInPeriod(
+  hireDate: string | null | undefined,
+  terminationDate: string | null | undefined,
+  year: number,
+  month: number,
+): number {
+  const total = daysInMonth(year, month);
+  if (!hireDate) return total;
+  const hire = String(hireDate).slice(0, 10);
+  const periodStart = `${year}-${String(month).padStart(2, '0')}-01`;
+  const periodEnd = fmtLocalDate(new Date(year, month, 0));
+  const start = hire > periodStart ? hire : periodStart;
+  const term = terminationDate ? String(terminationDate).slice(0, 10) : periodEnd;
+  const end = term < periodEnd ? term : periodEnd;
+  return computeLeaveDays(start, end);
+}
+
+/**
+ * Inclusive days of [startDate, endDate] that fall inside one calendar
+ * year — a leave spanning New Year is charged to BOTH years pro-rata
+ * instead of entirely to its start year.
+ */
+export function computeLeaveDaysInYear(startDate: string, endDate: string, year: number): number {
+  if (!startDate || !endDate || !Number.isFinite(year)) return 0;
+  const yearStart = `${year}-01-01`;
+  const yearEnd = `${year}-12-31`;
+  const s = startDate.slice(0, 10) > yearStart ? startDate.slice(0, 10) : yearStart;
+  const e = endDate.slice(0, 10) < yearEnd ? endDate.slice(0, 10) : yearEnd;
+  return computeLeaveDays(s, e);
 }
 
 // ─── Leaves ──────────────────────────────────────────────────────────────────
@@ -197,43 +310,75 @@ export function computePayrollLine(
   policy: HrPolicy,
   override?: PayrollLineOverride,
 ): ComputedPayrollLine {
-  const base = Math.max(0, toNum(input.baseSalary));
+  const fullBase = Math.max(0, toNum(input.baseSalary));
   const otHours = Math.max(0, toNum(input.overtimeHours));
+
+  // Proration: an employee who serves only part of the period (hired or
+  // leaving mid-month) is paid payableDays/periodDays of the monthly base
+  // and of fixed components. Percentage components apply to the prorated
+  // base. The overtime HOURLY rate always uses the full monthly base —
+  // an hour of overtime is worth the same in a partial month.
+  const periodDaysRaw = toNum(input.periodDays);
+  const periodDays = periodDaysRaw > 0 ? periodDaysRaw : 30;
+  const payableRaw = input.payableDays === undefined || input.payableDays === null ? periodDays : toNum(input.payableDays);
+  const payableDays = round2(Math.min(periodDays, Math.max(0, payableRaw)));
+  const factor = periodDays > 0 ? payableDays / periodDays : 1;
+  const base = round2(fullBase * factor);
 
   let allowances = 0;
   let deductions = 0;
   for (const c of components) {
     if (c.type === 'net') continue; // 'net' components are display-only
-    let value = toNum(c.defaultAmount);
+    // Component amounts can never be negative — a negative earning would
+    // silently shrink gross and a negative deduction inflate net.
+    let value = Math.max(0, toNum(c.defaultAmount));
     if (override?.components && c.code in override.components) {
-      value = toNum(override.components[c.code]);
+      value = Math.max(0, toNum(override.components[c.code]));
     }
     if (c.calculationMethod === 'percentage') value = (base * value) / 100;
+    else value = value * factor;
     if (c.type === 'earning') allowances += value;
     else deductions += value; // deduction | tax | insurance
   }
 
-  const hourlyRate = policy.standardWorkHours > 0 ? base / 30 / policy.standardWorkHours : 0;
+  const hourlyRate = policy.standardWorkHours > 0 ? fullBase / 30 / policy.standardWorkHours : 0;
   const overtime = round2(hourlyRate * otHours * Math.max(0, policy.overtimeRate));
 
-  const extraAllow = Math.max(0, toNum(override?.extraAllowances));
-  const extraDeduct = Math.max(0, toNum(override?.extraDeductions));
+  // Signed adjustments (see PayrollLineOverride): clamped at the TOTAL
+  // level below, never per-adjustment.
+  const extraAllow = toNum(override?.extraAllowances);
+  const extraDeduct = toNum(override?.extraDeductions);
 
-  allowances = round2(allowances + extraAllow);
-  deductions = round2(deductions + extraDeduct);
+  // Unpaid-leave / absence deduction at the conventional daily rate.
+  const deductEnabled = policy.deductUnpaidAndAbsent !== false;
+  const unpaidDays = deductEnabled
+    ? round2(Math.min(payableDays, Math.max(0, toNum(input.unpaidDays))))
+    : 0;
+  const absenceDeduction = round2((fullBase / 30) * unpaidDays);
+
+  allowances = round2(Math.max(0, allowances + extraAllow));
+  const deductionsPre = round2(Math.max(0, deductions + extraDeduct)) + absenceDeduction;
   const gross = round2(base + allowances + overtime);
-  const netSalary = round2(gross - deductions);
+  // Deductions are capped at gross: net can never go negative, and the
+  // posting JE (Dr gross / Cr net / Cr deductions) always balances. The
+  // untaken remainder is reported, not silently dropped.
+  const cappedDeductions = round2(Math.min(round2(deductionsPre), gross));
+  const excessDeductions = round2(Math.max(0, round2(deductionsPre) - cappedDeductions));
+  const netSalary = round2(gross - cappedDeductions);
 
   return {
     employeeId: input.employeeId,
     employeeName: input.employeeName,
-    baseSalary: round2(base),
+    baseSalary: base,
     allowances,
-    deductions,
+    deductions: cappedDeductions,
     overtime,
     overtimeHours: otHours,
     netSalary,
     gross,
+    payableDays,
+    unpaidDays,
+    excessDeductions,
   };
 }
 

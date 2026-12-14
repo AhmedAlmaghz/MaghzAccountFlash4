@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { getDbAdapter } from '@/core/database/adapters';
+import { cachedPromise, invalidateQueryCache } from '@/core/utils/queryCache';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { aggregateCustomerAging, parseOutstandingRows, type CustomerAging } from '@/core/utils/aging';
 import { crmApi } from '@/modules/crm/api';
@@ -114,11 +115,19 @@ export function useDashboard(companyId: string, filters: DashboardFilters) {
         const currentRange = getPeriodDates(filters.period, filters.dateRange);
         const prevRange = filters.comparePrevious ? getPreviousPeriodDates(filters.period, filters.dateRange) : null;
 
-        const currentData = await fetchDashboardData(adapter, companyId, currentRange);
+        const currentData = await cachedPromise(
+          `dashboard:${companyId}:current:${rangeKey(currentRange)}`,
+          DASHBOARD_TTL_MS,
+          () => fetchDashboardData(adapter, companyId, currentRange),
+        );
         let previousData: DashboardData | undefined;
 
         if (prevRange) {
-          previousData = await fetchDashboardData(adapter, companyId, prevRange);
+          previousData = await cachedPromise(
+            `dashboard:${companyId}:previous:${rangeKey(prevRange)}`,
+            DASHBOARD_TTL_MS,
+            () => fetchDashboardData(adapter, companyId, prevRange),
+          );
         }
 
         if (!cancelled) {
@@ -142,16 +151,39 @@ export function useDashboard(companyId: string, filters: DashboardFilters) {
   return { data, isLoading };
 }
 
+/** How long a dashboard read stays fresh. */
+const DASHBOARD_TTL_MS = 15_000;
+
+/** A stable key for a date range (the dashboard cache is keyed by it). */
+function rangeKey(range: { from: Date; to: Date }): string {
+  return `${formatDate(range.from)}..${formatDate(range.to)}`;
+}
+
+/** Force the dashboard to re-read (the refresh button calls this). */
+export function invalidateDashboardCache(companyId?: string): void {
+  invalidateQueryCache(companyId ? `dashboard:${companyId}` : 'dashboard:');
+}
+
 // Phase 2 (IAS 21): aging aggregates in BASE currency — document-currency
 // sums across USD/YER/SAR invoices are meaningless. COALESCE keeps legacy
 // rows (base columns backfilled as 0/NULL) contributing their doc amounts.
+// Canonical non-double-counted aging (verified on PGlite matrix): invoice
+// (base - paid) + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return
+// + opening; no NULL in arithmetic. (base NOT minus paid AND -receipt double;
+// base-paid AND -full receipt over-subtract.)
 const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS due_date,
-                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount)) AS outstanding,
-                              invoice_number
+                              (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
                          FROM sales_invoices
-                        WHERE company_id = $1
-                          AND status NOT IN ('paid', 'cancelled')
-                          AND (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount)) > 0`;
+                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+                        UNION ALL
+                        SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
+                          FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
+                        UNION ALL
+                        SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
+                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted'
+                        UNION ALL
+                        SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
+                          FROM sales_returns WHERE company_id = $1 AND status = 'posted'`;
 
 const AR_AGGREGATE_SQL = `SELECT id, name, phone, balance
                             FROM customers
@@ -341,6 +373,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     })),
   );
   const arAging: DashboardData['arAging'] = [
+    { range: 'Current', amount: customerAgingList.reduce((s, c) => s + c.bucketCurrent, 0) },
     { range: '0-30', amount: customerAgingList.reduce((s, c) => s + c.bucket0to30, 0) },
     { range: '31-60', amount: customerAgingList.reduce((s, c) => s + c.bucket31to60, 0) },
     { range: '61-90', amount: customerAgingList.reduce((s, c) => s + c.bucket61to90, 0) },

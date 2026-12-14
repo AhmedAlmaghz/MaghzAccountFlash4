@@ -40,6 +40,8 @@ export interface SalesInvoice {
   id: string;
   companyId: string;
   invoiceNumber: string;
+  /** Optional paper-document reference number. */
+  reference?: string;
   customerId: string;
   customer?: Customer;
   date: string;
@@ -55,6 +57,9 @@ export interface SalesInvoice {
   baseCurrencyPaid?: number;
   paymentType?: string;
   cashBoxId?: string;
+  docVersion?: number;
+  /** P0-9 idempotency key — forwarded by AI write tools; INSERT uses ON CONFLICT. */
+  idempotencyKey?: string;
   status: 'draft' | 'posted' | 'paid' | 'partially_paid' | 'cancelled';
   notes?: string;
   attachments?: InvoiceAttachment[];
@@ -82,9 +87,11 @@ export interface SalesInvoiceLine {
   unitName?: string;
   quantity: number;
   unitPrice: number;
-  discountPercent: number;
-  vatPercent: number;
   lineTotal: number;
+  /** Per-line discount % (DB column; read back by reversal + editor pages). */
+  discountPercent?: number;
+  /** Per-line VAT % (DB column; read back by reversal + editor pages). */
+  vatPercent?: number;
   /** Frozen base-unit cost at sale time (server snapshot for perpetual COGS). */
   unitCost?: number;
   currencyCode?: string;
@@ -96,6 +103,8 @@ export interface Quotation {
   id: string;
   companyId: string;
   quotationNumber: string;
+  reference?: string;
+  docVersion?: number;
   customerId: string;
   customer?: Customer;
   date: string;
@@ -133,6 +142,8 @@ export interface SalesReturn {
   id: string;
   companyId: string;
   returnNumber: string;
+  reference?: string;
+  docVersion?: number;
   // Phase 0 fix: the DB column is nullable (standalone returns without a
   // source invoice are legal) — the type must admit undefined instead of
   // forcing mappers into String(null) === "null".
@@ -144,6 +155,10 @@ export interface SalesReturn {
   subtotal: number;
   vatAmount: number;
   totalAmount: number;
+  /** IAS 21: return currency + FX + total in base currency. */
+  currencyCode?: string;
+  exchangeRate?: number;
+  baseCurrencyAmount?: number;
   reason: string;
   paymentType?: string;
   cashBoxId?: string;

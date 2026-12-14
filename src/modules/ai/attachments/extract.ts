@@ -179,6 +179,73 @@ export async function extractPdfText(file: File): Promise<{ text: string; pages:
   }
 }
 
+/** A PDF whose extracted text is effectively empty is scanned/image-only —
+ *  text extraction silently loses it, so pages are rendered for vision. */
+export function pdfTextIsScannedLike(extractedText: string): boolean {
+  return (extractedText || '').trim().length < 40;
+}
+
+/**
+ * Render up to `maxPages` PDF pages to JPEG data URLs (longest edge capped
+ * like image intake). Best-effort: any failure (no canvas, corrupt page)
+ * yields [] — callers fall back to extracted-text-only behavior.
+ */
+export async function renderPdfPagesAsImages(file: File, maxPages: number): Promise<string[]> {
+  try {
+    if (typeof document === 'undefined') return [];
+    const pdfjs = await import('pdfjs-dist');
+    const { getDocument, GlobalWorkerOptions } = pdfjs as unknown as {
+      getDocument: (opts: { data: ArrayBuffer }) => PdfLoadingTaskLike;
+      GlobalWorkerOptions: { workerSrc: string };
+    };
+    interface PdfPageLike {
+      getViewport: (opts: { scale: number }) => { width: number; height: number };
+      render: (opts: { canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void> };
+    }
+    interface PdfDocLike {
+      numPages: number;
+      getPage: (n: number) => Promise<PdfPageLike>;
+      cleanup?: () => unknown;
+    }
+    interface PdfLoadingTaskLike {
+      promise: Promise<PdfDocLike>;
+      destroy?: () => Promise<void>;
+    }
+    if (!GlobalWorkerOptions.workerSrc) {
+      const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+      GlobalWorkerOptions.workerSrc = (worker as { default: string }).default;
+    }
+    const buffer = await file.arrayBuffer();
+    const loadingTask = getDocument({ data: buffer }) as unknown as PdfLoadingTaskLike;
+    const doc = await loadingTask.promise;
+    const urls: string[] = [];
+    try {
+      const pages = Math.min(doc.numPages, maxPages);
+      for (let p = 1; p <= pages; p++) {
+        const page = await doc.getPage(p);
+        const base = page.getViewport({ scale: 1 });
+        const scale = Math.min(1, ATTACHMENT_LIMITS.IMAGE_MAX_DIM / Math.max(base.width, base.height));
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) break;
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        urls.push(canvas.toDataURL('image/jpeg', ATTACHMENT_LIMITS.IMAGE_JPEG_QUALITY));
+      }
+    } finally {
+      try {
+        if (typeof loadingTask.destroy === 'function') await loadingTask.destroy();
+        else if (typeof doc.cleanup === 'function') await doc.cleanup();
+      } catch { /* best-effort teardown */ }
+    }
+    return urls;
+  } catch {
+    return [];
+  }
+}
+
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -217,6 +284,7 @@ export async function processAttachmentFile(
   const duplicateOfPending = pendingHashes.has(sha256);
   const meta = baseMeta(file, kind, sha256);
   let dataUrl: string | null = null;
+  let extraImageDataUrls: string[] = [];
 
   if (kind === 'image') {
     const down = await downscaleImage(file);
@@ -227,6 +295,15 @@ export async function processAttachmentFile(
     const pdf = await extractPdfText(file);
     meta.pageCount = pdf.pages;
     meta.extractedText = pdf.text.slice(0, ATTACHMENT_LIMITS.EXTRACTED_TEXT_CAP) || null;
+    // Phase-4: scanned/textless PDFs used to reach the model as an EMPTY
+    // fence (silent loss). Render pages as vision images instead.
+    if (pdfTextIsScannedLike(pdf.text)) {
+      const rendered = await renderPdfPagesAsImages(file, ATTACHMENT_LIMITS.PDF_RENDER_MAX_PAGES);
+      if (rendered.length > 0) {
+        extraImageDataUrls = rendered;
+        meta.extractedText = `ملف PDF ممسوح ضوئياً (${pdf.pages} صفحة) — الصفحات مرفقة كصور في هذه الرسالة، اقرأها بصرياً واستخرج الأطراف والبنود والمبالغ والتواريخ منها.`;
+      }
+    }
   } else if (kind === 'spreadsheet') {
     const sheet = await extractSpreadsheet(file);
     meta.rowCount = sheet.totalRows;
@@ -236,7 +313,7 @@ export async function processAttachmentFile(
   }
 
   if (dataUrl) putAttachmentBlob(meta.id, dataUrl, dataUrl.length);
-  return { attachment: { meta, dataUrl }, duplicateOfPending };
+  return { attachment: { meta, dataUrl, ...(extraImageDataUrls.length ? { extraImageDataUrls } : {}) }, duplicateOfPending };
 }
 
 /** Tabular preview block shared by the draft printer and the LLM input. */
