@@ -70,23 +70,26 @@ export type Permission =
   // Accounting
   | 'accounting.view' | 'accounting.create' | 'accounting.edit' | 'accounting.delete' | 'accounting.post' | 'accounting.own'
   // Inventory
-  | 'inventory.view' | 'inventory.create' | 'inventory.edit' | 'inventory.delete' | 'inventory.own'
+  | 'inventory.view' | 'inventory.create' | 'inventory.edit' | 'inventory.delete' | 'inventory.post' | 'inventory.own'
   // Sales
   | 'sales.view' | 'sales.create' | 'sales.edit' | 'sales.delete' | 'sales.post' | 'sales.own'
-  // POS
-  | 'pos.view' | 'pos.create' | 'pos.edit' | 'pos.delete' | 'pos.post' | 'pos.own'
+  // POS (edit/delete intentionally absent — no such actions exist;
+  // dead entries were removed 2026-12-14)
+  | 'pos.view' | 'pos.create' | 'pos.post' | 'pos.own'
   // Purchases
-  | 'purchases.view' | 'purchases.create' | 'purchases.edit' | 'purchases.delete' | 'purchases.own'
+  | 'purchases.view' | 'purchases.create' | 'purchases.edit' | 'purchases.delete' | 'purchases.post' | 'purchases.own'
   // Manufacturing
   | 'manufacturing.view' | 'manufacturing.create' | 'manufacturing.edit' | 'manufacturing.delete' | 'manufacturing.post' | 'manufacturing.own'
   // HR
-  | 'hr.view' | 'hr.create' | 'hr.edit' | 'hr.delete' | 'hr.own'
+  | 'hr.view' | 'hr.create' | 'hr.edit' | 'hr.delete' | 'hr.post' | 'hr.own'
   // CRM
   | 'crm.view' | 'crm.create' | 'crm.edit' | 'crm.delete' | 'crm.own'
   // Reports
   | 'reports.view' | 'reports.export' | 'reports.custom'
-  // Settings
-  | 'settings.view' | 'settings.edit' | 'settings.users' | 'settings.roles' | 'settings.audit_log'
+  // Settings (create/delete gate the settings-domain create/delete actions —
+  // branches, cash boxes, backup creation — they were enforced in UI blobs
+  // long before they existed here, making them ungrantable; 2026-12-14)
+  | 'settings.view' | 'settings.create' | 'settings.edit' | 'settings.delete' | 'settings.users' | 'settings.roles' | 'settings.audit_log'
   // AI Harness
   | 'ai.use' | 'ai.settings';
 
@@ -124,15 +127,15 @@ export interface AuditLogFilters {
 export const ALL_PERMISSIONS: Permission[] = [
   'core.view', 'core.edit',
   'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.delete', 'accounting.post', 'accounting.own',
-  'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.delete', 'inventory.own',
+  'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.delete', 'inventory.post', 'inventory.own',
   'sales.view', 'sales.create', 'sales.edit', 'sales.delete', 'sales.post', 'sales.own',
-  'pos.view', 'pos.create', 'pos.edit', 'pos.delete', 'pos.post', 'pos.own',
-  'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.delete', 'purchases.own',
+  'pos.view', 'pos.create', 'pos.post', 'pos.own',
+  'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.delete', 'purchases.post', 'purchases.own',
   'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.delete', 'manufacturing.post', 'manufacturing.own',
-  'hr.view', 'hr.create', 'hr.edit', 'hr.delete', 'hr.own',
+  'hr.view', 'hr.create', 'hr.edit', 'hr.delete', 'hr.post', 'hr.own',
   'crm.view', 'crm.create', 'crm.edit', 'crm.delete', 'crm.own',
   'reports.view', 'reports.export', 'reports.custom',
-  'settings.view', 'settings.edit', 'settings.users', 'settings.roles', 'settings.audit_log',
+  'settings.view', 'settings.create', 'settings.edit', 'settings.delete', 'settings.users', 'settings.roles', 'settings.audit_log',
   'ai.use', 'ai.settings',
 ];
 
@@ -169,6 +172,7 @@ export const PERMISSION_GROUPS = [
       { key: 'inventory.create', labelAr: 'إنشاء', labelEn: 'Create' },
       { key: 'inventory.edit', labelAr: 'تعديل', labelEn: 'Edit' },
       { key: 'inventory.delete', labelAr: 'حذف', labelEn: 'Delete' },
+      { key: 'inventory.post', labelAr: 'ترحيل', labelEn: 'Post' },
     ],
   },
   {
@@ -192,8 +196,6 @@ export const PERMISSION_GROUPS = [
       { key: 'pos.view', labelAr: 'عرض', labelEn: 'View' },
       { key: 'pos.own', labelAr: 'وردياتي فقط', labelEn: 'Own Shifts Only' },
       { key: 'pos.create', labelAr: 'بيع', labelEn: 'Sell' },
-      { key: 'pos.edit', labelAr: 'تعديل', labelEn: 'Edit' },
-      { key: 'pos.delete', labelAr: 'حذف', labelEn: 'Delete' },
       { key: 'pos.post', labelAr: 'الدفع/الترحيل', labelEn: 'Checkout' },
     ],
   },
@@ -207,6 +209,7 @@ export const PERMISSION_GROUPS = [
       { key: 'purchases.create', labelAr: 'إنشاء', labelEn: 'Create' },
       { key: 'purchases.edit', labelAr: 'تعديل', labelEn: 'Edit' },
       { key: 'purchases.delete', labelAr: 'حذف', labelEn: 'Delete' },
+      { key: 'purchases.post', labelAr: 'ترحيل', labelEn: 'Post' },
     ],
   },
   {
@@ -232,6 +235,7 @@ export const PERMISSION_GROUPS = [
       { key: 'hr.create', labelAr: 'إنشاء', labelEn: 'Create' },
       { key: 'hr.edit', labelAr: 'تعديل', labelEn: 'Edit' },
       { key: 'hr.delete', labelAr: 'حذف', labelEn: 'Delete' },
+      { key: 'hr.post', labelAr: 'ترحيل', labelEn: 'Post' },
     ],
   },
   {
@@ -262,7 +266,9 @@ export const PERMISSION_GROUPS = [
     labelEn: 'Settings',
     permissions: [
       { key: 'settings.view', labelAr: 'عرض', labelEn: 'View' },
+      { key: 'settings.create', labelAr: 'إنشاء', labelEn: 'Create' },
       { key: 'settings.edit', labelAr: 'تعديل', labelEn: 'Edit' },
+      { key: 'settings.delete', labelAr: 'حذف', labelEn: 'Delete' },
       { key: 'settings.users', labelAr: 'المستخدمين', labelEn: 'Users' },
       { key: 'settings.roles', labelAr: 'الأدوار', labelEn: 'Roles' },
       { key: 'settings.audit_log', labelAr: 'سجل العمليات', labelEn: 'Audit Log' },

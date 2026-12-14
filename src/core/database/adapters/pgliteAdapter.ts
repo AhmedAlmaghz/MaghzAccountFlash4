@@ -586,10 +586,13 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'إدارة العمليات اليومية دون إعدادات النظام',
     permissions: [
       'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-      'inventory.view', 'inventory.create', 'inventory.edit',
+      'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
       'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-      'purchases.view', 'purchases.create', 'purchases.edit',
+      'pos.view', 'pos.create', 'pos.post',
+      'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
       'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+      'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+      'crm.view', 'crm.create', 'crm.edit',
       'reports.view', 'reports.export',
       'settings.view',
       'ai.use',
@@ -602,9 +605,9 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     permissions: [
       'core.view',
       'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-      'inventory.view',
+      'inventory.view', 'inventory.post',
       'sales.view', 'sales.create', 'sales.edit',
-      'purchases.view', 'purchases.create', 'purchases.edit',
+      'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
       'manufacturing.view',
       'reports.view', 'reports.export',
       'ai.use',
@@ -616,6 +619,7 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'المبيعات وخدمة العملاء — سجلاته الخاصة فقط',
     permissions: [
       'sales.own', 'sales.create', 'sales.edit',
+      'pos.own', 'pos.create', 'pos.post',
       'inventory.own',
       'crm.own', 'crm.create', 'crm.edit',
       'reports.view',
@@ -628,7 +632,7 @@ const SYSTEM_ROLES: Array<{ name: string; name_ar: string; description: string; 
     description: 'عرض فقط دون تعديل أو إنشاء',
     permissions: [
       'core.view', 'accounting.view', 'inventory.view', 'sales.view',
-      'purchases.view', 'manufacturing.view', 'reports.view',
+      'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view',
     ],
   },
 ];

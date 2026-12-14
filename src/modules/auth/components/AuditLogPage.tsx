@@ -68,7 +68,7 @@ export const AuditLogPage: React.FC = () => {
     toDate: filters.toDate || undefined,
   });
 
-  const hasAuditPermission = hasPermission('settings.audit_log');
+  const hasAuditPermission = hasPermission('settings.audit_log') || hasPermission('settings.edit');
 
   const handleExportExcel = () => {
     exportToExcel(

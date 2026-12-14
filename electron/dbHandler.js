@@ -207,14 +207,19 @@ export async function revokeUserSessions(userId) {
 // whose DB record has no explicit permissions still get the same access in the
 // main process as they do in the renderer. Without this, SQL authorization in
 // the main process would deny legitimate reads for manager/accountant/... roles.
+// Canonical fallback matrix — MUST stay identical to
+// src/modules/auth/store.ts FALLBACK_PERMISSIONS and pgliteAdapter
+// SYSTEM_ROLES (parity pinned by src/test/permissionsParity.test.ts).
 const FALLBACK_PERMISSIONS = {
   manager: [
     'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view', 'inventory.create', 'inventory.edit',
+    'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-    'pos.view', 'pos.create', 'pos.edit', 'pos.post',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'pos.view', 'pos.create', 'pos.post',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+    'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+    'crm.view', 'crm.create', 'crm.edit',
     'reports.view', 'reports.export',
     'settings.view',
     'ai.use',
@@ -222,9 +227,9 @@ const FALLBACK_PERMISSIONS = {
   accountant: [
     'core.view',
     'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view',
+    'inventory.view', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view',
     'reports.view', 'reports.export',
     'ai.use',
@@ -552,10 +557,26 @@ async function assertOnboardingAllowed(event, sessionToken) {
  * Mutating the DATABASE ITSELF (db:update-config, db:clear-all, db:seed-*)
  * keeps the strict admin-or-fresh gate: those write rows, not just a target.
  */
-async function assertVaultAllowed(event, sessionToken) {
+async function assertVaultAllowed(event, sessionToken, opts = {}) {
   const session = getSession(event.sender.id, sessionToken);
-  // Any live session is identified; without one this is the bootstrap move
-  // out of PGlite and is allowed by construction (see note above).
+  if (opts.mutate) {
+    // Repointing the pool (save/remove/set-active) picks WHICH database the
+    // whole app talks to — a viewer-grade live session must not do that:
+    // settings.edit required whenever a session exists. With NO session we
+    // keep the documented bootstrap path (fresh PGlite installs have no
+    // main-process session by construction — requiring one deadlocked the
+    // escape hatch once already, Phase-28 note above); the vault file is
+    // per-OS-user and switching still demands a target-DB login.
+    if (session) {
+      if (!hasPermission(session, 'settings.edit')) {
+        throw Object.assign(new Error('Permission denied'), { code: 'PERMISSION_DENIED' });
+      }
+      return session;
+    }
+    return null;
+  }
+  // Read-only list: any live session is identified; without one this is the
+  // bootstrap move out of PGlite and is allowed by construction (note above).
   return session || null;
 }
 
@@ -8331,6 +8352,7 @@ export function registerAuthHandlers() {
 
       // Password confirm (не для admin/super_admin — могут смотреть контексты)
       const isAdmin = current.user.role === 'admin' || current.user.role === 'super_admin';
+      const switchVia = isAdmin ? 'admin-bypass' : 'password';
       if (!isAdmin) {
         if (typeof password !== 'string' || password.length === 0) {
           return { success: false, error: 'Password required to switch users' };
@@ -8357,6 +8379,14 @@ export function registerAuthHandlers() {
         user_agent: event.request?.headers?.['user-agent'] || null,
         ip_address: event.request?.headers?.['x-forwarded-for'] || null,
       });
+      // Impersonation is security-relevant even when legitimate: always audit.
+      writeSecurityAudit({
+        action: 'auth:switch-user',
+        user: current.user.username,
+        target: targetUser.username,
+        via: switchVia,
+        ip: 'ipc',
+      });
       return { success: true, sessionToken: newToken, ...sessionPublicData({ user: targetUser, permissions: targetPermissions }) };
     } catch (err) {
       console.warn('[Auth] switch-user failed:', err?.message);
@@ -8370,13 +8400,28 @@ export function registerAuthHandlers() {
       if (!session) return { success: false };
       // Re-fetch permissions + is_active from DB (roles can change elsewhere)
       const res = await pool.query(
-        'SELECT u.id, u.username, u.full_name, u.role, u.is_active, u.photo_url, u.email, u.phone, u.branch_id, s.permissions ' +
+        'SELECT u.id, u.company_id, u.username, u.full_name, u.role, u.is_active, u.photo_url, u.email, u.phone, u.branch_id, s.permissions ' +
         'FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = $1 AND s.revoked_at IS NULL',
         [sessionToken],
       );
       if (res.rows[0]) {
+        // Deactivated accounts lose live sessions immediately, even if the
+        // deactivation path somehow missed this token.
+        if (!res.rows[0].is_active) {
+          await deleteSession(session).catch(() => undefined);
+          return { success: false };
+        }
         session.user = mapUserRow(res.rows[0]);
-        session.permissions = res.rows[0].permissions;
+        // Permissions come from the CURRENT role row (login snapshot in
+        // s.permissions goes stale when an admin edits the role; affected
+        // users are revoked on role update, this covers every other path).
+        const roleRes = await pool.query(
+          'SELECT permissions FROM roles WHERE name = $1 AND company_id = $2',
+          [res.rows[0].role, res.rows[0].company_id],
+        );
+        session.permissions = roleRes.rows[0]
+          ? parseRolePermissions(roleRes.rows[0].permissions)
+          : parseRolePermissions(res.rows[0].permissions);
       }
       // Persist refreshed snapshot into the DB row (de-sync drift over time).
       pool.query(
@@ -8460,7 +8505,9 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:create-user', async (event, { sessionToken, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      // settings.users is the dedicated grant (what the UI asks for);
+      // settings.edit remains accepted (general settings administration).
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!canManageRole(session, data?.role)) {
         return { success: false, error: 'Only super_admin can create admin accounts' };
       }
@@ -8492,7 +8539,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:update-user', async (event, { sessionToken, id, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (id === session.user.id && data?.isActive === false) return { success: false, error: 'Cannot deactivate current user' };
       if (data?.username !== undefined) {
         const u = String(data.username).trim();
@@ -8565,7 +8612,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:reset-password', async (event, { sessionToken, id, password } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!validateNewPassword(password)) return { success: false, error: 'Password does not meet policy' };
       // Admins may not reset the password of a privileged account (incl. their
       // own takeover protection) unless they are super_admin.
@@ -9104,7 +9151,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:delete-user', async (event, { sessionToken, id } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.users', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (id === session.user.id) return { success: false, error: 'Cannot delete current user' };
       const target = await pool.query('SELECT role, is_active FROM users WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (target.rows.length === 0) return { success: false, error: 'User not found' };
@@ -9130,7 +9177,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:list-roles', async (event, { sessionToken } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.view')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.view', 'settings.users', 'settings.roles'])) return { success: false, error: 'Permission denied' };
       const result = await pool.query(
         `SELECT id, company_id, name, description, permissions, is_system, created_at, updated_at
            FROM roles WHERE company_id = $1 OR company_id IS NULL ORDER BY name`,
@@ -9152,7 +9199,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:create-role', async (event, { sessionToken, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       if (!data || typeof data.name !== 'string' || !data.name.trim()) {
         return { success: false, error: 'Role name is required' };
       }
@@ -9171,7 +9218,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:update-role', async (event, { sessionToken, id, data } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot modify system role' };
@@ -9196,7 +9243,7 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:delete-role', async (event, { sessionToken, id } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.edit')) return { success: false, error: 'Permission denied' };
+      if (!session || !hasAnyPermission(session, ['settings.roles', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       const current = await pool.query('SELECT name, is_system FROM roles WHERE id = $1::uuid AND company_id = $2', [id, session.user.companyId]);
       if (current.rows.length === 0) return { success: false, error: 'Role not found' };
       if (current.rows[0].is_system) return { success: false, error: 'Cannot delete system role' };
@@ -9213,7 +9260,9 @@ export function registerAuthHandlers() {
   ipcMain.handle('auth:get-audit-logs', async (event, { sessionToken, filters } = {}) => {
     try {
       const session = getSession(event.sender.id, sessionToken);
-      if (!session || !hasPermission(session, 'settings.view')) return { success: false, error: 'Permission denied' };
+      // Audit trail is sensitive: the dedicated grant (or full settings
+      // administration) — plain settings.view no longer suffices.
+      if (!session || !hasAnyPermission(session, ['settings.audit_log', 'settings.edit'])) return { success: false, error: 'Permission denied' };
       let sql = `SELECT al.id, al.user_id, al.action, al.table_name, al.record_id,
                         al.old_values, al.new_values, al.ip_address, al.company_id, al.created_at,
                         u.username
@@ -9351,6 +9400,27 @@ export async function seedInitialData(adminPassword, company) {
       SELECT $1, 'مدير النظام', 'مدير النظام - صلاحيات كاملة', '["all"]', TRUE
       WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.is_system = TRUE);
     `, [companyId]);
+
+    // 2b. Seed the canonical operational roles (English names = users.role
+    // values, so login finds them by name and DB permissions win over the
+    // FALLBACK lists). Lists mirror FALLBACK_PERMISSIONS/pgliteAdapter
+    // SYSTEM_ROLES exactly (parity pinned by permissionsParity.test.ts).
+    // Previously only the Arabic admin row existed, so every Electron-
+    // seeded company silently ran on fallback permissions alone.
+    const SEED_SYSTEM_ROLES = [
+      ['manager', 'مدير', ['core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post', 'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post', 'sales.view', 'sales.create', 'sales.edit', 'sales.post', 'pos.view', 'pos.create', 'pos.post', 'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'hr.view', 'hr.create', 'hr.edit', 'hr.post', 'crm.view', 'crm.create', 'crm.edit', 'reports.view', 'reports.export', 'settings.view', 'ai.use']],
+      ['accountant', 'محاسب', ['core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post', 'inventory.view', 'inventory.post', 'sales.view', 'sales.create', 'sales.edit', 'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post', 'manufacturing.view', 'reports.view', 'reports.export', 'ai.use']],
+      ['sales_rep', 'مندوب مبيعات', ['sales.own', 'sales.create', 'sales.edit', 'pos.own', 'pos.create', 'pos.post', 'inventory.own', 'crm.own', 'crm.create', 'crm.edit', 'reports.view', 'ai.use']],
+      ['viewer', 'مطلع', ['core.view', 'accounting.view', 'inventory.view', 'sales.view', 'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view']],
+    ];
+    for (const [roleName, roleAr, rolePerms] of SEED_SYSTEM_ROLES) {
+      await client.query(
+        `INSERT INTO roles (company_id, name, description, permissions, is_system)
+         SELECT $1, $2, $3, $4, TRUE
+         WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.name = $2)`,
+        [companyId, roleName, roleAr, JSON.stringify(rolePerms)],
+      );
+    }
 
     // 3. Seed Chart of Accounts
 
@@ -9973,7 +10043,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-save', async (event, { sessionToken, id, name, databaseUrl } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }
@@ -10012,7 +10082,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-remove', async (event, { sessionToken, id } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }
@@ -10036,7 +10106,7 @@ export function registerOnboardingHandlers() {
 
   ipcMain.handle('db:connections-set-active', async (event, { sessionToken, id } = {}) => {
     try {
-      await assertVaultAllowed(event, sessionToken);
+      await assertVaultAllowed(event, sessionToken, { mutate: true });
     } catch (err) {
       return gateDenied(err);
     }

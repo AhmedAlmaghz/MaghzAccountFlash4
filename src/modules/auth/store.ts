@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { User, Permission, SessionInfo } from '@/modules/auth/types';
+import { ALL_PERMISSIONS, type User, type Permission, type SessionInfo } from '@/modules/auth/types';
 import { AuditLogger } from '@/core/audit';
 import { disposeAiSession } from '@/modules/ai/engine/sessionBoundary';
 
@@ -74,14 +74,21 @@ function getSessionFingerprint(): string | null {
   }
 }
 
+// Canonical fallback matrix — MUST stay identical to electron/dbHandler.js
+// FALLBACK_PERMISSIONS and pgliteAdapter SYSTEM_ROLES (parity pinned by
+// src/test/permissionsParity.test.ts). Manager runs daily ops incl. HR/CRM
+// but no settings administration or destructive deletes; accountant owns
+// postings incl. stock/purchase posting.
 const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
   manager: [
     'core.view', 'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view', 'inventory.create', 'inventory.edit',
+    'inventory.view', 'inventory.create', 'inventory.edit', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit', 'sales.post',
-    'pos.view', 'pos.create', 'pos.edit', 'pos.post',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'pos.view', 'pos.create', 'pos.post',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post',
+    'hr.view', 'hr.create', 'hr.edit', 'hr.post',
+    'crm.view', 'crm.create', 'crm.edit',
     'reports.view', 'reports.export',
     'settings.view',
     'ai.use',
@@ -89,9 +96,9 @@ const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
   accountant: [
     'core.view',
     'accounting.view', 'accounting.create', 'accounting.edit', 'accounting.post',
-    'inventory.view',
+    'inventory.view', 'inventory.post',
     'sales.view', 'sales.create', 'sales.edit',
-    'purchases.view', 'purchases.create', 'purchases.edit',
+    'purchases.view', 'purchases.create', 'purchases.edit', 'purchases.post',
     'manufacturing.view',
     'reports.view', 'reports.export',
     'ai.use',
@@ -109,6 +116,21 @@ const FALLBACK_PERMISSIONS: Record<string, Permission[]> = {
     'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view',
   ],
 };
+
+/**
+ * Single source for "which permissions does this role effectively have":
+ * super_admin → all; admin → all except core.edit; explicit DB list when
+ * present; otherwise the role fallback matrix above. The service-layer
+ * context (core/services/context.ts) MUST resolve through this too — it
+ * previously read the raw snapshot, so fallback-only users passed UI
+ * checks but failed service-layer ones.
+ */
+export function resolveEffectivePermissions(role: string | undefined, permissions: Permission[]): Permission[] {
+  if (role === 'super_admin') return [...ALL_PERMISSIONS];
+  if (role === 'admin') return ALL_PERMISSIONS.filter((p) => p !== 'core.edit');
+  if (permissions.length > 0) return permissions;
+  return FALLBACK_PERMISSIONS[role || ''] ?? [];
+}
 
 interface AuthState {
   user: User | null;
@@ -288,20 +310,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   hasPermission: (permission: string) => {
     const { user, permissions } = get();
     if (!user) return false;
-
+    // Role shortcuts stay permission-string agnostic (any future/new
+    // permission is granted to super_admin, and to admin except core.edit);
+    // resolveEffectivePermissions covers the list-based roles.
     if (user.role === 'super_admin') return true;
-
-    if (user.role === 'admin') {
-      const restricted: string[] = ['core.edit'];
-      return !restricted.includes(permission);
-    }
-
-    if (permissions.length > 0) {
-      return permissions.includes(permission as Permission);
-    }
-
-    const fallback = FALLBACK_PERMISSIONS[user.role] || [];
-    return fallback.includes(permission as Permission);
+    if (user.role === 'admin') return permission !== 'core.edit';
+    return resolveEffectivePermissions(user.role, permissions).includes(permission as Permission);
   },
 
   hasRole: (roles: string[]) => {

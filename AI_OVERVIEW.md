@@ -1223,6 +1223,38 @@ card default with card/execution parity via summarizeDocLinesAsync).
 Explicit user/model prices are never touched; a line with no price
 source at all fails honestly instead of booking zero.
 
+## 5aj. Phase-36 permissions completeness + alignment (2026-12-14)
+
+Audit of the whole RBAC surface (catalogue vs enforcement vs UI vs
+seeds) found and closed:
+- **Ungrantable permissions enforced in code but missing from the
+  catalogue** — inventory.post (SQL write rules), purchases.post,
+  hr.post, settings.create, settings.delete — added to the Permission
+  union, ALL_PERMISSIONS and PERMISSION_GROUPS. Dead pos.edit/
+  pos.delete (no such actions anywhere) removed.
+- **One canonical role matrix** now identical across auth-store
+  fallback, dbHandler fallback and PGlite SYSTEM_ROLES (manager gains
+  hr/crm/post rights, accountant gains stock/purchase posting,
+  sales_rep gains POS, viewer gains pos.view); Electron's fresh seed
+  also creates the four English-named system roles (it previously
+  seeded only an Arabic admin row, so Electron companies ran on
+  fallback alone). permissionsParity.test.ts pins all three copies +
+  catalogue completeness against every literal permission in
+  src+electron.
+- **Gate alignment**: user CRUD requires settings.users|settings.edit,
+  role CRUD settings.roles|settings.edit, audit logs
+  settings.audit_log|settings.edit (was settings.view — a UI-hidden
+  privilege leak), roles list widened to match the users screens that
+  consume it. DB vault mutations require settings.edit for live
+  sessions (bootstrap path preserved). UI gates mirror the same OR.
+- **Sessions**: switch-user impersonation is security-audited;
+  refresh-session re-reads permissions from the CURRENT role row and
+  kills deactivated accounts' sessions. ServiceContext now resolves
+  effective permissions (resolveEffectivePermissions in auth/store)
+  instead of the raw snapshot that silently dropped fallback roles.
+- **UX**: UsersPage role dropdowns are DB-driven (custom roles are
+  finally assignable); RolesPage permission labels follow UI language.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

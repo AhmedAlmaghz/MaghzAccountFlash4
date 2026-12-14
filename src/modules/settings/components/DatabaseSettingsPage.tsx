@@ -19,6 +19,7 @@ import { useRelayStatus } from '@/core/database/useRelayStatus';
 import { resetSessionForDatabaseSwitch } from '@/modules/settings/dbSwitchSession';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
+import { useAuthStore } from '@/modules/auth/store';
 
 /**
  * Database Settings Page — universal connections.
@@ -38,6 +39,10 @@ export const DatabaseSettingsPage: React.FC = () => {
   const addToast = useToastStore((s) => s.addToast);
 
   const isDesktop = isElectron();
+  // Vault mutations (add/activate/delete connections) repoint the whole app
+  // at another database — the backend enforces settings.edit for live
+  // sessions (bootstrap path aside); mirror it here as view-only.
+  const canEditDb = useAuthStore((s) => s.hasPermission('settings.edit'));
   const [mode, setMode] = useState<DbMode>(() => getDbMode());
   const [connections, setConnections] = useState<VaultConnectionMeta[]>([]);
   const [activeRemoteId, setActiveRemoteId] = useState<string | null>(() => getStoredActiveRemoteId());
@@ -344,13 +349,19 @@ export const DatabaseSettingsPage: React.FC = () => {
               <Globe size={16} />
               <span className="text-sm font-medium">{t('settings.database.remoteTitle')}</span>
             </div>
-            {!showForm && (
+            {canEditDb && !showForm && (
               <Button variant="ghost" size="sm" leftIcon={<Plus size={14} />} onClick={() => setShowForm(true)}>
                 {t('settings.database.addConnection')}
               </Button>
             )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">{t('settings.database.remoteDesc')}</p>
+          {!canEditDb && (
+            <p className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+              <EyeOff size={13} className="shrink-0" />
+              {t('settings.database.viewOnlyNote')}
+            </p>
+          )}
           {!isDesktop && (
             <p className="text-xs text-amber-600 dark:text-amber-400">{t('settings.database.secretOnDevice')}</p>
           )}
@@ -397,18 +408,20 @@ export const DatabaseSettingsPage: React.FC = () => {
                     <p className="text-xs text-slate-500 truncate" dir="ltr">{c.user}@{c.host}/{c.database}</p>
                     {blocked && <p className="text-[11px] text-amber-600 mt-0.5">{t('settings.database.webTcpDesc')}</p>}
                   </div>
-                  {!isActive && !blocked && (
+                  {canEditDb && !isActive && !blocked && (
                     <Button variant="ghost" size="sm" onClick={() => handleActivate(c.id)}>
                       {t('settings.database.connActivate')}
                     </Button>
                   )}
-                  <Button variant="ghost" size="sm" leftIcon={<Trash2 size={14} />} onClick={() => handleDelete(c.id)} title={t('settings.database.connDelete')} />
+                  {canEditDb && (
+                    <Button variant="ghost" size="sm" leftIcon={<Trash2 size={14} />} onClick={() => handleDelete(c.id)} title={t('settings.database.connDelete')} />
+                  )}
                 </div>
               );
             })}
           </div>
 
-          {mode === 'pg' && activeRemoteId && (
+          {canEditDb && mode === 'pg' && activeRemoteId && (
             <Button variant="secondary" size="sm" onClick={handleUseLocal}>
               {t('settings.database.useLocal')}
             </Button>

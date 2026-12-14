@@ -3853,6 +3853,7 @@
       "connDelete": "Delete connection",
       "connSaved": "Connection saved",
       "connDeleted": "Connection deleted",
+      "viewOnlyNote": "View only: adding, activating or deleting connections requires the system-settings edit permission.",
       "connActivated": "Remote connection activated",
       "connActivateFailed": "Could not activate the connection — stayed on the current database.",
       "serverDetected": "PostgreSQL server detected ({{db}}) — pick the PostgreSQL card below to connect.",
