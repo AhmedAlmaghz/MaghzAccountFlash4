@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.51.0 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.51.1 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.51.0"
+version: "0.51.1"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,21 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.51.0`
+- **Current version:** `v0.51.1`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.51.1 — Users & permissions overhaul: complete catalogue, aligned gates, hardened sessions
+
+<sub>2026-12-14</sub>
+
+- **Ungrantable permissions fixed:** `inventory.post`, `purchases.post`, `hr.post`, `settings.create` and `settings.delete` were enforced in the server and UI but absent from the permission catalogue — no custom role could ever hold them. They join the catalogue and role matrix now (dead `pos.edit`/`pos.delete` removed), guarded by a new parity test that fails on any future drift.
+- **One canonical role matrix:** identical fallback/seed lists across the renderer store, the Electron main process and the PGlite seed (manager gains HR/CRM and posting rights, accountant stock/purchase posting, sales rep POS, viewer POS view); the desktop seed now also creates the four English-named system roles instead of silently relying on fallbacks.
+- **Server gates aligned with the UI:** user management requires `settings.users`, role management `settings.roles`, audit logs `settings.audit_log` (plain `settings.view` previously sufficed over IPC, bypassing the page gate), and connection-vault mutations require `settings.edit` for live sessions — with a view-only mode in the settings page.
+- **Hardened sessions:** admin switch-user impersonation is always security-audited, session refresh reads the role's current permissions and kills deactivated accounts immediately, and the service context resolves effective permissions (including fallbacks) instead of the raw snapshot.
+- **Better UX:** the user form's role dropdown is now DB-driven (custom roles are finally assignable), and permission-group labels follow the UI language.
 
 ## v0.51.0 — Smart auto-pricing: the party's last transacted price on item selection
 
