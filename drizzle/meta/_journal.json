@@ -134,6 +134,20 @@
       "when": 1797100000000,
       "tag": "0018_soft_delete_documents",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797200000000,
+      "tag": "0019_analytics_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797300000000,
+      "tag": "0020_analytics_aggregates",
+      "breakpoints": true
     }
   ]
 }

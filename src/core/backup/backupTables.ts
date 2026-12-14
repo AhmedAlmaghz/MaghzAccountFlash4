@@ -122,6 +122,8 @@ export const DELETE_ORDER: PlannedTable[] = [
   // Multi-user sessions (drizzle/0003_sessions.sql, actively used by auth).
   // Deleted before users — sessions reference users (ON DELETE CASCADE).
   C('sessions'),
+  // Saved analytics queries reference users + companies (cascade FKs).
+  C('saved_analytics_queries'),
   C('users'),
   C('roles'),
   C('settings'),
@@ -145,6 +147,7 @@ const INSERT_TABLES = [
   'roles',
   'users',
   'sessions',
+  'saved_analytics_queries',
   'departments',
   'accounts',
   'cash_boxes',

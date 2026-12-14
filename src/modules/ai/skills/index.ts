@@ -11,6 +11,7 @@ import { taxComplianceSkill } from './taxCompliance';
 import { fixedAssetsSkill } from './fixedAssets';
 import { regionalFluencySkill } from './regionalFluency';
 import { themeDesignerSkill } from './themeDesigner';
+import { analyticsViewsExpertSkill } from './analyticsViewsExpert';
 
 /**
  * All built-in skills. Import this module once (side effect) before the chat
@@ -37,6 +38,7 @@ export function ensureSkillsRegistered(): void {
     fixedAssetsSkill,
     regionalFluencySkill,
     themeDesignerSkill,
+    analyticsViewsExpertSkill,
   ]);
   registered = true;
 }

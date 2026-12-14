@@ -49,6 +49,8 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0016_ai_batch_post_intent.sql',
       '0017_numbering_year_reset_and_uniques.sql',
       '0018_soft_delete_documents.sql',
+      '0019_analytics_views.sql',
+      '0020_analytics_aggregates.sql',
     ]);
   });
 
@@ -664,5 +666,86 @@ describe('Drizzle schema mirrors the key FK decisions (no SQL drift)', () => {
     for (const [file, re] of Object.entries(files)) {
       expect(readFileSync(join(process.cwd(), file), 'utf8'), file).toMatch(re);
     }
+  });
+});
+
+describe('0019 analytics detail views (Phase 1)', () => {
+  const m0019 = readFileSync(join(MIGRATIONS_DIR, '0019_analytics_views.sql'), 'utf-8');
+
+  it('creates every core detail view with CREATE OR REPLACE (idempotent)', () => {
+    for (const v of [
+      'v_sales_invoices_full', 'v_sales_invoice_lines_full', 'v_sales_returns_full', 'v_sales_return_lines_full',
+      'v_quotations_full', 'v_quotation_lines_full',
+      'v_purchase_invoices_full', 'v_purchase_invoice_lines_full', 'v_purchase_returns_full', 'v_purchase_return_lines_full',
+      'v_purchase_orders_full', 'v_purchase_order_lines_full',
+      'v_customers_full', 'v_suppliers_full', 'v_products_full', 'v_product_categories_full',
+      'v_stock_by_warehouse', 'v_stock_movements_full', 'v_inventory_layers_full',
+      'v_stock_adjustments_full', 'v_stock_adjustment_lines_full', 'v_warehouse_transfers_full', 'v_warehouse_transfer_lines_full',
+      'v_accounts_full', 'v_transactions_full', 'v_journal_entries_full',
+      'v_receipts_full', 'v_payments_full', 'v_cash_boxes_full', 'v_cash_box_movements',
+      'v_employees_full', 'v_attendance_full', 'v_leaves_full', 'v_payroll_runs_full', 'v_payroll_lines_full',
+      'v_end_of_service_full', 'v_departments_full',
+      'v_pos_shifts_full', 'v_pos_payments_full',
+      'v_boms_full', 'v_bom_lines_full', 'v_work_orders_full', 'v_work_order_consumptions_full',
+      'v_leads_full', 'v_opportunities_full', 'v_tasks_full', 'v_activities_full',
+      'v_tax_periods_full',
+    ]) {
+      expect(m0019, v).toMatch(new RegExp(`CREATE OR REPLACE VIEW ${v} AS`));
+    }
+  });
+
+  it('no hard tenant filter inside views (callers bind company_id=$1) and no destructive DDL', () => {
+    expect(m0019).not.toMatch(/DROP VIEW|DROP TABLE|TRUNCATE|DELETE FROM/);
+    expect(m0019).not.toMatch(/company_id\s*=\s*'/);
+  });
+
+  it('adds the Phase-0 supporting indexes idempotently', () => {
+    for (const idx of ['idx_sales_invoices_company_date', 'idx_purchase_invoices_company_supplier_date', 'idx_transactions_company_reference', 'idx_stock_movements_company_product_date']) {
+      expect(m0019).toMatch(new RegExp(`CREATE INDEX IF NOT EXISTS ${idx}`));
+    }
+  });
+
+  it('taxPeriods Drizzle definition mirrors the 0000 baseline (closes Phase-0 §7 drift)', () => {
+    const tax = readFileSync(join(process.cwd(), 'src/core/database/schema/tax.ts'), 'utf8');
+    expect(tax).toMatch(/pgTable\('tax_periods'/);
+    expect(tax).toMatch(/countryCode: varchar\('country_code', \{ length: 2 \}\)/);
+    expect(tax).toMatch(/periodType: varchar\('period_type', \{ length: 20 \}\)/);
+    expect(tax).toMatch(/filedAt: timestamp\('filed_at'/);
+  });
+});
+
+describe('0020 analytics aggregates + saved queries (Phase 2)', () => {
+  const m0020 = readFileSync(join(MIGRATIONS_DIR, '0020_analytics_aggregates.sql'), 'utf-8');
+
+  it('creates every aggregate view idempotently', () => {
+    for (const v of [
+      'v_account_monthly_movements', 'v_account_ledger', 'v_monthly_financial_summary',
+      'v_customer_ledger', 'v_supplier_ledger', 'v_ar_aging', 'v_ap_aging',
+      'v_product_performance', 'v_product_ledger',
+      'v_monthly_sales_summary', 'v_monthly_purchases_summary', 'v_monthly_sales_by_product',
+      'v_vat_operations', 'v_cash_box_monthly_summary', 'v_business_documents',
+    ]) {
+      expect(m0020, v).toMatch(new RegExp(`CREATE OR REPLACE VIEW ${v} AS`));
+    }
+  });
+
+  it('saved_analytics_queries table + owner-name unique + FK cascades', () => {
+    expect(m0020).toMatch(/CREATE TABLE IF NOT EXISTS saved_analytics_queries/);
+    expect(m0020).toMatch(/uq_saved_queries_owner_name ON saved_analytics_queries \(company_id, owner_user_id, lower\(name\)\)/);
+    expect(m0020).toMatch(/saved_analytics_queries_company_fk FOREIGN KEY \(company_id\) REFERENCES companies\(id\) ON DELETE cascade/);
+    expect(m0020).toMatch(/saved_analytics_queries_owner_fk FOREIGN KEY \(owner_user_id\) REFERENCES users\(id\) ON DELETE cascade/);
+    expect(m0020).toMatch(/spec jsonb NOT NULL/);
+  });
+
+  it('aggregates are posted-only (drafts/deleted excluded)', () => {
+    expect(m0020).toMatch(/v_ar_aging[\s\S]*?status IN \('posted','partially_paid'\) AND i\.deleted_at IS NULL/);
+    expect(m0020).toMatch(/v_vat_operations[\s\S]*?status = 'posted' AND deleted_at IS NULL/);
+  });
+
+  it('savedAnalyticsQueries Drizzle definition mirrors the SQL table', () => {
+    const an = readFileSync(join(process.cwd(), 'src/core/database/schema/analytics.ts'), 'utf8');
+    expect(an).toMatch(/pgTable\('saved_analytics_queries'/);
+    expect(an).toMatch(/spec: jsonb\('spec'\)\.notNull\(\)/);
+    expect(an).toMatch(/viewName: varchar\('view_name', \{ length: 100 \}\)\.notNull\(\)/);
   });
 });

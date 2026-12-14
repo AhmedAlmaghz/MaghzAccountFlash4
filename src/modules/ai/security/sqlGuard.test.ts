@@ -74,6 +74,15 @@ describe('sqlGuard', () => {
     expect(assertSqlOperation('SELECT * FROM customers WHERE company_id = $1 FOR UPDATE').ok).toBe(false);
   });
 
+  it('accepts analytics views only with a bound tenant predicate (Phase 4)', () => {
+    const sql = 'SELECT invoice_number, total_amount FROM v_sales_invoices_full WHERE company_id = $1::uuid AND is_deleted = false LIMIT $2';
+    expect(assertSqlOperation(sql, { params: ['co-A', 50], companyId: 'co-A' }).ok).toBe(true);
+    expect(assertSqlOperation(sql, { params: ['co-B', 50], companyId: 'co-A' }).ok).toBe(false);
+    expect(assertSqlOperation('SELECT * FROM v_monthly_sales_summary WHERE company_id = $1', { params: ['co-A'], companyId: 'co-A' }).ok).toBe(true);
+    // A look-alike non-catalog view stays rejected.
+    expect(assertSqlOperation('SELECT * FROM v_secret_view WHERE company_id = $1').ok).toBe(false);
+  });
+
   it('appends LIMIT 1000 when absent, keeps an existing LIMIT', () => {
     const unbounded = guardSqlQuery('SELECT * FROM customers WHERE company_id = $1');
     expect(unbounded.ok && unbounded.sql).toContain('LIMIT 1000');

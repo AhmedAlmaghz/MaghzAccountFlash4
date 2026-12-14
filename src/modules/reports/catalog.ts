@@ -48,6 +48,7 @@ export const REPORTS_CATALOG: ReportCatalogEntry[] = [
   // --- documents / misc ---
   { id: 'doc-invoices', titleKey: 'reports.docDetails.title', descriptionKey: 'reports.hub.docDetails.desc', icon: FileText, section: 'legal', path: '/reports/doc-invoices', color: 'from-slate-600 to-slate-700', bg: 'bg-slate-100 dark:bg-slate-800' },
   { id: 'custom-builder', titleKey: 'reports.customReportBuilder.title', descriptionKey: 'reports.hub.customReportBuilder.desc', icon: Settings, section: 'legal', path: '/reports/custom-builder', color: 'from-slate-600 to-slate-700', bg: 'bg-slate-100 dark:bg-slate-800' },
+  { id: 'analytics-explorer', titleKey: 'reports.analytics.title', descriptionKey: 'reports.analytics.subtitle', icon: Filter, section: 'finance', path: '/reports/analytics-explorer', color: 'from-cyan-600 to-cyan-700', bg: 'bg-cyan-50 dark:bg-cyan-900/20' },
 ];
 
 export const REPORT_SECTION_ORDER: ReportSection[] = ['finance', 'sales', 'purchases', 'inventory', 'manufacturing', 'hr', 'crm', 'legal'];

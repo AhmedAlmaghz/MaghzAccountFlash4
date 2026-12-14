@@ -41,6 +41,8 @@ export const reportSmartAssistantSkill: Skill = {
 | "حركة المخزون في مستودع X" | \`inventory.movements_detailed\` بـ warehouseId |
 | "ما هي فرص المبيعات المفتوحة؟" | \`crm.opportunity_pipeline\` |
 | "أعطني ملخص عام" | \`reports.dashboard\` |
+| "اعرض/حلّل حسب عميل/صنف/شهر/حساب..." (سؤال حر لا تغطيه أداة مخصصة) | \`analytics.list_views\` ← \`analytics.describe_view\` ← \`analytics.query\` (مواصفة مقيدة على المناظر، بلا SQL حر) |
+| "شغّل استعلامي المحفوظ..." | \`analytics.run_saved_query\` بالاسم أو id |
 
 ### 2. Defaults الذكية
 - **الفترة**: إذا لم يحدد المستخدم تاريخاً، استخدم **الشهر الحالي** افتراضياً

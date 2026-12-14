@@ -80,6 +80,7 @@ export const PAGE_CATALOG: PageEntry[] = [
   { key: 'reports.customer_statement', labelAr: 'كشف حساب عميل', path: '/reports/customer-statement', permission: 'reports.view' },
   { key: 'reports.supplier_statement', labelAr: 'كشف حساب مورد', path: '/reports/supplier-statement', permission: 'reports.view' },
   { key: 'reports.custom_builder', labelAr: 'تقرير مخصص', path: '/reports/custom-builder', permission: 'reports.view' },
+  { key: 'reports.analytics_explorer', labelAr: 'المستكشف التحليلي الشامل', path: '/reports/analytics-explorer', permission: 'reports.view' },
   { key: 'reports.lead_conversion', labelAr: 'تحويل العملاء', path: '/reports/lead-conversion', permission: 'reports.view' },
   { key: 'reports.opportunity_pipeline', labelAr: 'خط الفرص', path: '/reports/opportunity-pipeline', permission: 'reports.view' },
   // Settings

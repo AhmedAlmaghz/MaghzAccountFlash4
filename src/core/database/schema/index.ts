@@ -41,5 +41,11 @@ export * from './audit';
 // AI Chat Persistence
 export * from './ai';
 
+// Tax Periods (existed in 0000 baseline without a Drizzle definition — Phase 0 §7)
+export * from './tax';
+
+// Saved Analytics Queries (table from migration 0020; views stay SQL-only — Phase 0 §6)
+export * from './analytics';
+
 // Relations (if defined separately)
 // export * from './relations';

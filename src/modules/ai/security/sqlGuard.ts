@@ -12,6 +12,7 @@
  *     absent, so a forgotten WHERE can never become a cross-tenant read).
  *     This mirrors the mandatory `AND company_id = $N` rule from AGENTS.md §4.4.
  */
+import { ANALYTICS_CATALOG } from '@/core/analytics/catalog';
 
 const AI_ALLOWED_TABLES = [
   // settings / core, read-any reference tables
@@ -42,6 +43,8 @@ const AI_ALLOWED_TABLES = [
   'employees', 'payroll_runs', 'payroll_lines', 'payroll_components', 'departments', 'attendance', 'leaves', 'end_of_service',
   // crm
   'leads', 'opportunities', 'tasks', 'activities',
+  // analytics views (0019/0020) — single source: the catalog (Phase 4)
+  ...ANALYTICS_CATALOG.map((v) => v.name),
   ];
 
 export const AI_ALLOWED_TABLES_SET = new Set(AI_ALLOWED_TABLES);

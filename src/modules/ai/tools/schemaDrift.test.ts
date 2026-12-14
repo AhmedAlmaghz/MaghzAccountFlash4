@@ -94,9 +94,14 @@ describe('AI tools schema-drift gate (CI)', () => {
   const schemaTables = new Set(schema.keys());
 
   // Tables the sqlGuard allow-lists — every one must exist in the schema.
+  // Analytics views (0019/0020) are allow-listed too: they are not CREATE TABLEs,
+  // so they are satisfied by catalog membership instead (their columns are
+  // pinned by the generated snapshot in core/analytics).
   it('every sqlGuard allow-listed table exists in the schema', async () => {
     const { AI_ALLOWED_TABLES_SET } = await import('../security/sqlGuard');
-    const missing = [...AI_ALLOWED_TABLES_SET].filter((t) => !schemaTables.has(t));
+    const { ANALYTICS_CATALOG } = await import('@/core/analytics/catalog');
+    const viewNames = new Set(ANALYTICS_CATALOG.map((v) => v.name));
+    const missing = [...AI_ALLOWED_TABLES_SET].filter((t) => !schemaTables.has(t) && !viewNames.has(t));
     expect(missing, `allow-listed tables that do not exist: ${missing.join(', ')}`).toEqual([]);
   });
 

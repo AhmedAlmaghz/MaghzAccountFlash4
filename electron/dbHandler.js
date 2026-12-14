@@ -791,6 +791,21 @@ const SQL_MODULE_TABLE_RULES = [
   { module: 'crm', tables: ['leads', 'opportunities', 'tasks', 'activities'] },
   { module: 'manufacturing', tables: ['boms', 'bom_lines', 'work_orders', 'work_order_consumptions'] },
   { module: 'ai', tables: ['ai_chat_sessions', 'ai_chat_messages'] },
+  // Analytics views (migrations 0019/0020): read-only projections.
+  // writePermissions [] denies every write at this layer (views are not
+  // updatable anyway); reads accept the owning module view/own or reports.view.
+  { module: 'sales', tables: ['v_sales_invoices_full', 'v_sales_invoice_lines_full', 'v_sales_returns_full', 'v_sales_return_lines_full', 'v_quotations_full', 'v_quotation_lines_full', 'v_customers_full', 'v_customer_ledger', 'v_ar_aging', 'v_monthly_sales_summary', 'v_monthly_sales_by_product'], readPermissions: ['sales.view', 'sales.own', 'reports.view'], writePermissions: [] },
+  { module: 'purchases', tables: ['v_purchase_invoices_full', 'v_purchase_invoice_lines_full', 'v_purchase_returns_full', 'v_purchase_return_lines_full', 'v_purchase_orders_full', 'v_purchase_order_lines_full', 'v_suppliers_full', 'v_supplier_ledger', 'v_ap_aging', 'v_monthly_purchases_summary'], readPermissions: ['purchases.view', 'purchases.own', 'reports.view'], writePermissions: [] },
+  { module: 'accounting', tables: ['v_accounts_full', 'v_transactions_full', 'v_journal_entries_full', 'v_receipts_full', 'v_payments_full', 'v_cash_boxes_full', 'v_cash_box_movements', 'v_account_monthly_movements', 'v_account_ledger', 'v_monthly_financial_summary', 'v_vat_operations', 'v_cash_box_monthly_summary', 'v_business_documents', 'v_tax_periods_full'], readPermissions: ['accounting.view', 'accounting.own', 'reports.view'], writePermissions: [] },
+  { module: 'inventory', tables: ['v_products_full', 'v_product_categories_full', 'v_stock_by_warehouse', 'v_stock_movements_full', 'v_inventory_layers_full', 'v_stock_adjustments_full', 'v_stock_adjustment_lines_full', 'v_warehouse_transfers_full', 'v_warehouse_transfer_lines_full', 'v_product_performance', 'v_product_ledger'], readPermissions: ['inventory.view', 'inventory.own', 'reports.view'], writePermissions: [] },
+  { module: 'hr', tables: ['v_employees_full', 'v_attendance_full', 'v_leaves_full', 'v_payroll_runs_full', 'v_payroll_lines_full', 'v_end_of_service_full', 'v_departments_full'], readPermissions: ['hr.view', 'hr.own', 'reports.view'], writePermissions: [] },
+  { module: 'pos', tables: ['v_pos_shifts_full', 'v_pos_payments_full'], readPermissions: ['pos.view', 'pos.own', 'reports.view'], writePermissions: [] },
+  { module: 'manufacturing', tables: ['v_boms_full', 'v_bom_lines_full', 'v_work_orders_full', 'v_work_order_consumptions_full'], readPermissions: ['manufacturing.view', 'manufacturing.own', 'reports.view'], writePermissions: [] },
+  { module: 'crm', tables: ['v_leads_full', 'v_opportunities_full', 'v_tasks_full', 'v_activities_full'], readPermissions: ['crm.view', 'crm.own', 'reports.view'], writePermissions: [] },
+  { module: 'settings', tables: ['v_units_full', 'v_product_types_full', 'v_branches_full'], readPermissions: ['settings.view', 'reports.view'], writePermissions: [] },
+  // Saved explorer queries: small CRUD through the generic channel; owner
+  // scoping stays in the SQL predicates (owner_user_id = session user).
+  { module: 'reports', tables: ['saved_analytics_queries'], readPermissions: ['reports.view', 'reports.custom'], writePermissions: ['reports.view', 'reports.custom'] },
 ];
 
 const TABLE_TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
@@ -1020,7 +1035,11 @@ function assertSqlAuthorized(session, sql, params, {
     if (write && !readOnly) {
       if (rule.writeAny && !hasDelete) continue;
       const required = hasDelete
-        ? [DELETE_AS_EDIT_TABLES.has(name) ? `${rule.module}.edit` : `${rule.module}.delete`]
+        // saved_analytics_queries: owner-scoped rows deleted with the same
+        // reports.view/custom right that created them (no reports.delete exists).
+        ? (name === 'saved_analytics_queries'
+            ? (rule.writePermissions || [`${rule.module}.edit`])
+            : [DELETE_AS_EDIT_TABLES.has(name) ? `${rule.module}.edit` : `${rule.module}.delete`])
         : (rule.writePermissions || moduleWritePermissions(rule.module));
       if (!required.some((p) => hasPermission(session, p))) throw new Error('Permission denied');
     } else if (!rule.readAny) {
@@ -8961,6 +8980,7 @@ export function registerAuthHandlers() {
     { table: 'document_sequences', scope: { type: 'company' } },
     // Multi-user sessions (drizzle/0003_sessions.sql) — deleted before users.
     { table: 'sessions', scope: { type: 'company' } },
+    { table: 'saved_analytics_queries', scope: { type: 'company' } },
     { table: 'users', scope: { type: 'company' } },
     { table: 'roles', scope: { type: 'company' } },
     { table: 'settings', scope: { type: 'company' } },
@@ -8972,7 +8992,7 @@ export function registerAuthHandlers() {
   // src/core/backup/backupTables.ts — SET NULL relations still enforce
   // existence on insert, so this is NOT the reverse of BACKUP_PLAN).
   const BACKUP_INSERT_ORDER = [
-    'companies', 'currencies', 'units', 'branches', 'roles', 'users', 'sessions',
+    'companies', 'currencies', 'units', 'branches', 'roles', 'users', 'sessions', 'saved_analytics_queries',
     'departments', 'accounts', 'cash_boxes', 'cost_centers', 'vat_settings',
     'default_accounts', 'document_sequences', 'settings', 'tax_periods', 'payroll_components',
     'product_types', 'product_categories', 'warehouses', 'products', 'product_units', 'boms',

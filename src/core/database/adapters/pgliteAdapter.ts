@@ -118,6 +118,8 @@ import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
 import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
 import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
 import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.sql?raw';
+import schemaAnalyticsViews from '@root/drizzle/0019_analytics_views.sql?raw';
+import schemaAnalyticsAggregates from '@root/drizzle/0020_analytics_aggregates.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -152,6 +154,11 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
   // 0018: soft-delete columns (deleted_at/by/reason) on the 8 document tables.
   { name: '0018_soft_delete_documents', sql: schemaSoftDeleteDocuments },
+  // 0019: analytics detail views (v_*) + supporting indexes — read contract
+  // for reports explorer + AI analytics tools (see docs_dev audit §8).
+  { name: '0019_analytics_views', sql: schemaAnalyticsViews },
+  // 0020: analytics aggregates/ledgers/aging/VAT + saved_analytics_queries table.
+  { name: '0020_analytics_aggregates', sql: schemaAnalyticsAggregates },
 ];
 
 /**
