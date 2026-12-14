@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.50.1 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.51.0 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.50.1"
+version: "0.51.0"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,19 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.50.1`
+- **Current version:** `v0.51.0`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.51.0 — Smart auto-pricing: the party's last transacted price on item selection
+
+<sub>2026-12-14</sub>
+
+- **Last actual price fills itself in:** picking a product on a sales or purchase document (and quotations, returns, purchase orders) now pulls the most recent price transacted with the selected customer or supplier for that product — posted documents only — correctly converted across units and currencies, preferring same-unit history. First-ever transaction falls back to the product card default (`salePrice` / `costPrice`).
+- **Smarter editing:** switching customer/supplier or unit re-prices only untouched lines, a hint under the line shows the price source and date, and prices typed by the user or loaded from a saved document are never overwritten. POS patches the cart line to the customer's last price without slowing the tap.
+- **In AI tools:** unit price became optional — the model only sends prices the user actually stated, and the server fills the rest from the trusted chain (party's last price → unit catalog price → product card default), with approval cards showing exactly the totals that will execute.
 
 ## v0.50.1 — Backup restore repaired; AI provider host allow-list abolished
 

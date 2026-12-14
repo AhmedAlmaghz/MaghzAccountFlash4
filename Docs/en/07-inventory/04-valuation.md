@@ -6,7 +6,7 @@ slug: "en/07-inventory/04-valuation"
 group: "Inventory"
 language: "en"
 created: 2026-09-20
-version: "0.50.1"
+version: "0.51.0"
 author: "Ahmed Almaghz"
 ---
 

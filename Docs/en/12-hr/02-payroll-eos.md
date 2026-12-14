@@ -6,7 +6,7 @@ slug: "en/12-hr/02-payroll-eos"
 group: "Human Resources"
 language: "en"
 created: 2026-09-12
-version: "0.50.1"
+version: "0.51.0"
 author: "Ahmed Almaghz"
 ---
 

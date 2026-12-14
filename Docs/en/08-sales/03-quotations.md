@@ -6,7 +6,7 @@ slug: "en/08-sales/03-quotations"
 group: "Sales & Collections"
 language: "en"
 created: 2026-09-12
-version: "0.50.1"
+version: "0.51.0"
 author: "Ahmed Almaghz"
 ---
 
