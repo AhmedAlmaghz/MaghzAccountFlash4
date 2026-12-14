@@ -6,7 +6,7 @@ slug: "en/09-purchases/01-suppliers"
 group: "Purchases & Suppliers"
 language: "en"
 created: 2026-09-12
-version: "0.51.1"
+version: "0.51.2"
 author: "Ahmed Almaghz"
 ---
 

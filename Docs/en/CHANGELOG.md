@@ -1,11 +1,11 @@
 ---
 title: "Release History"
 sidebarTitle: "Release History"
-description: "How the system evolved from v0.15.18 to v0.51.1 — every change that touches behaviour you can see."
+description: "How the system evolved from v0.15.18 to v0.51.2 — every change that touches behaviour you can see."
 slug: "en/CHANGELOG"
 language: "en"
 group: "Video Scripts & Release History"
-version: "0.51.1"
+version: "0.51.2"
 author: "Ahmed Almaghz"
 created: 2026-09-20
 ---
@@ -16,11 +16,20 @@ created: 2026-09-20
 **Why read this file?** Because a lot of "strange behaviour" is a feature added in a given release, or a bug fixed in the last one. Knowing what changed and when saves you a full diagnosis.
 </Info>
 
-- **Current version:** `v0.51.1`
+- **Current version:** `v0.51.2`
 - **Source of truth:** `package.json` — no number in any document overrides it
 - **Versioning policy:** `MAJOR.MINOR.PATCH` — details at the end of this page
 
 ---
+
+## v0.51.2 — Password-policy unification, shared reference reads, last-price repairs
+
+<sub>2026-12-14</sub>
+
+- **One correct password policy everywhere:** messages claimed "8 characters" while every layer enforced 12, and Arabic-Indic digits never counted as digits. A single canonical rule (12+ chars with a letter and a digit — Latin or Arabic) now backs the server validator, all forms and the onboarding wizard, with a live checklist under password fields and every stale 6/8-char message corrected.
+- **Shared reference data visible to everyone:** customers/suppliers vanished for new users because balance JOINs demanded unrelated modules' view rights. Catalog reads are now authorized at the endpoint, load failures surface as toasts instead of silent empties, and renaming/deleting a role with assigned users is refused instead of silently severing their permissions.
+- **Clearer cross-device AI keys:** provider/model settings were always shared via the database; only the device-encrypted key differs. The blocked chat state now distinguishes "no key" from "key saved on another device — paste once here", and the foreign-envelope warning renders on desktop too (it was trapped in the browser-only block).
+- **Last-transaction pricing repaired** (sales, purchases, AI): diagnosed live against a real schema — draft-tier fallback when no posted history exists, dedicated endpoint-gated RPCs bypassing raw-channel rejections, price resolution timed after the line's unit is known, and catalog-copied prices in AI tools overridden by the party's last price with a card note.
 
 ## v0.51.1 — Users & permissions overhaul: complete catalogue, aligned gates, hardened sessions
 
