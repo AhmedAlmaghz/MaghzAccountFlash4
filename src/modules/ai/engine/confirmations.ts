@@ -60,6 +60,14 @@ export function hasExhaustedRetries(attempts: Map<string, number>, toolName: str
  * Writes use writeAttemptKey on the same cleaned args.
  */
 export function readAttemptKey(toolName: string, args: unknown): string {
+  // Pagination CAP alone must not mint a fresh key (live 2026-12-15: the
+  // model alternated limit:10 / no-limit on the same search and evaded the
+  // loop guard every other cycle). `page` stays in the key — paging to the
+  // NEXT page is a legitimate different read; only the row cap is dropped
+  // (a replayed superset result is a safe substitute for a smaller cap).
+  const capped = (args && typeof args === 'object' && !Array.isArray(args))
+    ? Object.fromEntries(Object.entries(args as Record<string, unknown>).filter(([k]) => k !== 'limit'))
+    : args;
   const stable = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.map(stable);
     if (v && typeof v === 'object') {
@@ -74,5 +82,5 @@ export function readAttemptKey(toolName: string, args: unknown): string {
     }
     return v;
   };
-  return `${toolName}::${stableStringify(stable(cleanArgs(args)))}`;
+  return `${toolName}::${stableStringify(stable(cleanArgs(capped)))}`;
 }

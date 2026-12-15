@@ -216,4 +216,34 @@ describe('toolRouter — dynamic tool routing (Phase 0.1 / Stage-3 gate)', () =>
       expect(routed.tools.length).toBe(11);
     });
   });
+
+  // Live 2026-12-15: "كشف حركة التمر باللوز في المبيعات" looped 75 steps —
+  // inventory.product_ledger was never advertised (no inventory keyword,
+  // and even when discovered it ranked below the cap slice).
+  describe('movement intent pinning + adaptive priority (2026-12-15 loop fix)', () => {
+    it('movement requests advertise the ledger/sales-by-product tools within the cap', () => {
+      seedRegistry();
+      registerTool(makeTool('inventory.product_ledger', 'inventory.view'));
+      registerTool(makeTool('inventory.get_products', 'inventory.view'));
+      registerTool(makeTool('sales.sales_by_product', 'sales.view'));
+      registerTool(makeTool('purchases.purchases_by_product', 'purchases.view'));
+      const routed = routeToolsForCycle([userMsg('كشف حركة التمر باللوز في المبيعات')]);
+      const names = routed.tools.map((t) => t.name);
+      expect(routed.tools.length).toBeLessThanOrEqual(MAX_ADVERTISED_TOOLS);
+      expect(names).toContain('inventory.product_ledger');
+      expect(names).toContain('sales.sales_by_product');
+      expect(names).toContain('inventory.get_products');
+    });
+
+    it('adaptive extras (found via app.find_tools) outrank broad intent domains in the slice', () => {
+      seedRegistry();
+      for (let i = 0; i < 50; i++) registerTool(makeTool(`reports.extra_${i}`, 'reports.view'));
+      const routed = routeToolsForCycle(
+        [userMsg('تقرير تحليل شامل قارن النمو ورواتب الموظفين')],
+        new Set(['hr.tool_19']),
+      );
+      expect(routed.dropped).toBeGreaterThan(0);
+      expect(routed.tools.map((t) => t.name)).toContain('hr.tool_19');
+    });
+  });
 });

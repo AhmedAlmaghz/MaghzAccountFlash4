@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planRequest, renderPlannedSlots, extractJournalLegs } from './requestPlanner';
+import { planRequest, renderPlannedSlots, extractJournalLegs, extractEntityQuery } from './requestPlanner';
 
 describe('requestPlanner — deterministic per-request planning', () => {
   it('plans a cash sales invoice: intent + tool + cash + qty/price + 3 entity requests', () => {
@@ -199,6 +199,16 @@ describe('requestPlanner — deterministic per-request planning', () => {
     const texts = p.entityRequests.map((e) => e.text);
     expect(texts).toContain('ابو العز');
     expect(texts.every((t) => !t.includes('فاتوره'))).toBe(true);
+  });
+
+  it('report-read "كشف حركة X في المبيعات" resolves the PRODUCT only (live 2026-12-15)', () => {
+    // Was: intent=sales.invoice → customer+product requests over the whole
+    // blob "كشف حركه التمر باللوز" → both "missing" → poisoned block derailed
+    // the task into a create-a-customer conversation.
+    const p = planRequest('كشف حركة التمر باللوز في المبيعات');
+    expect(p.entityRequests.map((e) => e.kind)).toEqual(['product']);
+    expect(p.entityRequests[0].text).toBe('التمر باللوز');
+    expect(extractEntityQuery('كشف حركة التمر باللوز في المبيعات')).toBe('التمر باللوز');
   });
 
   it('routes work-order state changes to update (never to journals)', () => {
