@@ -289,6 +289,13 @@ const QUERY_STRIP = new Set([
   // Price words + bare numbers are slots, not names ("بسعر 300" must not
   // dilute "ابو العز"; codes like WH-001 survive — they are not pure digits).
   'سعر', 'بسعر', 'مبلغ', 'بمبلغ', 'مقدار', 'بمقدار', 'قيمه', 'بقيمه',
+  // Report-read verbs (normalized forms): live 2026-12-15 — "كشف حركة التمر
+  // باللوز في المبيعات" searched the WHOLE blob as a customer AND product
+  // name, both "missing", and the poisoning block derailed the whole task.
+  'كشف', 'حركه', 'حركات', 'كشوف', 'كشوفات', 'تقرير', 'تقارير', 'اعرض',
+  'اظهر', 'بيان', 'تفاصيل', 'ملخص', 'تحليل', 'اجمالي', 'مجموع', 'هات',
+  // Definite (الـ) forms of the same command/doc vocabulary.
+  'المبيعات', 'المشتريات', 'الكشف', 'الحركه', 'الحركات', 'التقرير', 'التقارير',
 ]);
 
 /** Pure-number tokens carry no name signal (amounts, years, counts). */
@@ -596,6 +603,19 @@ export function planRequest(rawText: string): PlannedRequest {
   if (date) slots.date = date;
 
   const kinds = needsFor(intent);
+  // Report-read override (live 2026-12-15): "كشف حركة الصنف في المبيعات" is a
+  // READ, but detectIntent sees مبيعات → sales.invoice → needsFor demands a
+  // CUSTOMER that the request never mentions. The missing-customer verdict
+  // then derails the model into create-a-customer talk. For pure report
+  // reads (no action verb at all) resolve only the kind actually named:
+  // movement → product; account statement → the party side; anything else
+  // → no pre-resolution (the model searches mid-chain itself).
+  const isReportRead = /كشف|تقرير|اعرض|اظهر|بيان|ملخص/.test(norm) && !ACTION_RE.test(norm);
+  if (isReportRead) {
+    kinds.length = 0;
+    if (/حركه|حركات/.test(norm)) kinds.push('product');
+    else if (/حساب/.test(norm)) kinds.push(intent === 'purchases.invoice' ? 'supplier' : 'customer');
+  }
   // Cash invoices need the treasury too — same full-text blob, the box
   // family scores it independently (no name segmentation attempted).
   if ((intent === 'sales.invoice' || intent === 'purchases.invoice') && slots.paymentType === 'cash') {

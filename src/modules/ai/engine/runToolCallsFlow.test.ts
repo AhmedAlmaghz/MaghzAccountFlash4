@@ -22,6 +22,7 @@ vi.mock('../jev/jevPostingGuard', () => ({
 vi.mock('./cardResolvers', () => ({ resolveArgsForCard: mocks.resolveArgsForCard }));
 
 import { runToolCallsStage, type ToolCallsDeps } from './runToolCalls';
+import { readAttemptKey } from './confirmations';
 
 const READ_DEF = { name: 'read.balance', dangerLevel: 'read', labelAr: 'الرصيد' };
 const WRITE_DEF = {
@@ -89,7 +90,8 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     expect(cont).toBe(true);
     expect(mocks.executeToolCall).toHaveBeenCalledWith('read.balance', {}, expect.anything());
     expect(deps.advertiseToolName).toHaveBeenCalledWith('read.balance');
-    expect(deps.setReadCacheEntry).toHaveBeenCalledOnce();
+    // Pre-set (loop guard) + post-store of the compacted result text (replay cache).
+    expect(deps.setReadCacheEntry).toHaveBeenCalledTimes(2);
     expect(deps.addMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'tool',
@@ -114,7 +116,7 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     );
   });
 
-  it('identical read with no intervening write: dedupe nudge instead of re-execution', async () => {
+  it('identical read with no intervening write: replays the stored result instead of re-execution (2026-12-15 loop fix)', async () => {
     const { deps, state } = fakeDeps({
       getReadCacheEntry: vi.fn(() => ({ sinceWrite: 5 })),
       writeCounter: vi.fn(() => 5),
@@ -123,11 +125,46 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     expect(cont).toBe(true);
     expect(mocks.executeToolCall).not.toHaveBeenCalled();
     expect(String(state.history[0]?.content)).toContain('كررت نفس الاستدعاء');
+    expect(String(state.history[0]?.content)).toContain('نتيجته المخزّنة');
+    // Replay is a SUCCESS card (the data is valid) — an error card taught
+    // weak models to retry the same call forever.
     expect(deps.addMessage).toHaveBeenCalledWith(
       expect.objectContaining({
-        toolCall: expect.objectContaining({ status: 'error' }),
+        toolCall: expect.objectContaining({ status: 'success' }),
       }),
     );
+  });
+
+  it('identical read with stored text: replays the data and escalates the directive on repeat', async () => {
+    const { deps, state } = fakeDeps({
+      getReadCacheEntry: vi.fn(() => ({ sinceWrite: 5, resultText: 'بيانات الصنف السابقة كاملة', dupCount: 1 })),
+      writeCounter: vi.fn(() => 5),
+    });
+    const cont = await runToolCallsStage(deps, [tc()], 7);
+    expect(cont).toBe(true);
+    expect(mocks.executeToolCall).not.toHaveBeenCalled();
+    const content = String(state.history[0]?.content);
+    expect(content).toContain('بيانات الصنف السابقة كاملة');
+    expect(content).toContain('⛔ كررت نفس الاستدعاء 2 مرات');
+    expect(deps.setReadCacheEntry).toHaveBeenCalledWith(expect.any(String), 5, 'بيانات الصنف السابقة كاملة', 2);
+  });
+
+  it('third identical replay trips the circuit breaker: loop stops for finalization', async () => {
+    const { deps, state } = fakeDeps({
+      getReadCacheEntry: vi.fn(() => ({ sinceWrite: 5, resultText: 'بيانات سابقة', dupCount: 2 })),
+      writeCounter: vi.fn(() => 5),
+    });
+    const cont = await runToolCallsStage(deps, [tc()], 7);
+    expect(mocks.executeToolCall).not.toHaveBeenCalled();
+    expect(String(state.history[0]?.content)).toContain('بيانات سابقة');
+    expect(cont).toBe(false);
+  });
+
+  it('readAttemptKey ignores limit-only variation but keeps page (2026-12-15 evasion fix)', () => {
+    expect(readAttemptKey('inventory.get_products', { search: 'تمر', limit: 10 }))
+      .toBe(readAttemptKey('inventory.get_products', { search: 'تمر' }));
+    expect(readAttemptKey('inventory.get_products', { search: 'تمر', page: 1 }))
+      .not.toBe(readAttemptKey('inventory.get_products', { search: 'تمر', page: 2 }));
   });
 
   it('same read after a successful write (counter moved): executes again', async () => {

@@ -41,8 +41,8 @@ export interface ToolCallsDeps {
   touchProgress: () => void;
   /** Adaptive expansion: remember a called tool for the next cycle. */
   advertiseToolName: (name: string) => void;
-  getReadCacheEntry: (key: string) => { sinceWrite: number } | undefined;
-  setReadCacheEntry: (key: string, sinceWrite: number) => void;
+  getReadCacheEntry: (key: string) => { sinceWrite: number; resultText?: string; dupCount?: number } | undefined;
+  setReadCacheEntry: (key: string, sinceWrite: number, resultText?: string, dupCount?: number) => void;
   writeCounter: () => number;
   /** Fold a zero-result batch into the streak counter; returns the new total. */
   addZeroResultSearches: (n: number) => number;
@@ -133,36 +133,57 @@ export async function runToolCallsStage(
   // twice in one stretch with NO successful write in between is a loop.
   // The write counter resets the guard after any successful write, so a
   // legitimate re-read after changed data still executes.
-  const dedupedReads: Array<{ tc: LlmCompletionData['toolCalls'][number]; cached?: string }> = [];
+  const dedupedReads: Array<{ tc: LlmCompletionData['toolCalls'][number]; cachedText?: string; dup?: number }> = [];
   for (const tc of readCalls) {
     // Normalized dedup key — a spelling-variant re-search hits the
     // guard instead of a fresh fetch.
     const key = readAttemptKey(tc.name, tc.arguments);
     const entry = deps.getReadCacheEntry(key);
     if (entry && entry.sinceWrite === deps.writeCounter()) {
-      dedupedReads.push({
-        tc,
-        cached:
-          '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.',
-      });
+      // REPLAY, don't error (live 2026-12-15): returning an error for a
+      // duplicate read taught weak models to retry the same call forever
+      // (75-step log). Replaying the stored result as success gives the
+      // model its data AND a directive to move to the next step; dupCount
+      // escalates the directive when it repeats anyway.
+      const dup = (entry.dupCount ?? 0) + 1;
+      const cachedText = entry.resultText
+        ?? '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.';
+      deps.setReadCacheEntry(key, entry.sinceWrite, entry.resultText, dup);
+      dedupedReads.push({ tc, cachedText, dup });
       continue;
     }
     deps.setReadCacheEntry(key, deps.writeCounter());
     dedupedReads.push({ tc });
   }
 
-  // The cached identical call is NOT re-executed — the previous result
-  // stands and the model receives the nudge as its tool result.
+  // The cached identical call is NOT re-executed — its stored result is
+  // replayed as this call's tool result (see directive added below).
   const executed = await Promise.all(
     dedupedReads
-      .filter((r) => !r.cached)
+      .filter((r) => !r.cachedText)
       .map(async ({ tc }) => ({ tc, outcome: await executeToolCall(tc.name, tc.arguments, deps.ctx) })),
   );
-  const readOutcomes = dedupedReads.map(({ tc, cached }) =>
-    cached
-      ? { tc, outcome: { ok: false as const, error: cached, errorClass: undefined } }
-      : (executed.find((e) => e.tc === tc) as { tc: typeof tc; outcome: Awaited<ReturnType<typeof executeToolCall>> }),
+  const readOutcomes: Array<{
+    tc: LlmCompletionData['toolCalls'][number];
+    outcome?: Awaited<ReturnType<typeof executeToolCall>>;
+    cachedText?: string;
+    dup?: number;
+  }> = dedupedReads.map(({ tc, cachedText, dup }) =>
+    cachedText
+      ? { tc, cachedText, dup }
+      : { tc, outcome: (executed.find((e) => e.tc === tc) as { tc: typeof tc; outcome: Awaited<ReturnType<typeof executeToolCall>> }).outcome },
   );
+  // Store compact result texts so a later identical read can replay them.
+  for (const entry of readOutcomes) {
+    if (entry.outcome?.ok) {
+      deps.setReadCacheEntry(
+        readAttemptKey(entry.tc.name, entry.tc.arguments),
+        deps.writeCounter(),
+        compactToolResultForLlm(entry.outcome.result),
+        0,
+      );
+    }
+  }
   if (myEpoch !== deps.currentEpoch()) return false;
   deps.touchProgress();
 
@@ -172,16 +193,24 @@ export async function runToolCallsStage(
   // FORCED nudge to stop searching, tell the user what is missing,
   // and ask whether to create it.
   let zeroResultCount = 0;
-  for (const { outcome } of readOutcomes) {
-    const text = outcome.ok ? compactToolResultForLlm(outcome.result) : '';
+  for (const { outcome, cachedText } of readOutcomes) {
+    const text = outcome?.ok ? compactToolResultForLlm(outcome.result) : (cachedText ?? '');
     if (/❌ لا توجد نتائج|لا توجد نتائج|empty|0 نتيج/.test(text)) zeroResultCount++;
   }
   const zeroResultSearches = deps.addZeroResultSearches(zeroResultCount);
 
-  for (const { tc, outcome } of readOutcomes) {
-    const summary = outcome.ok ? summarizeResult(outcome.result) : (outcome.error ?? 'خطأ');
+  for (const { tc, outcome, cachedText, dup } of readOutcomes) {
+    const isReplay = !!cachedText;
+    const summary = isReplay
+      ? 'نتيجة مخزّنة من استدعاء سابق مطابق'
+      : outcome?.ok ? summarizeResult(outcome.result) : (outcome?.error ?? 'خطأ');
+    const replayDirective = isReplay
+      ? ((dup ?? 1) >= 2
+          ? `\n\n⛔ كررت نفس الاستدعاء ${dup} مرات — البيانات كاملة أمامك الآن ولن تتغير. الاستدعاء التالي يجب أن يكون خطوة تنفيذية مختلفة (أداة الكشف/التقرير التي تحتاجها أو عرض النتيجة للمستخدم) — تكرار هذا البحث لن يضيف شيئاً.`
+          : '\n\n🔁 كررت نفس الاستدعاء بنفس المعطيات — هذه نتيجته المخزّنة وهي صالحة كاملة. لا تعيد هذا الاستدعاء؛ نفّذ الخطوة التالية من الطلب مباشرة بأداة مختلفة.')
+      : '';
     const forced =
-      zeroResultSearches >= 3 && outcome.ok
+      zeroResultSearches >= 3 && (outcome?.ok || isReplay)
         ? '\n\n⚠️ توقفت عدة عمليات بحث بلا نتائج في هذا الطلب — توقف عن البحث الآن: أخبر المستخدم بالأسماء غير الموجودة واسأله "أتريد إنشاءها؟" ثم نفّذ الإنشاء عند موافقته، أو أكمل الجزء الممكن من الطلب. تكرار البحث لن يغير النتيجة.'
         : '';
 
@@ -194,7 +223,7 @@ export async function runToolCallsStage(
         toolName: tc.name,
         label: resolveTool(tc.name)?.labelAr ?? tc.name,
         args: tc.arguments,
-        status: outcome.ok ? 'success' : 'error',
+        status: (outcome?.ok || isReplay) ? 'success' : 'error',
         dangerLevel: 'read',
         resultSummary: summary,
       },
@@ -205,16 +234,18 @@ export async function runToolCallsStage(
     // next step instead of parroting the raw error string.
     deps.pushHistory({
       role: 'tool',
-      content: outcome.ok
-        ? compactToolResultForLlm(outcome.result) + forced
-        : `خطأ: ${outcome.error}${outcome.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : ''}`,
+      content: isReplay
+        ? cachedText! + replayDirective + forced
+        : outcome?.ok
+          ? compactToolResultForLlm(outcome.result) + forced
+          : `خطأ: ${outcome?.error ?? 'خطأ'}${outcome?.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : ''}`,
       tool_call_id: tc.id,
     });
 
     // Tool discovery (app.find_tools): the model explicitly asked for
     // these tools — their names ride adaptive expansion into the NEXT
     // cycle.
-    if (outcome.ok && tc.name === 'app.find_tools') {
+    if (outcome?.ok && tc.name === 'app.find_tools') {
       for (const name of discoveredToolNamesFromResult(outcome.result)) {
         if (resolveTool(name)) deps.advertiseToolName(name);
       }
@@ -374,6 +405,12 @@ export async function runToolCallsStage(
     // Stop loop — waiting for user confirmation
     return false;
   }
+
+  // CIRCUIT BREAKER (2026-12-15 loop fix): a read replayed for the third
+  // time with no intervening write carries no new information — stop the
+  // loop here and let finalization answer from the data already gathered,
+  // instead of burning the whole step budget on identical retries.
+  if (dedupedReads.some((r) => (r.dup ?? 0) >= 3)) return false;
 
   // Reads only — the loop continues.
   return true;

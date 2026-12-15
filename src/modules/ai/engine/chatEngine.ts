@@ -167,7 +167,7 @@ class ChatEngine {
    * nudge instead of a wasted execution. writeCounter increments on every
    * successful write so legitimate re-reads after changed data still run.
    */
-  private readCallCache = new Map<string, { sinceWrite: number }>();
+  private readCallCache = new Map<string, { sinceWrite: number; resultText?: string; dupCount?: number }>();
   private writeCounter = 0;
   /** عدد عمليات البحث عديمة النتيجة في هذا الطلب (لتحفيز التوقف والسؤال). */
   private zeroResultSearches = 0;
@@ -840,7 +840,7 @@ class ChatEngine {
       touchProgress: () => this.touchProgress(),
       advertiseToolName: (name) => { this.extraAdvertisedTools.add(name); },
       getReadCacheEntry: (key) => this.readCallCache.get(key),
-      setReadCacheEntry: (key, sinceWrite) => { this.readCallCache.set(key, { sinceWrite }); },
+      setReadCacheEntry: (key, sinceWrite, resultText, dupCount) => { this.readCallCache.set(key, { sinceWrite, resultText, dupCount }); },
       writeCounter: () => this.writeCounter,
       addZeroResultSearches: (n) => {
         this.zeroResultSearches += n;

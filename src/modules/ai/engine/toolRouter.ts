@@ -133,6 +133,10 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
     keywords: [
       'مخزن', 'مخازن', 'مخزون', 'منتج', 'منتجات', 'صنف', 'أصناف', 'مستودع', 'مستودعات',
       'جرد', 'تحويل مخزني', 'تسويات', 'كرتون', 'درزن', 'كميات', 'تالفة', 'راكد',
+      // Movement/ledger reads (live 2026-12-15): "كشف حركة التمر باللوز في
+      // المبيعات" routed sales only — inventory.product_ledger stayed
+      // invisible and the model looped on product search instead.
+      'حركة', 'حركات', 'كشف حركة', 'دفتر صنف', 'رصيد صنف',
     ],
   },
   {
@@ -298,6 +302,18 @@ function keywordMatches(normText: string, tokens: Set<string>, keywordRaw: strin
   return normText.includes(k);
 }
 
+/**
+ * Movement/ledger intents pin their tools to the head of the advertised set
+ * (live 2026-12-15): product_ledger sits late in registry order inside a
+ * ~25-tool inventory tier, so the 48-cap slice dropped it cycle after cycle
+ * and the model kept re-searching for a tool it could not call.
+ */
+const MOVEMENT_PINNED_TOOLS: readonly string[] = [
+  'inventory.product_ledger', 'inventory.get_products',
+  'sales.sales_by_product', 'purchases.purchases_by_product',
+];
+const MOVEMENT_PIN_RE = /حركه|حركات|كشف/;
+
 /** Compute the routed tool set for a cycle. */
 export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: ReadonlySet<string> = new Set()): RoutedTools {
   const visible = getVisibleTools();
@@ -332,7 +348,8 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
   // post → voucher chains), so their DOMAINS stay routed even when the
   // follow-up carries no keywords at all ("تابع", "استمر", "تمام").
   // Keyword matching alone would drop the whole workflow mid-chain.
-  for (const called of recentCalledToolNames(messages, 6)) {
+  const recentCalled = recentCalledToolNames(messages, 6);
+  for (const called of recentCalled) {
     if (visibleByName.has(called)) selected.add(called);
     for (const group of DOMAIN_GROUPS) {
       if (matchedGroups.includes(group)) continue;
@@ -351,6 +368,18 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
     if (visibleByName.has(name)) selected.add(name);
   }
 
+  // Proven-intent set: tools the model called last turn, tools it discovered
+  // via app.find_tools (extraToolNames), and movement-pinned tools rank
+  // ABOVE broad intent domains in the cap slice below. Before this, adaptive
+  // tools sat in the lowest tier and the 48-cap dropped the very tool the
+  // model had just asked for — the loop behind the 2026-12-15 transcript.
+  const adaptiveSet = new Set<string>([...extraToolNames, ...recentCalled]);
+  if (MOVEMENT_PIN_RE.test(normalizeArabic(intentText))) {
+    for (const pin of MOVEMENT_PINNED_TOOLS) {
+      if (visibleByName.has(pin)) { selected.add(pin); adaptiveSet.add(pin); }
+    }
+  }
+
   // P1 fix: relevance-ordered slicing. The old code sliced by REGISTRY
   // insertion order, so a broad intent ("تقارير" → ~150 tools across 9
   // domains) kept the first 48 registered — all reads/searches/sales — and
@@ -358,10 +387,15 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
   // routed. Ordering now:
   //   tier 0 — ALWAYS-ON core (navigation, batching, classify…): protected,
   //            the model must never lose these mid-conversation;
-  //   tier 1 — intent-matched domains, ROUND-ROBIN interleaved by domain
+  //   tier 1 — proven intent: tools called last turn, tools discovered via
+  //            app.find_tools, and keyword-pinned tools (movement ledger).
+  //            These outrank broad domains — the model has already asked
+  //            for them by name; dropping them to the cap tail was the
+  //            retry loop in the 2026-12-15 transcript.
+  //   tier 2 — intent-matched domains, ROUND-ROBIN interleaved by domain
   //            (declaration order), so every routed domain stays
   //            REPRESENTED instead of the first domains eating the cap;
-  //   tier 2 — adaptive extras outside any matched domain.
+  //   tier 3 — anything else selected (continuity leftovers).
   // Within a tier the registry order is preserved (still deterministic for
   // provider caching).
   const inAlwaysOn = (name: string): boolean => (ALWAYS_ON_TOOLS as readonly string[]).includes(name);
@@ -380,7 +414,7 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
     const counters = new Map<string, number>();
     for (const t of visible) {
       if (!selected.has(t.name)) continue;
-      const key = inAlwaysOn(t.name) ? 'core' : inMatchedDomain(t.name) ? `d${domainTierOf(t.name)}` : 'adaptive';
+      const key = inAlwaysOn(t.name) ? 'core' : adaptiveSet.has(t.name) ? 'adaptive1' : inMatchedDomain(t.name) ? `d${domainTierOf(t.name)}` : 'other';
       const n = counters.get(key) ?? 0;
       counters.set(key, n + 1);
       posInTier.set(t.name, n);
@@ -388,13 +422,14 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
   }
   const tierOf = (name: string): number => {
     if (inAlwaysOn(name)) return 0;
-    if (inMatchedDomain(name)) return 1;
-    return 2;
+    if (adaptiveSet.has(name)) return 1;
+    if (inMatchedDomain(name)) return 2;
+    return 3;
   };
   const ordered = visible
     .filter((t) => selected.has(t.name))
     .map((t, idx) => ({ t, tier: tierOf(t.name), pos: posInTier.get(t.name) ?? idx, idx }))
-    .sort((a, b) => a.tier - b.tier || (a.tier === 1 ? (a.pos - b.pos || a.idx - b.idx) : (a.idx - b.idx)))
+    .sort((a, b) => a.tier - b.tier || ((a.tier === 1 || a.tier === 2) ? (a.pos - b.pos || a.idx - b.idx) : (a.idx - b.idx)))
     .map((x) => x.t);
   const capped = ordered.length > MAX_ADVERTISED_TOOLS ? ordered.slice(0, MAX_ADVERTISED_TOOLS) : ordered;
   const dropped = ordered.length - capped.length;
