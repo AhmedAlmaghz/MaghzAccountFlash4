@@ -551,7 +551,9 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     const r1 = await done1;
     expect(r1.success).toBe(false);
 
-    // Budget untouched → the next stream succeeds.
+    // Budget untouched → the next stream succeeds. Fetch count is 3:
+    // the failed stream now spends its Phase-50 same-host retry (500 is
+    // transient by status) before giving up — still one budget stamp.
     fetchMock.mockImplementation(async () => SSE_STREAM());
     const sid2 = `rl-f2-${Date.now()}`;
     const done2 = new Promise<{ success: boolean; error?: string }>((resolve) => {
@@ -560,6 +562,36 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     browserAiBridge.startStream({ companyId, messages: [{ role: 'user', content: 'hi' }], streamId: sid2 });
     const r2 = await done2;
     expect(r2.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  }, 120000);
+
+  it('Phase-50: transient 429 pre-stream is retried once on the same host and can succeed', async () => {
+    const adapter = await getDbAdapter();
+    const seed = await adapter.seedDefault('admin1234');
+    const companyId = seed.companyId!;
+    await setCap(companyId, '10');
+    loginAs(companyId, 'setup50');
+    await browserAiBridge.saveConfig({
+      companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
+    });
+    loginAs(companyId, 'streamretry');
+
+    fetchMock
+      .mockResolvedValueOnce({
+        ...HTTP_ERROR(429),
+        headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? '0' : null) },
+      })
+      .mockImplementation(async () => SSE_STREAM());
+    const sid = `rl-s50-${Date.now()}`;
+    const done = new Promise<{ success: boolean; error?: string }>((resolve) => {
+      const unsub = browserAiBridge.subscribeStream(sid, () => {}, (r) => { resolve(r); unsub(); });
+    });
+    browserAiBridge.startStream({ companyId, messages: [{ role: 'user', content: 'hi' }], streamId: sid });
+    const r = await done;
+    expect(r.success).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls[0]).toContain('api.openai.com');
+    expect(urls[1]).toContain('api.openai.com');
   }, 120000);
 });

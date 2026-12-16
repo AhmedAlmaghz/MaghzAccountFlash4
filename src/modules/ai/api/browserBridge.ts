@@ -578,6 +578,7 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
   trackController(opts.streamId, controller);
   // Streaming has a longer budget than a plain completion (see STREAM_TIMEOUT_MS).
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? STREAM_TIMEOUT_MS);
+  const startedAt = Date.now(); // Phase-50 same-host retry elapsed guard
   const openStream = async (baseUrl: string, apiKey: string, model: string): Promise<Response> =>
     fetch(`${normalizeBaseUrl(baseUrl)}/chat/completions`, {
       method: 'POST',
@@ -604,23 +605,54 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
     try {
       res = await openStream(opts.baseUrl, opts.apiKey, opts.model);
     } catch (connectErr) {
-      // Connect-phase throw (reset/timeout before any byte): safe to retry
-      // once on the fallback, mirroring aiHandler.js. The old browser path
-      // failed over only on HTTP !ok at open and lost these entirely.
-      const plan = fallbackPlan();
-      if (!plan) throw connectErr;
-      console.warn(`[ai] failover: primary connection failed pre-stream — retrying once on ${plan.fallback.label}`);
-      res = await openStream(plan.fallback.baseUrl, plan.fallback.apiKey, plan.fallback.model);
-      opts = { ...opts, baseUrl: plan.fallback.baseUrl, model: plan.fallback.model, apiKey: plan.fallback.apiKey };
+      // Phase-50 same-host retry (pre-stream): a fast connect failure
+      // (reset/refused) gets ONE bounded retry on the same host before
+      // failover — never after an abort, never after a long attempt.
+      let recovered: Response | null = null;
+      if (!controller.signal.aborted) {
+        const delay = sameHostRetryDelayMs({ elapsedMs: Date.now() - startedAt, retryAfterMs: null });
+        if (delay !== null) {
+          console.warn(`[ai] same-host stream retry after connect failure (delay ${delay}ms)`);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          recovered = await openStream(opts.baseUrl, opts.apiKey, opts.model).catch(() => null);
+        }
+      }
+      if (recovered) {
+        res = recovered;
+      } else {
+        // Connect-phase throw (reset/timeout before any byte): safe to retry
+        // once on the fallback, mirroring aiHandler.js. The old browser path
+        // failed over only on HTTP !ok at open and lost these entirely.
+        const plan = fallbackPlan();
+        if (!plan) throw connectErr;
+        console.warn(`[ai] failover: primary connection failed pre-stream — retrying once on ${plan.fallback.label}`);
+        res = await openStream(plan.fallback.baseUrl, plan.fallback.apiKey, plan.fallback.model);
+        opts = { ...opts, baseUrl: plan.fallback.baseUrl, model: plan.fallback.model, apiKey: plan.fallback.apiKey };
+      }
     }
     // B3 failover — pre-chunk only: nothing has been read yet at this
     // point, so re-opening the SAME request on the fallback is safe. Once
     // bytes flow there is no resume protocol — the turn stays primary.
     if (!res.ok) {
+      const firstStatus = res.status;
+      const firstRetryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after') ?? null);
       const text = await res.text().catch(() => '');
-      const probe = `LLM provider error (${res.status}): ${text?.slice(0, 300)}`;
+      const probe = `LLM provider error (${firstStatus}): ${text?.slice(0, 300)}`;
       // Phase-27: status first (authoritative), text regex as backstop.
-      if ((isTransientProviderStatus(res.status) || isTransientProviderError(probe)) && opts.fallback) {
+      // Phase-50: ONE same-host retry (pre-body-read) before failover.
+      const firstTransient = isTransientProviderStatus(firstStatus) || isTransientProviderError(probe);
+      if (firstTransient && !controller.signal.aborted) {
+        const delay = sameHostRetryDelayMs({ elapsedMs: Date.now() - startedAt, retryAfterMs: firstRetryAfterMs });
+        if (delay !== null) {
+          console.warn(`[ai] same-host stream retry after transient ${firstStatus} (delay ${delay}ms)`);
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          const retryRes = await openStream(opts.baseUrl, opts.apiKey, opts.model).catch(() => null);
+          if (retryRes) res = retryRes;
+        }
+      }
+      if (res.ok) {
+        // Same-host retry recovered — fall through to the body read below.
+      } else if (isTransientProviderStatus(res.status) && opts.fallback) {
         let host = opts.baseUrl;
         try {
           host = new URL(opts.baseUrl).hostname;

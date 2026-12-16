@@ -1800,6 +1800,37 @@ could not see. Each fix below is pinned by a test that failed before it.
   suite updated for status-transient 500 retries). Tool count
   unchanged: 295. Version `0.62.0`.
 
+## 5ax. Phase-50 streaming same-host retry — pre-chunk recovery completed in both transports (2026-12-17)
+
+- **Phase-49's deliberate scope limit, now closed.** The streaming path
+  kept only its pre-chunk cross-host failover; a transient 429/503 or a
+  fast connect reset on the primary therefore still failed the turn
+  whenever no fallback route was configured. Both transports now apply
+  the SAME shared policy (`sameHostRetryDelayMs`, Retry-After honored
+  ≤5s, skipped after >20s elapsed or any abort) exactly once, strictly
+  PRE-CHUNK: browser `runStream` retries after a connect throw and
+  after a transient HTTP response before any body is read (the
+  already-buffered first text still feeds the message-regex backstop);
+  the Electron handler retries `runWith(primary)` when the generator
+  throws before `emitted` flips, with stop/window-gone re-checked
+  after the delay before burning the retry. Post-chunk failures remain
+  unresumable by design — no chunk is ever replayed.
+- **Status threading:** the Electron stream generator now attaches
+  `status`/`retryAfterMs` to its thrown errors so the handler applies
+  the identical status-first classification as the completion path and
+  the browser stream; handler failover classification also moved from
+  message-regex to the shared `isTransientProviderFailure`.
+- **Metering unchanged:** one acquired hourly stamp covers primary +
+  same-host retry + failover; failed streams still refund exactly once
+  (the budget suite's fetch count for a persistently-500 stream is now
+  3 calls — attempt + retry + the follow-up success — with the budget
+  assertion itself unchanged).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/aiHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: browserBridge 14 passed (incl. 429→SSE
+  same-host recovery and the updated failed-stream count). Tool count
+  unchanged: 295. Version `0.63.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

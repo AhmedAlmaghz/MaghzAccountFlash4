@@ -527,10 +527,21 @@ async function* callChatCompletionStream({
       // streaming path's failover/retry decisions read the same truth as
       // complete() instead of regexing raw provider prose.
       const transientMsg = transientStatusMessageMain(res.status);
-      if (transientMsg) throw new Error(transientMsg);
+      // Phase-50: status + Retry-After ride the thrown error so the
+      // handler's pre-chunk same-host retry can apply the shared policy.
+      const retryAfterMs = parseRetryAfterMsMain(res.headers?.get?.('retry-after') ?? null);
+      if (transientMsg) {
+        const err = new Error(transientMsg);
+        err.status = res.status;
+        err.retryAfterMs = retryAfterMs;
+        throw err;
+      }
       const text = await res.text().catch(() => '');
       const msg = text?.slice(0, 300) || `HTTP ${res.status}`;
-      throw new Error(`LLM provider error (${res.status}): ${msg}`);
+      const err = new Error(`LLM provider error (${res.status}): ${msg}`);
+      err.status = res.status;
+      err.retryAfterMs = retryAfterMs;
+      throw err;
     }
 
     const reader = res.body.getReader();
@@ -1351,6 +1362,7 @@ export function registerAiHandlers() {
         return 'done';
       };
 
+      const streamStartedAt = Date.now();
       try {
         const outcome = await runWith({ baseUrl: primaryBaseUrl, apiKey, model: primaryModel });
         if (outcome === 'abandoned') {
@@ -1358,9 +1370,45 @@ export function registerAiHandlers() {
           return;
         }
       } catch (err) {
+        // Phase-50 same-host retry (pre-chunk only, mirror of
+        // browserBridge.ts): ONE bounded retry on the primary route —
+        // honoring Retry-After ≤5s, skipped after slow attempts or if
+        // the renderer stopped meanwhile — before cross-host failover.
+        if (!emitted && isTransientProviderFailureMain(err)) {
+          const retryDelayMs = sameHostRetryDelayMsMain({
+            elapsedMs: Date.now() - streamStartedAt,
+            retryAfterMs: err.retryAfterMs ?? null,
+          });
+          if (retryDelayMs !== null) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            if (!senderAlive()) {
+              if (streamId) forgetStream(streamId);
+              refundProviderCall(meterUserId, acquiredStamp);
+              return;
+            }
+            if (streamId && cancelledStreams.has(streamId)) {
+              cancelledStreams.delete(streamId);
+              forgetStream(streamId);
+              refundProviderCall(meterUserId, acquiredStamp);
+              return;
+            }
+            console.warn(`[ai] same-host stream retry after transient failure (delay ${retryDelayMs}ms)`);
+            try {
+              const retryOutcome = await runWith({ baseUrl: primaryBaseUrl, apiKey, model: primaryModel });
+              if (retryOutcome === 'abandoned') {
+                refundProviderCall(meterUserId, acquiredStamp);
+                return;
+              }
+              sendDone({ success: true });
+              return;
+            } catch (retryErr) {
+              err = retryErr; // fall through to failover with the freshest failure
+            }
+          }
+        }
         // Pre-chunk transient failure ⇒ ONE fallback attempt from scratch.
         const host = mainHostOf(primaryBaseUrl);
-        const plan = !emitted && isTransientProviderErrorMain(err.message)
+        const plan = !emitted && isTransientProviderFailureMain(err)
           ? await resolveFallbackTrip(companyId, settings, {
               baseUrl: primaryBaseUrl,
               model: primaryModel,
