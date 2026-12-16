@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.58.0",
+  "version": "0.59.0",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -161,7 +161,9 @@
     "tar": "^8.1.3",
     "temp": {
       "rimraf": "^6.1.3"
-    }
+    },
+    "semver@7": "^7.8.6",
+    "semver@6": "^6.3.2"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
