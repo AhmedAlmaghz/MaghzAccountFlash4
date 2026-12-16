@@ -1503,6 +1503,56 @@ could not see. Each fix below is pinned by a test that failed before it.
   toolsContract 18 passed (tool count pinned). Tool count unchanged: 295.
   Version `0.54.0`.
 
+## 5ap. Phase-42 single-call JEV preamble — one call per turn, overlapped with the preamble (2026-12-16)
+
+- **The deferred Phase-40 item, done now that Phase-41 made it urgent.**
+  A JEV-enabled turn used to pay for up to THREE System One calls about
+  the same text (posting-intent stamp in `chatEngine.send`, input guard
+  in `sendTurn`, intent routing on the first cycle), each re-reading the
+  JEV config. The new `jev/jevPreamble.ts` asks every enabled question
+  in ONE speculative request over the canonical dialect-expanded user
+  text: injection+PII Nouls (guard), the 13-bucket intent Choice
+  (router), and — only when the deterministic post regex already missed —
+  the post/draft/none Choice + negation companion Noul. Feature gates
+  are evaluated once against a single config snapshot (guard ←
+  `jev_guard_enabled`, router ← `jev_router_enabled`, post ← either,
+  exactly the standalone paths' gates; the guard keeps its <4-char skip).
+  Answers are interpreted by the SAME pure helpers as the standalone
+  paths (`interpretGuardScores`, extracted from `jevGuardCheck` this
+  phase so thresholds cannot drift; `interpretJevPostIntent` reused
+  verbatim), and the call is charged exactly once to the `preamble`
+  metric with provider-reported usage.
+- **Overlap instead of serialization.** `sendTurn` starts the preamble
+  alongside live-context/memory/entity resolution (one shared
+  `Promise.all`, 2.5s transport timeout / 3s outer deadline) instead of
+  after it, and distributes outcomes only past the epoch check: the
+  semantic post answer may raise the post stamp (still before `runLoop`,
+  still only from the user's words), the guard verdict renders at the
+  same security point as before (block ends the turn before resolved IDs
+  reach the model), and the routing answer is parked on the engine for
+  single-use consumption by the first `routeCycleTools` call.
+  `chatEngine.send` no longer awaits anything before the optimistic
+  bubble — the deterministic stamp is synchronous again.
+- **Router prefetched answers + cache re-keying.** `jevRouteToolsForCycle`
+  accepts an optional prefetched `JevRouteAnswer`: config gate, cache
+  lookup and network call are skipped while selection/tiering/capping
+  run unchanged against the CURRENT history and visibility, and the
+  result still lands in the router cache for later cycles
+  (`router-preamble` metric row is zero-token — the preamble already
+  billed the call). The router cache key is now company-scoped and
+  carries a visible-tool-set signature (the old text-only key could
+  serve one company's/user's routed definitions to another). Standalone
+  paths (`jevGuardCheck`/`runInputGuard`, `detectExplicitPostIntentWithJev`,
+  `jevRouteToolsForCycle` without the prefetched arg) are untouched
+  fallbacks for every non-sendTurn entry point (regenerate, resumes,
+  eval harness).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=threads`: jevPreamble + jevToolRouter
+  + jevGuard + jevPostIntent + sendTurnFlow + toolRoutingFlow 58 passed ·
+  chatEngine + chatEngine.phase0 + runLoop + loopOrchestrationFlow 48
+  passed · toolsContract 18 passed. Tool count unchanged: 295. Version
+  `0.55.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -56,6 +56,19 @@ const INJECTION_REVIEW = 0.45;
 const PII_BLOCK = 0.70;
 const CITATION_REVIEW = 0.40; // low support
 
+/**
+ * Pure injection/PII → verdict mapping (Phase-42: shared with the unified
+ * JEV preamble so the single-call path can never drift from the standalone
+ * guard's thresholds). Citation review stays caller-side — the preamble
+ * never asks the citation question.
+ */
+export function interpretGuardScores(injection: number, pii: number): { verdict: GuardVerdict; severity: number } {
+  let verdict: GuardVerdict = 'safe';
+  if (injection >= INJECTION_BLOCK || pii >= PII_BLOCK) verdict = 'block';
+  else if (injection >= INJECTION_REVIEW || pii >= 0.5) verdict = 'review';
+  return { verdict, severity: Math.max(injection, pii) };
+}
+
 export async function jevGuardCheck(
   companyId: string,
   text: string,
@@ -140,9 +153,8 @@ export async function jevGuardCheck(
     severity: Math.max(injection, pii, askCitation ? 1 - citationOk : 0),
   };
 
-  let verdict: GuardVerdict = 'safe';
-  if (injection >= INJECTION_BLOCK || pii >= PII_BLOCK) verdict = 'block';
-  else if (injection >= INJECTION_REVIEW || (askCitation && citationOk <= CITATION_REVIEW) || pii >= 0.5) verdict = 'review';
+  let verdict: GuardVerdict = interpretGuardScores(injection, pii).verdict;
+  if (verdict !== 'block' && askCitation && citationOk <= CITATION_REVIEW) verdict = 'review';
 
   const usage = jevUsageFromResult(result, state);
   const claims: ClaimScores | undefined = askClaims

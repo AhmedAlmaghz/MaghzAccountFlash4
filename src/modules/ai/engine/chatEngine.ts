@@ -33,7 +33,7 @@ import { registerAiSessionDisposer } from './sessionBoundary';
 import { resolveEntities } from './entityService';
 import { hashRequestText } from './batchQueue';
 import { detectExplicitPostIntent } from './postGate';
-import { detectExplicitPostIntentWithJev } from '../jev/jevPostIntent';
+import type { JevRouteAnswer } from '../jev/jevToolRouter';
 import type { ChatMessage, LlmCompletionData, LlmMessage, LlmTool, PendingToolCall, ToolContext } from '../types';
 import type { Skill } from '../skills/types';
 import type { StreamOutcome } from './streaming';
@@ -203,6 +203,13 @@ class ChatEngine {
    */
   private lastPostRequested = false;
 
+  /**
+   * Phase-42: routing answer from this send's unified JEV preamble,
+   * parked by sendTurn and consumed (single-use) by the first
+   * routeCycleTools call. Cleared at every send start.
+   */
+  private preambleRoute: JevRouteAnswer | null = null;
+
   /** Stable key for a (toolName, args) pair — single source in ./confirmations. */
   private static writeAttemptKey(toolName: string, args: unknown): string {
     return writeAttemptKeyFn(toolName, args);
@@ -294,13 +301,14 @@ class ChatEngine {
     // Phase-23: stamp this send's request fingerprint before any tool runs
     // (ctx getter reads it; batch rows persist it for the twin guard).
     this.lastRequestHash = text.trim() ? hashRequestText(text) : null;
-    // Phase-2: deterministic regex first (instant when it fires); JEV is the
-    // semantic second opinion for paraphrases it cannot safely enumerate.
-    // The stamp still happens before any tool can run, from the user's own
-    // words — never from model output. Fail-safe: any JEV miss keeps false.
-    this.lastPostRequested = detectExplicitPostIntent(text)
-      ? true
-      : (await detectExplicitPostIntentWithJev(this.ctx.companyId, text)).postRequested;
+    // Deterministic regex stamps instantly (Phase-42: no await before
+    // the optimistic bubble anymore). When it misses, the semantic
+    // second opinion now rides the unified JEV preamble inside
+    // runSendTurn (overlapping the rest of the preamble) and may raise
+    // this stamp via setPostRequested — still before runLoop, still
+    // from the user's own words, still fail-safe to false.
+    this.lastPostRequested = detectExplicitPostIntent(text);
+    this.preambleRoute = null;
     // Phase-23: fresh global iteration budget for this send (confirmation
     // resumes within the send share it; see loopOrchestration).
     this.globalIterations = 0;
@@ -347,6 +355,9 @@ class ChatEngine {
           this.plannedWriteTool = plannedWriteTool;
         },
         runLoop: () => this.runLoop(),
+        initialPostRequested: this.lastPostRequested,
+        setPostRequested: (v) => { this.lastPostRequested = v; },
+        storePreambleRoute: (route) => { this.preambleRoute = route; },
       },
       text,
       attachments,
@@ -748,6 +759,11 @@ class ChatEngine {
       getPlannedWriteTool: () => this.plannedWriteTool,
       extraAdvertisedTools: () => this.extraAdvertisedTools,
       touchProgress: () => this.touchProgress(),
+      consumePreambleRoute: () => {
+        const route = this.preambleRoute;
+        this.preambleRoute = null;
+        return route;
+      },
     });
   }
 

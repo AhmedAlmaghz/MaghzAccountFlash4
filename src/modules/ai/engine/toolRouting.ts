@@ -18,7 +18,7 @@
  * as field access did). The JEV/keyword routers, registry reads, and
  * metric recorders are imported directly (mockable).
  */
-import { jevRouteToolsForCycle } from '../jev/jevToolRouter';
+import { jevRouteToolsForCycle, type JevRouteAnswer } from '../jev/jevToolRouter';
 import { routeToolsForCycle } from './toolRouter';
 import { recordJevMetric, recordJevRoute, estimateJevCost } from '../jev/jevMetrics';
 import { estimateTokensFromText } from './usageMeter';
@@ -45,6 +45,12 @@ export interface ToolRoutingDeps {
   /** Engine-owned live set; passed through or union-copied per call. */
   extraAdvertisedTools: () => ReadonlySet<string>;
   touchProgress: () => void;
+  /**
+   * Phase-42: single-use routing answer from this send's unified JEV
+   * preamble (already charged to the 'preamble' metric). Consumed by
+   * the FIRST routing call of the send; null/absent = legacy behavior.
+   */
+  consumePreambleRoute?: () => JevRouteAnswer | null;
 }
 
 /**
@@ -81,8 +87,9 @@ export async function routeCycleTools(deps: ToolRoutingDeps): Promise<LlmTool[]>
       : deps.extraAdvertisedTools();
   };
   try {
+    const prefetchedRoute = deps.consumePreambleRoute?.() ?? null;
     const jevRouted = await deadlineOr(
-      jevRouteToolsForCycle(deps.companyId, deps.getHistory(), advertisedSet()),
+      jevRouteToolsForCycle(deps.companyId, deps.getHistory(), advertisedSet(), prefetchedRoute),
       ROUTER_DEADLINE_MS,
       null,
       'jev-router',
@@ -94,18 +101,22 @@ export async function routeCycleTools(deps: ToolRoutingDeps): Promise<LlmTool[]>
       // Cached hits cost zero tokens — record honestly (no phantom
       // cost); uncached estimates derive from the actual routed text.
       const lastUserMsg = [...deps.getHistory()].reverse().find((m) => m.role === 'user');
-      // Phase-2: provider-reported usage wins; cached hits stay honestly zero.
-      const reported = jevRouted.cached ? undefined : jevRouted.usage;
-      const estTokens = jevRouted.cached
+      // Phase-2: provider-reported usage wins; cached hits stay honestly
+      // zero. Phase-42 prefetched answers were already charged once to
+      // the 'preamble' metric — zero here so the same call never bills
+      // twice.
+      const fromPreamble = prefetchedRoute !== null;
+      const reported = jevRouted.cached || fromPreamble ? undefined : jevRouted.usage;
+      const estTokens = jevRouted.cached || fromPreamble
         ? 0
         : reported?.inputTokens ?? estimateTokensFromText(lastUserMsg ? llmTextOf(lastUserMsg.content) : '');
       recordJevMetric({
         at: Date.now(),
-        label: jevRouted.cached ? 'router-cached' : 'router',
+        label: fromPreamble ? 'router-preamble' : jevRouted.cached ? 'router-cached' : 'router',
         latencyMs,
         inputTokens: estTokens,
-        outputTokens: jevRouted.cached ? 0 : (reported?.outputTokens ?? 0),
-        costUsd: jevRouted.cached ? 0 : (reported?.costUsd ?? estimateJevCost(estTokens)),
+        outputTokens: jevRouted.cached || fromPreamble ? 0 : (reported?.outputTokens ?? 0),
+        costUsd: jevRouted.cached || fromPreamble ? 0 : (reported?.costUsd ?? estimateJevCost(estTokens)),
         confidence: jevConfidence,
         intent: jevIntent,
         jevUsed: true,

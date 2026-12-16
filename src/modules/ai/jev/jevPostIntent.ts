@@ -36,6 +36,13 @@ export const POST_INTENT_CONFIDENCE_MIN = 0.75;
 export const POST_INTENT_NEGATION_VETO = 0.6;
 export const POST_INTENT_NEGATION_MAX = 0.35;
 
+/** Choice criteria shared with the unified preamble (Phase-42). */
+export const POST_INTENT_CRITERIA: Record<string, string> = {
+  post: 'المستخدم يطلب صراحة تنفيذ الترحيل أو الاعتماد أو القيد المحاسبي الآن (مثل: نفّذ القيد، اعتمد المسير، رحّل الفواتير، اقفل السنة المالية)',
+  draft: 'المستخدم يطلب إنشاء أو حفظ مسودة أو سند أو فاتورة دون ترحيل، أو يصف دفعاً نقدياً بلا طلب ترحيل',
+  none: 'سؤال أو استعلام أو بحث أو حالة أمر تشغيل (قيد التنفيذ) أو دردشة، بلا طلب ترحيل',
+};
+
 /**
  * Pure interpretation of the two answers — exported so the thresholds are
  * pinned by tests without a live key. Returns null when the answers are
@@ -83,11 +90,7 @@ export async function detectExplicitPostIntentWithJev(
           intent: {
             type: 'choice',
             instructions: 'ما نية المستخدم الرئيسية في هذه الرسالة؟',
-            criteria: {
-              post: 'المستخدم يطلب صراحة تنفيذ الترحيل أو الاعتماد أو القيد المحاسبي الآن (مثل: نفّذ القيد، اعتمد المسير، رحّل الفواتير، اقفل السنة المالية)',
-              draft: 'المستخدم يطلب إنشاء أو حفظ مسودة أو سند أو فاتورة دون ترحيل، أو يصف دفعاً نقدياً بلا طلب ترحيل',
-              none: 'سؤال أو استعلام أو بحث أو حالة أمر تشغيل (قيد التنفيذ) أو دردشة، بلا طلب ترحيل',
-            },
+            criteria: POST_INTENT_CRITERIA,
           },
           negation: {
             type: 'noul',
