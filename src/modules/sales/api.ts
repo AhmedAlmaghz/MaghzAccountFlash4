@@ -1726,7 +1726,9 @@ export const salesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; customerId?: string; includeDeleted?: boolean }
+    // Phase-45: returnNumber server ILIKE pass (SRT-… ASCII) for AI
+    // number lookups beyond the newest-200 window.
+    filters?: { status?: string; customerId?: string; includeDeleted?: boolean; returnNumber?: string }
   ): Promise<PaginatedQueryResult<SalesReturn>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1739,6 +1741,7 @@ export const salesApi = {
           status: filters?.status,
           customerId: filters?.customerId,
           includeDeleted: filters?.includeDeleted === true,
+          returnNumber: filters?.returnNumber,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1758,6 +1761,10 @@ export const salesApi = {
       if (filters?.customerId) {
         params.push(filters.customerId);
         conditions.push(`r.customer_id = $${params.length}`);
+      }
+      if (filters?.returnNumber) {
+        params.push(`%${filters.returnNumber}%`);
+        conditions.push(`r.return_number ILIKE $${params.length}`);
       }
       const where = conditions.join(' AND ');
 

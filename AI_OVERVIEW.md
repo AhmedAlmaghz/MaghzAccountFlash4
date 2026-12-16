@@ -1632,6 +1632,38 @@ could not see. Each fix below is pinned by a test that failed before it.
   entityResolver.rbac 3 passed. Tool count unchanged: 295. Version
   `0.57.0`.
 
+## 5as. Phase-45 returns + purchase orders off full-table fetches — server number filters (2026-12-16)
+
+- **Last full-table document fetches in the AI search path, migrated.**
+  `search.sales_returns`/`search.purchase_returns` pulled EVERY return
+  via `getReturns`, and `search.purchase_orders` every order via
+  `getOrders` — unbounded renderer payloads that also stamped the
+  newest-first order onto fuzzy results. All three now use the paginated
+  window (newest 200, typo-tolerant fuzzy) plus a parallel server-side
+  number pass, merged deduped by id with exact-number hits first.
+- **New server filters on both transports, appended-parameter style.**
+  `returnNumber` on `salesApi.getReturnsPaginated` and
+  `purchasesApi.getReturnsPaginated` (ILIKE on `return_number`), and
+  `orderNumber` on `purchasesApi.getOrdersPaginated` (ILIKE on
+  `order_number`): fallback query conditions in the APIs, appended
+  $7/$6 parameters in the Electron RPCs `sales.getReturnsPaginated`,
+  `purchases.getReturnsPaginated`, `purchases.getOrdersPaginated`
+  (paramCounts 6→7, 6→7, 5→6 — no renumbering of LIMIT/OFFSET), payload
+  types in `electronPgAdapter`, and parity edits in the e2e plugin.
+  ASCII document numbers only, digit-gated exactly like invoices.
+- **Residual windows, deliberately untouched:** leaves (200),
+  stock movements (200), payroll runs/EOS (20, newest-first by
+  year/month) and the small reference-data lists (accounts tree,
+  warehouses, units, types, cash boxes, branches, categories) either
+  lack a server search filter or are bounded by nature; they remain
+  fuzzy-window searches and are recorded here so the next audit starts
+  from this list rather than rediscovering it.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 23 passed (incl. SRT-/PO- deep
+  exact-first cases and the permission-split returns regression on the
+  paginated APIs). Tool count unchanged: 295. Version `0.58.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
