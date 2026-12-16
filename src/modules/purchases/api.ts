@@ -1414,7 +1414,9 @@ export const purchasesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; supplierId?: string }
+    // Phase-45: orderNumber server ILIKE pass (PO-… ASCII) for AI number
+    // lookups beyond the newest-200 window.
+    filters?: { status?: string; supplierId?: string; orderNumber?: string }
   ): Promise<PaginatedQueryResult<PurchaseOrder>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1427,6 +1429,7 @@ export const purchasesApi = {
           pageSize: ps,
           status: filters?.status || null,
           supplierId: filters?.supplierId || null,
+          orderNumber: filters?.orderNumber || null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1443,6 +1446,10 @@ export const purchasesApi = {
       if (filters?.supplierId) {
         params.push(filters.supplierId);
         conditions.push(`po.supplier_id = $${params.length}`);
+      }
+      if (filters?.orderNumber) {
+        params.push(`%${filters.orderNumber}%`);
+        conditions.push(`po.order_number ILIKE $${params.length}`);
       }
       const where = conditions.join(' AND ');
 
@@ -1717,7 +1724,8 @@ export const purchasesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; supplierId?: string; includeDeleted?: boolean }
+    // Phase-45: returnNumber server ILIKE pass (PRT-… ASCII).
+    filters?: { status?: string; supplierId?: string; includeDeleted?: boolean; returnNumber?: string }
   ): Promise<PaginatedQueryResult<PurchaseReturn>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1731,6 +1739,7 @@ export const purchasesApi = {
           status: filters?.status || null,
           supplierId: filters?.supplierId || null,
           includeDeleted: filters?.includeDeleted === true,
+          returnNumber: filters?.returnNumber || null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1749,6 +1758,10 @@ export const purchasesApi = {
       if (filters?.supplierId) {
         params.push(filters.supplierId);
         conditions.push(`r.supplier_id = $${params.length}`);
+      }
+      if (filters?.returnNumber) {
+        params.push(`%${filters.returnNumber}%`);
+        conditions.push(`r.return_number ILIKE $${params.length}`);
       }
       const where = conditions.join(' AND ');
 

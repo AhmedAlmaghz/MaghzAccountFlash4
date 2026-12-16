@@ -7387,24 +7387,26 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = (page - 1) * pageSize;
+      // Phase-45: appended $7 (no renumbering) — server return-number pass.
+      const returnSearch = typeof p.returnNumber === 'string' && p.returnNumber ? `%${p.returnNumber}%` : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)) c
+                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref
                       FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset, p.includeDeleted === true],
+        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset, p.includeDeleted === true, returnSearch],
       };
     },
-    paramCount: 6,
+    paramCount: 7,
   });
 
   // sales.getReturnById
@@ -7896,6 +7898,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       const status = typeof p.status === 'string' && p.status !== '' ? p.status : null;
       const supplierId = typeof p.supplierId === 'string' && /^[0-9a-fA-F]{8}-/.test(p.supplierId) ? p.supplierId : null;
+      // Phase-45: appended $6 (no renumbering) — server order-number pass.
+      const orderSearch = typeof p.orderNumber === 'string' && p.orderNumber ? `%${p.orderNumber}%` : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
@@ -7903,20 +7907,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN suppliers s ON po.supplier_id = s.id
                        WHERE po.company_id = $1::uuid
                 AND ($2::text IS NULL OR po.status = $2)
-                AND ($3::uuid IS NULL OR po.supplier_id = $3)) c
+                AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT po.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_orders po LEFT JOIN suppliers s ON po.supplier_id = s.id
-                     WHERE po.company_id = $1::uuid AND ($2::text IS NULL OR po.status = $2) AND ($3::uuid IS NULL OR po.supplier_id = $3)
+                     WHERE po.company_id = $1::uuid AND ($2::text IS NULL OR po.status = $2) AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6)
                     ORDER BY po.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, status, supplierId, pageSize, offset],
+        params: [session.user.companyId, status, supplierId, pageSize, offset, orderSearch],
       };
     },
-    paramCount: 5,
+    paramCount: 6,
   });
 
   registerRpc('purchases.getOrderById', {
@@ -7955,6 +7959,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       const status = typeof p.status === 'string' && p.status !== '' ? p.status : null;
       const supplierId = typeof p.supplierId === 'string' && /^[0-9a-fA-F]{8}-/.test(p.supplierId) ? p.supplierId : null;
+      // Phase-45: appended $7 (no renumbering) — server return-number pass.
+      const returnSearch = typeof p.returnNumber === 'string' && p.returnNumber ? `%${p.returnNumber}%` : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
@@ -7962,20 +7968,20 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN suppliers s ON r.supplier_id = s.id
                        WHERE r.company_id = $1::uuid
                 AND ($2::text IS NULL OR r.status = $2)
-                AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)) c
+                AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_returns r LEFT JOIN suppliers s ON r.supplier_id = s.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, status, supplierId, pageSize, offset, p.includeDeleted === true],
+        params: [session.user.companyId, status, supplierId, pageSize, offset, p.includeDeleted === true, returnSearch],
       };
     },
-    paramCount: 6,
+    paramCount: 7,
   });
 
   registerRpc('purchases.getReturnById', {

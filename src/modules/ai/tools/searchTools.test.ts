@@ -12,6 +12,7 @@ vi.mock('@/modules/sales/api', () => ({
     getInvoices: vi.fn(),
     getInvoicesPaginated: vi.fn(),
     getReturns: vi.fn(),
+    getReturnsPaginated: vi.fn(),
   },
 }));
 
@@ -20,7 +21,9 @@ vi.mock('@/modules/purchases/api', () => ({
     getSuppliersPaginated: vi.fn(),
     getInvoices: vi.fn(),
     getOrders: vi.fn(),
+    getOrdersPaginated: vi.fn(),
     getReturns: vi.fn(),
+    getReturnsPaginated: vi.fn(),
   },
 }));
 
@@ -373,11 +376,14 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     // the old String(obj) never matched a name search and displayed
     // "[object Object]").
     it('search.sales_returns hits only the sales API and reads the customer object', async () => {
-      vi.mocked(salesApi.getReturns).mockResolvedValue({
+      vi.mocked(salesApi.getReturnsPaginated).mockResolvedValue({
         success: true,
-        data: [
-          { id: 'r1', returnNumber: 'SRT-0001', status: 'posted', totalAmount: 500, customer: { id: 'c1', name: 'CUST-ALAMAL' } },
-        ],
+        data: {
+          items: [
+            { id: 'r1', returnNumber: 'SRT-0001', status: 'posted', totalAmount: 500, customer: { id: 'c1', name: 'CUST-ALAMAL' } },
+          ],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
       } as never);
 
       const result = (await findTool('search.sales_returns').execute({ query: 'ALAMAL' }, ctx)) as {
@@ -392,11 +398,14 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('search.purchase_returns hits only the purchases API and reads the supplier object', async () => {
-      vi.mocked(purchasesApi.getReturns).mockResolvedValue({
+      vi.mocked(purchasesApi.getReturnsPaginated).mockResolvedValue({
         success: true,
-        data: [
-          { id: 'r2', returnNumber: 'PRT-0001', status: 'draft', totalAmount: 900, supplier: { id: 's1', name: 'SUP-NUKHBA' } },
-        ],
+        data: {
+          items: [
+            { id: 'r2', returnNumber: 'PRT-0001', status: 'draft', totalAmount: 900, supplier: { id: 's1', name: 'SUP-NUKHBA' } },
+          ],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
       } as never);
 
       const result = (await findTool('search.purchase_returns').execute({ query: 'NUKHBA' }, ctx)) as {
@@ -524,6 +533,48 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       expect(result.matches[0].id).toBe('wo-deep');
       expect(manufacturingApi.getWorkOrders).not.toHaveBeenCalled();
       expect(manufacturingApi.getWorkOrdersPaginated).toHaveBeenCalledWith('c1', 1, 200, { orderNumber: 'WO-0005' });
+    });
+
+    it('Phase-45: search.sales_returns migrates to paginated + exact SRT- hit ranks first', async () => {
+      vi.mocked(salesApi.getReturnsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { returnNumber?: string },
+      ) => (filters?.returnNumber
+        ? {
+            success: true,
+            data: { items: [{ id: 'sr-deep', returnNumber: 'SRT-0007', status: 'posted', totalAmount: 500, customer: { id: 'c1', name: 'شركة الأمل' } }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'sr-recent', returnNumber: 'SRT-1000', status: 'posted', totalAmount: 900, customer: { id: 'c2', name: 'مؤسسة النور' } }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.sales_returns').execute({ query: 'SRT-0007' }, ctx)) as {
+        matches: Array<{ id: string; returnNumber: string }>;
+      };
+      expect(result.matches[0].id).toBe('sr-deep');
+      expect(salesApi.getReturns).not.toHaveBeenCalled();
+      expect(salesApi.getReturnsPaginated).toHaveBeenCalledWith('c1', 1, 200, { returnNumber: 'SRT-0007' });
+    });
+
+    it('Phase-45: search.purchase_orders migrates to paginated + exact PO- hit ranks first', async () => {
+      vi.mocked(purchasesApi.getOrdersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { orderNumber?: string },
+      ) => (filters?.orderNumber
+        ? {
+            success: true,
+            data: { items: [{ id: 'po-deep', orderNumber: 'PO-0009', supplier: { name: 'مورد الأمل' }, status: 'confirmed', totalAmount: 3000 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'po-recent', orderNumber: 'PO-1000', supplier: { name: 'مورد النور' }, status: 'draft', totalAmount: 1500 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.purchase_orders').execute({ query: 'PO-0009' }, ctx)) as {
+        matches: Array<{ id: string; orderNumber: string }>;
+      };
+      expect(result.matches[0].id).toBe('po-deep');
+      expect(purchasesApi.getOrders).not.toHaveBeenCalled();
+      expect(purchasesApi.getOrdersPaginated).toHaveBeenCalledWith('c1', 1, 200, { orderNumber: 'PO-0009' });
     });
   });
 });

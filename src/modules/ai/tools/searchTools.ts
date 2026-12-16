@@ -751,10 +751,19 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم الأمر أو اسم المورد'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await purchasesApi.getOrders(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+      // Phase-45: paginated window + server orderNumber pass instead of
+      // the old full-table getOrders fetch. Exact PO- hits rank first.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        purchasesApi.getOrdersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        looksLikeNumber
+          ? purchasesApi.getOrdersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { orderNumber: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const poItems = fuzzyRes.data.items || [];
       if (!query) {
-        const head = res.data.slice(0, 8);
+        const head = poItems.slice(0, 8);
         return {
           matches: head.map((o) => ({
             id: o.id,
@@ -767,12 +776,21 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('أوامر الشراء'),
         };
       }
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
-        query,
-        res.data,
-        (o) => `${o.orderNumber || ''} ${o.supplier?.name || ''}`,
-      ).slice(0, 8).map((m) => m.item);
+      // Unified fuzzy (Phase 1), exact number hits first, then fuzzy,
+      // then remaining server hits — deduped by id.
+      const seen = new Set<string>();
+      const merged: typeof poItems = [];
+      const push = (o: (typeof poItems)[number]) => {
+        if (seen.has(o.id)) return;
+        seen.add(o.id);
+        merged.push(o);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const o of numberItems) if ((o.orderNumber || '').toLowerCase() === lowerQuery) push(o);
+      for (const m of fuzzySearch(query, poItems, (o) => `${o.orderNumber || ''} ${o.supplier?.name || ''}`).slice(0, 8)) push(m.item);
+      for (const o of numberItems) push(o);
+      const matches = merged.slice(0, 8);
       return {
         matches: matches.map((o) => ({
           id: o.id,
@@ -1166,29 +1184,46 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم مردود المبيعات أو اسم العميل'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await salesApi.getReturns(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const toRow = (r: (typeof res.data)[number]) => {
+      // Phase-45: paginated window + server returnNumber pass instead of
+      // the old full-table getReturns fetch. Exact SRT- hits rank first.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        salesApi.getReturnsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        looksLikeNumber
+          ? salesApi.getReturnsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { returnNumber: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const retItems = fuzzyRes.data.items || [];
+      const toRow = (r: (typeof retItems)[number]) => {
         const cName = r.customer && typeof r.customer === 'object' ? String((r.customer as { name?: string }).name ?? '') : String(r.customer ?? '');
         return { id: r.id, returnNumber: r.returnNumber || '', entityName: cName, status: r.status, totalAmount: r.totalAmount };
       };
       if (!query) {
-        const head = res.data.slice(0, 8).map(toRow);
+        const head = retItems.slice(0, 8).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('مردودات المبيعات') };
       }
       // Unified fuzzy (Phase 1) — keeps the [object Object]-safe name extraction.
-      const combined = fuzzySearch(
+      const seen = new Set<string>();
+      const merged: typeof retItems = [];
+      const push = (r: (typeof retItems)[number]) => {
+        if (seen.has(r.id)) return;
+        seen.add(r.id);
+        merged.push(r);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const r of numberItems) if ((r.returnNumber || '').toLowerCase() === lowerQuery) push(r);
+      for (const m of fuzzySearch(
         query,
-        res.data,
+        retItems,
         (r) => {
           const cName = r.customer && typeof r.customer === 'object' ? String((r.customer as { name?: string }).name ?? '') : String(r.customer ?? '');
           return `${r.returnNumber || ''} ${cName}`;
         },
-      ).slice(0, 8).map((m) => {
-        const r = m.item;
-        const cName = r.customer && typeof r.customer === 'object' ? String((r.customer as { name?: string }).name ?? '') : String(r.customer ?? '');
-        return { id: r.id, returnNumber: r.returnNumber || '', entityName: cName, status: r.status, totalAmount: r.totalAmount };
-      });
+      ).slice(0, 8)) push(m.item);
+      for (const r of numberItems) push(r);
+      const combined = merged.slice(0, 8).map(toRow);
       return { matches: combined, totalMatches: combined.length };
     },
   },
@@ -1201,29 +1236,46 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم مردود المشتريات أو اسم المورد'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await purchasesApi.getReturns(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const toRow = (r: (typeof res.data)[number]) => {
+      // Phase-45: paginated window + server returnNumber pass instead of
+      // the old full-table getReturns fetch. Exact PRT- hits rank first.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        purchasesApi.getReturnsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        looksLikeNumber
+          ? purchasesApi.getReturnsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { returnNumber: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const retItems = fuzzyRes.data.items || [];
+      const toRow = (r: (typeof retItems)[number]) => {
         const sName = r.supplier && typeof r.supplier === 'object' ? String((r.supplier as { name?: string }).name ?? '') : String(r.supplier ?? '');
         return { id: r.id, returnNumber: r.returnNumber || '', entityName: sName, status: r.status, totalAmount: r.totalAmount };
       };
       if (!query) {
-        const head = res.data.slice(0, 8).map(toRow);
+        const head = retItems.slice(0, 8).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('مردودات المشتريات') };
       }
       // Unified fuzzy (Phase 1).
-      const combined = fuzzySearch(
+      const seen = new Set<string>();
+      const merged: typeof retItems = [];
+      const push = (r: (typeof retItems)[number]) => {
+        if (seen.has(r.id)) return;
+        seen.add(r.id);
+        merged.push(r);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const r of numberItems) if ((r.returnNumber || '').toLowerCase() === lowerQuery) push(r);
+      for (const m of fuzzySearch(
         query,
-        res.data,
+        retItems,
         (r) => {
           const sName = r.supplier && typeof r.supplier === 'object' ? String((r.supplier as { name?: string }).name ?? '') : String(r.supplier ?? '');
           return `${r.returnNumber || ''} ${sName}`;
         },
-      ).slice(0, 8).map((m) => {
-        const r = m.item;
-        const sName = r.supplier && typeof r.supplier === 'object' ? String((r.supplier as { name?: string }).name ?? '') : String(r.supplier ?? '');
-        return { id: r.id, returnNumber: r.returnNumber || '', entityName: sName, status: r.status, totalAmount: r.totalAmount };
-      });
+      ).slice(0, 8)) push(m.item);
+      for (const r of numberItems) push(r);
+      const combined = merged.slice(0, 8).map(toRow);
       return { matches: combined, totalMatches: combined.length };
     },
   },
