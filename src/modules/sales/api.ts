@@ -1395,7 +1395,11 @@ export const salesApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; customerId?: string }
+    // Phase-43: quotationNumber is a server-side ILIKE pass (ASCII document
+    // numbers — no Arabic normalization trap), mirroring invoiceNumber on
+    // getInvoicesPaginated so AI number searches reach rows beyond the
+    // newest-200 window. `reference` (paper number) is matched too.
+    filters?: { status?: string; customerId?: string; quotationNumber?: string }
   ): Promise<PaginatedQueryResult<Quotation>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1407,6 +1411,7 @@ export const salesApi = {
           pageSize: ps,
           status: filters?.status,
           customerId: filters?.customerId,
+          quotationNumber: filters?.quotationNumber,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1424,6 +1429,10 @@ export const salesApi = {
       if (filters?.customerId) {
         params.push(filters.customerId);
         conditions.push(`q.customer_id = $${params.length}`);
+      }
+      if (filters?.quotationNumber) {
+        params.push(`%${filters.quotationNumber}%`);
+        conditions.push(`(q.quotation_number ILIKE $${params.length} OR q.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 

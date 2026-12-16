@@ -3041,27 +3041,30 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // a string-splitting template would hide the table and the ORDER BY.
 
   registerRpc('accounting.getTransactionsPaginated', {
-    paramCount: 6,
+    paramCount: 7,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
       const status = typeof p.status === 'string' && p.status ? p.status : null;
       const createdBy = UUID_FILTER(p.createdBy);
+      // Phase-43: appended $7 (no renumbering) — server-side reference
+      // search for AI journal-by-number lookups beyond the newest window.
+      const reference = TEXT_FILTER(p.reference);
       const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                      FROM (SELECT COUNT(*)::int AS total_count FROM transactions t
                             WHERE t.company_id = $1::uuid
                               AND ($2::text IS NULL OR t.status = $2)
-                              AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL)) c
+                              AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL) AND ($7::text IS NULL OR t.reference ILIKE $7)) c
                      LEFT JOIN LATERAL (
                        SELECT * FROM (
                          SELECT t.* FROM transactions t
                           WHERE t.company_id = $1::uuid
                             AND ($2::text IS NULL OR t.status = $2)
-                            AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL)
+                            AND ($3::uuid IS NULL OR t.created_by = $3 OR t.created_by IS NULL) AND ($6::boolean IS TRUE OR t.deleted_at IS NULL) AND ($7::text IS NULL OR t.reference ILIKE $7)
                           ORDER BY t.date DESC LIMIT $4 OFFSET $5
                        ) _p
                      ) pg ON true`;
-      return { sql, params: [session.user.companyId, status, createdBy, limit, offset, p.includeDeleted === true] };
+      return { sql, params: [session.user.companyId, status, createdBy, limit, offset, p.includeDeleted === true, reference] };
     },
   });
 
@@ -7113,24 +7116,27 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const page = Math.max(1, Number(p.page) || 1);
       const pageSize = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = (page - 1) * pageSize;
+      // Phase-43: appended $6 (no renumbering) — server-side quotation
+      // number/reference search, mirroring sales.getInvoicesPaginated $5.
+      const quotationNumber = typeof p.quotationNumber === 'string' && p.quotationNumber ? `%${p.quotationNumber}%` : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id
-                       WHERE q.company_id = $1::uuid AND ($2::text IS NULL OR q.status = $2) AND ($3::uuid IS NULL OR q.customer_id = $3)) c
+                       WHERE q.company_id = $1::uuid AND ($2::text IS NULL OR q.status = $2) AND ($3::uuid IS NULL OR q.customer_id = $3) AND ($6::text IS NULL OR q.quotation_number ILIKE $6 OR q.reference ILIKE $6)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT q.*, c.name as customer_name
                       FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id
-                     WHERE q.company_id = $1::uuid AND ($2::text IS NULL OR q.status = $2) AND ($3::uuid IS NULL OR q.customer_id = $3)
+                     WHERE q.company_id = $1::uuid AND ($2::text IS NULL OR q.status = $2) AND ($3::uuid IS NULL OR q.customer_id = $3) AND ($6::text IS NULL OR q.quotation_number ILIKE $6 OR q.reference ILIKE $6)
                     ORDER BY q.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset],
+        params: [session.user.companyId, p.status || null, UUID_FILTER(p.customerId), pageSize, offset, quotationNumber],
       };
     },
-    paramCount: 5,
+    paramCount: 6,
   });
 
   // sales.getQuotationById

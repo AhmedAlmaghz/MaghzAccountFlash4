@@ -34,7 +34,7 @@ export interface ElectronDB extends PreloadDB {
     getTransactionById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReceiptVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPaymentVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getTransactionsPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getTransactionsPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean; reference?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReceiptVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPaymentVouchersPaginated(payload: { page?: number; pageSize?: number; status?: string; createdBy?: string; paymentMethod?: string; search?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Guarded deletes (tranche 9b). The four refusal reasons are decided inside
@@ -220,7 +220,7 @@ export interface ElectronDB extends PreloadDB {
     updateInvoice(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
     deleteInvoice(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getQuotations(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getQuotationsPaginated(payload: { page: number; pageSize: number; status?: string | null; customerId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getQuotationsPaginated(payload: { page: number; pageSize: number; status?: string | null; customerId?: string | null; quotationNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getQuotationById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createQuotation(payload: { quotationNumber: string; customerId: string; date?: string | null; expiryDate?: string | null; totalAmount: number; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; discountPercent?: number; lineTotal?: number }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateQuotation(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;

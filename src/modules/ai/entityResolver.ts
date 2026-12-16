@@ -350,7 +350,20 @@ async function searchQuotations(query: string, companyId: string): Promise<Entit
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['quotationNumber', 'customerName']);
+  // Phase-43: break the 200-row window ceiling for quotation numbers via
+  // the server-side quotationNumber pass (mirrors searchInvoices).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await salesApi.getQuotationsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { quotationNumber: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((q) => {
+      const qn = str(q, 'quotationNumber');
+      return {
+        ...toMatch(q, 'quotation', 'عرض سعر', { customerName: 'customerName', total: 'totalAmount', date: 'date', status: 'status' }),
+        name: qn ? `عرض سعر ${qn}` : String(q.id ?? '').slice(0, 8),
+        code: qn || undefined,
+      };
+    });
+  }, ['quotationNumber', 'customerName']);
 }
 
 async function searchReceiptVouchers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -369,7 +382,20 @@ async function searchReceiptVouchers(query: string, companyId: string): Promise<
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['voucherNumber', 'customerName']);
+  // Phase-43: server-side voucher-number pass via the existing `search`
+  // filter when the window misses (mirrors searchInvoices).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await accountingApi.getReceiptVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((v) => {
+      const vn = str(v, 'voucherNumber');
+      return {
+        ...toMatch(v, 'receiptVoucher', 'سند قبض', { customerName: 'customerName', amount: 'amount', date: 'date', status: 'status' }),
+        name: vn ? `سند قبض ${vn}` : String(v.id ?? '').slice(0, 8),
+        code: vn || undefined,
+      };
+    });
+  }, ['voucherNumber', 'customerName']);
 }
 
 async function searchPaymentVouchers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -388,7 +414,20 @@ async function searchPaymentVouchers(query: string, companyId: string): Promise<
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['voucherNumber', 'supplierName']);
+  // Phase-43: server-side voucher-number pass via the existing `search`
+  // filter when the window misses (mirrors searchInvoices).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await accountingApi.getPaymentVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((v) => {
+      const vn = str(v, 'voucherNumber');
+      return {
+        ...toMatch(v, 'paymentVoucher', 'سند صرف', { supplierName: 'supplierName', amount: 'amount', date: 'date', status: 'status' }),
+        name: vn ? `سند صرف ${vn}` : String(v.id ?? '').slice(0, 8),
+        code: vn || undefined,
+      };
+    });
+  }, ['voucherNumber', 'supplierName']);
 }
 
 async function searchWorkOrders(query: string, companyId: string): Promise<EntityMatch[]> {

@@ -1553,6 +1553,50 @@ could not see. Each fix below is pinned by a test that failed before it.
   passed · toolsContract 18 passed. Tool count unchanged: 295. Version
   `0.55.0`.
 
+## 5aq. Phase-43 server-side document-number search — closing the tracked quotation-window item (2026-12-16)
+
+- **The tracked item is closed.** `search.quotations` carried the note
+  "(Server-side number search is the real fix for thousand-row
+  datasets — tracked, not done here)": it only fuzzy-searched the newest
+  200 quotations, so an older QTN- number was reported nonexistent.
+  `salesApi.getQuotationsPaginated` now accepts a `quotationNumber`
+  filter (ILIKE on `quotation_number` OR `reference` — ASCII, no Arabic
+  normalization trap) on BOTH transports: fallback query conditions in
+  `sales/api.ts` and an appended $6 parameter in the Electron
+  `sales.getQuotationsPaginated` RPC (no renumbering; paramCount 5→6),
+  mirrored in the e2e plugin and the adapter payload type. The AI tool
+  runs the server pass in parallel with the fuzzy window for
+  digit-bearing queries and merges deduped by id.
+- **Same pattern completed for the other window-bound numbered
+  searches.** Receipt/payment vouchers: the APIs and RPCs already
+  supported a `search` filter (voucher_number/reference ILIKE) — the AI
+  tools simply never passed it; they now run the digit-gated server pass
+  in parallel. Journal entries: `accountingApi.getTransactionsPaginated`
+  gained a `reference` filter (fallback + appended $7 in
+  `accounting.getTransactionsPaginated`, paramCount 6→7, e2e-mirrored),
+  and `search.journal_entries` passes it for digit queries. Arabic
+  description/name fuzzy matching deliberately stays window-based (raw
+  ILIKE cannot fold alef/yeh/teh variants — the documented reason the
+  window exists); only ASCII document numbers go server-side, and only
+  when the query contains a digit, so name searches pay nothing extra.
+- **Exact hits rank first.** Across all six numbered searches (sales +
+  purchase invoices included), an exact case-insensitive number match
+  from the server pass now outranks fuzzy partials from the window —
+  previously a recent look-alike (QTN-1000 for a QTN-0007 query) could
+  sit above the exact deep row the model is most likely to pick.
+- **Deterministic resolver upgraded to match.** `entityResolver`'s
+  quotation and receipt/payment-voucher searchers now use
+  `rankWithServerFallback` (window first; server number/search pass only
+  on a below-0.55 window miss), joining customers/suppliers/employees/
+  products/invoices which already had it — an old QTN-/RV-/PV- number in
+  the user's text now resolves instead of scoring "missing".
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=threads`: searchTools + entityResolver 33 passed
+  (incl. deep-number cases for quotations/vouchers/journals and resolver
+  fallbacks) · pagedTotalGate 7 passed. Tool count unchanged: 295.
+  Version `0.56.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -8,7 +8,9 @@ vi.mock('@/modules/sales/api', () => ({
   salesApi: {
     getCustomersPaginated: vi.fn(),
     getQuotations: vi.fn(),
+    getQuotationsPaginated: vi.fn(),
     getInvoices: vi.fn(),
+    getInvoicesPaginated: vi.fn(),
     getReturns: vi.fn(),
   },
 }));
@@ -32,6 +34,9 @@ vi.mock('@/modules/inventory/api', () => ({
 vi.mock('@/modules/accounting/api', () => ({
   accountingApi: {
     getAccounts: vi.fn(),
+    getReceiptVouchersPaginated: vi.fn(),
+    getPaymentVouchersPaginated: vi.fn(),
+    getTransactionsPaginated: vi.fn(),
   },
 }));
 
@@ -377,6 +382,77 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     it('the two tools are gated by their owning modules (no cross-leak)', () => {
       expect(findTool('search.sales_returns').permission).toBe('sales.view');
       expect(findTool('search.purchase_returns').permission).toBe('purchases.view');
+    });
+  });
+
+  // ── Phase-43: server-side number passes beyond the newest-200 window ──
+  describe('document-number server passes (Phase-43)', () => {
+    it('search.quotations finds QTN-0007 outside the window via quotationNumber filter', async () => {
+      vi.mocked(salesApi.getQuotationsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { quotationNumber?: string },
+      ) => (filters?.quotationNumber
+        ? {
+            success: true,
+            data: { items: [{ id: 'q-deep', quotationNumber: 'QTN-0007', customer: { name: 'شركة الأمل' }, totalAmount: 1200, status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'q-recent', quotationNumber: 'QTN-1000', customer: { name: 'مؤسسة النور' }, totalAmount: 900, status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.quotations').execute({ query: 'QTN-0007' }, ctx)) as {
+        matches: Array<{ id: string; quotationNumber: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('q-deep');
+      expect(result.matches[0].quotationNumber).toBe('QTN-0007');
+      expect(salesApi.getQuotationsPaginated).toHaveBeenCalledWith('c1', 1, 200, { quotationNumber: 'QTN-0007' });
+
+      // A pure-name query (no digit) must NOT pay for the server pass.
+      vi.mocked(salesApi.getQuotationsPaginated).mockClear();
+      await findTool('search.quotations').execute({ query: 'شركة الأمل' }, ctx);
+      expect(vi.mocked(salesApi.getQuotationsPaginated)).toHaveBeenCalledTimes(1);
+    });
+
+    it('search.receipt_vouchers finds RV-0003 via the server search filter', async () => {
+      vi.mocked(accountingApi.getReceiptVouchersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'v-deep', voucherNumber: 'RV-0003', customerName: 'عميل قديم', amount: 500, status: 'posted' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'v-recent', voucherNumber: 'RV-1000', customerName: 'عميل جديد', amount: 700, status: 'posted' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.receipt_vouchers').execute({ query: 'RV-0003' }, ctx)) as {
+        matches: Array<{ id: string; voucherNumber: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('v-deep');
+      expect(accountingApi.getReceiptVouchersPaginated).toHaveBeenCalledWith(
+        'c1', 1, 200, expect.objectContaining({ search: 'RV-0003' }),
+      );
+    });
+
+    it('search.journal_entries finds JE-45 via the server reference filter', async () => {
+      vi.mocked(accountingApi.getTransactionsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { reference?: string },
+      ) => (filters?.reference
+        ? {
+            success: true,
+            data: { items: [{ id: 'je-deep', reference: 'JE-45', description: 'قيد افتتاحي', date: '2025-01-01', totalAmount: 1000, status: 'posted', entries: [] }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'je-recent', reference: 'JE-999', description: 'قيد حديث', date: '2026-01-01', totalAmount: 2000, status: 'posted', entries: [] }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.journal_entries').execute({ query: 'JE-45' }, ctx)) as {
+        matches: Array<{ id: string; reference: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('je-deep');
+      expect(accountingApi.getTransactionsPaginated).toHaveBeenCalledWith('c1', 1, 200, { reference: 'JE-45' });
     });
   });
 });
