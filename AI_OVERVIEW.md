@@ -1664,6 +1664,38 @@ could not see. Each fix below is pinned by a test that failed before it.
   exact-first cases and the permission-split returns regression on the
   paginated APIs). Tool count unchanged: 295. Version `0.58.0`.
 
+## 5at. Phase-46 dependency audit to zero — vite critical + semver ReDoS chain (2026-12-16)
+
+- **Trigger:** GitHub flagged vulnerabilities on the default branch at
+  the Phase-45 push; local `npm audit` showed 7 (1 critical, 6 moderate
+  instances of one chain).
+- **Critical (dev-server RCE):** vite 8.3.6 was in the GHSA-p4f5-76q4-ffq7
+  range (network-exposed dev server permits remote code execution,
+  fixed in 8.3.7). `npm audit fix` moved vite to 8.4.4 within the
+  declared `^8.0.16` range (rolldown 1.5.1 bindings ride along as vite
+  dependencies; @vitejs/plugin-react and vitest dedupe onto it).
+- **Moderate (semver ReDoS, GHSA-rfgr-cjwv-66j6):** vulnerable semver
+  instances (7.7.4 via app-builder-lib/electron-updater, 7.8.1 via
+  simple-update-notifier/@electron/get@5, 6.3.1 via @babel/core) sat
+  under parents whose ranges admit the fix but whose lockfile pins did
+  not move on their own; the force-fix path wanted a breaking
+  electron-builder downgrade to 26.0.20, which was rejected.
+  Instead, version-scoped overrides were added next to the existing
+  minimatch/tar overrides: `"semver@7": "^7.8.6"` and
+  `"semver@6": "^6.3.2"` — every 7.x/6.x instance now resolves to the
+  fixed floor while semver 5.7.3 (tiny-async-pool, outside the advisory
+  ranges) and electron-builder 26.18.1 itself stay untouched. An
+  earlier per-package nested-override attempt was reverted before
+  committing: it leaked into subtree dependencies (@electron/get@3,
+  tiny-async-pool) and marked instances invalid.
+- **Result:** `npm audit` reports **0 vulnerabilities** (658 packages);
+  lockfile churn is contained to 27 entries (vite/rolldown/postcss/
+  source-map-js/@oxc-types and the semver instances). `npm ls` verified:
+  vite 8.4.4 deduped everywhere, semver 7.8.6/6.3.2/5.7.3 as intended.
+- **Verification:** `tsc -b` (via build) 0 · `vite build` OK on the new
+  vite · packagingGate 7 passed. Tool count unchanged: 295. Version
+  `0.59.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
