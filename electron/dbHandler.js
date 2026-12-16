@@ -5354,10 +5354,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // manufacturing.getWorkOrdersPaginated
   registerRpc('manufacturing.getWorkOrdersPaginated', {
-    paramCount: 5,
+    paramCount: 6,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      // Phase-44: appended $6 (no renumbering) — server-side order-number
+      // search for AI/resolver WO- lookups beyond the newest window.
+      const orderSearch = typeof p.orderNumber === 'string' && p.orderNumber ? `%${p.orderNumber}%` : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                   FROM (SELECT COUNT(*)::int AS total_count
@@ -5365,7 +5368,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 LEFT JOIN products p ON w.product_id = p.id
                 LEFT JOIN employees e ON w.supervisor_id = e.id
                          WHERE w.company_id = $1
-                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL)) c
+                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL) AND ($6::text IS NULL OR w.order_number ILIKE $6)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
                       SELECT w.*, p.name_ar AS product_name, e.full_name AS supervisor_name
@@ -5373,12 +5376,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 LEFT JOIN products p ON w.product_id = p.id
                 LEFT JOIN employees e ON w.supervisor_id = e.id
                        WHERE w.company_id = $1
-                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL)
+                 AND ($2::text IS NULL OR w.status = $2) AND ($5::boolean IS TRUE OR w.deleted_at IS NULL) AND ($6::text IS NULL OR w.order_number ILIKE $6)
                       ORDER BY w.order_number DESC
                       LIMIT $3 OFFSET $4
                     ) _p
                   ) pg ON true`,
-        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, p.includeDeleted === true],
+        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, p.includeDeleted === true, orderSearch],
       };
     },
   });

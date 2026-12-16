@@ -145,7 +145,7 @@ export interface ElectronDB extends PreloadDB {
     updateBom(payload: { data: { id: string; productId?: string | null; version?: string; isActive?: boolean; totalCost?: number | null; notes?: string | null; lines?: { materialId?: string | null; quantity?: number | null; unitCost?: number | null }[] } }): Promise<{ success: boolean; error?: string }>;
     deleteBom(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getWorkOrders(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
-    getWorkOrdersPaginated(payload: { page: number; pageSize: number; status?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getWorkOrdersPaginated(payload: { page: number; pageSize: number; status?: string | null; orderNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getWorkOrderById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createWorkOrder(payload: { orderNumber: string; productId: string; bomId?: string | null; quantity: number; status?: string; plannedStartDate?: string | null; plannedEndDate?: string | null; totalCost?: number | null; notes?: string | null; lines?: { materialId: string; plannedQuantity: number; unitCost?: number | null }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateWorkOrder(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;

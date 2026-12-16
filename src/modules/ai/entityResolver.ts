@@ -446,7 +446,19 @@ async function searchWorkOrders(query: string, companyId: string): Promise<Entit
     });
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached, ['orderNumber', 'productName']);
+  // Phase-44: server orderNumber pass on window miss (new API filter).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await manufacturingApi.getWorkOrdersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { orderNumber: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((w) => {
+      const on = str(w, 'orderNumber');
+      return {
+        ...toMatch(w, 'workOrder', 'أمر تشغيل', { productName: 'productName', quantity: 'quantity', status: 'status' }),
+        name: on ? `أمر تشغيل ${on}` : String(w.id ?? '').slice(0, 8),
+        code: on || undefined,
+      };
+    });
+  }, ['orderNumber', 'productName']);
 }
 
 async function searchBoms(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -459,7 +471,13 @@ async function searchBoms(query: string, companyId: string): Promise<EntityMatch
       toMatch(b, 'bom', 'شجرة منتج', { productName: 'productName', totalCost: 'totalCost' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  // Phase-44: server search pass on window miss (product name/version).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await manufacturingApi.getBomsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((b) =>
+      toMatch(b, 'bom', 'شجرة منتج', { productName: 'productName', totalCost: 'totalCost' }));
+  });
 }
 
 async function searchLeads(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -474,7 +492,12 @@ async function searchLeads(query: string, companyId: string): Promise<EntityMatc
     cached = res.data.items.map((l) => toMatch(l, 'lead', 'عميل محتمل', { phone: 'phone', status: 'status' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  // Phase-44: server search pass on window miss (name/email/phone ILIKE).
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await crmApi.getLeadsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((l) => toMatch(l, 'lead', 'عميل محتمل', { phone: 'phone', status: 'status' }));
+  });
 }
 
 async function searchOpportunities(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -486,7 +509,11 @@ async function searchOpportunities(query: string, companyId: string): Promise<En
     cached = res.data.items.map((o) => toMatch(o, 'opportunity', 'فرصة بيعية', { stage: 'stage' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await crmApi.getOpportunitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((o) => toMatch(o, 'opportunity', 'فرصة بيعية', { stage: 'stage' }));
+  });
 }
 
 async function searchTasks(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -498,7 +525,11 @@ async function searchTasks(query: string, companyId: string): Promise<EntityMatc
     cached = res.data.items.map((t) => toMatch(t, 'task', 'مهمة', { priority: 'priority', status: 'status' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await crmApi.getTasksPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((t) => toMatch(t, 'task', 'مهمة', { priority: 'priority', status: 'status' }));
+  });
 }
 
 async function searchActivities(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -510,7 +541,11 @@ async function searchActivities(query: string, companyId: string): Promise<Entit
     cached = res.data.items.map((a) => toMatch(a, 'activity', 'نشاط', { type: 'type' }));
     cacheSet(key, cached);
   }
-  return rankMatches(query, cached);
+  return rankWithServerFallback(query, cached, async () => {
+    const res = await crmApi.getActivitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+    if (!res.success || !res.data) return [];
+    return res.data.items.map((a) => toMatch(a, 'activity', 'نشاط', { type: 'type' }));
+  });
 }
 
 async function searchAssets(query: string, companyId: string): Promise<EntityMatch[]> {

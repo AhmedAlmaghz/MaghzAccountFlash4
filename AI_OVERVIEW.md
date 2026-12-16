@@ -1597,6 +1597,41 @@ could not see. Each fix below is pinned by a test that failed before it.
   fallbacks) · pagedTotalGate 7 passed. Tool count unchanged: 295.
   Version `0.56.0`.
 
+## 5ar. Phase-44 window-ceiling completion — server search for every remaining entity family (2026-12-16)
+
+- **The 200-row window escape is now complete.** Phase-43 broke it for
+  numbered documents; the remaining entity searchers still scored
+  "missing" (inviting duplicate creation) for anything beyond the newest
+  200 rows. `entityResolver`'s work-order, BOM, lead, opportunity, task
+  and activity searchers now use `rankWithServerFallback` (window first,
+  server pass only on a <0.55 miss — zero extra cost on hits), joining
+  customers/suppliers/employees/products/invoices/quotations/vouchers.
+  Every paginated API used already supported a server `search` filter
+  except work orders: `manufacturingApi.getWorkOrdersPaginated` gained
+  an `orderNumber` ILIKE filter on both transports (fallback conditions
+  + appended $6 in the Electron RPC, paramCount 5→6, e2e-mirrored).
+- **AI search tools upgraded in parallel.** `search.customers`,
+  `search.suppliers`, `search.products`, `search.employees`,
+  `search.leads`, `search.opportunities`, `search.tasks` and
+  `search.activities` now run the API's server `search` pass in parallel
+  with the fuzzy window for any non-empty query and merge deduped by id
+  (new `appendServerHits` helper) — the window keeps typo tolerance on
+  recent rows, the server pass finds exact-substring deep rows. Existing
+  fuzzy tests were made filter-aware (raw ILIKE rightly misses ة/ه and
+  أ/ا variants; those remain the window's job).
+- **`search.boms` and `search.work_orders` migrated off full-table
+  fetches.** Both previously pulled EVERY row via `getBoms`/
+  `getWorkOrders`; they now use the paginated window + server pass
+  (digit-gated `orderNumber` with exact-hit-first ranking for work
+  orders, text `search` for BOMs) — less renderer memory on large
+  datasets and deep WO-/version lookups that actually resolve.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks` (threads workers timed out on this machine this
+  session): searchTools 21 passed · entityResolver 16 passed ·
+  entityResolver.rbac 3 passed. Tool count unchanged: 295. Version
+  `0.57.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

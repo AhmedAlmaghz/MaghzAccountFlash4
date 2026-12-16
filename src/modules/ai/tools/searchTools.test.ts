@@ -44,6 +44,17 @@ vi.mock('@/modules/crm/api', () => ({
   crmApi: {
     getLeadsPaginated: vi.fn(),
     getOpportunitiesPaginated: vi.fn(),
+    getTasksPaginated: vi.fn(),
+    getActivitiesPaginated: vi.fn(),
+  },
+}));
+
+vi.mock('@/modules/manufacturing/api', () => ({
+  manufacturingApi: {
+    getBoms: vi.fn(),
+    getBomsPaginated: vi.fn(),
+    getWorkOrders: vi.fn(),
+    getWorkOrdersPaginated: vi.fn(),
   },
 }));
 
@@ -61,6 +72,8 @@ import { salesApi } from '@/modules/sales/api';
 import { inventoryApi } from '@/modules/inventory/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import { accountingApi } from '@/modules/accounting/api';
+import { crmApi } from '@/modules/crm/api';
+import { manufacturingApi } from '@/modules/manufacturing/api';
 import type { Account } from '@/modules/accounting/types';
 
 const ctx: ToolContext = { companyId: 'c1', userId: 'u1' };
@@ -84,19 +97,26 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       // The DB stores "شركة الأمل" with ة, but the user typed "شركه الامل" with ه.
       // Old behavior: ILIKE %شركه الامل% did NOT match "شركة الأمل" → empty results.
       // New behavior: fuzzy matching in JS normalizes both sides → match found.
-      vi.mocked(salesApi.getCustomersPaginated).mockResolvedValue({
-        success: true,
-        data: {
-          items: [
-            { id: 'c1', name: 'شركة الأمل للتجارة', phone: '777111222', balance: 5000, code: 'CUST-001' },
-            { id: 'c2', name: 'مؤسسة النور', phone: '777333444', balance: 0, code: 'CUST-002' },
-          ],
-          total: 2,
-          page: 1,
-          pageSize: 200,
-          totalPages: 1,
-        },
-      });
+      // Phase-44: the parallel server pass is filter-aware — raw ILIKE
+      // '%شركه الامل%' cannot match 'شركة الأمل' (ة/ه + أ/ا), so the
+      // server returns nothing and only the fuzzy window finds c1.
+      vi.mocked(salesApi.getCustomersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? { success: true, data: { items: [], total: 0, page: 1, pageSize: 200, totalPages: 0 } }
+        : {
+            success: true,
+            data: {
+              items: [
+                { id: 'c1', name: 'شركة الأمل للتجارة', phone: '777111222', balance: 5000, code: 'CUST-001' },
+                { id: 'c2', name: 'مؤسسة النور', phone: '777333444', balance: 0, code: 'CUST-002' },
+              ],
+              total: 2,
+              page: 1,
+              pageSize: 200,
+              totalPages: 1,
+            },
+          }) as never);
 
       const result = await findTool('search.customers').execute({ query: 'شركه الامل' }, ctx);
 
@@ -109,15 +129,19 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('returns empty when nothing matches', async () => {
-      vi.mocked(salesApi.getCustomersPaginated).mockResolvedValue({
-        success: true,
-        data: {
-          items: [
-            { id: 'c1', name: 'شركة الأمل', phone: '777', balance: 0, code: 'C1' },
-          ],
-          total: 1, page: 1, pageSize: 200, totalPages: 1,
-        },
-      });
+      vi.mocked(salesApi.getCustomersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? { success: true, data: { items: [], total: 0, page: 1, pageSize: 200, totalPages: 0 } }
+        : {
+            success: true,
+            data: {
+              items: [
+                { id: 'c1', name: 'شركة الأمل', phone: '777', balance: 0, code: 'C1' },
+              ],
+              total: 1, page: 1, pageSize: 200, totalPages: 1,
+            },
+          }) as never);
 
       const result = await findTool('search.customers').execute({ query: 'xyzabc' }, ctx);
 
@@ -128,16 +152,22 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
   describe('search.products', () => {
     it('matches product with alef variants (أرز vs ارز)', async () => {
       // DB has "أرز بسمتي" but user typed "ارز بسمتي"
-      vi.mocked(inventoryApi.getProductsPaginated).mockResolvedValue({
-        success: true,
-        data: {
-          items: [
-            { id: 'p1', code: 'PRD-001', nameAr: 'أرز بسمتي فاخر', nameEn: 'Basmati Rice', salePrice: 3200, costPrice: 2800, quantity: 100, barcode: '', sku: '' },
-            { id: 'p2', code: 'PRD-015', nameAr: 'بسكويت أوريو', nameEn: 'Oreo Biscuit', salePrice: 650, costPrice: 550, quantity: 50, barcode: '', sku: '' },
-          ],
-          total: 2, page: 1, pageSize: 200, totalPages: 1,
-        },
-      });
+      // Server ILIKE '%ارز بسمتي%' misses 'أرز بسمتي' (أ/ا) — empty pass;
+      // the fuzzy window is what finds p1 (and correctly excludes p2).
+      vi.mocked(inventoryApi.getProductsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? { success: true, data: { items: [], total: 0, page: 1, pageSize: 200, totalPages: 0 } }
+        : {
+            success: true,
+            data: {
+              items: [
+                { id: 'p1', code: 'PRD-001', nameAr: 'أرز بسمتي فاخر', nameEn: 'Basmati Rice', salePrice: 3200, costPrice: 2800, quantity: 100, barcode: '', sku: '' },
+                { id: 'p2', code: 'PRD-015', nameAr: 'بسكويت أوريو', nameEn: 'Oreo Biscuit', salePrice: 650, costPrice: 550, quantity: 50, barcode: '', sku: '' },
+              ],
+              total: 2, page: 1, pageSize: 200, totalPages: 1,
+            },
+          }) as never);
 
       const result = await findTool('search.products').execute({ query: 'ارز بسمتي' }, ctx);
 
@@ -453,6 +483,47 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       };
       expect(result.matches.map((m) => m.id)).toContain('je-deep');
       expect(accountingApi.getTransactionsPaginated).toHaveBeenCalledWith('c1', 1, 200, { reference: 'JE-45' });
+    });
+
+    it('Phase-44: search.leads merges deep server hits beyond the window', async () => {
+      vi.mocked(crmApi.getLeadsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'lead-deep', name: 'شركة المستقبل', phone: '777000111', status: 'new', estimatedValue: 5000 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'lead-recent', name: 'مؤسسة النور', phone: '777222333', status: 'new', estimatedValue: 3000 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.leads').execute({ query: 'شركة المستقبل' }, ctx)) as {
+        matches: Array<{ id: string; name: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('lead-deep');
+      expect(crmApi.getLeadsPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'شركة المستقبل' });
+    });
+
+    it('Phase-44: search.work_orders migrates to paginated + exact WO- hit ranks first', async () => {
+      vi.mocked(manufacturingApi.getWorkOrdersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { orderNumber?: string },
+      ) => (filters?.orderNumber
+        ? {
+            success: true,
+            data: { items: [{ id: 'wo-deep', orderNumber: 'WO-0005', productName: 'كنافة', status: 'draft', quantity: 10, producedQuantity: 0, totalCost: 800 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'wo-recent', orderNumber: 'WO-1000', productName: 'بسبوسة', status: 'draft', quantity: 5, producedQuantity: 0, totalCost: 400 }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.work_orders').execute({ query: 'WO-0005' }, ctx)) as {
+        matches: Array<{ id: string; orderNumber: string }>;
+      };
+      expect(result.matches[0].id).toBe('wo-deep');
+      expect(manufacturingApi.getWorkOrders).not.toHaveBeenCalled();
+      expect(manufacturingApi.getWorkOrdersPaginated).toHaveBeenCalledWith('c1', 1, 200, { orderNumber: 'WO-0005' });
     });
   });
 });
