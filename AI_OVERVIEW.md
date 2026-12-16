@@ -1731,6 +1731,40 @@ could not see. Each fix below is pinned by a test that failed before it.
   payroll month/year and stock-movement cases). Tool count unchanged:
   295. Version `0.60.0`.
 
+## 5av. Phase-48 stock adjustments + transfers paginated — last full-table AI fetches gone (2026-12-17)
+
+- **New paginated endpoints, both transports.** `getStockAdjustments`
+  and `getStockTransfers` returned EVERY row to the renderer; the AI
+  search tools built on them were the last full-table fetches in the AI
+  search path. `inventoryApi.getStockAdjustmentsPaginated` /
+  `getStockTransfersPaginated` now mirror the Phase-47 pattern exactly
+  (fallback COUNT + page queries with the same joins the search
+  conditions reference; Electron RPCs in the total_count LEFT JOIN
+  LATERAL shape with appended status/search parameters; preload
+  channels, adapter payload types and e2e implementations added). The
+  unpaginated getters remain for their existing UI callers.
+  Transfers search covers from/to warehouse names, status, transfer
+  number and reference (ILIKE); adjustments cover product/warehouse
+  names and status.
+- **Tools migrated.** `search.stock_adjustments` and
+  `search.stock_transfers` now run the newest-200 fuzzy window in
+  parallel with the server search pass (deduped merge), and an empty
+  query browses the head with the standard hint instead of erroring —
+  consistent with every other search tool. The transfers fuzzy key now
+  also includes reference/transfer number so recent rows match by
+  TR- number inside the window too.
+- **Latent Phase-47 fallback bug fixed.** The fallback COUNT queries
+  for leaves, end-of-service and stock movements referenced joined
+  tables (employee/product names) that their FROM clauses did not join,
+  so any fallback-transport search with a filter would error in the
+  count. The joins are now present in all three count queries (the
+  Electron RPCs always had them).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 29 passed (incl. deep adjustment/
+  transfer cases + empty-query browse) · preloadParity 5 passed. Tool
+  count unchanged: 295. Version `0.61.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -1698,14 +1698,36 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم المنتج أو المستودع أو الحالة (draft/approved/posted)'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      if (!query) return { error: 'نص البحث مطلوب' };
-      const res = await inventoryApi.getStockAdjustments(ctx.companyId);
+      // Phase-48: paginated window + server search pass instead of the
+      // old full-table getStockAdjustments fetch; empty query browses.
+      const [res, serverRes] = await Promise.all([
+        inventoryApi.getStockAdjustmentsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? inventoryApi.getStockAdjustmentsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
-        query,
-        res.data,
-        (a) => `${a.productName || ''} ${a.warehouseName || ''} ${a.status || ''}`,
+      const adjItems = res.data.items || [];
+      if (!query) {
+        const head = adjItems.slice(0, 8);
+        return {
+          matches: head.map((a) => ({
+            id: a.id,
+            title: a.productName,
+            date: a.date,
+            systemQty: a.systemQty,
+            actualQty: a.actualQty,
+            difference: a.difference,
+            status: a.status,
+          })),
+          totalMatches: head.length,
+          suggestion: browseHint('تسويات المخزون'),
+        };
+      }
+      // Unified fuzzy (Phase 1), then deep server hits, deduped.
+      const matches = appendServerHits(
+        fuzzySearch(query, adjItems, (a) => `${a.productName || ''} ${a.warehouseName || ''} ${a.status || ''}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -1731,14 +1753,35 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('المستودع المصدر أو الهدف أو الحالة (draft/approved/posted)'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      if (!query) return { error: 'نص البحث مطلوب' };
-      const res = await inventoryApi.getStockTransfers(ctx.companyId);
+      // Phase-48: paginated window + server search pass instead of the
+      // old full-table getStockTransfers fetch; empty query browses.
+      const [res, serverRes] = await Promise.all([
+        inventoryApi.getStockTransfersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? inventoryApi.getStockTransfersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
-        query,
-        res.data,
-        (t) => `${t.fromWarehouseName || ''} ${t.toWarehouseName || ''} ${t.status || ''}`,
+      const trItems = res.data.items || [];
+      if (!query) {
+        const head = trItems.slice(0, 8);
+        return {
+          matches: head.map((t) => ({
+            id: t.id,
+            title: `${t.fromWarehouseName || '?'} ← ${t.toWarehouseName || '?'}`,
+            reference: t.reference,
+            totalQuantity: t.totalQuantity,
+            date: t.date,
+            status: t.status,
+          })),
+          totalMatches: head.length,
+          suggestion: browseHint('التحويلات المخزنية'),
+        };
+      }
+      // Unified fuzzy (Phase 1), then deep server hits, deduped.
+      const matches = appendServerHits(
+        fuzzySearch(query, trItems, (t) => `${t.fromWarehouseName || ''} ${t.toWarehouseName || ''} ${t.status || ''} ${t.reference || ''} ${t.transferNumber || ''}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({

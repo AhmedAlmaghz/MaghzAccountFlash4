@@ -1191,8 +1191,10 @@ export const hrApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Phase-48 fix: count query needs the employees join the search
+      // condition references (e.full_name).
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM leaves l WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
@@ -1475,8 +1477,10 @@ export const hrApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Phase-48 fix: count query needs the employees join the search
+      // condition references (emp.full_name).
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM end_of_service e WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total FROM end_of_service e JOIN employees emp ON e.employee_id = emp.id WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);

@@ -32,6 +32,10 @@ vi.mock('@/modules/inventory/api', () => ({
     getProductsPaginated: vi.fn(),
     getWarehouses: vi.fn(),
     getInventoryTransactionsPaginated: vi.fn(),
+    getStockAdjustments: vi.fn(),
+    getStockAdjustmentsPaginated: vi.fn(),
+    getStockTransfers: vi.fn(),
+    getStockTransfersPaginated: vi.fn(),
   },
 }));
 
@@ -641,6 +645,66 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       };
       expect(result.matches.map((m) => m.id)).toContain('sm-deep');
       expect(inventoryApi.getInventoryTransactionsPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'سكر خشن' });
+    });
+
+    it('Phase-48: search.stock_adjustments migrates to paginated + deep server hit', async () => {
+      vi.mocked(inventoryApi.getStockAdjustmentsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'adj-deep', productName: 'سكر خشن', warehouseName: 'الرئيسي', date: '2024-02-01', systemQty: 100, actualQty: 90, difference: -10, status: 'posted' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'adj-recent', productName: 'أرز بسمتي', warehouseName: 'الرئيسي', date: '2026-02-01', systemQty: 50, actualQty: 50, difference: 0, status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.stock_adjustments').execute({ query: 'سكر خشن' }, ctx)) as {
+        matches: Array<{ id: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('adj-deep');
+      expect(inventoryApi.getStockAdjustments).not.toHaveBeenCalled();
+      expect(inventoryApi.getStockAdjustmentsPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'سكر خشن' });
+    });
+
+    it('Phase-48: search.stock_transfers migrates to paginated + deep hit by transfer number', async () => {
+      vi.mocked(inventoryApi.getStockTransfersPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'tr-deep', transferNumber: 'TR-0009', reference: 'نقل قديم', fromWarehouseName: 'الرئيسي', toWarehouseName: 'الفرعي', totalQuantity: 25, date: '2024-03-01', status: 'posted' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'tr-recent', transferNumber: 'TR-1000', reference: 'نقل حديث', fromWarehouseName: 'الفرعي', toWarehouseName: 'الرئيسي', totalQuantity: 10, date: '2026-03-01', status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.stock_transfers').execute({ query: 'TR-0009' }, ctx)) as {
+        matches: Array<{ id: string; reference: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('tr-deep');
+      expect(inventoryApi.getStockTransfers).not.toHaveBeenCalled();
+      expect(inventoryApi.getStockTransfersPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'TR-0009' });
+    });
+
+    it('Phase-48: empty query browses the head instead of erroring (both tools)', async () => {
+      vi.mocked(inventoryApi.getStockAdjustmentsPaginated).mockResolvedValue({
+        success: true,
+        data: { items: [{ id: 'adj-1', productName: 'سكر', warehouseName: 'الرئيسي', date: '2026-01-01', systemQty: 10, actualQty: 10, difference: 0, status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+      } as never);
+      const adj = (await findTool('search.stock_adjustments').execute({ query: '' }, ctx)) as { matches: unknown[]; suggestion?: string };
+      expect(adj.matches).toHaveLength(1);
+      expect(adj.suggestion).toBeTruthy();
+
+      vi.mocked(inventoryApi.getStockTransfersPaginated).mockResolvedValue({
+        success: true,
+        data: { items: [{ id: 'tr-1', transferNumber: 'TR-1', reference: '', fromWarehouseName: 'أ', toWarehouseName: 'ب', totalQuantity: 3, date: '2026-01-01', status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+      } as never);
+      const tr = (await findTool('search.stock_transfers').execute({ query: '  ' }, ctx)) as { matches: unknown[]; suggestion?: string };
+      expect(tr.matches).toHaveLength(1);
+      expect(tr.suggestion).toBeTruthy();
     });
   });
 });

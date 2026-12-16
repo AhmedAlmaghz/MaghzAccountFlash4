@@ -174,6 +174,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     deleteProductCategory: (payload) => ipcRenderer.invoke('db:rpc:inventory.deleteProductCategory', { ...payload, sessionToken }),
     getProductsPaginated: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProductsPaginated', { ...payload, sessionToken }),
     getInventoryTransactionsPaginated: (payload) => ipcRenderer.invoke('db:rpc:inventory.getInventoryTransactionsPaginated', { ...payload, sessionToken }),
+    getStockTransfersPaginated: (payload) => ipcRenderer.invoke('db:rpc:inventory.getStockTransfersPaginated', { ...payload, sessionToken }),
+    getStockAdjustmentsPaginated: (payload) => ipcRenderer.invoke('db:rpc:inventory.getStockAdjustmentsPaginated', { ...payload, sessionToken }),
     createProductCategories: (payload) => ipcRenderer.invoke('db:rpc:inventory.createProductCategories', { ...payload, sessionToken }),
     getProductUnits: (payload) => ipcRenderer.invoke('db:rpc:inventory.getProductUnits', { ...payload, sessionToken }),
     ensureBaseProductUnit: (payload) => ipcRenderer.invoke('db:rpc:inventory.ensureBaseProductUnit', { ...payload, sessionToken }),
