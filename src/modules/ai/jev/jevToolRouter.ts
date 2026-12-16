@@ -31,6 +31,9 @@ export const JEV_INTENT_CRITERIA = {
   accounting: 'قيود يومية، حساب، شجرة الحسابات، ميزان، أرباح وخسائر، سند قبض/صرف، مصروف',
   tax: 'دولة ضريبية، إقرار ضريبي، فترة ضريبية، إعادة تقييم، فروق صرف، أصول ثابتة، إهلاك، إقفال سنة مالية',
   reports: 'تقرير، تحليل، ملخص، إحصائيات، مقارنة، ترتيب، أفضل/أعلى/أقل، نمو، متوسط',
+  // Phase-0: analytics.* (v0.52.0 explorer + saved queries) had no intent
+  // bucket here either, so the JEV route could never surface it.
+  analytics: 'تحليل حر أو استعلام على مناظر جاهزة، مستكشف البيانات، تشغيل استعلام محفوظ',
   navigation: 'انتقال، افتح صفحة، اذهب إلى، اعرض',
   smalltalk: 'تحية، شكر، سؤال عام، دردشة، مساعدة عامة بلا إجراء محاسبي',
   other: 'لا ينتمي لأي مما سبق أو طلب غير واضح',
@@ -54,6 +57,7 @@ const INTENT_TO_PREFIXES: Record<JevIntent, readonly string[]> = {
   accounting: ['accounting.'],
   tax: ['tax.', 'accounting.'], // tax intent routes accounting close/depreciation too
   reports: ['sales.', 'purchases.', 'inventory.', 'hr.', 'crm.', 'manufacturing.', 'accounting.', 'reports.', 'read.', 'diagnose.', 'jev.'],
+  analytics: ['analytics.'],
   navigation: ['app.'],
   smalltalk: [],
   other: [],

@@ -70,6 +70,15 @@ export const ROUTER_CASES: RouterCase[] = [
   { id: 'manufacturing-order', text: 'سجل أمر تشغيل جديد', expectTool: 'manufacturing.create_work_order' },
   { id: 'inventory-movements', text: 'اعرض حركات المخزون هذا الشهر', expectTool: 'inventory.movements_detailed' },
   { id: 'inventory-valuation', text: 'ما قيمة المخزون الحالي؟', expectTool: 'inventory.stock_valuation' },
+  // ── Phase-0: analytics.* had ZERO router coverage, which is exactly why
+  // the family shipped in v0.52.0 unreachable (no domain group, not
+  // ALWAYS-ON). These cases pin it against regression.
+  { id: 'analytics-explorer', text: 'افتح مستكشف التحليلات', expectTool: 'analytics.query' },
+  { id: 'analytics-views', text: 'ما هي مناظر التحليل المتاحة؟', expectTool: 'analytics.list_views' },
+  { id: 'analytics-saved-query', text: 'شغل الاستعلام المحفوظ أعلى العملاء', expectTool: 'analytics.run_saved_query' },
+  { id: 'analytics-adhoc', text: 'حلل المبيعات حسب المستخدم في الربع الأخير', expectTool: 'analytics.query' },
+  // Analysis vocabulary must also keep the explorer in view next to reports.
+  { id: 'analytics-alongside-reports', text: 'أعطي تحليل مفصل للمبيعات حسب المنتج', expectPrefix: 'analytics.' },
 ];
 
 export interface EntityCase {

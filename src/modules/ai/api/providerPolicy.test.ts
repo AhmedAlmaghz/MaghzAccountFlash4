@@ -12,6 +12,9 @@ import {
   buildChatCompletionBody,
   resolveDefaultModel,
   extractModelIds,
+  validateCallPayload,
+  MAX_TOOLS_PER_CALL,
+  MAX_TOKEN_BUDGET,
 } from './providerPolicy.js';
 
 /**
@@ -148,5 +151,33 @@ describe('providerPolicy (shared core)', () => {
     expect(extractModelIds({ data: 'nope' })).toEqual([]);
     const big = extractModelIds({ data: Array.from({ length: 600 }, (_, i) => ({ id: `m-${i}` })) });
     expect(big).toHaveLength(500);
+  });
+
+  // ── Phase-0: the shared payload gate the two transports now share ──────
+  // Electron main enforced tools≤128 / temperature∈[0,2] / maxTokens∈[1,10240];
+  // the PGlite bridge enforced NONE. Pinning it here pins both.
+  it('validateCallPayload: caps, ranges and null-on-accept (transport parity)', () => {
+    expect(MAX_TOOLS_PER_CALL).toBe(128);
+    expect(MAX_TOKEN_BUDGET).toBe(10240);
+
+    // Acceptable payloads → null (no error).
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }] })).toBeNull();
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }], tools: [], temperature: 0.2, maxTokens: 10240 })).toBeNull();
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }], temperature: 0 })).toBeNull();
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }], temperature: 2 })).toBeNull();
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }], maxTokens: 1 })).toBeNull();
+    expect(validateCallPayload({ messages: [{ role: 'user', content: 'hi' }], temperature: null, maxTokens: null })).toBeNull();
+
+    // Rejections carry a message.
+    expect(validateCallPayload({ messages: [] })).toMatch(/non-empty/);
+    expect(validateCallPayload({ tools: [] })).toMatch(/non-empty/);
+    expect(validateCallPayload({ messages: Array.from({ length: 101 }, () => ({ role: 'user' })) })).toMatch(/100/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], tools: Array.from({ length: 129 }, (_, i) => ({ i })) })).toMatch(/too many tools/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], temperature: -0.1 })).toMatch(/temperature/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], temperature: 2.1 })).toMatch(/temperature/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], temperature: Number.NaN })).toMatch(/temperature/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], maxTokens: 0 })).toMatch(/maxTokens/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], maxTokens: 10241 })).toMatch(/maxTokens/);
+    expect(validateCallPayload({ messages: [{ role: 'user' }], maxTokens: 1.5 })).toMatch(/maxTokens/);
   });
 });

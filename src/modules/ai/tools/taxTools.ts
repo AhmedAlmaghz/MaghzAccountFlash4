@@ -179,6 +179,8 @@ export const taxTools: ToolDefinition[] = [
     descriptionAr: 'يقدّم فترة ضريبية مغلقة للهيئة (filed) ويرحّل معها قيد التسوية (مقاصة ضريبة المخرجات والمدخلات VATSET) تاركاً الصافي مستحقاً أو مرحّلاً حسب الإقرار. خطوة نهائية — اعرض الإقرار عبر tax.vat_return أولاً.',
     permission: 'accounting.post',
     dangerLevel: 'write',
+    // "ويرحّل معها قيد التسوية" — the VAT settlement JE is posted here.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -249,6 +251,8 @@ export const taxTools: ToolDefinition[] = [
     descriptionAr: 'يعيد تقييم أرصدة الفواتير الأجنبية المفتوحة بسعر الصرف الحالي ويرحّل قيد فروق الصرف (مرجع FX-YYYYMMDD) — متجاوز ما قُيِّم سابقاً تلقائياً.',
     permission: 'accounting.post',
     dangerLevel: 'write',
+    // "ويرحّل قيد فروق الصرف" — posts the FX difference JE.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {

@@ -10,6 +10,8 @@ export const REQUEST_TIMEOUT_MS: number;
 export const STREAM_TIMEOUT_MS: number;
 export const TEST_TIMEOUT_MS: number;
 export const AI_RATE_LIMIT_DEFAULT_HOUR: number;
+export const MAX_TOOLS_PER_CALL: number;
+export const MAX_TOKEN_BUDGET: number;
 export const TRANSIENT_TEXT_RE: RegExp;
 
 export function isTransientProviderError(message: string | null | undefined): boolean;
@@ -47,6 +49,19 @@ export interface ChatCompletionBodyOptions {
 }
 
 export function buildChatCompletionBody(opts: ChatCompletionBodyOptions): Record<string, unknown>;
+
+/**
+ * The shared request-payload gate (Phase-0): tools ≤128, temperature ∈
+ * [0,2], maxTokens ∈ [1,10240], 1..100 messages. Returns an Arabic error
+ * string, or null when acceptable. Called by BOTH transports so the desktop
+ * and browser surfaces can never ship different limits again.
+ */
+export function validateCallPayload(payload: {
+  messages: unknown;
+  tools?: unknown;
+  temperature?: number | null;
+  maxTokens?: number | null;
+}): string | null;
 
 export function transientStatusMessage(status: number): string | null;
 

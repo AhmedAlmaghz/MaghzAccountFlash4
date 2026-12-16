@@ -157,6 +157,40 @@ export function buildChatCompletionBody(opts) {
 }
 
 /**
+ * THE shared request-payload gate (Phase-0). Both transports must enforce the
+ * SAME limits or the transports silently ship different contracts: Electron
+ * main applied these four checks, the PGlite bridge applied NONE — so in
+ * browser/PGlite mode a routing regression could push the full 295-tool
+ * registry at a provider (which rejects oversized tool lists outright) or
+ * maxTokens=1e9 to a paid endpoint. One implementation, called by both.
+ *
+ * Limits mirror the renderer's own constants:
+ *   tools ≤ 128  (the main-process cap; the router advertises ≤48)
+ *   temperature in [0,2]  (OpenAI-compatible range)
+ *   maxTokens in [1,10240]  (the unified MAX_COMPLETION_TOKENS)
+ * Returns an Arabic error string, or null when the payload is acceptable.
+ */
+export const MAX_TOOLS_PER_CALL = 128;
+export const MAX_TOKEN_BUDGET = 10240;
+
+export function validateCallPayload({ messages, tools, temperature, maxTokens }) {
+  if (!Array.isArray(messages) || messages.length === 0) return 'messages must be a non-empty array';
+  if (messages.length > 100) return 'messages must contain at most 100 items';
+  if (Array.isArray(tools) && tools.length > MAX_TOOLS_PER_CALL) {
+    return `too many tools — ${tools.length} exceeds the ${MAX_TOOLS_PER_CALL} cap`;
+  }
+  if (temperature !== undefined && temperature !== null
+      && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    return 'invalid temperature — must be a number in [0, 2]';
+  }
+  if (maxTokens !== undefined && maxTokens !== null
+      && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_TOKEN_BUDGET)) {
+    return `invalid maxTokens — must be an integer in [1, ${MAX_TOKEN_BUDGET}]`;
+  }
+  return null;
+}
+
+/**
  * Hourly cap from the raw `ai.rate_limit_hour` setting value.
  * '0' (or any value <= 0) DISABLES the limiter — the historic
  * `Number(x) || 120` bug turned '0' into 120. Non-numeric/missing → fallback.

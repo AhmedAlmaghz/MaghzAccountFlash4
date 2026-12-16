@@ -144,6 +144,17 @@ const SQL_MODULE_TABLE_RULES = [
   { module: 'hr', tables: ['employees', 'payroll_runs', 'payroll_lines', 'payroll_components', 'departments', 'attendance', 'leaves', 'end_of_service'] },
   { module: 'crm', tables: ['leads', 'opportunities', 'tasks', 'activities'] },
   { module: 'manufacturing', tables: ['boms', 'bom_lines', 'work_orders', 'work_order_consumptions'] },
+  // Mirrors electron/dbHandler.js: the durable usage ledger and the job queue
+  // are written from the renderer through the generic channel, so they must be
+  // authorized here too — otherwise every statement died with "SQL operation
+  // not permitted" and the relay deployment had no usage row and no batch
+  // worker. `ai.use` is the permission the chat engine already holds.
+  {
+    module: 'ai',
+    tables: ['ai_usage_log', 'ai_job_batches', 'ai_job_items', 'ai_job_item_deps'],
+    readPermissions: ['ai.use'],
+    writePermissions: ['ai.use'],
+  },
   { module: 'ai', tables: ['ai_chat_sessions', 'ai_chat_messages'] },
   // Analytics views (migrations 0019/0020): read-only projections.
   // writePermissions [] denies every write at this layer (views are not

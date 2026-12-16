@@ -1306,6 +1306,91 @@ genuinely stated prices are still never touched. Integration test
 (lastPartyPrice.integration.test.ts) runs the real query on migrated
 PGlite: posted sale resolves, draft-only purchase resolves via tier 2.
 
+## 5am. Phase-39 AI-unit hardening — audit remediation (2026-12-16)
+
+A full audit of the AI unit surfaced six defects that the existing gates
+could not see. Each fix below is pinned by a test that failed before it.
+
+- **AI tables rejected by the SQL guard (P0).** `SQL_MODULE_TABLE_RULES`
+  (electron/dbHandler.js) and `api/_lib/relayGuard.js` listed only
+  `ai_chat_sessions`/`ai_chat_messages` under `module:'ai'`. The durable
+  usage ledger (`ai_usage_log`) and the whole job queue
+  (`ai_job_batches`/`ai_job_items`/`ai_job_item_deps`) are written from the
+  renderer through `getDbAdapter()` → `db:internal-query` → this guard, so
+  every statement died with "SQL operation not permitted": the usage
+  ledger swallowed its own error (fire-and-forget metering) and was
+  silently dead in desktop-PG, and the relay deployment had no batch
+  worker. Now authorized with `readPermissions/writePermissions:
+  ['ai.use']` — the permission the engine already holds — in both guards.
+- **`SYNTAX_ERROR` classified nothing and threw.** `STABLE_KEY_TO_CODE`
+  mapped PG 42601 to `SYNTAX_ERROR`, but no `Pattern` carried that code, so
+  `PATTERNS.find(...)!` returned `undefined` and `p.reason` threw a
+  TypeError inside toolExecutor's try — its catch replaced the real Arabic
+  error with a raw JS message. Pattern added, and the non-null assertion
+  replaced with an honest UNKNOWN fallback (defense-in-depth).
+- **Zero-result detection false-fired.** The textual regex `/…|empty|0 نتيج/`
+  matched INSIDE any count ending in zero ("30 نتيجة" contains "0 نتيج")
+  and inside any English field containing "empty", inflating the
+  stop-searching streak with a FORCED nudge on perfectly good results.
+  Detection is now anchored to the shapes read tools actually emit
+  (`"matches":[]`, `"totalMatches":0`, a real Arabic zero count).
+- **Posting gate had eight lexical holes.** `POSTING_TOOL_RE` demanded a
+  clitic suffix (`اعتمدها`/`نفّذها`), so «نفّذ القيد»، «اعتمد المسير»،
+  «اقفل السنة المالية»، «سجّل القيد» did not match even though system-prompt
+  rule 57 tells the model they ARE explicit permission — the gate refused
+  the tool and a whole agent cycle was lost each time. Widening the bare
+  stems is NOT safe («سجّل عميلاً جديداً» / «قيد التنفيذ» would become
+  posting permission), so each widened verb is paired with its ledger
+  object. Separately, ten tools that DO post to the ledger matched neither
+  the name pattern nor `dangerLevel:'post'` — `pos.checkout_sale`
+  (invoice + JE + COGS + stock), `pos.close_shift` (variance JE),
+  `inventory.transfer_stock`, `accounting.create_journal_flow`,
+  `close_fiscal_year`, `reverse_document`, `run_depreciation`,
+  `revalue_fx`, `tax.file_period`, `create_fixed_asset`,
+  `dispose_fixed_asset`, `inventory.create_product` (opening-stock JE),
+  `hr.update_end_of_service_status` (accrual JE). They now declare
+  `postsLedger: true`, which `isPostingTool()` ORs with the name pattern at
+  all four gate sites (runToolCalls, toolExecutor, batchRunner,
+  batchResume, api/batch) — one field instead of name guessing.
+- **A pre-existing negation-matching bug.** `NEGATION_RE` was written in
+  un-folded Arabic (`مسودة فقط`, `كمسودة`) but matched against
+  `foldArabic()` output (ة→ه), so those alternatives could NEVER fire — the
+  draft-only veto was passing only because the verb pattern happened not
+  to match. Rewritten in folded form and pinned on its own.
+- **Two transports shipped different payload contracts.** Electron main
+  enforced tools ≤128 / temperature ∈[0,2] / maxTokens ∈[1,10240] in
+  `complete` and `startStream`; the PGlite bridge enforced none, so in
+  browser mode a routing regression could push the full registry at a paid
+  endpoint. `validateCallPayload` now lives in the shared
+  `api/_lib/providerPolicy.js` and both transports call it.
+- **Two tool families were unreachable through the router.** The
+  `analytics.*` family (v0.52.0) had no domain group and was not
+  ALWAYS-ON. The `tax.*` family shared its domain group's prefixes with
+  `accounting.*`, which made `domainTierOf` return one shared round-robin
+  bucket — and because taxTools registers late, all six `tax.*` tools took
+  the highest positions and the 48-cap sliced every one of them off
+  (diagnostics: 27 accounting + 0 tax). Duplicate prefix removed; `tax.*`
+  gained its own bucket. `analytics.query`/`run_saved_query` ride
+  ALWAYS_ON (adding all four starved the cap and pushed inventory.* out).
+  `inventory.movements_detailed` was dropped the same cap-tail way and is
+  now pinned alongside the other movement tools.
+- **Tool-count drift closed.** `toolsContract` asserted only
+  `>100`, so the count drifted 286 → 289 → 295 while the docs still said
+  249. The registry size is now pinned at 295, and two new contract gates
+  keep it honest: every write tool whose description promises a ledger
+  effect must declare `postsLedger` (with three explicit, justified
+  exemptions), and every registered domain prefix must be reachable
+  through a route on an Arabic probe — so a new family can never ship
+  unreachable again. Docs updated to 295.
+- Golden router gained the analytics family (four cases) + a strict
+  100% correctness gate; the `tax-vat` case that had been failing silently
+  under the ≥90% floor now passes.
+- Verification: `tsc -b` 0 · `eslint` 0/0 · goldenEval 6 · toolsContract
+  18 · postGate 15 · errorTaxonomy 27 · providerPolicy 13 · postGateFlow +
+  toolExecutor + batch + batchRunner + batchQueue 145 · toolRouter +
+  runToolCallsFlow + registry 58 · providerDefaults + browserBridge +
+  preloadParity 25 · packagingGate 7. Tool count: 295. Version `0.52.2`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
@@ -1315,3 +1400,7 @@ worker-spawn timeout on this machine, but single-file runs pass reliably
 Playwright (works) → full `vitest` in CI. After any interruption, scan
 changed files for NUL bytes AND invalid UTF-8 before trusting a green
 type-check (Phase-11 encoding lesson, §5l).
+
+**Environment note (2026-12-16):** the `forks` pool (vitest default) hit
+its worker-spawn timeout repeatedly in this workspace. `--pool=threads`
+runs reliably and fast; use it for single-file and small-group runs.

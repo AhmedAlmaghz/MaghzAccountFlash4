@@ -13,6 +13,7 @@ import {
   resolveDefaultModel as resolveDefaultModelMain,
   extractModelIds as extractModelIdsMain,
   transientStatusMessage as transientStatusMessageMain,
+  validateCallPayload as validateCallPayloadMain,
 } from '../api/_lib/providerPolicy.js';
 // Phase-23 shared job-queue core: THE single implementation of every
 // ai_job_* statement — the web bridge (browserBridge.ts) executes this
@@ -1027,16 +1028,17 @@ export function registerAiHandlers() {
       const companyId = auth.session.user.companyId;
       const { messages, tools, temperature, maxTokens } = payload;
       if (!isValidMessages(messages)) return { success: false, error: 'messages must be a non-empty array' };
-      // Hard backstop only — the renderer's tool router advertises ≤48 tools
-      // per cycle; this cap exists so a routing regression can never push
-      // the full ~250-tool registry to the provider (which rejects oversized
-      // tool lists outright).
-      if (Array.isArray(tools) && tools.length > 128) return { success: false, error: 'too many tools' };
-      if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) return { success: false, error: 'invalid temperature' };
-      // Aligned with the renderer's unified MAX_COMPLETION_TOKENS (10240):
-      // long analytical reports legitimately need it; the provider enforces
-      // its own model maximum anyway.
-      if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 10240)) return { success: false, error: 'invalid maxTokens' };
+      // Phase-0: THE shared payload gate (api/_lib/providerPolicy.js) — the
+      // same limits the PGlite bridge now enforces, so the two transports
+      // cannot drift again. Hard backstop only: the renderer's tool router
+      // advertises ≤48 tools per cycle; this cap exists so a routing
+      // regression can never push the full 295-tool registry to the
+      // provider (which rejects oversized tool lists outright).
+      // maxTokens ceiling is the renderer's unified MAX_COMPLETION_TOKENS
+      // (10240) — long analytical reports legitimately need it, and the
+      // provider enforces its own model maximum anyway.
+      const payloadError = validateCallPayloadMain({ messages, tools, temperature, maxTokens });
+      if (payloadError) return { success: false, error: payloadError };
 
       const settings = await readAiSettings(companyId);
       if (settings[ENABLED_SETTING] === 'false') {
@@ -1215,20 +1217,11 @@ export function registerAiHandlers() {
         sendDone({ success: false, error: 'messages must be a non-empty array' });
         return;
       }
-      // Hard backstop (see ai:complete) — renderer tool router caps at 48.
-      if (Array.isArray(tools) && tools.length > 128) {
-        sendDone({ success: false, error: 'too many tools' });
-        return;
-      }
-      if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
-        sendDone({ success: false, error: 'invalid temperature' });
-        return;
-      }
-      // Aligned with the renderer's unified MAX_COMPLETION_TOKENS (10240):
-      // long analytical reports legitimately need it; the provider enforces
-      // its own model maximum anyway.
-      if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 10240)) {
-        sendDone({ success: false, error: 'invalid maxTokens' });
+      // Phase-0: THE shared payload gate (see ai:complete) — identical to the
+      // bridge's now-shared validation.
+      const payloadError = validateCallPayloadMain({ messages, tools, temperature, maxTokens });
+      if (payloadError) {
+        sendDone({ success: false, error: payloadError });
         return;
       }
 

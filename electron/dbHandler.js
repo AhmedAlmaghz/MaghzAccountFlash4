@@ -790,6 +790,20 @@ const SQL_MODULE_TABLE_RULES = [
   { module: 'hr', tables: ['employees', 'payroll_runs', 'payroll_lines', 'payroll_components', 'departments', 'attendance', 'leaves', 'end_of_service'] },
   { module: 'crm', tables: ['leads', 'opportunities', 'tasks', 'activities'] },
   { module: 'manufacturing', tables: ['boms', 'bom_lines', 'work_orders', 'work_order_consumptions'] },
+  // Sessions/messages ride dedicated ai:* IPC channels (own pool + session
+  // auth), but the durable USAGE LEDGER and the JOB QUEUE are written from the
+  // renderer through getDbAdapter() → db:internal-query → this guard. Without
+  // them here every such statement died with "SQL operation not permitted":
+  // ai_usage_log swallowed its own error (fire-and-forget metering) so the
+  // usage ledger was silently dead in desktop-PG, and the batch worker could
+  // not run at all. `ai.use` is the permission the chat engine already holds
+  // — it is what the tools carry, so the two surfaces agree.
+  {
+    module: 'ai',
+    tables: ['ai_usage_log', 'ai_job_batches', 'ai_job_items', 'ai_job_item_deps'],
+    readPermissions: ['ai.use'],
+    writePermissions: ['ai.use'],
+  },
   { module: 'ai', tables: ['ai_chat_sessions', 'ai_chat_messages'] },
   // Analytics views (migrations 0019/0020): read-only projections.
   // writePermissions [] denies every write at this layer (views are not

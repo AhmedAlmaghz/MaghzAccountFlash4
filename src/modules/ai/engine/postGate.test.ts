@@ -61,6 +61,64 @@ describe('detectExplicitPostIntent', () => {
     expect(detectExplicitPostIntent('رحِّلها الآن')).toBe(true);
     expect(detectExplicitPostIntent('رحـــّلها')).toBe(true);
   });
+
+  // ── Phase-0: the verb+object phrasings rule 57 documents ──────────────
+  // The old pattern required a clitic (اعتمدها/نفّذها), so these natural,
+  // explicit forms silently missed — the gate refused the tool and a whole
+  // agent cycle was lost on every one of them.
+  it('detects verb+ledger-object phrasings (rule 57 aligns with the gate)', () => {
+    expect(detectExplicitPostIntent('نفّذ القيد')).toBe(true);
+    expect(detectExplicitPostIntent('نفّذ القيد واعتمده')).toBe(true);
+    expect(detectExplicitPostIntent('اعتمد المسير')).toBe(true);
+    expect(detectExplicitPostIntent('اعتمد الفواتير كلها')).toBe(true);
+    expect(detectExplicitPostIntent('اقفل السنة المالية')).toBe(true);
+    expect(detectExplicitPostIntent('اقفل الفترة الضريبية')).toBe(true);
+    expect(detectExplicitPostIntent('سجّل القيد الآن')).toBe(true);
+    expect(detectExplicitPostIntent('سجل مسير الرواتب')).toBe(true);
+    expect(detectExplicitPostIntent('قيد يومية للمبيعات')).toBe(true);
+    expect(detectExplicitPostIntent('ثبّت الترحيل')).toBe(true);
+    expect(detectExplicitPostIntent('رحّل')).toBe(true);
+  });
+
+  // The dangerous other direction: a bare create/run verb must NEVER read as
+  // posting permission. A false positive here posts money silently.
+  it('bare stems are NOT posting permission without a ledger object', () => {
+    expect(detectExplicitPostIntent('سجّل عميلاً جديداً باسم الأمل')).toBe(false);
+    expect(detectExplicitPostIntent('سجل منتج رز بسعر 500')).toBe(false);
+    expect(detectExplicitPostIntent('نفّذ البحث عن العميل')).toBe(false);
+    expect(detectExplicitPostIntent('نفّذ المطلوب في القائمة')).toBe(false);
+    expect(detectExplicitPostIntent('اعتمدت شهادة الميلاد')).toBe(false);
+    expect(detectExplicitPostIntent('ثبّت كلمة المرور')).toBe(false);
+  });
+
+  // قيد التنفيذ / قيد التشغيل is a work-order STATUS (the exact confusion
+  // requestPlanner had to fix for JOURNAL_RE) — never a posting request.
+  it('work-order status wording is NOT a posting request', () => {
+    expect(detectExplicitPostIntent('حول أمر التشغيل إلى قيد التنفيذ')).toBe(false);
+    expect(detectExplicitPostIntent('أمر التشغيل قيد التشغيل الآن')).toBe(false);
+    expect(detectExplicitPostIntent('أوقف أمر التشغيل قيد التنفيذ')).toBe(false);
+    // …but a real قيد + object still posts.
+    expect(detectExplicitPostIntent('أدخل القيد ثم رحّله')).toBe(true);
+  });
+
+  it('negation still vetoes the widened phrasings (fail-safe preserved)', () => {
+    expect(detectExplicitPostIntent('نفّذ القيد بدون ترحيل')).toBe(false);
+    expect(detectExplicitPostIntent('اعتمد المسير مسودة فقط')).toBe(false);
+    expect(detectExplicitPostIntent('اقفل السنة لكن اتركها دون ترحيل')).toBe(false);
+    expect(detectExplicitPostIntent('سجّل القيد ولا ترحّله')).toBe(false);
+  });
+
+  // ── Phase-0: NEGATION_RE was written un-folded but matched against folded
+  // text, so مسودة فقط / كمسودة / اتركها مسودة could never fire. These cases
+  // pin the veto on its own (not just on the verb pattern missing).
+  it('draft-only negation vetoes by itself, not by the verb missing', () => {
+    expect(detectExplicitPostIntent('رحّل الفواتير كمسودة فقط')).toBe(false);
+    expect(detectExplicitPostIntent('رحّل ثم اتركها مسودة فقط')).toBe(false);
+    expect(detectExplicitPostIntent('رحّل الفواتير واتركها مسودة')).toBe(false);
+    expect(detectExplicitPostIntent('رحّل الفواتير يبقى مسودة')).toBe(false);
+    // …and the same sentence WITHOUT the negation still posts.
+    expect(detectExplicitPostIntent('رحّل الفواتير')).toBe(true);
+  });
 });
 
 describe('isPostingToolName', () => {

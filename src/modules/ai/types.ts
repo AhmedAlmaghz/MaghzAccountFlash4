@@ -247,6 +247,31 @@ export interface ToolDefinition {
   alsoRequires?: Permission[];
   /** 'write' tools always require explicit user confirmation. */
   dangerLevel: ToolDangerLevel;
+  /**
+   * Phase-0: TRUE when executing this tool POSTS to the ledger — it creates
+   * a journal entry, moves stock, or settles a party balance, in one atomic
+   * step. Declared by the tool author because only they know what their
+   * `execute()` actually does.
+   *
+   * This is the missing half of the no-posting-by-default gate. The gate
+   * matched tool NAMES (`POSTING_TOOL_RE`) and `dangerLevel:'post'`, but a
+   * whole family of ledger-posting tools slipped past BOTH: their names
+   * contain no "post" and their `dangerLevel` stayed `'write'` because the
+   * composite step is one call, not two. `pos.checkout_sale` (invoice + JE +
+   * COGS + stock), `accounting.create_journal_flow` (create + post + manual
+   * rollback), `accounting.close_fiscal_year`, `accounting.reverse_document`,
+   * `accounting.run_depreciation`, `accounting.revalue_fx`, `tax.file_period`
+   * (VAT settlement JE), `accounting.create_fixed_asset` (capitalization JE),
+   * `accounting.dispose_fixed_asset` (disposal JE), `inventory.transfer_stock`
+   * (stock move + JE).
+   *
+   * Consequence of the gap: "ديهم الأصول" / "سوِّ فروق الصرف" / "اقفل الإقرار
+   * الضريبي" executed permanent ledger entries with NO explicit posting
+   * request. The gate reads this flag, the batch preflight reads it, and the
+   * contract test requires it on every ledger-posting tool — one field,
+   * one place, enforced statically instead of by name guessing.
+   */
+  postsLedger?: boolean;
   /** JSON Schema object describing the tool parameters (sent to the LLM). */
   parameters: Record<string, unknown>;
   /**

@@ -16,6 +16,7 @@ import {
   extractModelIds,
   transientStatusMessage,
   isTransientProviderStatus,
+  validateCallPayload,
 } from './providerPolicy.js';
 import type {
   AiChatSessionSummary,
@@ -1110,6 +1111,11 @@ export const browserAiBridge = {
       if (!isValidMessages(payload.messages)) {
         return { success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' };
       }
+      // Phase-0 transport parity: the SAME payload gate aiHandler applies on
+      // desktop (tools ≤128, temperature ∈[0,2], maxTokens ∈[1,10240]) or the
+      // two transports ship different contracts.
+      const payloadError = validateCallPayload(payload);
+      if (payloadError) return { success: false, error: payloadError };
       const settings = await readAiSettingsFast(payload.companyId);
       if (isAiDisabled(settings)) return { success: false, error: AI_DISABLED_ERROR };
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
@@ -1192,6 +1198,12 @@ export const browserAiBridge = {
         }
         if (!isValidMessages(payload.messages)) {
           emitDone({ success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' }, payload.streamId);
+          return;
+        }
+        // Phase-0 transport parity: identical gate to aiHandler's startStream.
+        const payloadError = validateCallPayload(payload);
+        if (payloadError) {
+          emitDone({ success: false, error: payloadError }, payload.streamId);
           return;
         }
         // A wedged local DB must never hang the chat silently (no chunks, no

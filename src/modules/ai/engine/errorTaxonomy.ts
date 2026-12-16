@@ -231,6 +231,20 @@ const PATTERNS: Pattern[] = [
     fixHint: 'أعد المحاولة مرة واحدة؛ إن تكرر فالخلل تقني يستدعي مراجعة السجلات — لا تكرر نفس الطلب آلياً.',
     retryable: true,
   },
+  {
+    // Phase-0 fix: SYNTAX_ERROR is mapped in STABLE_KEY_TO_CODE (PG 42601)
+    // but had NO pattern here, so a tool forwarding `errorCode:'SYNTAX_ERROR'`
+    // hit `PATTERNS.find(...)!` → undefined → `p.reason` threw a TypeError
+    // inside toolExecutor's try, which the catch turned into a raw JS message
+    // ("Cannot read properties of undefined") — losing the real Arabic text,
+    // the guidance and the audit trail. Every ToolErrorCode reachable from a
+    // stable key MUST own a pattern (see the invariant test below).
+    code: 'SYNTAX_ERROR',
+    re: /خطأ في الصياغة|syntax error|42601/i,
+    reason: 'خطأ في صياغة استعلام قاعدة البيانات (SQL غير صالح) — عط تقني، ليس خطأً في بيانات المستخدم.',
+    fixHint: 'لا تُعِد نفس الطلب آلياً — الخلل تقني في طبقة التنفيذ ويستدعي مراجعة السجلات أو تحديث النظام. أبلغ المستخدم أن العملية لم تُنفَّذ.',
+    retryable: false,
+  },
 ];
 
 const UNKNOWN_REASON = 'خطأ غير مصنّف — رسالة الـ API الخام هي المرجع.';
@@ -300,8 +314,20 @@ export function classifyToolError(rawError: string, stableKey?: string | null): 
     if (code === 'INVALID_REFERENCE') {
       return { code, userMessage: raw, reason: INVALID_REFERENCE.reason, fixHint: INVALID_REFERENCE.fixHint, retryable: INVALID_REFERENCE.retryable, raw };
     }
-    const p = PATTERNS.find((pattern) => pattern.code === code)!;
-    return { code, userMessage: raw, reason: p.reason, fixHint: p.fixHint, retryable: p.retryable, raw };
+    // Defense-in-depth: the non-null assertion here used to be the crash site
+    // (a mapped code with no pattern threw a TypeError, which toolExecutor's
+    // catch turned into a meaningless JS message). Fall back to the honest
+    // UNKNOWN guidance instead, and let the invariant test catch the gap.
+    const p = PATTERNS.find((pattern) => pattern.code === code);
+    if (p) return { code, userMessage: raw, reason: p.reason, fixHint: p.fixHint, retryable: p.retryable, raw };
+    return {
+      code: 'UNKNOWN',
+      userMessage: raw,
+      reason: UNKNOWN_REASON,
+      fixHint: UNKNOWN_FIX,
+      retryable: false,
+      raw,
+    };
   }
 
   // No key travelled with the failure — but the adapters report database
