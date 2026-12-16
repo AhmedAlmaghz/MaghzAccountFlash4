@@ -51,12 +51,32 @@ describe('routeCycleTools flow (Phase-15 extraction)', () => {
   it('JEV routed (uncached): tools served, honest metric from the routed text', async () => {
     const out = await routeCycleTools(fakeDeps());
     expect(names(out)).toEqual(['a.tool']);
-    expect(mocks.jevRoute).toHaveBeenCalledWith('co1', expect.anything(), expect.any(Set));
+    expect(mocks.jevRoute).toHaveBeenCalledWith('co1', expect.anything(), expect.any(Set), null);
     const metric = getJevMetrics().find((m) => m.label === 'router');
     expect(metric?.jevUsed).toBe(true);
     expect(metric?.intent).toBe('sales');
     expect(metric?.confidence).toBe(0.9);
     expect(metric?.inputTokens).toBeGreaterThan(0);
+  });
+
+  it('Phase-42 prefetched preamble answer: passed through, zero-token router-preamble metric', async () => {
+    const answer = { choice: 'sales', confidence: 0.91, probabilities: { sales: 0.91 } };
+    mocks.jevRoute.mockResolvedValue({
+      jevUsed: true, intent: 'sales', confidence: 0.91, cached: false, dropped: 0,
+      usage: { inputTokens: 999, outputTokens: 0, costUsd: 0.04, reported: true },
+      tools: [{ name: 'a.tool' }],
+    });
+    const consumePreambleRoute = vi.fn(() => answer);
+    const out = await routeCycleTools(fakeDeps({ consumePreambleRoute }));
+    expect(names(out)).toEqual(['a.tool']);
+    expect(consumePreambleRoute).toHaveBeenCalledOnce();
+    expect(mocks.jevRoute).toHaveBeenCalledWith('co1', expect.anything(), expect.any(Set), answer);
+    // The preamble already charged the call once — routing must not bill again.
+    const metric = getJevMetrics().find((m) => m.label === 'router-preamble');
+    expect(metric?.inputTokens).toBe(0);
+    expect(metric?.costUsd).toBe(0);
+    expect(metric?.confidence).toBe(0.91);
+    expect(getJevMetrics().some((m) => m.label === 'router')).toBe(false);
   });
 
   it('JEV cached hit: zero tokens, zero cost recorded', async () => {

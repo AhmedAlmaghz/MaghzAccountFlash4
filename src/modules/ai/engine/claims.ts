@@ -248,6 +248,56 @@ export function buildFabricationCorrectionMessage(extraContext?: string): string
   );
 }
 
+/**
+ * Phase-2 JEV claim scores → correction decision (pure). The three Nouls
+ * (assertsAction / namesEntity / globalCompletion) are asked in the same
+ * speculative call as the draft safety guard, after the deterministic
+ * guard has already passed. Scores are combined with the same evidence
+ * the deterministic guard uses — executed writes and matched-write
+ * evidence — so JEV only catches paraphrases the regex missed and can
+ * never override real execution evidence.
+ */
+export interface JevClaimScores {
+  assertsAction: number;
+  namesEntity: number;
+  globalCompletion: number;
+}
+
+export const JEV_CLAIM_ASSERT_MIN = 0.8;
+export const JEV_CLAIM_ENTITY_MIN = 0.6;
+export const JEV_CLAIM_GLOBAL_FAILED_MIN = 0.8;
+export const JEV_CLAIM_GLOBAL_NOWRITE_MIN = 0.85;
+
+export function evaluateJevClaimScores(
+  scores: JevClaimScores,
+  input: {
+    failedTaskNames: string[];
+    successfulWritesThisSend: number;
+    claimMatchesExecutedWrite?: boolean;
+  },
+): FinalTextVerdict {
+  const noWrites = input.successfulWritesThisSend === 0;
+  const hasEvidence = input.claimMatchesExecutedWrite === true;
+  if (
+    noWrites
+    && !hasEvidence
+    && scores.assertsAction >= JEV_CLAIM_ASSERT_MIN
+    && scores.namesEntity >= JEV_CLAIM_ENTITY_MIN
+  ) {
+    return { action: 'correct' };
+  }
+  if (scores.globalCompletion >= JEV_CLAIM_GLOBAL_FAILED_MIN && input.failedTaskNames.length > 0) {
+    return {
+      action: 'correct',
+      extraContext: ` بنود ما زالت فاشلة في هذه الجلسة (من جدول المهام): ${input.failedTaskNames.join('؛ ')} — اذكرها صراحة واسأل المستخدم عن إصلاحها، ولا تدّعِ اكتمالها أبداً.`,
+    };
+  }
+  if (noWrites && !hasEvidence && scores.globalCompletion >= JEV_CLAIM_GLOBAL_NOWRITE_MIN) {
+    return { action: 'correct' };
+  }
+  return { action: 'pass' };
+}
+
 export function evaluateFinalTextGuards(input: FinalTextGuardInput): FinalTextVerdict {
   const noWrites = input.successfulWritesThisSend === 0;
   if (noWrites && claimsBusinessAction(input.raw) && !input.claimMatchesExecutedWrite) {

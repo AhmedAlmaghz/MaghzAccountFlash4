@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { cn } from '@/core/utils';
 
 /**
@@ -192,7 +192,9 @@ function parseBlocks(text: string): Block[] {
 }
 
 export const RichText = memo(function RichText({ text, className }: RichTextProps) {
-  const blocks = parseBlocks(text);
+  // Parse once per distinct text — parent re-renders (processing timer,
+  // sibling updates) must not re-blockify completed bubbles.
+  const blocks = useMemo(() => parseBlocks(text), [text]);
 
   return (
     <div dir="auto" className={cn('space-y-1.5', className)}>

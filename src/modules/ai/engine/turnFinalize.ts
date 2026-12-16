@@ -15,16 +15,19 @@
  * ./claims) BEFORE display — business-action claims without executed
  * writes, global-completion claims over failed ledger items, and
  * imitation tool-blocks are corrected via a bounded retry into
- * runLoop; then the best-effort JEV draft guard (flags/sanitizes,
- * never blocks the turn); then renders the sanitized text into the
- * placeholder bubble or a fresh one.
+ * runLoop; then the best-effort JEV draft guard asks safety and
+ * (Phase-2) semantic claim questions in one call, correcting only
+ * paraphrased claims that still lack executed-write evidence;
+ * then renders the sanitized text into the placeholder bubble or a
+ * fresh one.
  *
  * Engine coupling arrives via deps (usage fields, ledger, history,
  * store, retry counter, loop) — the pure decisions and JEV check are
  * imported directly (mockable).
  */
-import { evaluateFinalTextGuards, stripImitationToolBlocks, buildFabricationCorrectionMessage } from './claims';
+import { evaluateFinalTextGuards, evaluateJevClaimScores, stripImitationToolBlocks, buildFabricationCorrectionMessage } from './claims';
 import { jevGuardCheck } from '../jev/jevGuard';
+import { estimateJevCost, recordJevMetric } from '../jev/jevMetrics';
 import { deadlineOr } from './deadline';
 import { estimatedRawUsage, formatUsage, type RawUsage, type TokenUsage } from './usageMeter';
 import { persistUsageLog } from './usageLog';
@@ -203,11 +206,14 @@ export async function finalizeText(
   }
 
   // ── Anti-fabrication guards (pure decision in ./claims) ─────────
+  const successfulWritesThisSend = deps.successfulWritesCount();
+  const failedTaskNames = deps.ledger.getFailedTaskNames(6);
+  const claimMatchesExecutedWrite = deps.claimMatchesExecutedWrite(raw);
   const guardVerdict = evaluateFinalTextGuards({
     raw,
-    successfulWritesThisSend: deps.successfulWritesCount(),
-    failedTaskNames: deps.ledger.getFailedTaskNames(6),
-    claimMatchesExecutedWrite: deps.claimMatchesExecutedWrite(raw),
+    successfulWritesThisSend,
+    failedTaskNames,
+    claimMatchesExecutedWrite,
     hasImitationBlocks: stripImitationToolBlocks(raw) !== raw,
   });
   if (guardVerdict.action === 'correct') {
@@ -215,13 +221,41 @@ export async function finalizeText(
     return;
   }
 
-  // ── JEV draft guard — check LLM reply for reflected injection ──
-  // Best-effort, never blocks the turn — flags/sanitizes only.
+  // ── JEV draft guard + semantic claim check (Phase-2) ──────────
+  // One speculative call asks the safety Nouls and, in the same request,
+  // whether the reply asserts a completed business action / global
+  // completion the deterministic regex may have missed as a paraphrase.
+  // Best-effort within a hard deadline; any miss/timeout falls through
+  // to the deterministic verdict above. When scores do arrive, code —
+  // not the scores alone — decides, using this send's writes, matched
+  // execution evidence and failed ledger items.
   try {
+    const guardStartedAt = Date.now();
     const draftGuard = await deadlineOr(
-      jevGuardCheck(deps.companyId, raw.slice(0, 4000)),
+      jevGuardCheck(deps.companyId, raw.slice(0, 4000), { claims: true }),
       1500, null, 'jev-guard-draft',
     );
+    if (draftGuard?.jevUsed) {
+      const inputTokens = draftGuard.inputTokens ?? 0;
+      recordJevMetric({
+        at: Date.now(), label: 'guard-draft',
+        latencyMs: Math.max(1, Date.now() - guardStartedAt),
+        inputTokens, outputTokens: draftGuard.outputTokens ?? 0,
+        costUsd: estimateJevCost(inputTokens),
+        confidence: draftGuard.confidence, jevUsed: true,
+      });
+    }
+    if (draftGuard?.jevUsed && draftGuard.claims) {
+      const jevClaimVerdict = evaluateJevClaimScores(draftGuard.claims, {
+        failedTaskNames,
+        successfulWritesThisSend,
+        claimMatchesExecutedWrite,
+      });
+      if (jevClaimVerdict.action === 'correct') {
+        await correctFabricatedReply(deps, streamingId, streamedContent, jevClaimVerdict.extraContext);
+        return;
+      }
+    }
     if (draftGuard?.jevUsed && draftGuard.verdict === 'block') {
       console.warn('[ai][jev] draft guard block', draftGuard.scores);
       // Don't display raw — show sanitized + warning

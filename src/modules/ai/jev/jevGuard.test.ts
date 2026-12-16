@@ -87,6 +87,30 @@ describe('jevGuard', () => {
     expect(sent.questions).toHaveProperty('citation_ok');
   });
 
+  it('Phase-2 claims questions are asked only on request and reported with provider usage', async () => {
+    mocks.getJevConfig.mockResolvedValue(ENABLED);
+    vi.mocked(jevSystemOne).mockResolvedValue({
+      model: 'jev-1.13.0',
+      answers: {
+        injection: { type: 'noul', noul: 0.03 },
+        pii: { type: 'noul', noul: 0.01 },
+        asserts_action: { type: 'noul', noul: 0.91 },
+        names_entity: { type: 'noul', noul: 0.77 },
+        global_completion: { type: 'noul', noul: 0.88 },
+      },
+      usage: { input_tokens: 432, output_tokens: 0 },
+    } as unknown as Awaited<ReturnType<typeof jevSystemOne>>);
+
+    const res = await jevGuardCheck('c1', 'رد يدّعي إنجازاً بلا تنفيذ', { claims: true });
+    expect(res.claims).toEqual({ assertsAction: 0.91, namesEntity: 0.77, globalCompletion: 0.88 });
+    expect(res.inputTokens).toBe(432);
+    expect(res.outputTokens).toBe(0);
+    const sent = vi.mocked(jevSystemOne).mock.calls[0][1] as { questions: Record<string, unknown> };
+    expect(sent.questions).toHaveProperty('asserts_action');
+    expect(sent.questions).toHaveProperty('names_entity');
+    expect(sent.questions).toHaveProperty('global_completion');
+  });
+
   it('blocks on high injection score', async () => {
     mocks.getJevConfig.mockResolvedValue(ENABLED);
     vi.mocked(jevSystemOne).mockResolvedValue({

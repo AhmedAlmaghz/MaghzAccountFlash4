@@ -88,7 +88,12 @@ export function isReasoningModel(model) {
  * OpenAI-compatible gateways 400 on unknown stream_options).
  *
  * options: { model, messages, tools?, temperature?, maxTokens?,
- *   reasoningEffort?, stream?, supportsStreamOptions? }
+ *   reasoningEffort?, stream?, supportsStreamOptions?, baseUrl?,
+ *   promptCache?, promptCacheKey? }
+ *
+ * Prompt caching (Phase-1) is endpoint-gated by resolvePromptCacheMode:
+ * only known Anthropic/OpenRouter/OpenAI hosts receive cache fields, so
+ * arbitrary custom gateways keep the plain body byte-for-byte.
  */
 /**
  * Provider-aware default model (Phase-25): the OLD fallback chain ended
@@ -131,17 +136,121 @@ export function extractModelIds(payload) {
   return ids;
 }
 
+/**
+ * Prompt-cache boundary shared with the renderer's system prompt.
+ *
+ * Phase-1: buildSystemPrompt puts every stable instruction block FIRST and
+ * the per-request context (company/VAT/date/user, task ledger, pinned
+ * facts, triggered skills) AFTER this boundary. Providers cache by exact
+ * prefix, so a dynamic date at character 200 used to invalidate the entire
+ * ~22K-char system prompt on every turn. The boundary lets the body builder
+ * below mark exactly the stable prefix for explicit caching dialects while
+ * leaving the dynamic tail uncached — and lets implicit-cache providers
+ * (OpenAI/Gemini/DeepSeek) reuse the longest unchanged prefix naturally.
+ */
+export const PROMPT_CACHE_BOUNDARY = '\n\n--- السياق الديناميكي الحالي ---\n';
+
+/**
+ * Below this many characters a cache breakpoint is not worth the write cost
+ * (provider minimums are ~512–4,096 tokens depending on model).
+ */
+export const PROMPT_CACHE_MIN_CHARS = 2048;
+
+function promptCacheHost(baseUrl) {
+  try {
+    return new URL(String(baseUrl || '')).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolve the explicit prompt-caching dialect for an endpoint, or null when
+ * the endpoint should get the plain body (the safe default for arbitrary
+ * custom gateways, which may 400 on unknown fields).
+ *
+ * - 'anthropic-control': Anthropic's OpenAI-compatibility endpoint and
+ *   OpenRouter. OpenRouter also translates `cache_control` to
+ *   `prompt_cache_breakpoint` for OpenAI models and uses it natively for
+ *   Anthropic/Gemini/Alibaba, so one dialect covers the router.
+ * - 'openai-key': OpenAI direct. Caching is automatic there; a stable
+ *   prompt_cache_key only steers routing toward the warm machine.
+ *
+ * `promptCache: false` always disables; an explicit mode string wins;
+ * `promptCache: true` still resolves by endpoint (unknown hosts stay plain).
+ */
+export function resolvePromptCacheMode({ baseUrl, promptCache } = {}) {
+  if (promptCache === false) return null;
+  if (promptCache === 'anthropic-control' || promptCache === 'openai-key') return promptCache;
+  const host = promptCacheHost(baseUrl);
+  if (host === 'api.anthropic.com' || host === 'openrouter.ai') return 'anthropic-control';
+  if (host === 'api.openai.com') return 'openai-key';
+  return null;
+}
+
+function stablePromptHash(input) {
+  // FNV-1a over UTF-16 code units — routing hint only, never a security hash.
+  let h = 0x811c9dc5;
+  const s = String(input || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function derivePromptCacheKey({ baseUrl, model, messages }) {
+  const host = promptCacheHost(baseUrl).replace(/[^a-z0-9.-]+/g, '-') || 'provider';
+  const firstSystem = Array.isArray(messages)
+    ? messages.find((m) => m && (m.role === 'system' || m.role === 'developer') && typeof m.content === 'string')
+    : null;
+  const prefix = firstSystem ? firstSystem.content.slice(0, 8192) : '';
+  return `maghz-${host}-${stablePromptHash(`${baseUrl || ''}|${model || ''}|${prefix}`)}`.slice(0, 128);
+}
+
+function applyAnthropicCacheControl(messages) {
+  if (!Array.isArray(messages)) return messages;
+  const idx = messages.findIndex(
+    (m) => m && (m.role === 'system' || m.role === 'developer') && typeof m.content === 'string',
+  );
+  if (idx < 0) return messages;
+  const content = messages[idx].content;
+  const marker = PROMPT_CACHE_BOUNDARY.trim();
+  const at = content.indexOf(marker);
+  let blocks = null;
+  if (at >= 0) {
+    const prefix = content.slice(0, at).replace(/\s+$/, '');
+    const suffix = content.slice(at).replace(/^\s+/, '');
+    if (prefix.length >= PROMPT_CACHE_MIN_CHARS) {
+      blocks = [{ type: 'text', text: prefix, cache_control: { type: 'ephemeral' } }];
+      if (suffix) blocks.push({ type: 'text', text: suffix });
+    }
+  } else if (content.length >= PROMPT_CACHE_MIN_CHARS) {
+    blocks = [{ type: 'text', text: content, cache_control: { type: 'ephemeral' } }];
+  }
+  if (!blocks) return messages;
+  const next = messages.slice();
+  next[idx] = { ...messages[idx], content: blocks };
+  return next;
+}
+
 export function buildChatCompletionBody(opts) {
   const {
     model, messages, tools,
     temperature, maxTokens,
     reasoningEffort, stream, supportsStreamOptions,
+    baseUrl, promptCache, promptCacheKey,
   } = opts || {};
+  const cacheMode = resolvePromptCacheMode({ baseUrl, promptCache });
   const body = {
     model,
-    messages,
+    messages: cacheMode === 'anthropic-control' ? applyAnthropicCacheControl(messages) : messages,
     ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {}),
   };
+  if (cacheMode === 'openai-key') {
+    const supplied = typeof promptCacheKey === 'string' ? promptCacheKey.trim().slice(0, 256) : '';
+    body.prompt_cache_key = supplied || derivePromptCacheKey({ baseUrl, model, messages });
+  }
   if (isReasoningModel(model)) {
     if (maxTokens !== undefined && maxTokens !== null) body.max_completion_tokens = maxTokens;
     if (reasoningEffort) body.reasoning_effort = reasoningEffort;
@@ -154,6 +263,40 @@ export function buildChatCompletionBody(opts) {
     if (supportsStreamOptions !== false) body.stream_options = { include_usage: true };
   }
   return body;
+}
+
+/**
+ * THE shared request-payload gate (Phase-0). Both transports must enforce the
+ * SAME limits or the transports silently ship different contracts: Electron
+ * main applied these four checks, the PGlite bridge applied NONE — so in
+ * browser/PGlite mode a routing regression could push the full 295-tool
+ * registry at a provider (which rejects oversized tool lists outright) or
+ * maxTokens=1e9 to a paid endpoint. One implementation, called by both.
+ *
+ * Limits mirror the renderer's own constants:
+ *   tools ≤ 128  (the main-process cap; the router advertises ≤48)
+ *   temperature in [0,2]  (OpenAI-compatible range)
+ *   maxTokens in [1,10240]  (the unified MAX_COMPLETION_TOKENS)
+ * Returns an Arabic error string, or null when the payload is acceptable.
+ */
+export const MAX_TOOLS_PER_CALL = 128;
+export const MAX_TOKEN_BUDGET = 10240;
+
+export function validateCallPayload({ messages, tools, temperature, maxTokens }) {
+  if (!Array.isArray(messages) || messages.length === 0) return 'messages must be a non-empty array';
+  if (messages.length > 100) return 'messages must contain at most 100 items';
+  if (Array.isArray(tools) && tools.length > MAX_TOOLS_PER_CALL) {
+    return `too many tools — ${tools.length} exceeds the ${MAX_TOOLS_PER_CALL} cap`;
+  }
+  if (temperature !== undefined && temperature !== null
+      && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    return 'invalid temperature — must be a number in [0, 2]';
+  }
+  if (maxTokens !== undefined && maxTokens !== null
+      && (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > MAX_TOKEN_BUDGET)) {
+    return `invalid maxTokens — must be an integer in [1, ${MAX_TOKEN_BUDGET}]`;
+  }
+  return null;
 }
 
 /**

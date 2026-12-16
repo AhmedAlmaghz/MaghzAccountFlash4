@@ -1060,6 +1060,9 @@ export const accountingWriteTools: ToolDefinition[] = [
     descriptionAr: 'يرحّل نتيجة السنة (إيرادات/مصروفات) إلى الأرباح المبقاة بقيد CLS ثم يقفل الفترة نهائياً. مع previewOnly=true يعرض المعاينة فقط دون ترحيل — استخدمها أولاً وأعرض الأرقام على المستخدم قبل التأكيد.',
     permission: 'accounting.post',
     dangerLevel: 'write',
+    // "يرحّل نتيجة السنة… بقيد CLS" — posts a year-end closing JE. The tool
+    // NAME says "close", not "post", so the posting gate never matched it.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -1094,6 +1097,8 @@ export const accountingWriteTools: ToolDefinition[] = [
     descriptionAr: 'يعكس مستنداً مرحّلاً: القيد اليدوي بقيد عكسي، والفاتورة بمردود حقيقي مرحّل، والسند بقيد عكسي مع قلب الحالة إلى معكوس. يتطلب سبباً واضحاً — اذكره للمستخدم في البطاقة.',
     permission: 'accounting.post',
     dangerLevel: 'write',
+    // Every branch posts a JE (reversing entry / real posted return).
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -1132,6 +1137,8 @@ export const accountingWriteTools: ToolDefinition[] = [
     descriptionAr: 'يرحّل إهلاك شهر لكل الأصول النشطة (Dr مصروف الإهلاك / Cr المجمع) بتاريخ آخر الشهر. متجاوز الشهور المرحّلة سابقاً تلقائياً.',
     permission: 'accounting.post',
     dangerLevel: 'write',
+    // "يرحّل إهلاك شهر" — posts one depreciation JE per active asset.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {

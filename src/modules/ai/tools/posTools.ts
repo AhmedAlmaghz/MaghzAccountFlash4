@@ -182,6 +182,8 @@ export const posTools: ToolDefinition[] = [
     descriptionAr: 'ينفذ بيع نقطة بيع ذرياً على وردية مفتوحة: فاتورة + دفعات + قيد (نقدي/آجل + COGS دائم) + مخزون. الإجماليات تُحسب من الأصناف — مرر productId (أو productName) والكمية وسعر الوحدة لكل صنف. البيع الآجل يتطلب customerId (أو customerName). الصندوق إلزامي للنقدي فقط.',
     permission: 'pos.create',
     dangerLevel: 'write',
+    // One atomic step books invoice + payments + JE + COGS + stock.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -377,6 +379,9 @@ export const posTools: ToolDefinition[] = [
     name: 'pos.close_shift',
     labelAr: 'إغلاق وردية نقطة بيع',
     descriptionAr: 'يغلق وردية نقطة بيع بعد الجرد الفعلي — يحسب المتوقع والفرق ويرحّل قيد الفرق تلقائياً.',
+    // Phase-0: closing a shift POSTS the variance JE. The tool name says
+    // "close_shift", not "post_*", so the gate never saw it — declare it.
+    postsLedger: true,
     permission: 'pos.post',
     dangerLevel: 'write',
     parameters: {

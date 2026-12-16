@@ -1306,6 +1306,332 @@ genuinely stated prices are still never touched. Integration test
 (lastPartyPrice.integration.test.ts) runs the real query on migrated
 PGlite: posted sale resolves, draft-only purchase resolves via tier 2.
 
+## 5am. Phase-39 AI-unit hardening — audit remediation (2026-12-16)
+
+A full audit of the AI unit surfaced six defects that the existing gates
+could not see. Each fix below is pinned by a test that failed before it.
+
+- **AI tables rejected by the SQL guard (P0).** `SQL_MODULE_TABLE_RULES`
+  (electron/dbHandler.js) and `api/_lib/relayGuard.js` listed only
+  `ai_chat_sessions`/`ai_chat_messages` under `module:'ai'`. The durable
+  usage ledger (`ai_usage_log`) and the whole job queue
+  (`ai_job_batches`/`ai_job_items`/`ai_job_item_deps`) are written from the
+  renderer through `getDbAdapter()` → `db:internal-query` → this guard, so
+  every statement died with "SQL operation not permitted": the usage
+  ledger swallowed its own error (fire-and-forget metering) and was
+  silently dead in desktop-PG, and the relay deployment had no batch
+  worker. Now authorized with `readPermissions/writePermissions:
+  ['ai.use']` — the permission the engine already holds — in both guards.
+- **`SYNTAX_ERROR` classified nothing and threw.** `STABLE_KEY_TO_CODE`
+  mapped PG 42601 to `SYNTAX_ERROR`, but no `Pattern` carried that code, so
+  `PATTERNS.find(...)!` returned `undefined` and `p.reason` threw a
+  TypeError inside toolExecutor's try — its catch replaced the real Arabic
+  error with a raw JS message. Pattern added, and the non-null assertion
+  replaced with an honest UNKNOWN fallback (defense-in-depth).
+- **Zero-result detection false-fired.** The textual regex `/…|empty|0 نتيج/`
+  matched INSIDE any count ending in zero ("30 نتيجة" contains "0 نتيج")
+  and inside any English field containing "empty", inflating the
+  stop-searching streak with a FORCED nudge on perfectly good results.
+  Detection is now anchored to the shapes read tools actually emit
+  (`"matches":[]`, `"totalMatches":0`, a real Arabic zero count).
+- **Posting gate had eight lexical holes.** `POSTING_TOOL_RE` demanded a
+  clitic suffix (`اعتمدها`/`نفّذها`), so «نفّذ القيد»، «اعتمد المسير»،
+  «اقفل السنة المالية»، «سجّل القيد» did not match even though system-prompt
+  rule 57 tells the model they ARE explicit permission — the gate refused
+  the tool and a whole agent cycle was lost each time. Widening the bare
+  stems is NOT safe («سجّل عميلاً جديداً» / «قيد التنفيذ» would become
+  posting permission), so each widened verb is paired with its ledger
+  object. Separately, ten tools that DO post to the ledger matched neither
+  the name pattern nor `dangerLevel:'post'` — `pos.checkout_sale`
+  (invoice + JE + COGS + stock), `pos.close_shift` (variance JE),
+  `inventory.transfer_stock`, `accounting.create_journal_flow`,
+  `close_fiscal_year`, `reverse_document`, `run_depreciation`,
+  `revalue_fx`, `tax.file_period`, `create_fixed_asset`,
+  `dispose_fixed_asset`, `inventory.create_product` (opening-stock JE),
+  `hr.update_end_of_service_status` (accrual JE). They now declare
+  `postsLedger: true`, which `isPostingTool()` ORs with the name pattern at
+  all four gate sites (runToolCalls, toolExecutor, batchRunner,
+  batchResume, api/batch) — one field instead of name guessing.
+- **A pre-existing negation-matching bug.** `NEGATION_RE` was written in
+  un-folded Arabic (`مسودة فقط`, `كمسودة`) but matched against
+  `foldArabic()` output (ة→ه), so those alternatives could NEVER fire — the
+  draft-only veto was passing only because the verb pattern happened not
+  to match. Rewritten in folded form and pinned on its own.
+- **Two transports shipped different payload contracts.** Electron main
+  enforced tools ≤128 / temperature ∈[0,2] / maxTokens ∈[1,10240] in
+  `complete` and `startStream`; the PGlite bridge enforced none, so in
+  browser mode a routing regression could push the full registry at a paid
+  endpoint. `validateCallPayload` now lives in the shared
+  `api/_lib/providerPolicy.js` and both transports call it.
+- **Two tool families were unreachable through the router.** The
+  `analytics.*` family (v0.52.0) had no domain group and was not
+  ALWAYS-ON. The `tax.*` family shared its domain group's prefixes with
+  `accounting.*`, which made `domainTierOf` return one shared round-robin
+  bucket — and because taxTools registers late, all six `tax.*` tools took
+  the highest positions and the 48-cap sliced every one of them off
+  (diagnostics: 27 accounting + 0 tax). Duplicate prefix removed; `tax.*`
+  gained its own bucket. `analytics.query`/`run_saved_query` ride
+  ALWAYS_ON (adding all four starved the cap and pushed inventory.* out).
+  `inventory.movements_detailed` was dropped the same cap-tail way and is
+  now pinned alongside the other movement tools.
+- **Tool-count drift closed.** `toolsContract` asserted only
+  `>100`, so the count drifted 286 → 289 → 295 while the docs still said
+  249. The registry size is now pinned at 295, and two new contract gates
+  keep it honest: every write tool whose description promises a ledger
+  effect must declare `postsLedger` (with three explicit, justified
+  exemptions), and every registered domain prefix must be reachable
+  through a route on an Arabic probe — so a new family can never ship
+  unreachable again. Docs updated to 295.
+- Golden router gained the analytics family (four cases) + a strict
+  100% correctness gate; the `tax-vat` case that had been failing silently
+  under the ≥90% floor now passes.
+- Verification: `tsc -b` 0 · `eslint` 0/0 · goldenEval 6 · toolsContract
+  18 · postGate 15 · errorTaxonomy 27 · providerPolicy 13 · postGateFlow +
+  toolExecutor + batch + batchRunner + batchQueue 145 · toolRouter +
+  runToolCallsFlow + registry 58 · providerDefaults + browserBridge +
+  preloadParity 25 · packagingGate 7. Tool count: 295. Version `0.52.2`.
+
+## 5an. Phase-40 performance — prompt caching, pooled fetch, streaming paints (2026-12-16)
+
+- **Cache-friendly system prompt.** `buildSystemPrompt` now emits every
+  stable block first (identity, glossary, accounting model, style, tool
+  inventory, usage guide, tips, rules) and only then — behind the shared
+  `PROMPT_CACHE_BOUNDARY` — the per-request tail (company/VAT/date/user,
+  task ledger, pinned memory, triggered skills). Previously the dynamic
+  company context sat ~200 chars in, so any prefix cache missed from the
+  first changed byte on every turn. Same single system message, same
+  content, new order: pinned by a layout test (stable core &gt; 5K chars
+  before the one boundary; dynamic markers after it).
+- **Endpoint-gated explicit caching** in the shared body builder
+  (`api/_lib/providerPolicy.js`). `resolvePromptCacheMode` resolves a
+  dialect ONLY for known hosts: Anthropic direct + OpenRouter get an
+  explicit `cache_control` breakpoint on the stable prefix block (the
+  dynamic tail rides as a second, uncached text block; OpenRouter
+  translates the marker for OpenAI models too), OpenAI direct gets a
+  stable derived `prompt_cache_key`. Unknown/custom gateways receive the
+  plain body byte-for-byte — free provider choice stays safe. Caller
+  messages are never mutated. Covered by unit tests (dialect resolution,
+  prefix-only marking, short-system no-op, key stability/opt-out).
+- **Prompt-cache switch** (`ai.prompt_cache_enabled`, default on): plumbed
+  through both transports' get/save-config, the settings UI (ar/en), and
+  every primary+fallback attempt (complete and stream). It is the escape
+  hatch for a known host whose gateway rejects the cache fields.
+- **Pooled provider fetch in Electron main.** `undici` is now a direct
+  production dependency (it previously existed only transitively via
+  jsdom/@electron/get, so it could not be relied on in the packaged app).
+  `registerAiHandlers` installs one global Agent (16 connections,
+  60s keep-alive) for all main-process provider/JEV fetches — the Node
+  default agent's ~4s socket lifetime forced a fresh DNS/TCP/TLS handshake
+  on most tool-loop cycles. The import is dynamic and failure-tolerant:
+  a build without the package keeps the default dispatcher instead of
+  failing startup.
+- **Streaming paint cost.** The placeholder flush is now capped at ~10fps
+  (was: every rAF) and skips the imitation-marker regex unless a `[`
+  appears. The chat store returns the identical state/array reference for
+  no-op content/tool-call/processing updates and copies only the touched
+  bubble otherwise. `AiChatPage` subscribes to the message COUNT and reads
+  the live array via `getState()` in export actions, so the header no
+  longer re-renders per chunk. `ChatPanel` sticks to the bottom only while
+  the reader is near it (a fresh send re-sticks). The streaming bubble
+  renders plain pre-wrap text and promotes to RichText on completion;
+  `RichText` memoizes its block parse; speech prep is memoized/skipped
+  while streaming, and copy/speech timers are cleaned up per bubble.
+- **One batch-header poller.** `BatchProgressCard` instances previously
+  each ran their own sequential `listBatches()` loop; a single shared
+  module loop now fetches headers once per tick and fans them out (per-card
+  detail reloads on terminal flip/new failures unchanged).
+- Deliberately NOT done here: the single-call JEV preamble (guard+router
+  in one System One request). It needs the router's intent cache re-keyed
+  on the guard's view of the turn and is disabled-by-default anyway; it
+  stays a Phase-2 candidate behind the golden measurement.
+- Verification: `tsc -b` 0 · `eslint` 0/0 · providerPolicy+systemPrompt+
+  promptBudget 49 · AiSettingsPage+browserBridge+providerDefaults+
+  aiGuards 28 · store+MessageBubble+RichText+AiChatPage+streamStageFlow
+  31 · BatchProgressCard 12. Tool count unchanged: 295. Version `0.53.0`.
+
+## 5ao. Phase-41 accuracy — JEV semantic second opinions, cross-field args, reported usage (2026-12-16)
+
+- **Posting intent gets a semantic second opinion.** The deterministic
+  `detectExplicitPostIntent` regex remains first and authoritative (an
+  explicit «رحّلها» never waits on the network), but paraphrases it cannot
+  safely enumerate («اعتمدها نهائياً») now fall through to ONE JEV call in
+  the new `jev/jevPostIntent.ts`: a Choice over post/draft/none plus the
+  companion negation Noul (a Choice always picks something, so "no option
+  fits" needs its own question). JEV may only ADD permission at
+  confidence ≥ 0.75 with negation < 0.35; negation ≥ 0.60 vetoes absolutely;
+  disabled/missing/rejected/transport-failure all degrade to the current
+  fail-safe draft verdict. Wired at the send stamp in `chatEngine.send`,
+  always before any tool can run and always from the user's own words.
+- **Final-text fabrication guard gains semantic paraphrase coverage.**
+  `jevGuardCheck` now accepts `{ claims: true }` and asks three extra
+  Nouls (asserts-action / names-entity / global-completion) in the SAME
+  speculative call as the draft safety guard — no extra round-trip.
+  `finalizeText` asks after the deterministic guard passes and hands the
+  scores to the new pure `evaluateJevClaimScores`, which combines them
+  with this send's successful-write count, matched executed-write
+  evidence and failed ledger items. Thresholds: action+entity
+  ≥ 0.80/0.60 with zero writes and no evidence; global completion
+  ≥ 0.80 over failed tasks (trips even after partial writes, mirroring
+  the deterministic rule); ≥ 0.85 with zero writes and no evidence.
+  Real execution evidence is never overridden. Outer deadline stays 1.5s;
+  any miss falls through to the deterministic verdict.
+- **Cross-field argument validation at the schema gate.** Individually
+  well-typed but jointly meaningless calls now fail before any card is
+  minted: `paymentType="cash"` (or a positive POS `cashAmount`) without
+  `cashBoxId` — only when the tool schema declares both fields, so
+  report filters with a `paymentType` parameter never trip; document
+  lines (shared LINES_SCHEMA shape only: productId+quantity+unitPrice,
+  no materialId) carrying both `unitId` and `unitName`, which
+  `parseLines` would reject late (BOM/stock line shapes that resolve
+  unitId-first legitimately accept both and are not gated); and
+  `amountApplied > 0` without `invoiceId`.
+- **JEV metrics now use provider-reported usage.** The System One result
+  carries `usage.input_tokens` (output is free); the new central
+  `jevUsageFromResult` prefers it everywhere (guard, posting guard,
+  scoring, entity linker, search route, tool router, post-intent) and
+  keeps the local floor estimate only when the transport omitted it —
+  replacing the invented constants (120, live.length*40, 200+15/family).
+  `search-all` is now an operation-latency row with zero tokens so the
+  same call is never charged twice. The p95 latency off-by-one
+  (floor(n·0.95)) is fixed to nearest-rank ceil(0.95n)−1.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `vite
+  build` OK · `vitest --pool=threads`: accuracy core (argValidator +
+  antiFabrication + turnFinalizeFlow + jevMetrics + jevGuard +
+  jevPostIntent + jevSearch + jevScoring) 99 passed · jevToolRouter +
+  jevClient + jevConfig + postGate + postGateFlow + toolRoutingFlow +
+  sendTurnFlow 60 passed · chatEngine + chatEngine.phase0 35 passed ·
+  toolsContract 18 passed (tool count pinned). Tool count unchanged: 295.
+  Version `0.54.0`.
+
+## 5ap. Phase-42 single-call JEV preamble — one call per turn, overlapped with the preamble (2026-12-16)
+
+- **The deferred Phase-40 item, done now that Phase-41 made it urgent.**
+  A JEV-enabled turn used to pay for up to THREE System One calls about
+  the same text (posting-intent stamp in `chatEngine.send`, input guard
+  in `sendTurn`, intent routing on the first cycle), each re-reading the
+  JEV config. The new `jev/jevPreamble.ts` asks every enabled question
+  in ONE speculative request over the canonical dialect-expanded user
+  text: injection+PII Nouls (guard), the 13-bucket intent Choice
+  (router), and — only when the deterministic post regex already missed —
+  the post/draft/none Choice + negation companion Noul. Feature gates
+  are evaluated once against a single config snapshot (guard ←
+  `jev_guard_enabled`, router ← `jev_router_enabled`, post ← either,
+  exactly the standalone paths' gates; the guard keeps its <4-char skip).
+  Answers are interpreted by the SAME pure helpers as the standalone
+  paths (`interpretGuardScores`, extracted from `jevGuardCheck` this
+  phase so thresholds cannot drift; `interpretJevPostIntent` reused
+  verbatim), and the call is charged exactly once to the `preamble`
+  metric with provider-reported usage.
+- **Overlap instead of serialization.** `sendTurn` starts the preamble
+  alongside live-context/memory/entity resolution (one shared
+  `Promise.all`, 2.5s transport timeout / 3s outer deadline) instead of
+  after it, and distributes outcomes only past the epoch check: the
+  semantic post answer may raise the post stamp (still before `runLoop`,
+  still only from the user's words), the guard verdict renders at the
+  same security point as before (block ends the turn before resolved IDs
+  reach the model), and the routing answer is parked on the engine for
+  single-use consumption by the first `routeCycleTools` call.
+  `chatEngine.send` no longer awaits anything before the optimistic
+  bubble — the deterministic stamp is synchronous again.
+- **Router prefetched answers + cache re-keying.** `jevRouteToolsForCycle`
+  accepts an optional prefetched `JevRouteAnswer`: config gate, cache
+  lookup and network call are skipped while selection/tiering/capping
+  run unchanged against the CURRENT history and visibility, and the
+  result still lands in the router cache for later cycles
+  (`router-preamble` metric row is zero-token — the preamble already
+  billed the call). The router cache key is now company-scoped and
+  carries a visible-tool-set signature (the old text-only key could
+  serve one company's/user's routed definitions to another). Standalone
+  paths (`jevGuardCheck`/`runInputGuard`, `detectExplicitPostIntentWithJev`,
+  `jevRouteToolsForCycle` without the prefetched arg) are untouched
+  fallbacks for every non-sendTurn entry point (regenerate, resumes,
+  eval harness).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=threads`: jevPreamble + jevToolRouter
+  + jevGuard + jevPostIntent + sendTurnFlow + toolRoutingFlow 58 passed ·
+  chatEngine + chatEngine.phase0 + runLoop + loopOrchestrationFlow 48
+  passed · toolsContract 18 passed. Tool count unchanged: 295. Version
+  `0.55.0`.
+
+## 5aq. Phase-43 server-side document-number search — closing the tracked quotation-window item (2026-12-16)
+
+- **The tracked item is closed.** `search.quotations` carried the note
+  "(Server-side number search is the real fix for thousand-row
+  datasets — tracked, not done here)": it only fuzzy-searched the newest
+  200 quotations, so an older QTN- number was reported nonexistent.
+  `salesApi.getQuotationsPaginated` now accepts a `quotationNumber`
+  filter (ILIKE on `quotation_number` OR `reference` — ASCII, no Arabic
+  normalization trap) on BOTH transports: fallback query conditions in
+  `sales/api.ts` and an appended $6 parameter in the Electron
+  `sales.getQuotationsPaginated` RPC (no renumbering; paramCount 5→6),
+  mirrored in the e2e plugin and the adapter payload type. The AI tool
+  runs the server pass in parallel with the fuzzy window for
+  digit-bearing queries and merges deduped by id.
+- **Same pattern completed for the other window-bound numbered
+  searches.** Receipt/payment vouchers: the APIs and RPCs already
+  supported a `search` filter (voucher_number/reference ILIKE) — the AI
+  tools simply never passed it; they now run the digit-gated server pass
+  in parallel. Journal entries: `accountingApi.getTransactionsPaginated`
+  gained a `reference` filter (fallback + appended $7 in
+  `accounting.getTransactionsPaginated`, paramCount 6→7, e2e-mirrored),
+  and `search.journal_entries` passes it for digit queries. Arabic
+  description/name fuzzy matching deliberately stays window-based (raw
+  ILIKE cannot fold alef/yeh/teh variants — the documented reason the
+  window exists); only ASCII document numbers go server-side, and only
+  when the query contains a digit, so name searches pay nothing extra.
+- **Exact hits rank first.** Across all six numbered searches (sales +
+  purchase invoices included), an exact case-insensitive number match
+  from the server pass now outranks fuzzy partials from the window —
+  previously a recent look-alike (QTN-1000 for a QTN-0007 query) could
+  sit above the exact deep row the model is most likely to pick.
+- **Deterministic resolver upgraded to match.** `entityResolver`'s
+  quotation and receipt/payment-voucher searchers now use
+  `rankWithServerFallback` (window first; server number/search pass only
+  on a below-0.55 window miss), joining customers/suppliers/employees/
+  products/invoices which already had it — an old QTN-/RV-/PV- number in
+  the user's text now resolves instead of scoring "missing".
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=threads`: searchTools + entityResolver 33 passed
+  (incl. deep-number cases for quotations/vouchers/journals and resolver
+  fallbacks) · pagedTotalGate 7 passed. Tool count unchanged: 295.
+  Version `0.56.0`.
+
+## 5ar. Phase-44 window-ceiling completion — server search for every remaining entity family (2026-12-16)
+
+- **The 200-row window escape is now complete.** Phase-43 broke it for
+  numbered documents; the remaining entity searchers still scored
+  "missing" (inviting duplicate creation) for anything beyond the newest
+  200 rows. `entityResolver`'s work-order, BOM, lead, opportunity, task
+  and activity searchers now use `rankWithServerFallback` (window first,
+  server pass only on a <0.55 miss — zero extra cost on hits), joining
+  customers/suppliers/employees/products/invoices/quotations/vouchers.
+  Every paginated API used already supported a server `search` filter
+  except work orders: `manufacturingApi.getWorkOrdersPaginated` gained
+  an `orderNumber` ILIKE filter on both transports (fallback conditions
+  + appended $6 in the Electron RPC, paramCount 5→6, e2e-mirrored).
+- **AI search tools upgraded in parallel.** `search.customers`,
+  `search.suppliers`, `search.products`, `search.employees`,
+  `search.leads`, `search.opportunities`, `search.tasks` and
+  `search.activities` now run the API's server `search` pass in parallel
+  with the fuzzy window for any non-empty query and merge deduped by id
+  (new `appendServerHits` helper) — the window keeps typo tolerance on
+  recent rows, the server pass finds exact-substring deep rows. Existing
+  fuzzy tests were made filter-aware (raw ILIKE rightly misses ة/ه and
+  أ/ا variants; those remain the window's job).
+- **`search.boms` and `search.work_orders` migrated off full-table
+  fetches.** Both previously pulled EVERY row via `getBoms`/
+  `getWorkOrders`; they now use the paginated window + server pass
+  (digit-gated `orderNumber` with exact-hit-first ranking for work
+  orders, text `search` for BOMs) — less renderer memory on large
+  datasets and deep WO-/version lookups that actually resolve.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks` (threads workers timed out on this machine this
+  session): searchTools 21 passed · entityResolver 16 passed ·
+  entityResolver.rbac 3 passed. Tool count unchanged: 295. Version
+  `0.57.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
@@ -1315,3 +1641,7 @@ worker-spawn timeout on this machine, but single-file runs pass reliably
 Playwright (works) → full `vitest` in CI. After any interruption, scan
 changed files for NUL bytes AND invalid UTF-8 before trusting a green
 type-check (Phase-11 encoding lesson, §5l).
+
+**Environment note (2026-12-16):** the `forks` pool (vitest default) hit
+its worker-spawn timeout repeatedly in this workspace. `--pool=threads`
+runs reliably and fast; use it for single-file and small-group runs.

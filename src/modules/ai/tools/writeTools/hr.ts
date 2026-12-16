@@ -414,6 +414,8 @@ export const hrWriteTools: ToolDefinition[] = [
     name: 'hr.update_end_of_service_status',
     labelAr: 'تحديث حالة نهاية خدمة',
     descriptionAr: 'يغيّر حالة حساب نهاية خدمة (draft → approved يُنشئ قيد الاستحقاق، أو cancelled). الدفع لا يتم هنا — استخدم hr.pay_end_of_service مع خزنة من search.cash_boxes. استخدم search.end_of_services أولاً.',
+    // Phase-0: approving an end-of-service account CREATES the accrual JE.
+    postsLedger: true,
     permission: 'hr.edit',
     dangerLevel: 'write',
     parameters: {

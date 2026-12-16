@@ -113,6 +113,8 @@ export const fixedAssetTools: ToolDefinition[] = [
     descriptionAr: 'يسجل أصلاً ثابتاً جديداً مع قيد الرسملة تلقائياً (مدين الأصول الثابتة / دائن الخزينة أو الدائنين أو الافتتاحي حسب التمويل). التمويل النقدي يتطلب cashBoxId (من search.cash_boxes). الطريقة والتمويل تقبلان العربية (ثابت/متناقص، نقدي/آجل/افتتاحي).',
     permission: 'accounting.create',
     dangerLevel: 'write',
+    // "مع قيد الرسملة تلقائياً" — the capitalization JE posts inside execute().
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -210,6 +212,8 @@ export const fixedAssetTools: ToolDefinition[] = [
     descriptionAr: 'يستبعد أصلاً ثابتاً نشطاً مع قيد الاستبعاد (تصفية المجمع + متحصلات + ربح/خسارة) ويقلب حالته إلى مستبعَد نهائياً. يتطلب سبباً واضحاً.',
     permission: 'accounting.edit',
     dangerLevel: 'write',
+    // "مع قيد الاستبعاد" — accumulated depreciation + proceeds + gain/loss JE.
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {

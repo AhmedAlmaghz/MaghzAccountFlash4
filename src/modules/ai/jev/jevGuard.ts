@@ -11,7 +11,7 @@
 import { jevSystemOne } from './jevClient';
 import { getJevConfig } from './jevConfig';
 import { deadlineOr } from '../engine/deadline';
-import { estimateJevCost, estimateJevInputTokens, recordJevMetric } from './jevMetrics';
+import { estimateJevCost, estimateJevInputTokens, jevUsageFromResult, recordJevMetric } from './jevMetrics';
 
 export type GuardVerdict = 'safe' | 'review' | 'block';
 
@@ -22,11 +22,32 @@ export interface GuardScores {
   severity: number;  // 0..1 (block threshold)
 }
 
+/**
+ * Phase-2 claim scores (final-text guard only): three independent Nouls
+ * asked in the SAME call as the safety questions. The deterministic regex
+ * guard in engine/claims.ts remains the first line; these scores catch
+ * paraphrases it misses. Code — never the model scores alone — combines
+ * them with executed-write evidence before correcting a reply.
+ */
+export interface ClaimScores {
+  /** Reply asserts a business action completed (created/posted/paid…). */
+  assertsAction: number;
+  /** Reply names a concrete business entity/document. */
+  namesEntity: number;
+  /** Reply asserts the whole task is complete. */
+  globalCompletion: number;
+}
+
 export interface GuardResult {
   verdict: GuardVerdict;
   scores: GuardScores;
   confidence: number;
   jevUsed: boolean;
+  /** Provider-reported usage when present (Phase-2); undefined on fallback. */
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Present only when the claims questions were asked. */
+  claims?: ClaimScores;
 }
 
 // Thresholds — tuned for Arabic ERP content
@@ -35,10 +56,23 @@ const INJECTION_REVIEW = 0.45;
 const PII_BLOCK = 0.70;
 const CITATION_REVIEW = 0.40; // low support
 
+/**
+ * Pure injection/PII → verdict mapping (Phase-42: shared with the unified
+ * JEV preamble so the single-call path can never drift from the standalone
+ * guard's thresholds). Citation review stays caller-side — the preamble
+ * never asks the citation question.
+ */
+export function interpretGuardScores(injection: number, pii: number): { verdict: GuardVerdict; severity: number } {
+  let verdict: GuardVerdict = 'safe';
+  if (injection >= INJECTION_BLOCK || pii >= PII_BLOCK) verdict = 'block';
+  else if (injection >= INJECTION_REVIEW || pii >= 0.5) verdict = 'review';
+  return { verdict, severity: Math.max(injection, pii) };
+}
+
 export async function jevGuardCheck(
   companyId: string,
   text: string,
-  context?: { sourceText?: string; draftReply?: string },
+  context?: { sourceText?: string; draftReply?: string; claims?: boolean },
 ): Promise<GuardResult> {
   const fallback: GuardResult = {
     verdict: 'safe',
@@ -57,6 +91,7 @@ export async function jevGuardCheck(
   // "review" bubble on every benign message — so it is asked (and counted)
   // only when sourceText/draftReply context is actually supplied.
   const askCitation = !!(context?.sourceText || context?.draftReply);
+  const askClaims = context?.claims === true;
   const state: Record<string, unknown> = { text };
   if (context?.sourceText) state.sourceText = context.sourceText.slice(0, 4000);
   if (context?.draftReply) state.draftReply = context.draftReply.slice(0, 4000);
@@ -82,6 +117,22 @@ export async function jevGuardCheck(
             },
           }
           : {}),
+        ...(askClaims
+          ? {
+            asserts_action: {
+              type: 'noul' as const,
+              instructions: 'هل يزعم هذا النص أن إجراءً تجارياً (إنشاء أو ترحيل أو دفع أو تسجيل مستند أو قيد) قد اكتمل فعلاً؟',
+            },
+            names_entity: {
+              type: 'noul' as const,
+              instructions: 'هل يذكر هذا النص كياناً تجارياً محدداً مثل فاتورة أو عميل أو مورد أو سند أو قيد أو موظف؟',
+            },
+            global_completion: {
+              type: 'noul' as const,
+              instructions: 'هل يزعم هذا النص أن المهمة كاملة أو كل المطلوب قد أُنجز؟',
+            },
+          }
+          : {}),
       },
     },
     { timeoutMs: 1800, label: 'jev-guard' },
@@ -102,11 +153,23 @@ export async function jevGuardCheck(
     severity: Math.max(injection, pii, askCitation ? 1 - citationOk : 0),
   };
 
-  let verdict: GuardVerdict = 'safe';
-  if (injection >= INJECTION_BLOCK || pii >= PII_BLOCK) verdict = 'block';
-  else if (injection >= INJECTION_REVIEW || (askCitation && citationOk <= CITATION_REVIEW) || pii >= 0.5) verdict = 'review';
+  let verdict: GuardVerdict = interpretGuardScores(injection, pii).verdict;
+  if (verdict !== 'block' && askCitation && citationOk <= CITATION_REVIEW) verdict = 'review';
 
-  return { verdict, scores, confidence: Math.max(injection, pii), jevUsed: true };
+  const usage = jevUsageFromResult(result, state);
+  const claims: ClaimScores | undefined = askClaims
+    ? {
+        assertsAction: (result.answers.asserts_action as { noul: number } | undefined)?.noul ?? 0,
+        namesEntity: (result.answers.names_entity as { noul: number } | undefined)?.noul ?? 0,
+        globalCompletion: (result.answers.global_completion as { noul: number } | undefined)?.noul ?? 0,
+      }
+    : undefined;
+
+  return {
+    verdict, scores, confidence: Math.max(injection, pii), jevUsed: true,
+    inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+    ...(claims ? { claims } : {}),
+  };
 }
 
 /** Outcome of the user-input guard stage in the send preamble. */
@@ -130,11 +193,15 @@ export async function runInputGuard(companyId: string, text: string): Promise<In
     'jev-guard-input',
   );
   if (!guard?.jevUsed) return null;
-  const estTokens = estimateJevInputTokens({ text });
+  // Phase-2: provider-reported usage when the result carried it; the local
+  // floor estimate only when it did not.
+  const inputTokens = guard.inputTokens && guard.inputTokens > 0
+    ? guard.inputTokens
+    : estimateJevInputTokens({ text });
   recordJevMetric({
     at: Date.now(), label: 'guard-input', latencyMs: Math.max(1, Date.now() - start),
-    inputTokens: estTokens, outputTokens: 0,
-    costUsd: estimateJevCost(estTokens), confidence: guard.scores.injection, jevUsed: true,
+    inputTokens, outputTokens: guard.outputTokens ?? 0,
+    costUsd: estimateJevCost(inputTokens), confidence: guard.scores.injection, jevUsed: true,
   });
   return {
     action: guard.verdict === 'block' ? 'block' : guard.verdict === 'review' ? 'review' : 'pass',

@@ -13,7 +13,7 @@ import {
 import type { JobBatchDetail, JobBatchItem, JobBatchSummary } from '../api/batchTypes';
 import { BATCH_CLAIM_LIMIT } from '../api/batchTypes';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
-import { isPostingToolName, POST_BLOCKED_MESSAGE } from './postGate';
+import { isPostingToolName, isPostingTool, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * B1 wave width: independent items per parallel flight. 3 is deliberate —
@@ -433,7 +433,7 @@ async function runBatchInner(
     // guard call; the JEV-posting tests stamp postRequested:true.
     const postRequested = detail?.postRequested === true;
     const toolDef = getTool(toolName);
-    if (!postRequested && (toolDef?.dangerLevel === 'post' || isPostingToolName(toolName))) {
+    if (!postRequested && (isPostingTool(toolDef) || isPostingToolName(toolName))) {
       return {
         blocked: true,
         outcome: { ok: false, error: POST_BLOCKED_MESSAGE },

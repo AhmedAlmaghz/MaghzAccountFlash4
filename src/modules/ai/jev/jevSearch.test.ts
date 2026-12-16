@@ -31,10 +31,13 @@ vi.mock('./jevClient', () => ({
   jevSystemOne: vi.fn(),
 }));
 
-vi.mock('./jevMetrics', () => ({
-  recordJevMetric: vi.fn(),
-  estimateJevCost: (n: number) => n * 0.000000042,
-}));
+vi.mock('./jevMetrics', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./jevMetrics')>();
+  return {
+    ...actual,
+    recordJevMetric: vi.fn(),
+  };
+});
 
 import { jevSystemOne } from './jevClient';
 import { getTool } from '../tools/registry';

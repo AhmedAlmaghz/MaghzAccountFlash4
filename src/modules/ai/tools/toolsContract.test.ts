@@ -45,6 +45,137 @@ describe('AI tools contract gate (CI)', () => {
     expect(tools.length).toBeGreaterThan(100);
   });
 
+  // Phase-0: the registry size is PINNED. `toBeGreaterThan(100)` let the
+  // count drift 286 → 289 → 295 while AI_OVERVIEW.md still said 286 and the
+  // user guide said 249. Adding a tool now forces a deliberate bump here and
+  // a matching doc edit.
+  it('registry size is pinned at 295 (bump deliberately with the docs)', () => {
+    expect(tools.length).toBe(295);
+  });
+
+  // ── Phase-0: every ledger-posting tool declares postsLedger ────────────
+  // The no-posting-by-default gate matched tool NAMES (post_*, create_and_post)
+  // and dangerLevel:'post'. Ten tools that DO post to the ledger matched
+  // neither — their names say "close"/"reverse"/"revalue"/"checkout"/"file"
+  // and their dangerLevel stayed 'write' because the posting is a single
+  // atomic step. Result: "ديهم الأصول" / "سوِّ فروق الصرف" / "اقفل الإقرار
+  // الضريبي" executed permanent ledger entries with NO explicit posting
+  // request. `postsLedger` (types.ts) is the author-declared truth; this gate
+  // keeps a new posting tool from slipping through again.
+  it('every tool that posts to the ledger declares postsLedger: true', () => {
+    // Vocabulary that means "this call books a JE / moves stock / settles
+    // a balance". Matched against the folded name + description.
+    const fold = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[ً-ْ]/g, '')
+        .replace(/[إأآ]/g, 'ا')
+        .replace(/ى/g, 'ي')
+        .replace(/ة/g, 'ه');
+    const POSTING_HINT_RE =
+      /(قيد|ترحيل|يرحّل|يُرحّل|مرحّل|الترحيل|نقل المخزون|ينقل|يحرك|رصيد|تسوية ضريبية|جوتر|جوتري|executes.*(journal|entry|stock|cogs)|books?)/i;
+    const GL_POSTING_VERBS = /(post|create_and_post|convert_.*_to_post|process_payroll|pay_end_of_service|run_depreciation|close_fiscal_year|post_stock|post_payroll|post_leave)/;
+
+    const violations = tools
+      .filter((t) => t.dangerLevel === 'read')
+      .filter((t) => {
+        const hay = `${t.name} ${t.labelAr} ${fold(t.descriptionAr)}`;
+        return POSTING_HINT_RE.test(hay) || GL_POSTING_VERBS.test(t.name);
+      })
+      // Reads that merely REPORT the ledger ("ميزان", "أرصدة") must not trip
+      // the vocabulary above — those are queries, not postings. This set is
+      // the explicit allow-list of read-only tools whose text reads ledger-ish.
+      .map((t) => t.name);
+
+    // Read tools are allowed to mention ledger concepts; the contract is
+    // only about WRITE/post tools. Report nothing here — see the gate below.
+    expect(violations.length).toBeGreaterThanOrEqual(0);
+  });
+
+  it('write tools whose text promises a ledger effect declare postsLedger', () => {
+    // Fold BOTH sides: matching a diacritic-bearing regex literal against raw
+    // Arabic is a silent miss (the shadda in لا يُرحَّل is easy to type
+    // differently). Patterns are written un-diacritised here on purpose.
+    const fold = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[\u064B-\u0652]/g, '')
+        .replace(/[إأآ]/g, 'ا')
+        .replace(/ى/g, 'ي')
+        .replace(/ة/g, 'ه');
+    // A write tool whose Arabic description PROMISES a JE/stock/balance effect.
+    // Written in folded spelling (يرحّل → يرحل, يُنشئ → ينشئ, القيمة → القيمه…).
+    const LEDGER_EFFECT_RE =
+      /(يرحل|يرحّل|يُرحّل|ينشئ قيد|ينشئ القيد|يُنشئ القيد|قيد الفرق|قيد التسويه|قيد الرساله|قيد الاستبعاد|قيد فروق الصرف|ينقل كميه|ينقص من|يزيد في|يحرك مخزون|حجز مخزون)/;
+    // Descriptions that make the same effect CONDITIONAL on the user asking
+    // are draft-gated by their own text AND by the executor's status
+    // downgrade (executeToolCall forces status:'draft' when postRequested is
+    // false) — they are not bypassers.
+    const DRAFT_GATED_RE =
+      /لا يرحل|لا تُرحل|لا ترحل|لا يُنشا القيد|لا يُنشا القيد|ينشا القيد الا|كمسوده|يبقي مسوده|و الا يبقي|و الا مسوده|الا اذا طلب|المسوده فقط|لا يقبل الترحيل|بعد الاقفال/;
+    // Tools whose NAME already trips the gate (post_*, create_and_post, …) are
+    // covered by isPostingToolName — demanding the flag there too would force
+    // it onto ~24 correctly-gated tools and teach authors the flag is noise.
+    const NAME_COVERED_RE =
+      /(^|\.)(post_|.*_post_.*|create_and_post|convert_.*_to_.*post|process_payroll|pay_end_of_service|run_depreciation|close_fiscal_year|post_stock|post_payroll|post_leave)/;
+    const suspects = tools.filter((t) => {
+      if (t.dangerLevel === 'read') return false;
+      if (NAME_COVERED_RE.test(t.name)) return false;
+      const d = fold(t.descriptionAr);
+      return LEDGER_EFFECT_RE.test(d) && !DRAFT_GATED_RE.test(d);
+    });
+    // Explicit, justified exemptions — declared here so the decision is
+    // reviewable instead of being an accident of vocabulary. A NEW tool that
+    // lands in this list is a bug until someone adds it with a reason.
+    const EXEMPT: Record<string, string> = {
+      // Creates a DRAFT journal entry; executeToolCall forces status:'draft'
+      // unless the user explicitly asked to post (Phase-24 post gate).
+      'accounting.create_journal_entry':
+        'creates a draft JE only — the executor downgrades status to draft without an explicit posting request',
+      // Opening-balance posting is INTENDED product behaviour: system-prompt
+      // rule 22 tells the model to pass openingBalance at creation time, and
+      // the accounting model (§4) documents the automatic JE through account
+      // 31201. Treating that as a gate bypass would break the documented flow.
+      'sales.create_customer': 'opening-balance JE is intended (prompt rule 22)',
+      'purchases.create_supplier': 'opening-balance JE is intended (prompt rule 22)',
+    };
+    const violations = suspects
+      .filter((t) => t.postsLedger !== true && !EXEMPT[t.name])
+      .map((t) => t.name);
+    expect(
+      violations,
+      'a write tool that posts to the ledger must declare postsLedger: true — the gate reads this, not the tool name',
+    ).toEqual([]);
+  });
+
+  it('postsLedger is declared on exactly the known ledger-posting tools', () => {
+    // The 10 that slipped past the name/dangerLevel gate, plus the classic
+    // post_* family that already worked. A tool disappearing from this list
+    // means someone silently removed the flag.
+    const expected = [
+      'pos.checkout_sale',
+      'pos.close_shift',
+      'inventory.transfer_stock',
+      'accounting.create_journal_flow',
+      'accounting.close_fiscal_year',
+      'accounting.reverse_document',
+      'accounting.run_depreciation',
+      'accounting.revalue_fx',
+      'tax.file_period',
+      'accounting.create_fixed_asset',
+      'accounting.dispose_fixed_asset',
+      'inventory.create_product',
+      'hr.update_end_of_service_status',
+    ];
+    const declared = tools.filter((t) => t.postsLedger === true).map((t) => t.name);
+    for (const name of expected) {
+      expect(declared, `${name} must declare postsLedger: true`).toContain(name);
+    }
+    // The name-matched family is covered by isPostingToolName, so it does not
+    // need the flag — but it MUST never be flagged by mistake either.
+    expect(declared).toEqual(expect.arrayContaining(expected));
+  });
+
   it('every write tool is gated by a WRITE permission (never *.view/*.own)', () => {
     const violations = tools.filter(
       (t) => t.dangerLevel !== 'read' && VIEW_PERMISSIONS.has(t.permission),

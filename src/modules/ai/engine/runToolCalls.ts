@@ -29,7 +29,7 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { resolveArgsForCard, resolveBatchPlanForCard } from './cardResolvers';
 import { buildIdempotencyKey } from './batchQueue';
-import { isPostingToolName, POST_BLOCKED_MESSAGE } from './postGate';
+import { isPostingToolName, isPostingTool, POST_BLOCKED_MESSAGE } from './postGate';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
 
@@ -93,10 +93,13 @@ export async function runToolCallsStage(
     if (isPostingToolName(tc.name)) return true;
     if (tc.name === 'ai.enqueue_batch') {
       const items = Array.isArray(tc.arguments?.items) ? (tc.arguments.items as Array<Record<string, unknown>>) : [];
-      return items.some((it) => isPostingToolName(String(it?.tool ?? it?.type ?? it?.action ?? '')));
+      // A batch item's own definition decides — never the item's name alone.
+      return items.some((it) => {
+        const itemTool = resolveTool(String(it?.tool ?? it?.type ?? it?.action ?? ''));
+        return isPostingTool(itemTool) || isPostingToolName(String(it?.tool ?? it?.type ?? it?.action ?? ''));
+      });
     }
-    const resolved = resolveTool(tc.name);
-    return resolved?.dangerLevel === 'post';
+    return isPostingTool(resolveTool(tc.name));
   });
   for (const tc of postBlockedCalls) {
     deps.pushToolResultAfterPartner(tc.id, POST_BLOCKED_MESSAGE);
@@ -192,10 +195,26 @@ export async function runToolCallsStage(
   // From the third empty search on, every read result carries a
   // FORCED nudge to stop searching, tell the user what is missing,
   // and ask whether to create it.
+  //
+  // Phase-0 fix: the old regex `/❌ لا توجد نتائج|لا توجد نتائج|empty|0 نتيج/`
+  // matched INSIDE any count ending in zero ("30 نتيجة" contains "0 نتيج")
+  // and inside any English field containing "empty" (`isEmpty`, JSON keys) —
+  // inflating the streak with a FORCED "stop searching" nudge on results that
+  // were perfectly fine. Detection is now anchored to the shapes read tools
+  // ACTUALLY emit:
+  //   • `"matches":[]` / `"results":[]` / `"items":[]` / `"data":[]` / `"departments":[]`
+  //     — the empty-array contract every search tool returns
+  //   • `"totalMatches":0` / `"count":0` / `"total":0` — the explicit zero counts
+  //   • `(?<!\d)0\s*نتائج?` — an Arabic zero count, never the tail of "30"
+  //   • the two "no results" sentences, kept verbatim for browse-head hints
+  // The bare `empty` token is gone — it was the noisiest term of all, and it
+  // fired on `isEmpty`/`empty` appearing anywhere in a JSON payload.
+  const ZERO_RESULT_RE =
+    /(?:matches|results|items|data|departments|suggestions)"\s*:\s*\[\s*\]|"(?:totalMatches|count|total)"\s*:\s*0|❌\s*لا توجد نتائج|لا توجد نتائج|(?<!\d)0\s*نتائج?\b/;
   let zeroResultCount = 0;
   for (const { outcome, cachedText } of readOutcomes) {
     const text = outcome?.ok ? compactToolResultForLlm(outcome.result) : (cachedText ?? '');
-    if (/❌ لا توجد نتائج|لا توجد نتائج|empty|0 نتيج/.test(text)) zeroResultCount++;
+    if (ZERO_RESULT_RE.test(text)) zeroResultCount++;
   }
   const zeroResultSearches = deps.addZeroResultSearches(zeroResultCount);
 

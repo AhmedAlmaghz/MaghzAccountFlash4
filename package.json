@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.52.1",
+  "version": "0.57.0",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -147,6 +147,7 @@
     "recharts": "^3.8.1",
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^4.3.0",
+    "undici": "^7.30.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3",
     "zustand": "^5.0.13"

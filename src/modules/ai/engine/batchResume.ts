@@ -14,7 +14,8 @@
 import { getBatch } from '../api/batch';
 import { aiApi } from '../api';
 import { batchItemLabel, planBatchResume } from './batchQueue';
-import { isPostingToolName } from './postGate';
+import { isPostingToolName, isPostingTool } from './postGate';
+import { getTool } from '../tools/registry';
 import { batchProgressLine, isBatchActive } from './batchRunner';
 
 export interface BatchResumeDeps {
@@ -101,7 +102,10 @@ export async function resumeBatch(
     // hides that. Name it honestly and stop (draft items stay resumable
     // by creating a fresh draft batch without the posting items).
     if (detail.postRequested !== true) {
-      const postingItems = (detail.items ?? []).filter((i) => isPostingToolName(i.toolName));
+      const postingItems = (detail.items ?? []).filter((i) => {
+        const itemTool = getTool(i.toolName);
+        return isPostingTool(itemTool) || isPostingToolName(i.toolName);
+      });
       if (postingItems.length > 0) {
         const msg = `لا يمكن استئناف هذه الدفعة كما هي: تحتوي ${postingItems.length} عنصر ترحيل ولم يطلب الأمر الأصلي الترحيل صراحة (قاعدة «لا ترحيل بلا طلب صريح»). أنشئ دفعة مسودات جديدة بعناصر الإنشاء فقط، أو اطلب الترحيل صراحة في أمر جديد.`;
         deps.addMessage({ role: 'assistant', kind: 'error', content: msg });

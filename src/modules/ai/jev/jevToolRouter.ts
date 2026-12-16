@@ -16,6 +16,7 @@ import { getVisibleTools } from '../tools/registry';
 import { getJevConfig } from './jevConfig';
 import { jevSystemOne } from './jevClient';
 import { routeToolsForCycle as legacyRouteToolsForCycle, MAX_ADVERTISED_TOOLS, type RoutedTools } from '../engine/toolRouter';
+import { jevUsageFromResult, type JevReportedUsage } from './jevMetrics';
 
 // ─── Intent taxonomy — 13 buckets covering every domain ────────────────────
 
@@ -31,6 +32,9 @@ export const JEV_INTENT_CRITERIA = {
   accounting: 'قيود يومية، حساب، شجرة الحسابات، ميزان، أرباح وخسائر، سند قبض/صرف، مصروف',
   tax: 'دولة ضريبية، إقرار ضريبي، فترة ضريبية، إعادة تقييم، فروق صرف، أصول ثابتة، إهلاك، إقفال سنة مالية',
   reports: 'تقرير، تحليل، ملخص، إحصائيات، مقارنة، ترتيب، أفضل/أعلى/أقل، نمو، متوسط',
+  // Phase-0: analytics.* (v0.52.0 explorer + saved queries) had no intent
+  // bucket here either, so the JEV route could never surface it.
+  analytics: 'تحليل حر أو استعلام على مناظر جاهزة، مستكشف البيانات، تشغيل استعلام محفوظ',
   navigation: 'انتقال، افتح صفحة، اذهب إلى، اعرض',
   smalltalk: 'تحية، شكر، سؤال عام، دردشة، مساعدة عامة بلا إجراء محاسبي',
   other: 'لا ينتمي لأي مما سبق أو طلب غير واضح',
@@ -54,6 +58,7 @@ const INTENT_TO_PREFIXES: Record<JevIntent, readonly string[]> = {
   accounting: ['accounting.'],
   tax: ['tax.', 'accounting.'], // tax intent routes accounting close/depreciation too
   reports: ['sales.', 'purchases.', 'inventory.', 'hr.', 'crm.', 'manufacturing.', 'accounting.', 'reports.', 'read.', 'diagnose.', 'jev.'],
+  analytics: ['analytics.'],
   navigation: ['app.'],
   smalltalk: [],
   other: [],
@@ -90,6 +95,22 @@ export interface JevRouteResult extends RoutedTools {
   jevUsed: boolean;
   /** True when this result came from the per-send cache (no new JEV call). */
   cached?: boolean;
+  /** Provider-reported usage of the routing call (Phase-2); absent on fallback. */
+  usage?: JevReportedUsage;
+}
+
+/**
+ * Raw intent answer, decoupled from tool selection (Phase-42). The unified
+ * JEV preamble asks the routing Choice together with the guard/post
+ * questions in ONE call and hands this answer to `jevRouteToolsForCycle`
+ * as a prefetched answer — selection, tiering, capping and caching all
+ * stay here, applied against the CURRENT history/visibility at route time.
+ */
+export interface JevRouteAnswer {
+  choice: string;
+  confidence: number;
+  probabilities: Record<string, number>;
+  usage?: JevReportedUsage;
 }
 
 /**
@@ -102,10 +123,23 @@ const ROUTE_CACHE_TTL_MS = 60_000;
 const ROUTE_CACHE_MAX = 50;
 const routeCache = new Map<string, { at: number; result: JevRouteResult }>();
 
-function routeCacheKey(userText: string, extraToolNames: ReadonlySet<string>): string {
+/** Cheap stable fingerprint of the visible tool set (permission changes bust the cache). */
+function visibleToolsSignature(): string {
+  const names = getVisibleTools().map((t) => t.name).join(',');
+  let hash = 5381;
+  for (let i = 0; i < names.length; i++) {
+    hash = ((hash * 33) ^ names.charCodeAt(i)) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function routeCacheKey(companyId: string, userText: string, extraToolNames: ReadonlySet<string>): string {
   const norm = userText.trim().replace(/\s+/g, ' ').slice(0, 2000);
   const extras = [...extraToolNames].sort().join(',');
-  return `${norm}‖${extras}`;
+  // Phase-42 re-keying: company + visible-tool signature join the text.
+  // The old text-only key could serve one company's/user's routed tool
+  // definitions to another when the same words were sent there.
+  return `${companyId}‖${norm}‖${extras}‖${visibleToolsSignature()}`;
 }
 
 function getCachedRoute(key: string): JevRouteResult | null {
@@ -159,54 +193,75 @@ function recentCalledToolNames(messages: LlmMessage[], lookback = 6): string[] {
 
 /**
  * JEV-powered routing. Falls back to legacy keyword router on any failure.
+ * With `prefetchedAnswer` (Phase-42 unified preamble) the network call and
+ * config gate are skipped — selection/caching below is unchanged.
  */
 export async function jevRouteToolsForCycle(
   companyId: string,
   messages: LlmMessage[],
   extraToolNames: ReadonlySet<string> = new Set(),
+  prefetchedAnswer?: JevRouteAnswer | null,
 ): Promise<JevRouteResult> {
-  const config = await getJevConfig(companyId).catch(() => null);
-  const jevEnabled = !!config?.enabled && !!config.apiKey && !!config.routerEnabled;
-
-  if (!jevEnabled) {
-    const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
-    return { ...legacy, intent: 'fallback', probabilities: null, confidence: 0, jevUsed: false };
-  }
-
   const userText = recentUserText(messages, 2);
   if (!userText.trim()) {
     const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
     return { ...legacy, intent: 'fallback', probabilities: null, confidence: 0, jevUsed: false };
   }
 
-  // Per-send cache hit → zero-cost reuse (adaptive extras are part of the key).
-  const cacheKey = routeCacheKey(userText, extraToolNames);
-  const cached = getCachedRoute(cacheKey);
-  if (cached) return cached;
+  // Phase-42: a prefetched answer (from the unified preamble) already
+  // passed this company's feature gate moments ago — skip the config
+  // read, the cache lookup and the second network call entirely, and
+  // run selection against the CURRENT messages/visibility below.
+  const cacheKey = routeCacheKey(companyId, userText, extraToolNames);
+  let answer: { choice: string; confidence: number; probabilities: Record<string, number> };
+  let usage: JevReportedUsage | undefined;
 
-  const result = await jevSystemOne(
-    companyId,
-    {
-      state: { userText },
-      questions: {
-        intent: {
-          type: 'choice',
-          instructions: 'ما نية المستخدم الرئيسية في هذه الرسالة؟ اختر الفئة الأقرب.',
-          criteria: JEV_INTENT_CRITERIA as unknown as Record<string, string>,
+  if (prefetchedAnswer) {
+    answer = {
+      choice: prefetchedAnswer.choice,
+      confidence: prefetchedAnswer.confidence ?? 0,
+      probabilities: prefetchedAnswer.probabilities ?? {},
+    };
+    usage = prefetchedAnswer.usage;
+  } else {
+    const config = await getJevConfig(companyId).catch(() => null);
+    const jevEnabled = !!config?.enabled && !!config.apiKey && !!config.routerEnabled;
+
+    if (!jevEnabled) {
+      const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
+      return { ...legacy, intent: 'fallback', probabilities: null, confidence: 0, jevUsed: false };
+    }
+
+    // Per-send cache hit → zero-cost reuse (adaptive extras are part of the key).
+    const cached = getCachedRoute(cacheKey);
+    if (cached) return cached;
+
+    const result = await jevSystemOne(
+      companyId,
+      {
+        state: { userText },
+        questions: {
+          intent: {
+            type: 'choice',
+            instructions: 'ما نية المستخدم الرئيسية في هذه الرسالة؟ اختر الفئة الأقرب.',
+            criteria: JEV_INTENT_CRITERIA as unknown as Record<string, string>,
+          },
         },
       },
-    },
-    { timeoutMs: 1800, label: 'jev-router' },
-  );
+      { timeoutMs: 1800, label: 'jev-router' },
+    );
 
-  if (!result || !result.answers?.intent) {
-    const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
-    const out: JevRouteResult = { ...legacy, intent: 'fallback', probabilities: null, confidence: 0, jevUsed: false };
-    setCachedRoute(cacheKey, out);
-    return out;
+    if (!result || !result.answers?.intent) {
+      const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
+      const out: JevRouteResult = { ...legacy, intent: 'fallback', probabilities: null, confidence: 0, jevUsed: false };
+      setCachedRoute(cacheKey, out);
+      return out;
+    }
+
+    answer = result.answers.intent as { choice: string; confidence: number; probabilities: Record<string, number> };
+    usage = jevUsageFromResult(result, { userText });
   }
 
-  const answer = result.answers.intent as { choice: string; confidence: number; probabilities: Record<string, number> };
   const winner = answer.choice as JevIntent;
   const confidence = answer.confidence ?? 0;
   const probs = answer.probabilities ?? {};
@@ -214,7 +269,7 @@ export async function jevRouteToolsForCycle(
   // Low confidence → fall back to legacy router (don't guess intent)
   if (confidence < LOW_CONFIDENCE) {
     const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
-    const out: JevRouteResult = { ...legacy, intent: winner, probabilities: probs, confidence, jevUsed: true };
+    const out: JevRouteResult = { ...legacy, intent: winner, probabilities: probs, confidence, jevUsed: true, usage };
     setCachedRoute(cacheKey, out);
     return out;
   }
@@ -318,6 +373,7 @@ export async function jevRouteToolsForCycle(
     probabilities: probs,
     confidence,
     jevUsed: true,
+    usage,
   };
   setCachedRoute(cacheKey, out);
   return out;

@@ -52,6 +52,8 @@ export default function AiSettingsPage() {
   const [revokeArmed, setRevokeArmed] = useState(false);
   // B2 session token budget (0/empty = unlimited).
   const [tokenBudget, setTokenBudget] = useState('');
+  // Phase-1 prompt caching for known Anthropic/OpenRouter/OpenAI endpoints.
+  const [promptCacheEnabled, setPromptCacheEnabled] = useState(true);
   // B3 fallback route (tried once on transient primary failure).
   const [fbProvider, setFbProvider] = useState('gemini');
   const [fbBaseUrl, setFbBaseUrl] = useState('');
@@ -90,6 +92,7 @@ export default function AiSettingsPage() {
         setEnabled(res.data.enabled);
         setBrowserDisabled(res.data.browserDisabled);
         setTokenBudget(res.data.tokenBudget && res.data.tokenBudget > 0 ? String(res.data.tokenBudget) : '');
+        setPromptCacheEnabled(res.data.promptCacheEnabled !== false);
         setFbProvider(res.data.fallbackProvider || 'openai');
         setFbBaseUrl(res.data.fallbackBaseUrl || '');
         setFbModel(res.data.fallbackModel || '');
@@ -150,6 +153,7 @@ export default function AiSettingsPage() {
         // Empty = unlimited (bridge stores '0'); invalid text is rejected
         // by the bridge with an honest error, never silently coerced.
         tokenBudget: budgetRaw === '' ? 0 : Number(budgetRaw),
+        promptCacheEnabled,
         fallbackProvider: fbProvider,
         fallbackBaseUrl: fbBaseUrl || undefined,
         fallbackModel: fbModel || undefined,
@@ -163,6 +167,7 @@ export default function AiSettingsPage() {
           setConfig(fresh.data);
           setBrowserDisabled(fresh.data.browserDisabled);
           setTokenBudget(fresh.data.tokenBudget && fresh.data.tokenBudget > 0 ? String(fresh.data.tokenBudget) : '');
+          setPromptCacheEnabled(fresh.data.promptCacheEnabled !== false);
           setFbApiKey('');
         }
       } else {
@@ -175,7 +180,7 @@ export default function AiSettingsPage() {
     } finally {
       setSaving(false);
     }
-  }, [company?.id, provider, baseUrl, model, apiKey, enabled, browserDisabled, tokenBudget, fbProvider, fbBaseUrl, fbModel, fbApiKey, addToast, t]);
+  }, [company?.id, provider, baseUrl, model, apiKey, enabled, browserDisabled, tokenBudget, promptCacheEnabled, fbProvider, fbBaseUrl, fbModel, fbApiKey, addToast, t]);
 
   const handleRevoke = useCallback(async () => {
     if (!company?.id) return;
@@ -604,6 +609,41 @@ export default function AiSettingsPage() {
               {t('ai.settings.tokenBudgetHint')}
             </p>
           </div>
+
+          {/* Phase-1 prompt caching (known hosts only; escape hatch) */}
+          <label
+            className="flex items-center gap-3 cursor-pointer select-none"
+            onClick={(e) => {
+              e.preventDefault();
+              setPromptCacheEnabled(!promptCacheEnabled);
+            }}
+          >
+            <button
+              type="button"
+              role="switch"
+              aria-checked={promptCacheEnabled}
+              aria-label={t('ai.settings.promptCache')}
+              onClick={(e) => {
+                e.preventDefault();
+                setPromptCacheEnabled(!promptCacheEnabled);
+              }}
+              className={cn(
+                'relative w-11 h-6 rounded-full transition-colors shrink-0',
+                promptCacheEnabled ? 'bg-primary-600' : 'bg-zinc-300 dark:bg-zinc-700'
+              )}
+            >
+              <span
+                className={cn(
+                  'absolute top-1 w-4 h-4 rounded-full bg-white shadow-sm transition-all',
+                  promptCacheEnabled ? 'start-6' : 'start-1'
+                )}
+              />
+            </button>
+            <span className="text-sm font-medium text-zinc-700 dark:text-zinc-300">{t('ai.settings.promptCache')}</span>
+          </label>
+          <p className="-mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+            {t('ai.settings.promptCacheHint')}
+          </p>
 
           {/* Security note */}
           <p className="text-xs text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 rounded-xl p-3 leading-relaxed">

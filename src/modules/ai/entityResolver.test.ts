@@ -5,7 +5,9 @@ vi.mock('@/modules/sales/api', () => ({
   salesApi: {
     getCustomersPaginated: vi.fn(),
     getQuotations: vi.fn(),
+    getQuotationsPaginated: vi.fn(),
     getInvoices: vi.fn(),
+    getInvoicesPaginated: vi.fn(),
     getReturns: vi.fn(),
   },
 }));
@@ -43,13 +45,18 @@ vi.mock('@/modules/hr/api', () => ({
 vi.mock('@/modules/manufacturing/api', () => ({
   manufacturingApi: {
     getWorkOrders: vi.fn(),
+    getWorkOrdersPaginated: vi.fn(),
     getBoms: vi.fn(),
+    getBomsPaginated: vi.fn(),
   },
 }));
 
 vi.mock('@/modules/crm/api', () => ({
   crmApi: {
     getLeadsPaginated: vi.fn(),
+    getOpportunitiesPaginated: vi.fn(),
+    getTasksPaginated: vi.fn(),
+    getActivitiesPaginated: vi.fn(),
   },
 }));
 
@@ -60,6 +67,9 @@ vi.mock('@/core/api', () => ({
 
 import { purchasesApi } from '@/modules/purchases/api';
 import { salesApi } from '@/modules/sales/api';
+import { accountingApi } from '@/modules/accounting/api';
+import { crmApi } from '@/modules/crm/api';
+import { manufacturingApi } from '@/modules/manufacturing/api';
 import { useAuthStore } from '@/modules/auth/store';
 
 const COMPANY = 'c1';
@@ -257,5 +267,117 @@ describe('Phase-1 server-search fallback beyond the 200-row window', () => {
     const matches = await searchEntities('Amal Commerce Co', COMPANY, ['customer']);
     expect(matches[0]?.id).toBe('cust-1');
     expect(vi.mocked(salesApi.getCustomersPaginated)).toHaveBeenCalledTimes(1);
+  });
+
+  it('Phase-43: finds a quotation outside the window via the server number pass', async () => {
+    vi.mocked(salesApi.getQuotationsPaginated).mockImplementation(async (
+      _companyId: string, _page: number, _size: number,
+      filters?: { quotationNumber?: string },
+    ) => {
+      if (filters?.quotationNumber) {
+        return {
+          success: true,
+          data: {
+            items: [{ id: 'q-deep', quotationNumber: 'QTN-0007', customerName: 'شركة الأمل', totalAmount: 1200, date: '2025-01-01', status: 'draft' }],
+            total: 1, page: 1, pageSize: 200, totalPages: 1,
+          },
+        } as never;
+      }
+      return {
+        success: true,
+        data: {
+          items: [{ id: 'q-recent', quotationNumber: 'QTN-1000', customerName: 'مؤسسة النور', totalAmount: 900, date: '2026-01-01', status: 'draft' }],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
+      } as never;
+    });
+
+    const matches = await searchEntities('QTN-0007', COMPANY, ['quotation']);
+    expect(matches[0]?.id).toBe('q-deep');
+    expect(matches[0].confidence).toBeGreaterThanOrEqual(0.55);
+  });
+
+  it('Phase-43: finds a receipt voucher outside the window via the server search pass', async () => {
+    vi.mocked(accountingApi.getReceiptVouchersPaginated).mockImplementation(async (
+      _companyId: string, _page: number, _size: number,
+      filters?: { search?: string },
+    ) => {
+      if (filters?.search) {
+        return {
+          success: true,
+          data: {
+            items: [{ id: 'v-deep', voucherNumber: 'RV-0003', customerName: 'عميل قديم', amount: 500, date: '2025-02-01', status: 'posted' }],
+            total: 1, page: 1, pageSize: 200, totalPages: 1,
+          },
+        } as never;
+      }
+      return {
+        success: true,
+        data: {
+          items: [{ id: 'v-recent', voucherNumber: 'RV-1000', customerName: 'عميل جديد', amount: 700, date: '2026-02-01', status: 'posted' }],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
+      } as never;
+    });
+
+    const matches = await searchEntities('RV-0003', COMPANY, ['receiptVoucher']);
+    expect(matches[0]?.id).toBe('v-deep');
+    expect(matches[0].confidence).toBeGreaterThanOrEqual(0.55);
+  });
+
+  it('Phase-44: finds a work order outside the window via the server orderNumber pass', async () => {
+    vi.mocked(manufacturingApi.getWorkOrdersPaginated).mockImplementation(async (
+      _companyId: string, _page: number, _size: number,
+      filters?: { orderNumber?: string },
+    ) => {
+      if (filters?.orderNumber) {
+        return {
+          success: true,
+          data: {
+            items: [{ id: 'wo-deep', orderNumber: 'WO-0005', productName: 'كنافة', quantity: 10, status: 'draft' }],
+            total: 1, page: 1, pageSize: 200, totalPages: 1,
+          },
+        } as never;
+      }
+      return {
+        success: true,
+        data: {
+          items: [{ id: 'wo-recent', orderNumber: 'WO-1000', productName: 'بسبوسة', quantity: 5, status: 'draft' }],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
+      } as never;
+    });
+
+    const matches = await searchEntities('WO-0005', COMPANY, ['workOrder']);
+    expect(matches[0]?.id).toBe('wo-deep');
+    expect(matches[0].confidence).toBeGreaterThanOrEqual(0.55);
+  });
+
+  it('Phase-44: finds a lead outside the window via the server search pass', async () => {
+    vi.mocked(crmApi.getLeadsPaginated).mockImplementation(async (
+      _companyId: string, _page: number, _size: number,
+      filters?: { search?: string },
+    ) => {
+      if (filters?.search) {
+        return {
+          success: true,
+          data: {
+            items: [{ id: 'lead-deep', name: 'شركة المستقبل', phone: '777000111', status: 'new' }],
+            total: 1, page: 1, pageSize: 200, totalPages: 1,
+          },
+        } as never;
+      }
+      return {
+        success: true,
+        data: {
+          items: [{ id: 'lead-recent', name: 'مؤسسة النور', phone: '777222333', status: 'new' }],
+          total: 1, page: 1, pageSize: 200, totalPages: 1,
+        },
+      } as never;
+    });
+
+    const matches = await searchEntities('شركة المستقبل', COMPANY, ['lead']);
+    expect(matches[0]?.id).toBe('lead-deep');
+    expect(matches[0].confidence).toBeGreaterThanOrEqual(0.55);
   });
 });

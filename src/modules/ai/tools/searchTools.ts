@@ -58,6 +58,29 @@ function fuzzySearch<T>(
 }
 
 /**
+ * Phase-44: append server-side search hits (ILIKE pass over the full
+ * table) after the fuzzy newest-200 window matches, deduped by id. The
+ * window keeps typo tolerance on recent rows; the server pass finds
+ * exact-substring rows beyond it. Caller slices to 8 after merging —
+ * exact-number tools additionally rank exact hits first (Phase-43).
+ */
+function appendServerHits<T extends { id: string }>(
+  matched: Array<{ item: T }>,
+  serverItems: readonly T[] | undefined,
+): Array<{ item: T }> {
+  if (!serverItems?.length) return matched;
+  const seen = new Set(matched.map((m) => m.item.id));
+  const out = [...matched];
+  for (const item of serverItems) {
+    if (item?.id && !seen.has(item.id)) {
+      seen.add(item.id);
+      out.push({ item });
+    }
+  }
+  return out;
+}
+
+/**
  * Empty-query browse (live 2026-10-02): the model sprayed EMPTY searches
  * across families ("بحث عن منتج: نص البحث مطلوب" ×N) when it had no text
  * to pass. An error there is a dead end that invites another empty retry;
@@ -107,7 +130,14 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم العميل أو جزء منه'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await salesApi.getCustomersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      // Phase-44: parallel server search pass (ILIKE) so deep rows beyond
+      // the newest-200 fuzzy window are findable by exact name/phone/code.
+      const [res, serverRes] = await Promise.all([
+        salesApi.getCustomersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? salesApi.getCustomersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -120,10 +150,9 @@ export const searchTools: ToolDefinition[] = [
       // Token-aware matching (same as search.accounts): multi-word requests
       // ("شوكلاتة صغير") almost never appear verbatim inside entity names —
       // per-token scoring finds them while exact hits still rank highest.
-      const matches = fuzzySearch(
-        query,
-        res.data.items,
-        (c) => `${c.name} ${c.phone ?? ''} ${c.code ?? ''}`,
+      const matches = appendServerHits(
+        fuzzySearch(query, res.data.items, (c) => `${c.name} ${c.phone ?? ''} ${c.code ?? ''}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -145,7 +174,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم المورد أو جزء منه'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await purchasesApi.getSuppliersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        purchasesApi.getSuppliersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? purchasesApi.getSuppliersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -155,10 +189,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('الموردين'),
         };
       }
-      const matches = fuzzySearch(
-        query,
-        res.data.items,
-        (s) => `${s.name} ${s.phone ?? ''} ${s.code ?? ''}`,
+      const matches = appendServerHits(
+        fuzzySearch(query, res.data.items, (s) => `${s.name} ${s.phone ?? ''} ${s.code ?? ''}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -180,7 +213,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم المنتج أو كوده أو جزء منه'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await inventoryApi.getProductsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        inventoryApi.getProductsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? inventoryApi.getProductsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -204,10 +242,9 @@ export const searchTools: ToolDefinition[] = [
           typeUsage = new Map(typesRes.data.map((pt) => [pt.id, { usage: pt.usage || 'other', name: pt.nameAr || '' }]));
         }
       } catch {}
-      const matches = fuzzySearch(
-        query,
-        res.data.items,
-        (p) => `${p.nameAr ?? ''} ${p.nameEn ?? ''} ${p.code ?? ''} ${p.barcode ?? ''} ${p.sku ?? ''}`,
+      const matches = appendServerHits(
+        fuzzySearch(query, res.data.items, (p) => `${p.nameAr ?? ''} ${p.nameEn ?? ''} ${p.code ?? ''} ${p.barcode ?? ''} ${p.sku ?? ''}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       // U7: surface each product's default sale/purchase unit so the model
       // knows how a unit-less quantity will be interpreted (a carton default
@@ -355,7 +392,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم العميل المحتمل أو بريده أو هاتفه'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await crmApi.getLeadsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        crmApi.getLeadsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? crmApi.getLeadsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -365,11 +407,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('العملاء المحتملين'),
         };
       }
-      const matches = findAllFuzzyMatches(
-        query,
-        res.data.items,
-        (l) => `${l.name} ${l.phone ?? ''} ${l.email ?? ''}`,
-        0.35,
+      const matches = appendServerHits(
+        findAllFuzzyMatches(query, res.data.items, (l) => `${l.name} ${l.phone ?? ''} ${l.email ?? ''}`, 0.35).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -392,7 +432,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم الفرصة البيعية'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await crmApi.getOpportunitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        crmApi.getOpportunitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? crmApi.getOpportunitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -407,11 +452,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('الفرص البيعية'),
         };
       }
-      const matches = findAllFuzzyMatches(
-        query,
-        res.data.items,
-        (o) => o.name,
-        0.35,
+      const matches = appendServerHits(
+        findAllFuzzyMatches(query, res.data.items, (o) => o.name, 0.35).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -434,7 +477,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم الموظف أو رقمه أو بريده'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await hrApi.getEmployeesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        hrApi.getEmployeesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? hrApi.getEmployeesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -444,11 +492,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('الموظفين'),
         };
       }
-      const matches = findAllFuzzyMatches(
-        query,
-        res.data.items,
-        (e) => `${e.fullName ?? ''} ${e.employeeNumber ?? ''} ${e.email ?? ''}`,
-        0.35,
+      const matches = appendServerHits(
+        findAllFuzzyMatches(query, res.data.items, (e) => `${e.fullName ?? ''} ${e.employeeNumber ?? ''} ${e.email ?? ''}`, 0.35).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -473,17 +519,20 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم عرض السعر أو جزء من اسم العميل'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      // Paginated window instead of the old full-table fetch (getQuotations
-      // returned EVERY quotation to the renderer and filtered in JS).
-      // P2 fix: window 100 → FUZZY_FETCH_LIMIT (200), consistent with every
-      // other fuzzy search in this file. An invoice older than the newest
-      // 100 was unfindable by number and the agent reported it as
-      // nonexistent. (Server-side number search is the real fix for
-      // thousand-row datasets — tracked, not done here.)
-      const res = await salesApi.getQuotationsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, {});
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+      // Phase-43: the tracked follow-up is done — a server-side number
+      // pass (quotation_number/reference ILIKE) runs in parallel with the
+      // newest-200 fuzzy window for digit-bearing queries, mirroring
+      // search.sales_invoices. Results merge deduped by id, fuzzy first.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        salesApi.getQuotationsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, {}),
+        looksLikeNumber
+          ? salesApi.getQuotationsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { quotationNumber: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = fuzzyRes.data.items.slice(0, 8);
         return {
           matches: head.map((q) => ({
             id: q.id,
@@ -499,20 +548,34 @@ export const searchTools: ToolDefinition[] = [
       // Unified fuzzy (Phase 1): token-aware scoring so non-contiguous
       // multi-word queries ("شوكلاتة صغير") match — pure includes() returned
       // zero and forced the model into retry loops.
-      const matches = fuzzySearch(
+      const seen = new Set<string>();
+      const matches: typeof fuzzyRes.data.items = [];
+      const push = (q: (typeof fuzzyRes.data.items)[number]) => {
+        if (seen.has(q.id)) return;
+        seen.add(q.id);
+        matches.push(q);
+      };
+      // Exact document-number hits outrank fuzzy partials (a window row
+      // can fuzzy-match "QTN-0007" at 0.4 while the exact row sits deep).
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items : [];
+      const lowerQuery = query.toLowerCase();
+      for (const q of numberItems) if ((q.quotationNumber || '').toLowerCase() === lowerQuery) push(q);
+      for (const m of fuzzySearch(
         query,
-        res.data.items,
+        fuzzyRes.data.items,
         (q) => `${q.quotationNumber || ''} ${q.customer?.name || ''}`,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, 8)) push(m.item);
+      for (const q of numberItems) push(q);
+      const out = matches.slice(0, 8);
       return {
-        matches: matches.map((q) => ({
+        matches: out.map((q) => ({
           id: q.id,
           quotationNumber: q.quotationNumber,
           customerName: q.customer?.name,
           totalAmount: q.totalAmount,
           status: q.status,
         })),
-        totalMatches: matches.length,
+        totalMatches: out.length,
       };
     },
   },
@@ -560,7 +623,7 @@ export const searchTools: ToolDefinition[] = [
       // number (contains a digit): the fuzzy window only sees the newest 200
       // rows, so an old INV-0007 was unfindable and reported nonexistent.
       // Numbers are ASCII — ILIKE needs no Arabic normalization. Results
-      // merge below, deduped by id, name-matches first.
+      // merge below, deduped by id; exact-number hits rank first.
       const looksLikeNumber = /\d/.test(query);
       const [fuzzyRes, numberRes] = await Promise.all([
         salesApi.getInvoicesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, {}),
@@ -592,12 +655,14 @@ export const searchTools: ToolDefinition[] = [
       };
       // Unified fuzzy (Phase 1): token-aware name matching + exact number.
       // Pure includes() missed non-contiguous multi-word names.
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items : [];
+      const lowerQuery = query.toLowerCase();
+      for (const inv of numberItems) if ((inv.invoiceNumber || '').toLowerCase() === lowerQuery) push(inv);
       for (const m of fuzzySearch(
         query,
         fuzzyRes.data.items,
         (inv) => `${inv.invoiceNumber || ''} ${inv.customer?.name || ''}`,
       ).slice(0, 8)) push(m.item);
-      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items : [];
       for (const inv of numberItems) push(inv);
       const out = matches.slice(0, 8);
       return {
@@ -655,12 +720,14 @@ export const searchTools: ToolDefinition[] = [
         matches.push(inv);
       };
       // Unified fuzzy (Phase 1).
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items : [];
+      const lowerQuery = query.toLowerCase();
+      for (const inv of numberItems) if ((inv.invoiceNumber || '').toLowerCase() === lowerQuery) push(inv);
       for (const m of fuzzySearch(
         query,
         fuzzyRes.data.items,
         (inv) => `${inv.invoiceNumber || ''} ${inv.supplier?.name || ''}`,
       ).slice(0, 8)) push(m.item);
-      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items : [];
       for (const inv of numberItems) push(inv);
       const out = matches.slice(0, 8);
       return {
@@ -727,10 +794,18 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('اسم المنتج أو رقم الإصدار'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await manufacturingApi.getBoms(ctx.companyId);
+      // Phase-44: paginated window + server search pass instead of the
+      // old full-table getBoms fetch (every BOM to the renderer).
+      const [res, serverRes] = await Promise.all([
+        manufacturingApi.getBomsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? manufacturingApi.getBomsPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+      const bomItems = res.data.items || [];
       if (!query) {
-        const head = res.data.slice(0, 8);
+        const head = bomItems.slice(0, 8);
         return {
           matches: head.map((b) => ({
             id: b.id,
@@ -745,7 +820,10 @@ export const searchTools: ToolDefinition[] = [
       }
       // P3 fix: the match key no longer includes the row UUID — hex-ish
       // queries could score against it (noise), and it never helps recall.
-      const matches = fuzzySearch(query, res.data, (b) => `${b.productName || ''} ${b.version}`).slice(0, 8).map((m) => m.item);
+      const matches = appendServerHits(
+        fuzzySearch(query, bomItems, (b) => `${b.productName || ''} ${b.version}`).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
+      ).slice(0, 8).map((m) => m.item);
       return {
         matches: matches.map((b) => ({
           id: b.id,
@@ -767,10 +845,19 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم أمر التشغيل أو اسم المنتج'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await manufacturingApi.getWorkOrders(ctx.companyId);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+      // Phase-44: paginated window + server orderNumber pass instead of
+      // the old full-table getWorkOrders fetch. Exact WO- hits rank first.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        manufacturingApi.getWorkOrdersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        looksLikeNumber
+          ? manufacturingApi.getWorkOrdersPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { orderNumber: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const woItems = fuzzyRes.data.items || [];
       if (!query) {
-        const head = res.data.slice(0, 8);
+        const head = woItems.slice(0, 8);
         return {
           matches: head.map((w) => ({
             id: w.id,
@@ -783,7 +870,19 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('أوامر التشغيل'),
         };
       }
-      const matches = fuzzySearch(query, res.data, (w) => `${w.orderNumber} ${w.productName || ''}`).slice(0, 8).map((m) => m.item);
+      const seen = new Set<string>();
+      const merged: typeof woItems = [];
+      const push = (w: (typeof woItems)[number]) => {
+        if (seen.has(w.id)) return;
+        seen.add(w.id);
+        merged.push(w);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const w of numberItems) if ((w.orderNumber || '').toLowerCase() === lowerQuery) push(w);
+      for (const m of fuzzySearch(query, woItems, (w) => `${w.orderNumber} ${w.productName || ''}`).slice(0, 8)) push(m.item);
+      for (const w of numberItems) push(w);
+      const matches = merged.slice(0, 8);
       return {
         matches: matches.map((w) => ({
           id: w.id,
@@ -841,12 +940,18 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم سند القبض أو اسم العميل'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      // Window widened 8 → 200 (same fix as search.journal_entries): a
-      // voucher older than the 8 newest was permanently unfindable and the
-      // model reported existing vouchers as nonexistent.
-      const res = await accountingApi.getReceiptVouchersPaginated(ctx.companyId, 1, 200, { status: undefined });
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const items = res.data.items || [];
+      // Phase-43: server-side number pass via the API's existing `search`
+      // filter (voucher_number/reference ILIKE) alongside the newest-200
+      // fuzzy window — an RV- number older than the window is findable.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        accountingApi.getReceiptVouchersPaginated(ctx.companyId, 1, 200, { status: undefined }),
+        looksLikeNumber
+          ? accountingApi.getReceiptVouchersPaginated(ctx.companyId, 1, 200, { status: undefined, search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const items = fuzzyRes.data.items || [];
       if (!query) {
         const head = items.slice(0, 8);
         return {
@@ -861,21 +966,33 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('سندات القبض'),
         };
       }
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
+      // Unified fuzzy (Phase 1), then server number hits, deduped by id.
+      const seen = new Set<string>();
+      const matches: typeof items = [];
+      const push = (v: (typeof items)[number]) => {
+        if (seen.has(v.id)) return;
+        seen.add(v.id);
+        matches.push(v);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const v of numberItems) if ((v.voucherNumber || '').toLowerCase() === lowerQuery) push(v);
+      for (const m of fuzzySearch(
         query,
         items,
         (v) => `${v.voucherNumber || ''} ${v.customerName || ''}`,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, 8)) push(m.item);
+      for (const v of numberItems) push(v);
+      const out = matches.slice(0, 8);
       return {
-        matches: matches.map((v) => ({
+        matches: out.map((v) => ({
           id: v.id,
           voucherNumber: v.voucherNumber,
           customerName: v.customerName,
           amount: v.amount,
           status: v.status,
         })),
-        totalMatches: matches.length,
+        totalMatches: out.length,
       };
     },
   },
@@ -888,10 +1005,17 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم سند الصرف أو اسم المورد'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      // Window widened 8 → 200 (same fix as search.journal_entries).
-      const res = await accountingApi.getPaymentVouchersPaginated(ctx.companyId, 1, 200, { status: undefined });
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const items = res.data.items || [];
+      // Phase-43: server-side number pass via the existing `search`
+      // filter (voucher_number/reference ILIKE), mirroring receipt side.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        accountingApi.getPaymentVouchersPaginated(ctx.companyId, 1, 200, { status: undefined }),
+        looksLikeNumber
+          ? accountingApi.getPaymentVouchersPaginated(ctx.companyId, 1, 200, { status: undefined, search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const items = fuzzyRes.data.items || [];
       if (!query) {
         const head = items.slice(0, 8);
         return {
@@ -906,21 +1030,33 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('سندات الصرف'),
         };
       }
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
+      // Unified fuzzy (Phase 1), then server number hits, deduped by id.
+      const seen = new Set<string>();
+      const matches: typeof items = [];
+      const push = (v: (typeof items)[number]) => {
+        if (seen.has(v.id)) return;
+        seen.add(v.id);
+        matches.push(v);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const v of numberItems) if ((v.voucherNumber || '').toLowerCase() === lowerQuery) push(v);
+      for (const m of fuzzySearch(
         query,
         items,
         (v) => `${v.voucherNumber || ''} ${v.supplierName || ''}`,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, 8)) push(m.item);
+      for (const v of numberItems) push(v);
+      const out = matches.slice(0, 8);
       return {
-        matches: matches.map((v) => ({
+        matches: out.map((v) => ({
           id: v.id,
           voucherNumber: v.voucherNumber,
           supplierName: v.supplierName,
           amount: v.amount,
           status: v.status,
         })),
-        totalMatches: matches.length,
+        totalMatches: out.length,
       };
     },
   },
@@ -933,7 +1069,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('عنوان المهمة أو اسم المسؤول'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await crmApi.getTasksPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        crmApi.getTasksPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? crmApi.getTasksPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -948,11 +1089,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('المهام'),
         };
       }
-      const matches = findAllFuzzyMatches(
-        query,
-        res.data.items,
-        (t) => `${t.title} ${t.assignedName ?? ''}`,
-        0.35,
+      const matches = appendServerHits(
+        findAllFuzzyMatches(query, res.data.items, (t) => `${t.title} ${t.assignedName ?? ''}`, 0.35).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -976,7 +1115,12 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('موضوع النشاط أو نوعه (call/meeting/email/visit/note)'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      const res = await crmApi.getActivitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT);
+      const [res, serverRes] = await Promise.all([
+        crmApi.getActivitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+        query
+          ? crmApi.getActivitiesPaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
         const head = res.data.items.slice(0, 8);
@@ -991,11 +1135,9 @@ export const searchTools: ToolDefinition[] = [
           suggestion: browseHint('الأنشطة'),
         };
       }
-      const matches = findAllFuzzyMatches(
-        query,
-        res.data.items,
-        (a) => `${a.subject} ${a.type} ${a.assignedName ?? ''}`,
-        0.35,
+      const matches = appendServerHits(
+        findAllFuzzyMatches(query, res.data.items, (a) => `${a.subject} ${a.type} ${a.assignedName ?? ''}`, 0.35).slice(0, 8),
+        serverRes.success && serverRes.data ? serverRes.data.items : undefined,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({
@@ -1094,11 +1236,19 @@ export const searchTools: ToolDefinition[] = [
     parameters: searchParam('رقم المرجع أو وصف القيد'),
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
-      // Window widened 8 → 200: the old 8-row window made any reference
-      // older than the newest 8 transactions permanently unfindable.
-      const res = await accountingApi.getTransactionsPaginated(ctx.companyId, 1, 200);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const items = res.data.items || [];
+      // Phase-43: server-side reference pass (new `reference` filter,
+      // ILIKE on transactions.reference) alongside the newest-200 fuzzy
+      // window — a JE- reference beyond the window is findable by number.
+      // Description (Arabic) stays fuzzy-window-only by design.
+      const looksLikeNumber = /\d/.test(query);
+      const [fuzzyRes, numberRes] = await Promise.all([
+        accountingApi.getTransactionsPaginated(ctx.companyId, 1, 200),
+        looksLikeNumber
+          ? accountingApi.getTransactionsPaginated(ctx.companyId, 1, 200, { reference: query })
+          : Promise.resolve({ success: true as const, data: null }),
+      ]);
+      if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
+      const items = fuzzyRes.data.items || [];
       const toRow = (t: (typeof items)[number]) => ({
         id: t.id,
         reference: t.reference,
@@ -1112,14 +1262,26 @@ export const searchTools: ToolDefinition[] = [
         const head = items.slice(0, 8).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('القيود اليومية') };
       }
-      // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(
+      // Unified fuzzy (Phase 1), then server reference hits, deduped.
+      const seen = new Set<string>();
+      const matches: typeof items = [];
+      const push = (t: (typeof items)[number]) => {
+        if (seen.has(t.id)) return;
+        seen.add(t.id);
+        matches.push(t);
+      };
+      const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
+      const lowerQuery = query.toLowerCase();
+      for (const t of numberItems) if ((t.reference || '').toLowerCase() === lowerQuery) push(t);
+      for (const m of fuzzySearch(
         query,
         items,
         (t) => `${t.reference || ''} ${t.description || ''}`,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, 8)) push(m.item);
+      for (const t of numberItems) push(t);
+      const out = matches.slice(0, 8);
       return {
-        matches: matches.map((t) => ({
+        matches: out.map((t) => ({
           id: t.id,
           reference: t.reference,
           description: t.description,
@@ -1128,7 +1290,7 @@ export const searchTools: ToolDefinition[] = [
           status: t.status,
           entryCount: t.entries?.length || 0,
         })),
-        totalMatches: matches.length,
+        totalMatches: out.length,
       };
     },
   },

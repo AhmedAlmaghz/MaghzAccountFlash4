@@ -3,13 +3,13 @@ import type { LlmMessage } from '../types';
 import type { LiveCompanyContext } from './systemPrompt';
 
 const mocks = vi.hoisted(() => ({
-  runInputGuard: vi.fn(),
+  runJevPreamble: vi.fn(),
   buildSystemPrompt: vi.fn(),
   planRequest: vi.fn(),
   needsEntityResolution: vi.fn(),
 }));
 
-vi.mock('../jev/jevGuard', () => ({ runInputGuard: mocks.runInputGuard }));
+vi.mock('../jev/jevPreamble', () => ({ runJevPreamble: mocks.runJevPreamble }));
 vi.mock('./systemPrompt', () => ({ buildSystemPrompt: mocks.buildSystemPrompt }));
 vi.mock('./requestPlanner', () => ({
   planRequest: mocks.planRequest,
@@ -69,7 +69,9 @@ const addedMessages = (deps: SendTurnDeps) =>
 describe('runSendTurn flow (Phase-14 extraction)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.runInputGuard.mockResolvedValue(null);
+    mocks.runJevPreamble.mockResolvedValue({
+      guard: null, route: null, post: null, usage: null, jevUsed: false, attempted: false,
+    });
     mocks.buildSystemPrompt.mockReturnValue('SYSTEM-PROMPT');
     mocks.planRequest.mockReturnValue({
       entityRequests: [{ probe: 1 }],
@@ -123,7 +125,10 @@ describe('runSendTurn flow (Phase-14 extraction)', () => {
   });
 
   it('guard block: turn ends before history user turn and cycle reset', async () => {
-    mocks.runInputGuard.mockResolvedValue({ action: 'block', injectionScore: 0.95 });
+    mocks.runJevPreamble.mockResolvedValue({
+      guard: { action: 'block', injectionScore: 0.95 }, route: null, post: null,
+      usage: null, jevUsed: true, attempted: true,
+    });
     const { deps, state } = fakeDeps();
     await runSendTurn(deps, TEXT);
     expect(deps.runLoop).not.toHaveBeenCalled();
@@ -134,12 +139,53 @@ describe('runSendTurn flow (Phase-14 extraction)', () => {
   });
 
   it('guard review: advisory chip posted, turn continues to runLoop', async () => {
-    mocks.runInputGuard.mockResolvedValue({ action: 'review', injectionScore: 0.5 });
+    mocks.runJevPreamble.mockResolvedValue({
+      guard: { action: 'review', injectionScore: 0.5 }, route: null, post: null,
+      usage: null, jevUsed: true, attempted: true,
+    });
     const { deps } = fakeDeps();
     await runSendTurn(deps, TEXT);
     expect(deps.runLoop).toHaveBeenCalledOnce();
     const chip = addedMessages(deps).find((m) => String(m.content).includes('تنبيه حراسة'));
     expect(chip?.content).toContain('0.50');
+  });
+
+  it('Phase-42 preamble: post stamp raised and route parked when deterministic missed', async () => {
+    const route = { choice: 'sales', confidence: 0.9, probabilities: { sales: 0.9 } };
+    mocks.runJevPreamble.mockResolvedValue({
+      guard: null,
+      route,
+      post: { postRequested: true, confidence: 0.88, negationScore: 0.04 },
+      usage: null, jevUsed: true, attempted: true,
+    });
+    const setPostRequested = vi.fn();
+    const storePreambleRoute = vi.fn();
+    const { deps } = fakeDeps({
+      initialPostRequested: false,
+      setPostRequested,
+      storePreambleRoute,
+    });
+    await runSendTurn(deps, TEXT);
+    expect(mocks.runJevPreamble).toHaveBeenCalledWith('co1', TEXT, {
+      guard: true, router: true, postIntent: true,
+    });
+    expect(setPostRequested).toHaveBeenCalledWith(true);
+    expect(storePreambleRoute).toHaveBeenCalledWith(route);
+    expect(deps.runLoop).toHaveBeenCalledOnce();
+  });
+
+  it('Phase-42 preamble: deterministic post stamp skips post questions entirely', async () => {
+    const setPostRequested = vi.fn();
+    const { deps } = fakeDeps({
+      initialPostRequested: true,
+      setPostRequested,
+      storePreambleRoute: vi.fn(),
+    });
+    await runSendTurn(deps, TEXT);
+    expect(mocks.runJevPreamble).toHaveBeenCalledWith('co1', TEXT, {
+      guard: true, router: true, postIntent: false,
+    });
+    expect(setPostRequested).not.toHaveBeenCalled();
   });
 
   it('epoch bumped during preamble: late send writes nothing, finally leaves newer cycle flag alone', async () => {

@@ -10,7 +10,7 @@ import { isWriteDanger } from '../types';
 import { checkJevPostingTool } from '../jev/jevPostingGuard';
 import { stableStringify } from './stableStringify';
 import { buildIdempotencyKey } from './batchQueue';
-import { isPostingToolName, argsForcePostedStatus, POST_BLOCKED_MESSAGE } from './postGate';
+import { isPostingToolName, isPostingTool, argsForcePostedStatus, POST_BLOCKED_MESSAGE } from './postGate';
 
 /**
  * Tool result cache — avoids redundant read queries within a session.
@@ -223,7 +223,7 @@ export async function executeToolCall(
   // Post gate is NOT test-skipped: it is a product invariant, and its own
   // flow tests must exercise the real refusal (unlike rate limits).
   if (!ctx.postRequested) {
-    const isPosting = tool.dangerLevel === 'post' || isPostingToolName(name);
+    const isPosting = isPostingTool(tool) || isPostingToolName(name);
     if (isPosting) {
       return { ok: false, error: POST_BLOCKED_MESSAGE, errorClass: classifyToolError(POST_BLOCKED_MESSAGE, 'PERMISSION') };
     }

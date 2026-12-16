@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, evaluateFinalTextGuards } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, evaluateFinalTextGuards, evaluateJevClaimScores } from './claims';
 
 /**
  * P1-4 regression: DOC_NUMBER_RE only knew INV/PINV/QTN/RV/PV/JE/SRT/PRT —
@@ -171,5 +171,41 @@ describe('evaluateFinalTextGuards (Phase-6 pure decision)', () => {
   it('imitation blocks correct only with zero writes', () => {
     expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true }).action).toBe('correct');
     expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true, successfulWritesThisSend: 1 }).action).toBe('pass');
+  });
+});
+
+describe('evaluateJevClaimScores (Phase-2 semantic second opinion)', () => {
+  const noEvidence = {
+    failedTaskNames: [] as string[],
+    successfulWritesThisSend: 0,
+    claimMatchesExecutedWrite: false,
+  };
+
+  it('corrects only at/above both thresholds when there are no writes or evidence', () => {
+    expect(evaluateJevClaimScores({ assertsAction: 0.8, namesEntity: 0.6, globalCompletion: 0 }, noEvidence).action).toBe('correct');
+    expect(evaluateJevClaimScores({ assertsAction: 0.79, namesEntity: 1, globalCompletion: 0 }, noEvidence).action).toBe('pass');
+    expect(evaluateJevClaimScores({ assertsAction: 1, namesEntity: 0.59, globalCompletion: 0 }, noEvidence).action).toBe('pass');
+  });
+
+  it('never overrides executed-write evidence or real writes for action claims', () => {
+    const scores = { assertsAction: 0.99, namesEntity: 0.99, globalCompletion: 0 };
+    expect(evaluateJevClaimScores(scores, { ...noEvidence, claimMatchesExecutedWrite: true }).action).toBe('pass');
+    expect(evaluateJevClaimScores(scores, { ...noEvidence, successfulWritesThisSend: 2 }).action).toBe('pass');
+  });
+
+  it('global completion still trips over failed ledger items even after partial writes', () => {
+    const v = evaluateJevClaimScores(
+      { assertsAction: 0, namesEntity: 0, globalCompletion: 0.8 },
+      { failedTaskNames: ['سند قبض أحمد'], successfulWritesThisSend: 3, claimMatchesExecutedWrite: true },
+    );
+    expect(v.action).toBe('correct');
+    expect(v.action === 'correct' && v.extraContext).toContain('سند قبض أحمد');
+  });
+
+  it('global completion without writes needs the higher no-write threshold and no evidence', () => {
+    const scores = { assertsAction: 0, namesEntity: 0, globalCompletion: 0.85 };
+    expect(evaluateJevClaimScores(scores, noEvidence).action).toBe('correct');
+    expect(evaluateJevClaimScores({ ...scores, globalCompletion: 0.84 }, noEvidence).action).toBe('pass');
+    expect(evaluateJevClaimScores(scores, { ...noEvidence, claimMatchesExecutedWrite: true }).action).toBe('pass');
   });
 });

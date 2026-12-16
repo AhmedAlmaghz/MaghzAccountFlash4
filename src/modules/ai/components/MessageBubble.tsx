@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useEffect } from 'react';
+import { memo, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Bot,
   User,
@@ -64,6 +64,12 @@ interface MessageBubbleProps {
   onConfirm?: (callId: string, approved: boolean) => void;
   onRegenerate?: () => void;
   isLastAssistant?: boolean;
+  /**
+   * Phase-1: this bubble is the live streaming placeholder. Render plain
+   * pre-wrap text (no markdown parse per chunk) and skip speech prep until
+   * the final text lands; ChatPanel promotes it to RichText on completion.
+   */
+  streaming?: boolean;
   suggestions?: Suggestion[];
   onSuggestion?: (suggestion: Suggestion) => void;
 }
@@ -73,6 +79,7 @@ export const MessageBubble = memo(function MessageBubble({
   onConfirm,
   onRegenerate,
   isLastAssistant,
+  streaming = false,
   suggestions,
   onSuggestion,
 }: MessageBubbleProps) {
@@ -81,18 +88,29 @@ export const MessageBubble = memo(function MessageBubble({
   const isAssistant = !isUser;
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakingRef = useRef(false);
 
-  const speakableText = stripMarkdown(message.content || '');
+  const speakableText = useMemo(
+    () => (streaming ? '' : stripMarkdown(message.content || '')),
+    [message.content, streaming],
+  );
 
   const handleCopy = useCallback(() => {
     navigator.clipboard.writeText(message.content).catch(() => {});
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   }, [message.content]);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+  }, []);
 
   const stopSpeaking = useCallback(() => {
     if (typeof window === 'undefined' || !window.speechSynthesis) return;
     window.speechSynthesis.cancel();
+    speakingRef.current = false;
     setSpeaking(false);
   }, []);
 
@@ -125,20 +143,24 @@ export const MessageBubble = memo(function MessageBubble({
     if (match) utter.voice = match;
 
     utter.onend = () => {
+      speakingRef.current = false;
       setSpeaking(false);
     };
     utter.onerror = () => {
+      speakingRef.current = false;
       setSpeaking(false);
     };
 
+    speakingRef.current = true;
     setSpeaking(true);
     window.speechSynthesis.speak(utter);
   }, [speakableText, speaking, stopSpeaking]);
 
-  // Stop audio when the bubble unmounts (session switch, clear, etc.).
+  // Stop THIS bubble's audio on unmount only — a global cancel here killed
+  // speech belonging to a different, still-mounted bubble.
   useEffect(() => {
     return () => {
-      if (typeof window !== 'undefined' && window.speechSynthesis) {
+      if (speakingRef.current && typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.cancel();
       }
     };
@@ -183,7 +205,7 @@ export const MessageBubble = memo(function MessageBubble({
               )}
             >
               {message.kind === 'error' && <AlertCircle size={14} className="inline ms-1 -mt-0.5" />}
-              {isAssistant && message.kind !== 'error' ? (
+              {isAssistant && message.kind !== 'error' && !streaming ? (
                 <RichText text={message.content} />
               ) : (
                 <span className="whitespace-pre-wrap">{message.content}</span>

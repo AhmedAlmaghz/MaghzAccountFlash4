@@ -22,10 +22,63 @@
  * (postGate.test.ts) — including the negation corpus.
  */
 
+/**
+ * ── NOTE ON FORM ───────────────────────────────────────────────────────────
+ * Every pattern below is written in **folded form** (no diacritics, ة→ه,
+ * ى→ي, إأآ→ا) because it is matched against `foldArabic()` output, never
+ * against raw user text — the same convention `requestPlanner.ts` documents
+ * for LEG_NOISE. Writing them in un-folded Arabic is a silent miss: the
+ * NEGATION_RE entries `مسودة فقط` / `كمسودة` / `اتركها مسودة` never matched
+ * their folded equivalents ("مسوده") — so a user saying "سجّلها كمسودة فقط"
+ * was only saved by the verb pattern NOT firing, not by the veto.
+ * ──────────────────────────────────────────────────────────────────────────
+ *
+ * Phase-0 fix: the old pattern demanded a CLITIC SUFFIX on the verb
+ * (`اعتمدها`, `نفّذها`), so the natural, explicit phrasings «نفّذ القيد»،
+ * «اعتمد المسير»، «اقفل السنة المالية»، «سجّل القيد» did NOT match — while
+ * system-prompt rule 57 (systemPrompt.ts:151) instructs the model that they
+ * ARE explicit posting permission. Every miss refused the tool and burned a
+ * full agent cycle.
+ *
+ * Widening the bare STEMS is NOT safe: «سجّل عميلاً جديداً» (create), «نفّذ
+ * البحث» (run) and «قيد التنفيذ» (a work-order STATUS, not a posting) would
+ * all become posting permission — a false POSITIVE that posts money the user
+ * never asked to post. So each widened verb is paired with its LEDGER OBJECT
+ * (قيد/مسير/فواتير/فترة/إقرار/سنة…), which is what makes it unambiguous.
+ * `رحّل/ترحيل/مرحّل` and the English verbs stay bare — already unambiguous.
+ * Negation remains the overpowering veto (NEGATION_RE below).
+ */
 const POST_VERB_RE =
-  /(رحّل|رحل|ترحيل|التَرحيل|ترحيلها|ترحيله|ترحيلهم|مرحّل|مرحّلة|مرحله|اعتمدها|اعتمادها|نفّذها|نفذها|سجّلها\s+مرح|قيّدها|قيده|قيّد|post(?:ed|ing)?\b|book\s+it\b)/;
+  new RegExp(
+    [
+      // Already-unambiguous posting verbs — bare stems + clitics.
+      'رحّل', 'رحل', 'ترحيل', 'الترحيل', 'ترحيلها', 'ترحيله', 'ترحيلهم',
+      'مرحّل', 'مرحلة', 'مرحله', 'ارحل',
+      // Verb + ledger object (the four documented phrasings that missed).
+      // Object words in FOLDED form: قيد, القيود, المسير, الفواتير→الفواتير(no ة),
+      // يومية→يوميه, محاسبية→محاسبيه …
+      '(?:نفّذ|نفذ|نفّذه|نفذه)\\s*(?:ال)?(?:قيد|القيود|المسير|الترحيل|المعالجه|العمليات|الفواتير|المستندات|الرواتب)',
+      '(?:اعتماد|اعتمد|اعتمدها|اعتمده)\\s*(?:ال)?(?:قيد|القيود|المسير|الترحيل|الفواتير|المستندات|الفتره|الفترة|الاقرار|الرواتب|المعالجه)',
+      '(?:اقفال|اقفل|اقفلها)\\s*(?:ال)?(?:سنه|سنة|الفتره|الفترة|الشهر|العام|الحساب|الاقرار)',
+      '(?:سجل|سجّل|سجلها)\\s*(?:ال)?(?:قيد|القيود|الترحيل|مسير)',
+      '(?:قيد|قيّد|قيّدها)\\s+(?:يوميه|يومية|القيود|محاسبي|محاسبيه|محاسبية|جديد|مجموعه|مجموعة)',
+      '(?:ثبت|ثبّت)\\s*(?:الترحيل|القيد)',
+      // English bilingual commands.
+      'post(?:ed|ing)?\\b',
+      'book\\s+it\\b',
+    ].join('|'),
+  );
+/** Work-order execution states — قيد التنفيذ is NOT a posting request. */
+const WORK_ORDER_STATUS_RE = /(قيد|تحت)\s*(ال)?(تنفيذ|تشغيل|تنفيذه)/;
+/**
+ * Negation corpus in FOLDED form (see the NOTE ON FORM above).
+ * Phase-0 fix: `مسودة فقط` / `كمسودة` / `يبقى مسودة` / `اتركها مسودة` were
+ * written un-folded while the text they test is folded (ة→ه), so those four
+ * alternatives could NEVER fire. They are written here as their folded
+ * spellings (مسوده/يبقي…) so "as a draft only" genuinely vetoes.
+ */
 const NEGATION_RE =
-  /(لا\s+(?:ترحّل|ترحل|تُرحّل|ترحيل)|(?:من\s+)?دون\s+(?:الترحيل|ترحيل)|بدون\s+(?:الترحيل|ترحيل)|من\s+غير\s+(?:الترحيل|ترحيل)|عدم\s+(?:الترحيل|ترحيل)|مسودة\s+فقط|كمسودة|يبقى\s+مسودة|اتركها\s+مسودة|draft\s+only|without\s+posting|do\s+not\s+post|لا\s+تنفّذ\s+القيد)/;
+  /(لا\s+(?:ترحّل|ترحل|تُرحّل|ترحيل)|(?:من\s+)?دون\s+(?:الترحيل|ترحيل)|بدون\s+(?:الترحيل|ترحيل)|من\s+غير\s+(?:الترحيل|ترحيل)|عدم\s+(?:الترحيل|ترحيل)|مسوده\s+فقط|مسودة\s+فقط|كمسوده|كمسودة|يبقي\s+مسوده|يبقى\s+مسوده|اتركها\s+مسوده|اتركها\s+مسودة|draft\s+only|without\s+posting|do\s+not\s+post|لا\s+تنفّذ\s+القيد)/;
 
 function foldArabic(text: string): string {
   return text
@@ -44,8 +97,13 @@ export function detectExplicitPostIntent(userText: string | null | undefined): b
   if (!userText || !userText.trim()) return false;
   const folded = foldArabic(userText.toLowerCase());
   if (NEGATION_RE.test(folded)) return false;
+  // قيد التنفيذ / قيد التشغيل is a work-order STATUS, never a posting
+  // request — check it before the verb patterns that contain قيد.
+  if (WORK_ORDER_STATUS_RE.test(folded) && !POST_VERB_RE.test(folded.replace(WORK_ORDER_STATUS_RE, ' '))) return false;
   return POST_VERB_RE.test(folded);
 }
+
+import type { ToolDefinition } from '../types';
 
 /**
  * Tools whose execution POSTS (creates JE / moves stock / settles
@@ -60,6 +118,23 @@ export const POSTING_TOOL_RE =
 export function isPostingToolName(name: string | null | undefined): boolean {
   if (!name) return false;
   return POSTING_TOOL_RE.test(name);
+}
+
+/**
+ * Phase-0: the author-declared source of truth for "this call posts to the
+ * ledger", replacing name guessing.
+ *
+ * The name pattern and `postsLedger` are a belt AND braces: the flag is what
+ * a tool author declares, the regex is the backstop for definitions that
+ * predate the field. Both must be ORed — never just one.
+ *
+ * Preventive backstop: if a tool name carries the posting regex but has no
+ * `postsLedger`, it is treated as posting (fail-safe). If it declares
+ * `postsLedger: true`, it is posting regardless of its name.
+ */
+export function isPostingTool(tool: ToolDefinition | null | undefined): boolean {
+  if (!tool) return false;
+  return tool.postsLedger === true || isPostingToolName(tool.name) || tool.dangerLevel === 'post';
 }
 
 /**

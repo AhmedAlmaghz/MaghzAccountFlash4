@@ -28,7 +28,8 @@ import { needsEntityResolution } from '../entityResolver';
 import { planRequest, type PlannedRequest } from './requestPlanner';
 import type { ResolvedEntity } from './entityService';
 import { buildUserParts, trimAttachmentsToBudget } from './llmParts';
-import { runInputGuard } from '../jev/jevGuard';
+import { runJevPreamble } from '../jev/jevPreamble';
+import type { JevRouteAnswer } from '../jev/jevToolRouter';
 import { traceSend } from './sendTrace';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
 import type { ChatMessage, LlmMessage, ToolDefinition } from '../types';
@@ -74,6 +75,17 @@ export interface SendTurnDeps {
    */
   resetCycleState: (args: { tokenBudget: number | null; plannedWriteTool: string | null }) => void;
   runLoop: () => Promise<void>;
+  /**
+   * Phase-42 unified preamble hand-off. `initialPostRequested` is the
+   * deterministic regex stamp computed engine-side from the RAW text;
+   * when it missed, the preamble's semantic post answer may still set
+   * the stamp via `setPostRequested`, and its routing answer is parked
+   * via `storePreambleRoute` for the first cycle's router. All optional:
+   * absent deps simply skip those two distributions (guard still runs).
+   */
+  initialPostRequested?: boolean;
+  setPostRequested?: (postRequested: boolean) => void;
+  storePreambleRoute?: (route: JevRouteAnswer | null) => void;
 }
 
 /**
@@ -190,12 +202,28 @@ export async function runSendTurn(
         'entities',
       )
       : Promise.resolve(null);
+    // Phase-42 unified JEV preamble: guard + router intent + semantic
+    // posting intent in ONE call, started here so it overlaps the rest
+    // of the preamble instead of serializing after it. The deterministic
+    // post stamp (engine-side, from the raw text) skips the post
+    // questions when it already fired.
+    const preambleP = runJevPreamble(deps.companyId, userText, {
+      guard: true,
+      router: true,
+      postIntent: deps.initialPostRequested !== true,
+    }).catch(() => null);
     deps.touchProgress();
-    const [liveContext, memoryBlock, resolved] = await Promise.all([liveP, memoryP, entitiesP]);
+    const [liveContext, memoryBlock, resolved, preamble] = await Promise.all([liveP, memoryP, entitiesP, preambleP]);
     // reset/recoverStuck/ensureCompanyScope during the preamble
     // invalidates this send: never write a late system prompt/user turn
     // into new state.
     if (sendEpoch !== deps.epoch()) return;
+    // Distribute the unified preamble (post-epoch-check only: an aborted
+    // send must never stamp or park answers into the newer cycle).
+    if (preamble?.post && deps.initialPostRequested !== true) {
+      deps.setPostRequested?.(preamble.post.postRequested);
+    }
+    deps.storePreambleRoute?.(preamble?.route ?? null);
     deps.touchProgress();
     if (wantsSearch && !resolved) {
       console.warn('[ai] entity resolution timed out — proceeding with raw text');
@@ -227,15 +255,16 @@ export async function runSendTurn(
     deps.setHistory(history);
 
     // ── Guard + unified entity block ────────────────────────────────
-    // The guard runs AFTER the parallel preamble (security, not
-    // search): a block ends the turn before the model ever sees the
-    // resolved IDs. Resolution itself already finished above; here we
-    // only render outcomes. Resolution NEVER rewrites the user's text —
+    // The guard OUTCOME is rendered only after the parallel preamble
+    // (security, not search): a block ends the turn before the model
+    // ever sees the resolved IDs. The unified preamble call itself ran
+    // alongside resolution above; here we only render its verdict.
     // IDs ride in the assembled block, the text stays.
     try {
-      // Guard + honest metrics live in jevGuard.runInputGuard; this
-      // turn only renders the outcome (block ends the turn here).
-      const guard = await runInputGuard(deps.companyId, userText);
+      // Guard outcome comes from the unified preamble started above
+      // (Phase-42); null = feature off / no answer = pass, exactly as
+      // the standalone runInputGuard degraded before.
+      const guard = preamble?.guard ?? null;
       if (guard?.action === 'block') {
         const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
         deps.addMessage({ role: 'assistant', kind: 'error', content: blockMsg });

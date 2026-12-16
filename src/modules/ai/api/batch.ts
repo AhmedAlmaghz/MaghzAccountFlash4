@@ -3,7 +3,7 @@ import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useAiStore } from '../store';
 import { resolveBatchItems, resolveAppendItems, type BatchItemInput } from '../engine/batchQueue';
-import { isPostingToolName } from '../engine/postGate';
+import { isPostingTool } from '../engine/postGate';
 import { getTool } from '../tools/registry';
 import { canExecute } from '../engine/toolExecutor';
 import type { JobBatchDetail, JobBatchItemInput, JobBatchSummary } from './batchTypes';
@@ -64,7 +64,7 @@ function validateBatchItems(items: BatchItemInput[], postRequested?: boolean): s
     // request did not explicitly ask to post must not even CONTAIN posting
     // items — failing here (before approval) beats failing mid-run. The
     // executor + worker re-check authoritatively from persisted intent.
-    if (!postRequested && (tool.dangerLevel === 'post' || isPostingToolName(items[i].tool))) {
+    if (!postRequested && isPostingTool(tool)) {
       return `العنصر ${i}: ${items[i].tool} أداة ترحيل — والترحيل ممنوع ما لم يطلبه المستخدم صراحة في أمره. أعد الإرسال بأدوات الإنشاء فقط (مسودات)`;
     }
     if (!canExecute(tool)) {

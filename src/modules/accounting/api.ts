@@ -391,7 +391,10 @@ export const accountingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; createdBy?: string; includeDeleted?: boolean }
+    // Phase-43: reference is a server-side ILIKE pass (JE-… style document
+    // references are ASCII — no Arabic normalization trap), so AI number
+    // searches reach journals beyond the newest-200 window.
+    filters?: { status?: string; createdBy?: string; includeDeleted?: boolean; reference?: string }
   ): Promise<PaginatedQueryResult<Transaction>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -402,7 +405,7 @@ export const accountingApi = {
         if (!surface) return { success: false, error: 'RPC unavailable' };
         const res = (await surface.getTransactionsPaginated({
           page: p, pageSize: ps, status: filters?.status, createdBy: filters?.createdBy,
-          includeDeleted: filters?.includeDeleted === true,
+          includeDeleted: filters?.includeDeleted === true, reference: filters?.reference,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
         const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
@@ -422,6 +425,10 @@ export const accountingApi = {
       if (filters?.createdBy) {
         params.push(filters.createdBy);
         conditions.push(`(t.created_by = $${params.length} OR t.created_by IS NULL)`);
+      }
+      if (filters?.reference) {
+        params.push(`%${filters.reference}%`);
+        conditions.push(`t.reference ILIKE $${params.length}`);
       }
       const where = conditions.join(' AND ');
 

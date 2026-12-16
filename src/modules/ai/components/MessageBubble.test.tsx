@@ -78,4 +78,20 @@ describe('MessageBubble suggestion chips', () => {
     render(<MessageBubble message={makeMessage({})} suggestions={[]} />);
     expect(screen.queryByRole('button', { name: /أنشئ فاتورة مبيعات جديدة/ })).not.toBeInTheDocument();
   });
+
+  // Phase-1: while streaming, render plain pre-wrap text (no per-chunk
+  // markdown parse); the completed bubble promotes to RichText.
+  it('renders literal markdown while streaming and rich text when done', () => {
+    const content = '**مهم**\n| أ | ب |\n|---|---|\n| 1 | 2 |';
+    const { rerender } = render(
+      <MessageBubble message={makeMessage({ content })} streaming />,
+    );
+    expect(screen.getByText(/مهم/)).toBeInTheDocument();
+    expect(document.querySelector('strong')).toBeNull();
+    expect(document.querySelector('table')).toBeNull();
+
+    rerender(<MessageBubble message={makeMessage({ content })} streaming={false} />);
+    expect(document.querySelector('strong')).not.toBeNull();
+    expect(document.querySelector('table')).not.toBeNull();
+  });
 });

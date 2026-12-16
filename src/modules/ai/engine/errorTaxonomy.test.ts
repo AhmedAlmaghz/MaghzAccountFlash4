@@ -156,6 +156,7 @@ describe('classifyToolError', () => {
       SERIALIZATION_FAILURE: 'DB_ERROR',
       DEADLOCK_DETECTED: 'DB_ERROR',
       DB_ERROR: 'DB_ERROR',
+      SYNTAX_ERROR: 'SYNTAX_ERROR',
     };
     for (const [key, code] of Object.entries(expected)) {
       const sentence = PG_AR_SENTENCES[key as keyof typeof PG_AR_SENTENCES];
@@ -163,6 +164,50 @@ describe('classifyToolError', () => {
       expect(c.code, `${key}: ${sentence}`).toBe(code);
       expect(c.code, key).not.toBe('UNKNOWN');
     }
+  });
+
+  // ── Phase-0: every code reachable from a stable key must own a pattern ──
+  // SYNTAX_ERROR was mapped from PG 42601 but had no pattern, so the lookup
+  // crashed and toolExecutor's catch replaced the Arabic error with a raw JS
+  // TypeError message. The non-null assertion is gone; this test pins both.
+  it('every stable-key code has a matching pattern (no crash / no silent UNKNOWN)', () => {
+    const codes: Record<string, string> = {
+      FK_VIOLATION: 'INVALID_REFERENCE',
+      UNIQUE_VIOLATION: 'DUPLICATE_ENTITY',
+      NOT_NULL_VIOLATION: 'INVALID_VALUE',
+      CHECK_VIOLATION: 'INVALID_VALUE',
+      VALUE_TOO_LONG: 'INVALID_VALUE',
+      INVALID_TEXT_REPRESENTATION: 'INVALID_VALUE',
+      SERIALIZATION_FAILURE: 'DB_ERROR',
+      DEADLOCK_DETECTED: 'DB_ERROR',
+      DB_ERROR: 'DB_ERROR',
+      SYNTAX_ERROR: 'SYNTAX_ERROR',
+    };
+    for (const key of Object.keys(codes)) {
+      const c = classifyToolError('رسالة لا تطابق أي نمط — الكود هو الدليل', key);
+      expect(c.code, key).toBe(codes[key]);
+      expect(c.code, key).not.toBe('UNKNOWN');
+      expect(c.reason.length, key).toBeGreaterThan(10);
+      expect(c.fixHint.length, key).toBeGreaterThan(10);
+    }
+  });
+
+  it('classifies a forwarded SYNTAX_ERROR (PG 42601) with technical, non-retryable guidance', () => {
+    const c = classifyToolError('خطأ في الصياغة — الاستعلام غير صالح', 'SYNTAX_ERROR');
+    expect(c.code).toBe('SYNTAX_ERROR');
+    expect(c.retryable).toBe(false);
+    expect(c.reason).toMatch(/صياغة/);
+    expect(c.fixHint).toMatch(/لا تُعِد|تقني/);
+    expect(c.raw).toBe('خطأ في الصياغة — الاستعلام غير صالح');
+  });
+
+  it('never throws for a mapped-but-patternless code (defense-in-depth fallback)', () => {
+    // If a future code is added to STABLE_KEY_TO_CODE without a pattern, the
+    // classifier must degrade to UNKNOWN — never throw a TypeError.
+    const c = classifyToolError('رسالة غامضة', 'DB_ERROR');
+    expect(['DB_ERROR', 'UNKNOWN']).toContain(c.code);
+    expect(c.reason.length).toBeGreaterThan(5);
+    expect(c.fixHint.length).toBeGreaterThan(5);
   });
 });
 

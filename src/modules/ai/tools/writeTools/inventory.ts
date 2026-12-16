@@ -130,6 +130,9 @@ export const inventoryWriteTools: ToolDefinition[] = [
     name: 'inventory.create_product',
     labelAr: 'إنشاء منتج',
     descriptionAr: 'ينشئ منتجاً جديداً بالاسم وسعر البيع وسعر التكلفة والوحدة، مع مخزون افتتاحي اختياري يُرحّل تلقائياً (حركة مخزون + قيد بالمخزون/الأرصدة الافتتاحية).',
+    // Phase-0: opening stock posts a stock movement + JE. The tool name says
+    // "create_product", so the posting gate never saw it — declare it.
+    postsLedger: true,
     permission: 'inventory.create',
     dangerLevel: 'write',
     parameters: {
@@ -976,7 +979,10 @@ export const inventoryWriteTools: ToolDefinition[] = [
     descriptionAr: 'ينشئ تحويل مخزون بين مستودعين ويعتمده (completed). المستودعان مختلفان حتماً.',
     permission: 'inventory.edit',
     dangerLevel: 'post',
-    route: '/inventory/transfers',
+    // Phase-0: was '/inventory/transfers' — a path that does not exist in the
+    // router, so the navigate chip led to a 404. The transfers page is
+    // InventoryTransactionsPage (index 81) at /inventory/transactions.
+    route: '/inventory/transactions',
     parameters: {
       type: 'object',
       properties: {

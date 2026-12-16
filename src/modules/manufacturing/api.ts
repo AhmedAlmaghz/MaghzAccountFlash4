@@ -1817,7 +1817,10 @@ export const manufacturingApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { status?: string; includeDeleted?: boolean }
+    // Phase-44: orderNumber is a server-side ILIKE pass (WO-… document
+    // numbers are ASCII), so AI/resolver number lookups reach rows beyond
+    // the newest-200 window — mirroring quotations/invoices.
+    filters?: { status?: string; includeDeleted?: boolean; orderNumber?: string }
   ): Promise<PaginatedQueryResult<WorkOrder>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1829,6 +1832,7 @@ export const manufacturingApi = {
           pageSize: ps,
           status: filters?.status || null,
           includeDeleted: filters?.includeDeleted === true,
+          orderNumber: filters?.orderNumber || null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1844,6 +1848,10 @@ export const manufacturingApi = {
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`w.status = $${params.length}`);
+      }
+      if (filters?.orderNumber) {
+        params.push(`%${filters.orderNumber}%`);
+        conditions.push(`w.order_number ILIKE $${params.length}`);
       }
       const where = conditions.join(' AND ');
 

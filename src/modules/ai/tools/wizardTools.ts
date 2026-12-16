@@ -492,6 +492,8 @@ export const wizardTools: ToolDefinition[] = [
     permission: 'inventory.create',
     alsoRequires: ['inventory.edit'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
+    // One call moves stock AND books the transfer JE (completeStockTransfer).
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {
@@ -724,6 +726,8 @@ export const wizardTools: ToolDefinition[] = [
     permission: 'accounting.post',
     alsoRequires: ['accounting.create'], // Phase-1 composite gate: primary alone must not widen authority
     dangerLevel: 'write',
+    // Create + post in one atomic step (with a manual compensating rollback).
+    postsLedger: true,
     parameters: {
       type: 'object',
       properties: {

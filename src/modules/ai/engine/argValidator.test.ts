@@ -110,6 +110,105 @@ describe('validateToolArgs (Phase-1 schema gate)', () => {
     expect(badSecond.join(' ')).toContain('lines[1].productId');
   });
 
+  // ── Phase-2 cross-field rules ──────────────────────────────────────────
+  it('cross-field: cash invoice without cashBoxId fails at the gate (schema-declared only)', () => {
+    const cashSchema = {
+      type: 'object',
+      properties: {
+        paymentType: { type: 'string', enum: ['cash', 'credit'] },
+        cashBoxId: { type: 'string' },
+      },
+    };
+    expect(validateToolArgs(cashSchema, { paymentType: 'cash' }).join(' ')).toContain('cashBoxId');
+    expect(validateToolArgs(cashSchema, { paymentType: ' CASH ' }).join(' ')).toContain('cashBoxId');
+    expect(validateToolArgs(cashSchema, { paymentType: 'cash', cashBoxId: 'box-1' })).toEqual([]);
+    expect(validateToolArgs(cashSchema, { paymentType: 'credit' })).toEqual([]);
+    // A read/report schema with a paymentType filter but NO cashBoxId
+    // property must never trip the rule.
+    const reportSchema = { type: 'object', properties: { paymentType: { type: 'string', enum: ['cash', 'credit', 'partial'] } } };
+    expect(validateToolArgs(reportSchema, { paymentType: 'cash' })).toEqual([]);
+  });
+
+  it('cross-field: positive POS cashAmount requires cashBoxId', () => {
+    const posSchema = {
+      type: 'object',
+      properties: {
+        cashAmount: { type: 'number' },
+        creditAmount: { type: 'number' },
+        cashBoxId: { type: 'string' },
+      },
+    };
+    expect(validateToolArgs(posSchema, { cashAmount: 100, creditAmount: 0 }).join(' ')).toContain('cashBoxId');
+    expect(validateToolArgs(posSchema, { cashAmount: 0, creditAmount: 200 })).toEqual([]);
+    expect(validateToolArgs(posSchema, { cashAmount: 100, cashBoxId: 'b1' })).toEqual([]);
+  });
+
+  it('cross-field: a line carrying both unitId and unitName fails with its indexed path', () => {
+    const nested = {
+      type: 'object',
+      properties: {
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              productId: { type: 'string' },
+              quantity: { type: 'number' },
+              unitPrice: { type: 'number' },
+              unitId: { type: 'string' },
+              unitName: { type: 'string' },
+            },
+            required: ['productId', 'quantity'],
+          },
+        },
+      },
+      required: ['lines'],
+    };
+    const both = validateToolArgs(nested, { lines: [{ productId: 'p1', quantity: 1, unitId: 'u1', unitName: 'كرتون' }] });
+    expect(both.join(' ')).toContain('lines[0].unitId');
+    expect(validateToolArgs(nested, { lines: [{ productId: 'p1', quantity: 1, unitId: 'u1' }] })).toEqual([]);
+    expect(validateToolArgs(nested, { lines: [{ productId: 'p1', quantity: 1, unitName: 'كرتون' }] })).toEqual([]);
+
+    // BOM/material lines are a different shape (materialId + unitCost):
+    // resolveBaseQty accepts unitId-first there, so both may coexist.
+    const bom = {
+      type: 'object',
+      properties: {
+        lines: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              materialId: { type: 'string' },
+              quantity: { type: 'number' },
+              unitCost: { type: 'number' },
+              unitId: { type: 'string' },
+              unitName: { type: 'string' },
+            },
+            required: ['materialId', 'quantity'],
+          },
+        },
+      },
+      required: ['lines'],
+    };
+    expect(validateToolArgs(bom, { lines: [{ materialId: 'm1', quantity: 2, unitId: 'u1', unitName: 'كرتون' }] })).toEqual([]);
+  });
+
+  it('cross-field: amountApplied without invoiceId fails at the gate', () => {
+    const voucher = {
+      type: 'object',
+      properties: {
+        amount: { type: 'number' },
+        amountApplied: { type: 'number' },
+        invoiceId: { type: 'string' },
+      },
+    };
+    expect(validateToolArgs(voucher, { amount: 100, amountApplied: 40 }).join(' ')).toContain('amountApplied');
+    expect(validateToolArgs(voucher, { amount: 100, amountApplied: 40, invoiceId: 'inv-1' })).toEqual([]);
+    expect(validateToolArgs(voucher, { amount: 100 })).toEqual([]);
+    expect(validateToolArgs(voucher, { amount: 100, amountApplied: 0 })).toEqual([]);
+  });
+
   it('ignores malformed/non-object schemas instead of throwing', () => {
     expect(validateToolArgs(null, {})).toEqual([]);
     expect(validateToolArgs({ type: 'function' }, {})).toEqual([]);
@@ -151,6 +250,30 @@ describe('executeToolCall schema gate integration', () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.error).toContain('وسائط غير صالحة');
     expect(outcome.error).toContain('amount');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('Phase-2 cross-field: cash invoice without cashBoxId never reaches execute', async () => {
+    useAuthStore.getState().login(adminUser);
+    const execute = vi.fn(async () => ({ ok: true }));
+    registerTool({
+      name: 'test.cash',
+      labelAr: 'أداة نقدية',
+      descriptionAr: 'وصف',
+      permission: 'sales.view',
+      dangerLevel: 'read',
+      parameters: {
+        type: 'object',
+        properties: {
+          paymentType: { type: 'string', enum: ['cash', 'credit'] },
+          cashBoxId: { type: 'string' },
+        },
+      },
+      execute,
+    });
+    const outcome = await executeToolCall('test.cash', { paymentType: 'cash' }, { companyId: 'co1', userId: 'u1' });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toContain('cashBoxId');
     expect(execute).not.toHaveBeenCalled();
   });
 

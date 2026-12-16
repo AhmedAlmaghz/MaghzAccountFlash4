@@ -35,6 +35,75 @@ function itemDot(status: JobBatchItem['status']): string {
 
 const TERMINAL: ReadonlySet<JobBatchStatus> = new Set(['done', 'partial', 'cancelled']);
 
+// ─── Phase-1: one shared header poller for every mounted card ───────────────
+// Previously each card ran its own sequential 3s loop and called listBatches()
+// independently — five visible cards meant five identical header reads per
+// tick over the same IPC/PGlite surface. One module-level loop now fetches the
+// headers once and fans them out; per-card detail reloads (terminal flip /
+// new failures) stay local. Sequential scheduling and hidden-tab skipping are
+// preserved from the per-card loop.
+type BatchHeaderListener = (header: JobBatchSummary | null, transportError: boolean) => void;
+const batchHeaderListeners = new Map<string, Set<BatchHeaderListener>>();
+let batchHeaderTimer: ReturnType<typeof setTimeout> | null = null;
+let batchHeaderPolling = false;
+
+function scheduleBatchHeaderPoll() {
+  if (batchHeaderTimer || batchHeaderListeners.size === 0) return;
+  batchHeaderTimer = setTimeout(() => {
+    batchHeaderTimer = null;
+    void pollBatchHeaders();
+  }, 3000);
+}
+
+async function pollBatchHeaders() {
+  if (batchHeaderPolling) return;
+  batchHeaderPolling = true;
+  try {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    let byId: Map<string, JobBatchSummary> | null = null;
+    let transportError = false;
+    try {
+      const res = await listBatches();
+      if (res.success && res.data) {
+        byId = new Map(res.data.map((b) => [b.id, b]));
+      } else {
+        transportError = true;
+      }
+    } catch {
+      transportError = true;
+    }
+    for (const [batchId, listeners] of [...batchHeaderListeners.entries()]) {
+      const header = byId?.get(batchId) ?? null;
+      for (const listener of [...listeners]) {
+        try {
+          listener(header, transportError);
+        } catch { /* one card's handler must not starve the others */ }
+      }
+    }
+  } finally {
+    batchHeaderPolling = false;
+    scheduleBatchHeaderPoll();
+  }
+}
+
+function subscribeBatchHeader(batchId: string, listener: BatchHeaderListener): () => void {
+  let set = batchHeaderListeners.get(batchId);
+  if (!set) {
+    set = new Set();
+    batchHeaderListeners.set(batchId, set);
+  }
+  set.add(listener);
+  scheduleBatchHeaderPoll();
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) batchHeaderListeners.delete(batchId);
+    if (batchHeaderListeners.size === 0 && batchHeaderTimer) {
+      clearTimeout(batchHeaderTimer);
+      batchHeaderTimer = null;
+    }
+  };
+}
+
 function statusStyle(status: JobBatchStatus): string {
   switch (status) {
     case 'done': return 'text-success-700 dark:text-success-300 bg-success-50 dark:bg-success-900/20';
@@ -103,57 +172,42 @@ export const BatchProgressCard = memo(function BatchProgressCard({ batchId }: { 
   useEffect(() => {
     if (!active) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    // Sequential polling (never setInterval): the next poll is scheduled
-    // ONLY after the previous one settles. Overlapping polls under a slow
-    // DB pile up IPC/WASM work into a jank spiral that feels like a freeze.
-    // Hidden tabs don't poll at all.
-    //
-    // Header-only polling: the full detail (every item WITH its args JSON)
-    // is re-parsed on the UI thread, where PGlite itself executes — for a
-    // 500-item batch that is a half-megabyte parse every 3s on top of the
-    // worker's own queries. The header (counts + status, no items) is all
-    // the live card needs; full detail reloads only when something worth
-    // displaying changed (new failures, terminal flip, user expands tasks).
-    const tick = async () => {
+    // Header-only polling via the shared module loop (above): the full
+    // detail (every item WITH its args JSON) is not re-parsed every tick —
+    // only the header merges live, and full detail reloads when something
+    // worth displaying changed (new failures, terminal flip).
+    const onHeader = async (found: JobBatchSummary | null, transportError: boolean) => {
       if (cancelled) return;
-      if (typeof document !== 'undefined' && document.hidden) {
-        timer = setTimeout(tick, 3000);
-        return;
-      }
-      // P2 fix: this was try/finally WITHOUT catch — listBatches/load
-      // rejections (getDbAdapter throws when PG is unreachable, per the
-      // project's fail-fast rule) became unhandled promise rejections from
-      // a `void` scheduled callback. Convert transport errors to the card's
-      // honest failed state instead.
       try {
-        const res = await listBatches();
-        const found = res.success && res.data ? res.data.find((b) => b.id === batchId) : undefined;
+        if (transportError) {
+          // P2: listBatches/load rejections (PG unreachable) become the
+          // card's honest failed state, never an unhandled rejection.
+          setFailed(true);
+          return;
+        }
         if (!found) {
           await load(); // fell out of the LIMIT-20 window — full read fallback
-        } else {
-          const prev = lastSeenRef.current;
-          mergeHeader(found);
-          lastSeenRef.current = { status: found.status, failedCount: found.failedCount };
-          if (
-            (!prev || !isTerminalBatchStatus(prev.status)) &&
-            isTerminalBatchStatus(found.status)
-          ) {
-            await load(); // terminal flip — final items paint once
-          } else if (prev && found.failedCount > prev.failedCount) {
-            await load(); // new failures — refresh the error texts
-          }
+          return;
+        }
+        const prev = lastSeenRef.current;
+        mergeHeader(found);
+        lastSeenRef.current = { status: found.status, failedCount: found.failedCount };
+        if (
+          (!prev || !isTerminalBatchStatus(prev.status)) &&
+          isTerminalBatchStatus(found.status)
+        ) {
+          await load(); // terminal flip — final items paint once
+        } else if (prev && found.failedCount > prev.failedCount) {
+          await load(); // new failures — refresh the error texts
         }
       } catch {
         if (!cancelled) setFailed(true);
-      } finally {
-        if (!cancelled) timer = setTimeout(tick, 3000);
       }
     };
-    timer = setTimeout(tick, 3000);
+    const unsubscribe = subscribeBatchHeader(batchId, onHeader);
     return () => {
       cancelled = true;
-      if (timer) clearTimeout(timer);
+      unsubscribe();
     };
   }, [active, load, mergeHeader, batchId]);
 

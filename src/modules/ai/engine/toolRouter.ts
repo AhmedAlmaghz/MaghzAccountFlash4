@@ -67,6 +67,15 @@ const ALWAYS_ON_TOOLS: readonly string[] = [
   // but are NOT advertised by intent — reachable via adaptive expansion only.
   'jev.search_all',
   'ai.resolve_entities',
+  // Phase-0: `analytics.query` (+ its saved-query sibling) rides here even
+  // though analytics has a domain group below. When one phrase routes three
+  // other families the tier-2 round-robin still squeezed the four cheap
+  // analytics tools out of the 48 — but adding all four to ALWAYS_ON starved
+  // the cap and pushed inventory.* out instead. Two names is the balance.
+  // NOTE: tax.* got its own fix (vocabulary in its domain group below) and
+  // is deliberately NOT here.
+  'analytics.query',
+  'analytics.run_saved_query',
 ];
 
 interface DomainGroup {
@@ -189,16 +198,27 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
     ],
   },
   {
-    // Tax & fixed-assets intent: the tax.* family (plus the accounting.*
-    // tools that host close_fiscal_year / run_depreciation / vat_summary
-    // today) routes in on country/period/return/asset vocabulary.
-    prefixes: ['tax.', 'accounting.'],
+    // Tax & fixed-assets intent. Phase-0: 'ضريبة' was missing here (it lived
+    // only in the accounting group), so "ما هي الضريبة هذا الشهر؟" routed
+    // accounting.* and left tax.* unreachable — the golden case `tax-vat`
+    // had been failing silently under the ≥90% floor.
+    // Phase-0 (second fix): this group does NOT declare 'accounting.' as a
+    // prefix any more. It used to (to pull in the close/depreciation/vat
+    // tools), but that made `domainTierOf` return THIS group's index for
+    // every accounting.* tool too — one shared round-robin bucket. Because
+    // taxTools is registered late, all six tax.* tools took the highest
+    // positions in that bucket and the 48-cap sliced every one of them off
+    // (diagnostics showed 27 accounting + 0 tax). The accounting group
+    // below already routes all accounting.* on its own, so the duplicate
+    // prefix was pure harm.
+    prefixes: ['tax.'],
     keywords: [
       'دولة', 'الدولة', 'السعودية', 'الإمارات', 'مصر', 'اليمن',
       'إقرار', 'الإقرار', 'فترة ضريبية', 'فترات ضريبية', 'فترة', 'فترات',
       'إعادة تقييم', 'فروق صرف', 'مخصص إجازات',
       'أصل', 'أصول', 'الأصول', 'أصل ثابت', 'إهلاك', 'الإهلاك', 'استبعاد',
       'إقفال', 'الإقفال', 'سنة مالية', 'قفل الفترة',
+      'ضريبة', 'الضريبة', 'ضريبة القيمة المضافة', 'القيمة المضافة', 'vat',
       'tax', 'country', 'return', 'period', 'revalue',
       'fixed', 'depreciation', 'depreciate', 'year-end', 'fiscal',
     ],
@@ -226,12 +246,28 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
     ],
   },
   {
+    // Phase-0: the analytics.* family (list_views / describe_view / query /
+    // run_saved_query, added in v0.52.0) had NO domain group and was not
+    // ALWAYS-ON, so it was reachable only by accident through app.find_tools →
+    // adaptive expansion. "أعطني تحليل المبيعات حسب المستخدم" routed sales.*
+    // only and the four analytics tools stayed invisible for the whole turn.
+    // Routed on its own analysis vocabulary (keywordOnly so a mid-chain
+    // sales call never drags the explorer in).
+    keywordOnly: true,
+    prefixes: ['analytics.'],
+    keywords: [
+      'تحليل حر', 'تحليلات حر', 'استعلام', 'استعلامات', 'مستكشف', 'explorer',
+      'منظر', 'مناظر', 'view', 'views', 'analytics', 'saved query', 'محفوظ',
+      'views المحفوظة', 'استعلام محفوظ',
+    ],
+  },
+  {
     // Reports family is expensive to advertise (large schemas) — route it
     // whenever the user asks for analysis/summary/comparison vocabulary.
     // keywordOnly: a called sales.* tool mid-workflow must NOT pull all nine
     // domains in (continuity routes the tool's own narrow domain only).
     keywordOnly: true,
-    prefixes: ['sales.', 'purchases.', 'inventory.', 'hr.', 'crm.', 'manufacturing.', 'accounting.', 'reports.', 'read.', 'jev.'],
+    prefixes: ['sales.', 'purchases.', 'inventory.', 'hr.', 'crm.', 'manufacturing.', 'accounting.', 'reports.', 'read.', 'jev.', 'analytics.'],
     keywords: [
       'تقرير', 'تقارير', 'تحليل', 'توليد', 'ملخص', 'أفضل', 'أعلى', 'أقل', 'قارن',
       'مقارنة', 'إحصائيات', 'رتب', 'ترتيب', 'نسب', 'معدل', 'متوسط', 'نمو',
@@ -307,9 +343,16 @@ function keywordMatches(normText: string, tokens: Set<string>, keywordRaw: strin
  * (live 2026-12-15): product_ledger sits late in registry order inside a
  * ~25-tool inventory tier, so the 48-cap slice dropped it cycle after cycle
  * and the model kept re-searching for a tool it could not call.
+ *
+ * Phase-0: `inventory.movements_detailed` was dropped the same way — it is
+ * registered after the 22 inventory WRITE tools, so a movement phrase
+ * (inventory group + the 4 pins + ALWAYS_ON = 48 exactly) sliced the tail
+ * off and the golden case `inventory-movements` failed. Pin it too: these
+ * are tier-1, which the cap fills last.
  */
 const MOVEMENT_PINNED_TOOLS: readonly string[] = [
   'inventory.product_ledger', 'inventory.get_products',
+  'inventory.movements_detailed',
   'sales.sales_by_product', 'purchases.purchases_by_product',
 ];
 const MOVEMENT_PIN_RE = /حركه|حركات|كشف/;
