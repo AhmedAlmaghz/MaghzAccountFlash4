@@ -1696,6 +1696,41 @@ could not see. Each fix below is pinned by a test that failed before it.
   vite · packagingGate 7 passed. Tool count unchanged: 295. Version
   `0.59.0`.
 
+## 5au. Phase-47 HR + stock-movement windows closed — server search/equality filters (2026-12-17)
+
+- **Leaves:** `hrApi.getLeavesPaginated` gained a `search` filter
+  (ILIKE over employee name/type/status/start-date) on both transports
+  (fallback conditions + appended $5 in `hr.getLeavesPaginated`), and
+  `search.leaves` now runs it in parallel with the fuzzy window,
+  merging deduped hits — a leave for an employee beyond the newest 200
+  is findable by name again.
+- **End of service:** same treatment (`search` over employee name/
+  status, appended $5 in `hr.getEndOfServicesPaginated`); the tool's
+  window also widened 20 → 200 so recent-record fuzzy recall matches
+  every other family.
+- **Payroll runs:** `month`/`year` equality filters added to
+  `hrApi.getPayrollRunsPaginated` on both transports (fallback
+  conditions + appended $5/$6 in `hr.getPayrollRunsPaginated`). The
+  tool extracts month/year numbers from prose BEFORE fetching, runs
+  the server equality pass in parallel (exact hits rank first), and
+  its window widened 20 → 200 — "شهر 3 2024" now resolves a run from
+  any year instead of only the newest ~20 months.
+- **Stock movements:** `inventoryApi.getInventoryTransactionsPaginated`
+  gained a `search` filter (product name/type ILIKE; appended $6 in
+  `inventory.getInventoryTransactionsPaginated`), and
+  `search.stock_movements` merges server hits after the fuzzy window.
+- **Parity:** adapter payload types and the e2e plugin implementations
+  updated for all four endpoints. Residual windows after this phase:
+  stock adjustments/transfers still fetch via their unpaginated APIs
+  (no paginated variant exists yet) and the bounded reference lists
+  (accounts tree, warehouses, units, types, cash boxes, branches,
+  categories) — recorded here as the next audit's starting list.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 26 passed (incl. deep leaves,
+  payroll month/year and stock-movement cases). Tool count unchanged:
+  295. Version `0.60.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

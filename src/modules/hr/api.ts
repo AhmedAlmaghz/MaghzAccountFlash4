@@ -742,7 +742,9 @@ export const hrApi = {
     companyId: string,
     page: number = 1,
     pageSize: number = 25,
-    filters?: { status?: string }
+    // Phase-47: month/year equality filters (server-side) so AI payroll
+    // lookups reach runs beyond the newest window.
+    filters?: { status?: string; month?: number; year?: number }
   ): Promise<PaginatedQueryResult<PayrollRun>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -753,6 +755,8 @@ export const hrApi = {
           page: p,
           pageSize: ps,
           status: filters?.status ?? null,
+          month: filters?.month ?? null,
+          year: filters?.year ?? null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -771,6 +775,14 @@ export const hrApi = {
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`pr.status = $${params.length}`);
+      }
+      if (filters?.month !== undefined) {
+        params.push(filters.month);
+        conditions.push(`pr.month = $${params.length}`);
+      }
+      if (filters?.year !== undefined) {
+        params.push(filters.year);
+        conditions.push(`pr.year = $${params.length}`);
       }
       const where = conditions.join(' AND ');
 
@@ -1144,7 +1156,9 @@ export const hrApi = {
     companyId: string,
     page: number = 1,
     pageSize: number = 25,
-    filters?: { status?: string }
+    // Phase-47: search = ILIKE over employee name / type / status / start
+    // date (fallback joins employees; RPC mirrors it).
+    filters?: { status?: string; search?: string }
   ): Promise<PaginatedQueryResult<Leave>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1155,6 +1169,7 @@ export const hrApi = {
           page: p,
           pageSize: ps,
           status: filters?.status ?? null,
+          search: filters?.search ?? null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1169,6 +1184,10 @@ export const hrApi = {
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`l.status = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(e.full_name ILIKE $${params.length} OR l.type ILIKE $${params.length} OR l.status ILIKE $${params.length} OR l.start_date::text ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 
@@ -1422,7 +1441,8 @@ export const hrApi = {
     companyId: string,
     page: number = 1,
     pageSize: number = 25,
-    filters?: { status?: string }
+    // Phase-47: search = ILIKE over employee name / status.
+    filters?: { status?: string; search?: string }
   ): Promise<PaginatedQueryResult<EndOfService>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -1433,6 +1453,7 @@ export const hrApi = {
           page: p,
           pageSize: ps,
           status: filters?.status ?? null,
+          search: filters?.search ?? null,
         });
         if (!result.success) return { success: false, error: result.error };
         const { rows, total } = splitPagedRpcRows(result.rows);
@@ -1447,6 +1468,10 @@ export const hrApi = {
       if (filters?.status) {
         params.push(filters.status);
         conditions.push(`e.status = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(emp.full_name ILIKE $${params.length} OR e.status ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 

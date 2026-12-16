@@ -31,6 +31,7 @@ vi.mock('@/modules/inventory/api', () => ({
   inventoryApi: {
     getProductsPaginated: vi.fn(),
     getWarehouses: vi.fn(),
+    getInventoryTransactionsPaginated: vi.fn(),
   },
 }));
 
@@ -64,6 +65,9 @@ vi.mock('@/modules/manufacturing/api', () => ({
 vi.mock('@/modules/hr/api', () => ({
   hrApi: {
     getEmployeesPaginated: vi.fn(),
+    getLeavesPaginated: vi.fn(),
+    getEndOfServicesPaginated: vi.fn(),
+    getPayrollRunsPaginated: vi.fn(),
   },
 }));
 
@@ -77,6 +81,7 @@ import { purchasesApi } from '@/modules/purchases/api';
 import { accountingApi } from '@/modules/accounting/api';
 import { crmApi } from '@/modules/crm/api';
 import { manufacturingApi } from '@/modules/manufacturing/api';
+import { hrApi } from '@/modules/hr/api';
 import type { Account } from '@/modules/accounting/types';
 
 const ctx: ToolContext = { companyId: 'c1', userId: 'u1' };
@@ -575,6 +580,67 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       expect(result.matches[0].id).toBe('po-deep');
       expect(purchasesApi.getOrders).not.toHaveBeenCalled();
       expect(purchasesApi.getOrdersPaginated).toHaveBeenCalledWith('c1', 1, 200, { orderNumber: 'PO-0009' });
+    });
+
+    it('Phase-47: search.leaves merges deep server hits by employee name', async () => {
+      vi.mocked(hrApi.getLeavesPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'lv-deep', employeeName: 'أحمد سالم', leaveType: 'annual', startDate: '2024-03-01', endDate: '2024-03-10', days: 10, status: 'approved' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'lv-recent', employeeName: 'خالد عمر', leaveType: 'sick', startDate: '2026-01-01', endDate: '2026-01-03', days: 3, status: 'pending' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.leaves').execute({ query: 'أحمد سالم' }, ctx)) as {
+        matches: Array<{ id: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('lv-deep');
+      expect(hrApi.getLeavesPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'أحمد سالم' });
+    });
+
+    it('Phase-47: search.payroll_runs finds deep month/year via server equality filters', async () => {
+      vi.mocked(hrApi.getPayrollRunsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { month?: number; year?: number },
+      ) => (filters?.month !== undefined || filters?.year !== undefined
+        ? {
+            success: true,
+            data: { items: [{ id: 'pr-deep', month: 3, year: 2024, totalAmount: 99000, status: 'posted' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'pr-recent', month: 11, year: 2026, totalAmount: 120000, status: 'draft' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.payroll_runs').execute({ query: 'شهر 3 2024' }, ctx)) as {
+        matches: Array<{ id: string; month: number; year: number }>;
+      };
+      expect(result.matches[0].id).toBe('pr-deep');
+      expect(result.matches[0]).toMatchObject({ month: 3, year: 2024 });
+      expect(hrApi.getPayrollRunsPaginated).toHaveBeenCalledWith('c1', 1, 200, { month: 3, year: 2024 });
+    });
+
+    it('Phase-47: search.stock_movements merges deep server hits by product name', async () => {
+      vi.mocked(inventoryApi.getInventoryTransactionsPaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'sm-deep', productName: 'سكر خشن', type: 'in', quantity: 50, warehouseName: 'الرئيسي', date: '2024-05-01' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'sm-recent', productName: 'أرز بسمتي', type: 'out', quantity: 5, warehouseName: 'الرئيسي', date: '2026-05-01' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.stock_movements').execute({ query: 'سكر خشن' }, ctx)) as {
+        matches: Array<{ id: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('sm-deep');
+      expect(inventoryApi.getInventoryTransactionsPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'سكر خشن' });
     });
   });
 });

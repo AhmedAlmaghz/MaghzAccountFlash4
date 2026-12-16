@@ -980,7 +980,8 @@ export const inventoryApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { type?: string; productId?: string }
+    // Phase-47: search = ILIKE over product name / movement type.
+    filters?: { type?: string; productId?: string; search?: string }
   ): Promise<PaginatedQueryResult<InventoryTransaction>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -988,7 +989,7 @@ export const inventoryApi = {
       const { page: p, pageSize: ps, offset } = clampPageArgs(page, pageSize);      if (isElectronPg()) {
         const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = await surface.getInventoryTransactionsPaginated({ page: p, pageSize: ps, ...{ type: filters?.type, productId: filters?.productId } });
+        const res = await surface.getInventoryTransactionsPaginated({ page: p, pageSize: ps, ...{ type: filters?.type, productId: filters?.productId, search: filters?.search } });
         if (!res.success) return { success: false, error: res.error };
         const { rows, total } = splitPagedRpcRows(res.rows);
         const paged = mapRows<InventoryTransaction>(rows);
@@ -1006,6 +1007,10 @@ export const inventoryApi = {
       if (filters?.productId) {
         params.push(filters.productId);
         conditions.push(`sm.product_id = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(p.name_ar ILIKE $${params.length} OR sm.type ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 
