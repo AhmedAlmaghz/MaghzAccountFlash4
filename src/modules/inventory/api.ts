@@ -809,6 +809,75 @@ export const inventoryApi = {
     }
   },
 
+  // Phase-48: paginated transfers (window + server search) — the AI
+  // search tool no longer pulls the whole warehouse_transfers table.
+  async getStockTransfersPaginated(
+    companyId: string,
+    page: number,
+    pageSize: number,
+    filters?: { status?: string; search?: string }
+  ): Promise<PaginatedQueryResult<StockTransfer>> {
+    try {
+      const cidValidation = validateInput(companyIdSchema, companyId);
+      if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      const { page: p, pageSize: ps, offset } = clampPageArgs(page, pageSize);
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getStockTransfersPaginated({
+          page: p, pageSize: ps,
+          status: filters?.status || null,
+          search: filters?.search || null,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        const { rows, total } = splitPagedRpcRows(res.rows);
+        return { success: true, data: paginatedResult(mapRows<StockTransfer>(rows), total, p, ps) };
+      }
+
+      const adapter = await getDbAdapter();
+      const conditions: string[] = ['wt.company_id = $1'];
+      const params: unknown[] = [companyId];
+      if (filters?.status) {
+        params.push(filters.status);
+        conditions.push(`wt.status = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(fw.name ILIKE $${params.length} OR tw.name ILIKE $${params.length} OR wt.status ILIKE $${params.length} OR wt.transfer_number ILIKE $${params.length} OR wt.reference ILIKE $${params.length})`);
+      }
+      const where = conditions.join(' AND ');
+
+      const countResult = await adapter.query(
+        `SELECT COUNT(*)::int AS total FROM warehouse_transfers wt LEFT JOIN warehouses fw ON fw.id = wt.from_warehouse_id LEFT JOIN warehouses tw ON tw.id = wt.to_warehouse_id WHERE ${where}`,
+        params
+      );
+      const total = Number(countResult.rows?.[0]?.total || 0);
+
+      params.push(ps);
+      params.push(offset);
+      const dataResult = await adapter.query(
+        `SELECT wt.id, wt.company_id, wt.from_warehouse_id, wt.to_warehouse_id, wt.date, wt.transfer_number,
+                wt.reference, wt.status, wt.notes, wt.created_at,
+                fw.name AS from_warehouse_name, tw.name AS to_warehouse_name,
+                COUNT(wl.id)::int AS lines_count,
+                COALESCE(SUM(wl.quantity), 0) AS total_quantity
+         FROM warehouse_transfers wt
+         LEFT JOIN warehouses fw ON fw.id = wt.from_warehouse_id
+         LEFT JOIN warehouses tw ON tw.id = wt.to_warehouse_id
+         LEFT JOIN warehouse_transfer_lines wl ON wl.transfer_id = wt.id
+         WHERE ${where}
+         GROUP BY wt.id, fw.name, tw.name
+         ORDER BY wt.created_at DESC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      if (!dataResult.success) return { success: false, error: dataResult.error };
+      return { success: true, data: paginatedResult(mapRows<StockTransfer>(dataResult.rows || []), total, p, ps) };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
   async getStockTransferLines(transferId: string, companyId: string): Promise<{ success: boolean; data?: Array<{ id: string; productId: string; productName?: string; quantity: number }>; error?: string }> {
     try {
       const idValidation = validateInput(z.object({ id: uuidSchema, companyId: companyIdSchema }), { id: transferId, companyId });
@@ -980,7 +1049,8 @@ export const inventoryApi = {
     companyId: string,
     page: number,
     pageSize: number,
-    filters?: { type?: string; productId?: string }
+    // Phase-47: search = ILIKE over product name / movement type.
+    filters?: { type?: string; productId?: string; search?: string }
   ): Promise<PaginatedQueryResult<InventoryTransaction>> {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
@@ -988,7 +1058,7 @@ export const inventoryApi = {
       const { page: p, pageSize: ps, offset } = clampPageArgs(page, pageSize);      if (isElectronPg()) {
         const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
         if (!surface) return { success: false, error: 'RPC unavailable' };
-        const res = await surface.getInventoryTransactionsPaginated({ page: p, pageSize: ps, ...{ type: filters?.type, productId: filters?.productId } });
+        const res = await surface.getInventoryTransactionsPaginated({ page: p, pageSize: ps, ...{ type: filters?.type, productId: filters?.productId, search: filters?.search } });
         if (!res.success) return { success: false, error: res.error };
         const { rows, total } = splitPagedRpcRows(res.rows);
         const paged = mapRows<InventoryTransaction>(rows);
@@ -1007,10 +1077,17 @@ export const inventoryApi = {
         params.push(filters.productId);
         conditions.push(`sm.product_id = $${params.length}`);
       }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(p.name_ar ILIKE $${params.length} OR sm.type ILIKE $${params.length})`);
+      }
       const where = conditions.join(' AND ');
 
+      // Phase-48 fix: the count query needs the same joins the search
+      // condition references (p.name_ar) — without them the fallback
+      // count errors whenever a search filter is present.
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM stock_movements sm WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total FROM stock_movements sm LEFT JOIN products p ON p.id = sm.product_id LEFT JOIN warehouses w ON w.id = sm.warehouse_id WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
@@ -1250,6 +1327,78 @@ export const inventoryApi = {
         return { success: true, data: mapRows<StockAdjustment>(result.rows) };
       }
       return { success: false, error: result.error };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  // Phase-48: paginated adjustments (window + server search).
+  async getStockAdjustmentsPaginated(
+    companyId: string,
+    page: number,
+    pageSize: number,
+    filters?: { status?: string; search?: string }
+  ): Promise<PaginatedQueryResult<StockAdjustment>> {
+    try {
+      const cidValidation = validateInput(companyIdSchema, companyId);
+      if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      const { page: p, pageSize: ps, offset } = clampPageArgs(page, pageSize);
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getStockAdjustmentsPaginated({
+          page: p, pageSize: ps,
+          status: filters?.status || null,
+          search: filters?.search || null,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        const { rows, total } = splitPagedRpcRows(res.rows);
+        return { success: true, data: paginatedResult(mapRows<StockAdjustment>(rows), total, p, ps) };
+      }
+
+      const adapter = await getDbAdapter();
+      const conditions: string[] = ['sa.company_id = $1'];
+      const params: unknown[] = [companyId];
+      if (filters?.status) {
+        params.push(filters.status);
+        conditions.push(`sa.status = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(p.name_ar ILIKE $${params.length} OR w.name ILIKE $${params.length} OR sa.status ILIKE $${params.length})`);
+      }
+      const where = conditions.join(' AND ');
+
+      const countResult = await adapter.query(
+        `SELECT COUNT(*)::int AS total FROM stock_adjustments sa LEFT JOIN products p ON p.id = sa.product_id LEFT JOIN warehouses w ON w.id = sa.warehouse_id WHERE ${where}`,
+        params
+      );
+      const total = Number(countResult.rows?.[0]?.total || 0);
+
+      params.push(ps);
+      params.push(offset);
+      const dataResult = await adapter.query(
+        `SELECT sa.*, p.name_ar AS product_name, p.code AS product_code,
+                w.name AS warehouse_name, u.username AS approved_by_name,
+                COALESCE((
+                  SELECT json_agg(json_build_object(
+                    'id', sal.id, 'productId', sal.product_id, 'warehouseId', sal.warehouse_id,
+                    'systemQty', sal.system_qty, 'actualQty', sal.actual_qty, 'difference', sal.difference,
+                    'unitCost', sal.unit_cost, 'reason', sal.reason
+                  ) ORDER BY sal.created_at)
+                  FROM stock_adjustment_lines sal WHERE sal.adjustment_id = sa.id
+                ), '[]'::json) AS lines
+           FROM stock_adjustments sa
+           LEFT JOIN products p ON p.id = sa.product_id
+           LEFT JOIN warehouses w ON w.id = sa.warehouse_id
+           LEFT JOIN users u ON u.id = sa.approved_by
+          WHERE ${where}
+          ORDER BY sa.date DESC, sa.created_at DESC
+          LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      if (!dataResult.success) return { success: false, error: dataResult.error };
+      return { success: true, data: paginatedResult(mapRows<StockAdjustment>(dataResult.rows || []), total, p, ps) };
     } catch (e) {
       return { success: false, error: String(e) };
     }

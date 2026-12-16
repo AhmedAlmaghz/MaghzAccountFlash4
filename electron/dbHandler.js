@@ -3313,12 +3313,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
   registerRpc('inventory.getInventoryTransactionsPaginated', {
-    paramCount: 5,
+    paramCount: 6,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
       const type = typeof p.type === 'string' && p.type ? p.type : null;
       const productId = UUID_FILTER(p.productId);
+      // Phase-47: appended $6 (no renumbering) — server search pass.
+      const search = TEXT_FILTER(p.search);
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
@@ -3327,7 +3329,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            LEFT JOIN warehouses w ON sm.warehouse_id = w.id
                        WHERE sm.company_id = $1::uuid
                      AND ($2::text IS NULL OR sm.type = $2)
-                     AND ($3::uuid IS NULL OR sm.product_id = $3)) c
+                     AND ($3::uuid IS NULL OR sm.product_id = $3) AND ($6::text IS NULL OR p.name_ar ILIKE $6 OR sm.type ILIKE $6)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT sm.*, sm.created_at AS date, p.name_ar as product_name, w.name as warehouse_name
@@ -3336,12 +3338,98 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            LEFT JOIN warehouses w ON sm.warehouse_id = w.id
                      WHERE sm.company_id = $1::uuid
                      AND ($2::text IS NULL OR sm.type = $2)
-                     AND ($3::uuid IS NULL OR sm.product_id = $3)
+                     AND ($3::uuid IS NULL OR sm.product_id = $3) AND ($6::text IS NULL OR p.name_ar ILIKE $6 OR sm.type ILIKE $6)
                     ORDER BY sm.created_at DESC
                     LIMIT $4 OFFSET $5
                   ) _p
                 ) pg ON true`,
-        params: [session.user.companyId, type, productId, limit, offset],
+        params: [session.user.companyId, type, productId, limit, offset, search],
+      };
+    },
+  });
+
+  // Phase-48: paginated transfers/adjustments (window + server search),
+  // same total_count LEFT JOIN LATERAL shape as tranche 8o above.
+  registerRpc('inventory.getStockTransfersPaginated', {
+    paramCount: 5,
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
+      const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      const status = typeof p.status === 'string' && p.status ? p.status : null;
+      const search = TEXT_FILTER(p.search);
+      return {
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count
+                        FROM warehouse_transfers wt
+               LEFT JOIN warehouses fw ON fw.id = wt.from_warehouse_id
+               LEFT JOIN warehouses tw ON tw.id = wt.to_warehouse_id
+                       WHERE wt.company_id = $1::uuid
+                AND ($2::text IS NULL OR wt.status = $2)
+                AND ($3::text IS NULL OR fw.name ILIKE $3 OR tw.name ILIKE $3 OR wt.status ILIKE $3 OR wt.transfer_number ILIKE $3 OR wt.reference ILIKE $3)) c
+                LEFT JOIN LATERAL (
+                  SELECT * FROM (
+                    SELECT wt.id, wt.company_id, wt.from_warehouse_id, wt.to_warehouse_id, wt.date, wt.transfer_number,
+                      wt.reference, wt.status, wt.notes, wt.created_at,
+                      fw.name AS from_warehouse_name, tw.name AS to_warehouse_name,
+                      COUNT(wl.id)::int AS lines_count,
+                      COALESCE(SUM(wl.quantity), 0) AS total_quantity
+                      FROM warehouse_transfers wt
+               LEFT JOIN warehouses fw ON fw.id = wt.from_warehouse_id
+               LEFT JOIN warehouses tw ON tw.id = wt.to_warehouse_id
+               LEFT JOIN warehouse_transfer_lines wl ON wl.transfer_id = wt.id
+                       WHERE wt.company_id = $1::uuid
+                AND ($2::text IS NULL OR wt.status = $2)
+                AND ($3::text IS NULL OR fw.name ILIKE $3 OR tw.name ILIKE $3 OR wt.status ILIKE $3 OR wt.transfer_number ILIKE $3 OR wt.reference ILIKE $3)
+                      GROUP BY wt.id, fw.name, tw.name
+                      ORDER BY wt.created_at DESC
+                      LIMIT $4 OFFSET $5
+                  ) _p
+                ) pg ON true`,
+        params: [session.user.companyId, status, search, limit, offset],
+      };
+    },
+  });
+
+  registerRpc('inventory.getStockAdjustmentsPaginated', {
+    paramCount: 5,
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
+      const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      const status = typeof p.status === 'string' && p.status ? p.status : null;
+      const search = TEXT_FILTER(p.search);
+      return {
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count
+                        FROM stock_adjustments sa
+               LEFT JOIN products p ON p.id = sa.product_id
+               LEFT JOIN warehouses w ON w.id = sa.warehouse_id
+                       WHERE sa.company_id = $1::uuid
+                AND ($2::text IS NULL OR sa.status = $2)
+                AND ($3::text IS NULL OR p.name_ar ILIKE $3 OR w.name ILIKE $3 OR sa.status ILIKE $3)) c
+                LEFT JOIN LATERAL (
+                  SELECT * FROM (
+                    SELECT sa.*, p.name_ar AS product_name, p.code AS product_code,
+                      w.name AS warehouse_name, u.username AS approved_by_name,
+                      COALESCE((
+                        SELECT json_agg(json_build_object(
+                          'id', sal.id, 'productId', sal.product_id, 'warehouseId', sal.warehouse_id,
+                          'systemQty', sal.system_qty, 'actualQty', sal.actual_qty, 'difference', sal.difference,
+                          'unitCost', sal.unit_cost, 'reason', sal.reason
+                        ) ORDER BY sal.created_at)
+                        FROM stock_adjustment_lines sal WHERE sal.adjustment_id = sa.id
+                      ), '[]'::json) AS lines
+                      FROM stock_adjustments sa
+               LEFT JOIN products p ON p.id = sa.product_id
+               LEFT JOIN warehouses w ON w.id = sa.warehouse_id
+               LEFT JOIN users u ON u.id = sa.approved_by
+                       WHERE sa.company_id = $1::uuid
+                AND ($2::text IS NULL OR sa.status = $2)
+                AND ($3::text IS NULL OR p.name_ar ILIKE $3 OR w.name ILIKE $3 OR sa.status ILIKE $3)
+                      ORDER BY sa.date DESC, sa.created_at DESC
+                      LIMIT $4 OFFSET $5
+                  ) _p
+                ) pg ON true`,
+        params: [session.user.companyId, status, search, limit, offset],
       };
     },
   });
@@ -5976,16 +6064,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // hr.getPayrollRunsPaginated — status filter via NULL branch + json_agg lines
   registerRpc('hr.getPayrollRunsPaginated', {
-    paramCount: 4,
+    paramCount: 6,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      // Phase-47: appended $5/$6 (no renumbering) — month/year equality.
+      const month = Number.isFinite(Number(p.month)) && p.month !== null && p.month !== undefined ? Math.trunc(Number(p.month)) : null;
+      const year = Number.isFinite(Number(p.year)) && p.year !== null && p.year !== undefined ? Math.trunc(Number(p.year)) : null;
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                   FROM (SELECT COUNT(*)::int AS total_count
                           FROM payroll_runs pr
                          WHERE pr.company_id = $1::uuid
-                  AND ($2::text IS NULL OR pr.status = $2)) c
+                  AND ($2::text IS NULL OR pr.status = $2) AND ($5::int IS NULL OR pr.month = $5) AND ($6::int IS NULL OR pr.year = $6)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
                       SELECT pr.*, COALESCE(json_agg(json_build_object(
@@ -5997,13 +6088,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                         LEFT JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
                         LEFT JOIN employees e ON pl.employee_id = e.id
                        WHERE pr.company_id = $1::uuid
-                  AND ($2::text IS NULL OR pr.status = $2)
+                  AND ($2::text IS NULL OR pr.status = $2) AND ($5::int IS NULL OR pr.month = $5) AND ($6::int IS NULL OR pr.year = $6)
                        GROUP BY pr.id
                        ORDER BY pr.year DESC, pr.month DESC
                        LIMIT $3 OFFSET $4
                     ) _p
                   ) pg ON true`,
-        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset],
+        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, month, year],
       };
     },
   });
@@ -6114,27 +6205,29 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // hr.getLeavesPaginated
   registerRpc('hr.getLeavesPaginated', {
-    paramCount: 4,
+    paramCount: 5,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      // Phase-47: appended $5 (no renumbering) — server search pass.
+      const search = TEXT_FILTER(p.search);
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                   FROM (SELECT COUNT(*)::int AS total_count
                           FROM leaves l JOIN employees e ON l.employee_id = e.id
                          WHERE l.company_id = $1::uuid
-                 AND ($2::text IS NULL OR l.status = $2)) c
+                 AND ($2::text IS NULL OR l.status = $2) AND ($5::text IS NULL OR e.full_name ILIKE $5 OR l.type ILIKE $5 OR l.status ILIKE $5 OR l.start_date::text ILIKE $5)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
                       SELECT l.*, e.full_name AS employee_name
                         FROM leaves l JOIN employees e ON l.employee_id = e.id
                        WHERE l.company_id = $1::uuid
-                 AND ($2::text IS NULL OR l.status = $2)
+                 AND ($2::text IS NULL OR l.status = $2) AND ($5::text IS NULL OR e.full_name ILIKE $5 OR l.type ILIKE $5 OR l.status ILIKE $5 OR l.start_date::text ILIKE $5)
                       ORDER BY l.created_at DESC
                       LIMIT $3 OFFSET $4
                     ) _p
                   ) pg ON true`,
-        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset],
+        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, search],
       };
     },
   });
@@ -6283,27 +6376,29 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // hr.getEndOfServicesPaginated
   registerRpc('hr.getEndOfServicesPaginated', {
-    paramCount: 4,
+    paramCount: 5,
     compose: (p, session) => {
       const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
       const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      // Phase-47: appended $5 (no renumbering) — server search pass.
+      const search = TEXT_FILTER(p.search);
       return {
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                   FROM (SELECT COUNT(*)::int AS total_count
                           FROM end_of_service eos JOIN employees emp ON eos.employee_id = emp.id
                          WHERE eos.company_id = $1::uuid
-                 AND ($2::text IS NULL OR eos.status = $2)) c
+                 AND ($2::text IS NULL OR eos.status = $2) AND ($5::text IS NULL OR emp.full_name ILIKE $5 OR eos.status ILIKE $5)) c
                   LEFT JOIN LATERAL (
                     SELECT * FROM (
                       SELECT eos.*, emp.full_name AS employee_name
                         FROM end_of_service eos JOIN employees emp ON eos.employee_id = emp.id
                        WHERE eos.company_id = $1::uuid
-                 AND ($2::text IS NULL OR eos.status = $2)
+                 AND ($2::text IS NULL OR eos.status = $2) AND ($5::text IS NULL OR emp.full_name ILIKE $5 OR eos.status ILIKE $5)
                       ORDER BY eos.created_at DESC
                       LIMIT $3 OFFSET $4
                     ) _p
                   ) pg ON true`,
-        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset],
+        params: [session.user.companyId, typeof p.status === 'string' && p.status ? p.status : null, limit, offset, search],
       };
     },
   });

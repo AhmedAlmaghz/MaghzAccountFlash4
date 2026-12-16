@@ -1696,6 +1696,110 @@ could not see. Each fix below is pinned by a test that failed before it.
   vite · packagingGate 7 passed. Tool count unchanged: 295. Version
   `0.59.0`.
 
+## 5au. Phase-47 HR + stock-movement windows closed — server search/equality filters (2026-12-17)
+
+- **Leaves:** `hrApi.getLeavesPaginated` gained a `search` filter
+  (ILIKE over employee name/type/status/start-date) on both transports
+  (fallback conditions + appended $5 in `hr.getLeavesPaginated`), and
+  `search.leaves` now runs it in parallel with the fuzzy window,
+  merging deduped hits — a leave for an employee beyond the newest 200
+  is findable by name again.
+- **End of service:** same treatment (`search` over employee name/
+  status, appended $5 in `hr.getEndOfServicesPaginated`); the tool's
+  window also widened 20 → 200 so recent-record fuzzy recall matches
+  every other family.
+- **Payroll runs:** `month`/`year` equality filters added to
+  `hrApi.getPayrollRunsPaginated` on both transports (fallback
+  conditions + appended $5/$6 in `hr.getPayrollRunsPaginated`). The
+  tool extracts month/year numbers from prose BEFORE fetching, runs
+  the server equality pass in parallel (exact hits rank first), and
+  its window widened 20 → 200 — "شهر 3 2024" now resolves a run from
+  any year instead of only the newest ~20 months.
+- **Stock movements:** `inventoryApi.getInventoryTransactionsPaginated`
+  gained a `search` filter (product name/type ILIKE; appended $6 in
+  `inventory.getInventoryTransactionsPaginated`), and
+  `search.stock_movements` merges server hits after the fuzzy window.
+- **Parity:** adapter payload types and the e2e plugin implementations
+  updated for all four endpoints. Residual windows after this phase:
+  stock adjustments/transfers still fetch via their unpaginated APIs
+  (no paginated variant exists yet) and the bounded reference lists
+  (accounts tree, warehouses, units, types, cash boxes, branches,
+  categories) — recorded here as the next audit's starting list.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 26 passed (incl. deep leaves,
+  payroll month/year and stock-movement cases). Tool count unchanged:
+  295. Version `0.60.0`.
+
+## 5av. Phase-48 stock adjustments + transfers paginated — last full-table AI fetches gone (2026-12-17)
+
+- **New paginated endpoints, both transports.** `getStockAdjustments`
+  and `getStockTransfers` returned EVERY row to the renderer; the AI
+  search tools built on them were the last full-table fetches in the AI
+  search path. `inventoryApi.getStockAdjustmentsPaginated` /
+  `getStockTransfersPaginated` now mirror the Phase-47 pattern exactly
+  (fallback COUNT + page queries with the same joins the search
+  conditions reference; Electron RPCs in the total_count LEFT JOIN
+  LATERAL shape with appended status/search parameters; preload
+  channels, adapter payload types and e2e implementations added). The
+  unpaginated getters remain for their existing UI callers.
+  Transfers search covers from/to warehouse names, status, transfer
+  number and reference (ILIKE); adjustments cover product/warehouse
+  names and status.
+- **Tools migrated.** `search.stock_adjustments` and
+  `search.stock_transfers` now run the newest-200 fuzzy window in
+  parallel with the server search pass (deduped merge), and an empty
+  query browses the head with the standard hint instead of erroring —
+  consistent with every other search tool. The transfers fuzzy key now
+  also includes reference/transfer number so recent rows match by
+  TR- number inside the window too.
+- **Latent Phase-47 fallback bug fixed.** The fallback COUNT queries
+  for leaves, end-of-service and stock movements referenced joined
+  tables (employee/product names) that their FROM clauses did not join,
+  so any fallback-transport search with a filter would error in the
+  count. The joins are now present in all three count queries (the
+  Electron RPCs always had them).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 29 passed (incl. deep adjustment/
+  transfer cases + empty-query browse) · preloadParity 5 passed. Tool
+  count unchanged: 295. Version `0.61.0`.
+
+## 5aw. Phase-49 same-host transient retry — one bounded retry before failover (2026-12-17)
+
+- **Gap closed.** The completion path had exactly two chances: the
+  primary attempt and (when configured) ONE fallback-host attempt. A
+  routine 429/503 blip on a single-host setup therefore failed the
+  whole turn even though the same host usually answers seconds later.
+  Both transports now retry the SAME route once for transient failures
+  before the cross-host failover attempt, under one acquired hourly
+  budget stamp (retries are not separately metered; failures still
+  refund exactly once).
+- **Shared policy in `api/_lib/providerPolicy.js`** (both transports
+  import it, so parity is structural): `parseRetryAfterMs` (delta-
+  seconds or HTTP-date, clamped ≥0), `sameHostRetryDelayMs` (800ms
+  default backoff; a provider Retry-After ≤5s is honored verbatim;
+  Retry-After >5s or a first attempt that already burned >20s of the
+  120s watchdog budget skips the retry and falls through), and
+  `isTransientProviderFailure` (status-first classification like the
+  streaming path always had; message regex as backstop for network
+  throws). Both `callChatCompletion` implementations now return
+  `status` + `retryAfterMs` on HTTP failures so the wrapper can apply
+  the policy; a non-transient retry result (e.g. 401 surfaced by the
+  retry) returns immediately without consuming the failover attempt.
+- **Scope limit, deliberate:** the streaming path is unchanged — its
+  pre-chunk failover stays the single recovery there, because a
+  same-host retry mid-stream risks duplicating emitted chunks. The
+  completion path is also the streamStage fallback, so blips that kill
+  a stream still get the retry when the engine falls back to complete.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/aiHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: providerPolicy 21 passed (incl. Retry-After
+  parsing/delay/classification pins) · browserBridge 13 passed (incl.
+  429-then-success same-host integration, 401 fail-fast, and the budget
+  suite updated for status-transient 500 retries). Tool count
+  unchanged: 295. Version `0.62.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

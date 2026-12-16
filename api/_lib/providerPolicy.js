@@ -53,6 +53,50 @@ export function isTransientProviderStatus(status) {
  * raw `LLM provider error (503): ...` text and relied on regex luck).
  * Returns null for non-transient statuses (caller keeps its own mapping).
  */
+/**
+ * Same-host retry policy (Phase-49): ONE bounded retry on the SAME route
+ * for transient failures, before the cross-host failover attempt. A 429
+ * blip on a single-host setup used to fail the whole turn; a retry after
+ * a short pause (or the provider's Retry-After) usually lands. Guardrails
+ * keep it latency-honest: slow failures (attempt already consumed >20s
+ * of the 120s watchdog budget) and Retry-After demands beyond the 5s cap
+ * skip the retry entirely and fall through to failover/failure.
+ */
+export const SAME_HOST_RETRY_DELAY_MS = 800;
+export const SAME_HOST_RETRY_MAX_DELAY_MS = 5000;
+export const SAME_HOST_RETRY_FAST_FAIL_MS = 20000;
+
+/** Parse a Retry-After header (delta-seconds or HTTP-date) to ms. */
+export function parseRetryAfterMs(value, nowMs = Date.now()) {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  const seconds = Number(text);
+  if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1000));
+  const dateMs = Date.parse(text);
+  if (Number.isFinite(dateMs)) return Math.max(0, dateMs - nowMs);
+  return null;
+}
+
+/**
+ * Delay before the single same-host retry, or null to skip it.
+ * `elapsedMs` is how long the first attempt already took.
+ */
+export function sameHostRetryDelayMs({ elapsedMs = 0, retryAfterMs = null } = {}) {
+  if (elapsedMs > SAME_HOST_RETRY_FAST_FAIL_MS) return null;
+  if (retryAfterMs !== null && retryAfterMs !== undefined) {
+    return retryAfterMs <= SAME_HOST_RETRY_MAX_DELAY_MS ? Math.max(0, retryAfterMs) : null;
+  }
+  return SAME_HOST_RETRY_DELAY_MS;
+}
+
+/** Status-first transient classification for a failed completion result. */
+export function isTransientProviderFailure(result) {
+  if (!result || typeof result !== 'object') return false;
+  if (typeof result.status === 'number') return isTransientProviderStatus(result.status);
+  return isTransientProviderError(result.error);
+}
+
 export function transientStatusMessage(status) {
   if (status === 429) {
     return 'انتهت حصة الذكاء الاصطناعي مؤقتاً (429) — انتظر دقيقة ثم قل "تابع". الدفعات الجارية محفوظة وتُستأنف من حيث توقفت.';

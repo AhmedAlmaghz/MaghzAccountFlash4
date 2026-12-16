@@ -85,6 +85,13 @@ export function validateCallPayload(payload: {
 
 export function transientStatusMessage(status: number): string | null;
 
+export const SAME_HOST_RETRY_DELAY_MS: number;
+export const SAME_HOST_RETRY_MAX_DELAY_MS: number;
+export const SAME_HOST_RETRY_FAST_FAIL_MS: number;
+export function parseRetryAfterMs(value: string | null | undefined, nowMs?: number): number | null;
+export function sameHostRetryDelayMs(opts?: { elapsedMs?: number; retryAfterMs?: number | null }): number | null;
+export function isTransientProviderFailure(result: { status?: unknown; error?: unknown } | null | undefined): boolean;
+
 export function extractModelIds(payload: unknown): string[];
 
 export function resolveDefaultModel(opts: {
