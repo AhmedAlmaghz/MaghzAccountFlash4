@@ -1765,6 +1765,41 @@ could not see. Each fix below is pinned by a test that failed before it.
   transfer cases + empty-query browse) · preloadParity 5 passed. Tool
   count unchanged: 295. Version `0.61.0`.
 
+## 5aw. Phase-49 same-host transient retry — one bounded retry before failover (2026-12-17)
+
+- **Gap closed.** The completion path had exactly two chances: the
+  primary attempt and (when configured) ONE fallback-host attempt. A
+  routine 429/503 blip on a single-host setup therefore failed the
+  whole turn even though the same host usually answers seconds later.
+  Both transports now retry the SAME route once for transient failures
+  before the cross-host failover attempt, under one acquired hourly
+  budget stamp (retries are not separately metered; failures still
+  refund exactly once).
+- **Shared policy in `api/_lib/providerPolicy.js`** (both transports
+  import it, so parity is structural): `parseRetryAfterMs` (delta-
+  seconds or HTTP-date, clamped ≥0), `sameHostRetryDelayMs` (800ms
+  default backoff; a provider Retry-After ≤5s is honored verbatim;
+  Retry-After >5s or a first attempt that already burned >20s of the
+  120s watchdog budget skips the retry and falls through), and
+  `isTransientProviderFailure` (status-first classification like the
+  streaming path always had; message regex as backstop for network
+  throws). Both `callChatCompletion` implementations now return
+  `status` + `retryAfterMs` on HTTP failures so the wrapper can apply
+  the policy; a non-transient retry result (e.g. 401 surfaced by the
+  retry) returns immediately without consuming the failover attempt.
+- **Scope limit, deliberate:** the streaming path is unchanged — its
+  pre-chunk failover stays the single recovery there, because a
+  same-host retry mid-stream risks duplicating emitted chunks. The
+  completion path is also the streamStage fallback, so blips that kill
+  a stream still get the retry when the engine falls back to complete.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/aiHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: providerPolicy 21 passed (incl. Retry-After
+  parsing/delay/classification pins) · browserBridge 13 passed (incl.
+  429-then-success same-host integration, 401 fail-fast, and the budget
+  suite updated for status-transient 500 retries). Tool count
+  unchanged: 295. Version `0.62.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

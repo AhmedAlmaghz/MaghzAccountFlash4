@@ -435,7 +435,9 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     });
     loginAs(companyId, 'fail');
 
-    // 500 is NOT transient → fail fast, no failover, no record.
+    // 500 IS transient by status (Phase-27): Phase-49 same-host retry
+    // fires once per failure (2 fetches each) — but retries ride the
+    // same acquired stamp, so failures still burn no budget.
     fetchMock.mockResolvedValue(HTTP_ERROR(500));
     expect((await browserAiBridge.complete({ companyId, messages: [{ role: 'user', content: 'a' }] })).success).toBe(false);
     expect((await browserAiBridge.complete({ companyId, messages: [{ role: 'user', content: 'b' }] })).success).toBe(false);
@@ -443,6 +445,39 @@ describe('browser AI bridge rate limiter (per-user hourly provider budget)', () 
     // Budget still empty → the first success passes.
     fetchMock.mockResolvedValue(OK_COMPLETION());
     expect((await browserAiBridge.complete({ companyId, messages: [{ role: 'user', content: 'c' }] })).success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  }, 120000);
+
+  it('Phase-49: transient 429 is retried once on the same host and can succeed', async () => {
+    const adapter = await getDbAdapter();
+    const seed = await adapter.seedDefault('admin1234');
+    const companyId = seed.companyId!;
+    await setCap(companyId, '10');
+    loginAs(companyId, 'setup49');
+    await browserAiBridge.saveConfig({
+      companyId, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-rl-1234567890', enabled: true,
+    });
+    loginAs(companyId, 'retry49');
+
+    fetchMock
+      .mockResolvedValueOnce({
+        ...HTTP_ERROR(429),
+        headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? '0' : null) },
+      })
+      .mockResolvedValue(OK_COMPLETION());
+    const retried = await browserAiBridge.complete({ companyId, messages: [{ role: 'user', content: 'a' }] });
+    expect(retried.success).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Both attempts hit the SAME host (no fallback configured here).
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+    expect(urls[0]).toContain('api.openai.com');
+    expect(urls[1]).toContain('api.openai.com');
+
+    // Non-transient 401 fails fast — exactly one fetch, no retry.
+    loginAs(companyId, 'auth49');
+    fetchMock.mockResolvedValue(HTTP_ERROR(401));
+    const auth = await browserAiBridge.complete({ companyId, messages: [{ role: 'user', content: 'b' }] });
+    expect(auth.success).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   }, 120000);
 

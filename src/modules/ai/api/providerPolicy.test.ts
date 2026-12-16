@@ -6,6 +6,9 @@ import {
   providerCallCap,
   isTransientProviderError,
   isTransientProviderStatus,
+  isTransientProviderFailure,
+  parseRetryAfterMs,
+  sameHostRetryDelayMs,
   buildFailoverPlan,
   transientStatusMessage,
   isReasoningModel,
@@ -59,6 +62,39 @@ describe('providerPolicy (shared core)', () => {
     expect(isTransientProviderError(null)).toBe(false);
     expect(isTransientProviderError(undefined)).toBe(false);
     expect(isTransientProviderError('')).toBe(false);
+  });
+
+  // ── Phase-49 same-host retry ────────────────────────────────────────
+  it('parseRetryAfterMs: delta-seconds, HTTP-date, invalid/absent', () => {
+    expect(parseRetryAfterMs('2')).toBe(2000);
+    expect(parseRetryAfterMs('0')).toBe(0);
+    expect(parseRetryAfterMs('')).toBeNull();
+    expect(parseRetryAfterMs(null)).toBeNull();
+    expect(parseRetryAfterMs(undefined)).toBeNull();
+    expect(parseRetryAfterMs('not-a-date')).toBeNull();
+    const now = Date.parse('Wed, 21 Oct 2015 07:28:00 GMT');
+    expect(parseRetryAfterMs('Wed, 21 Oct 2015 07:28:03 GMT', now)).toBe(3000);
+    expect(parseRetryAfterMs('Wed, 21 Oct 2015 07:27:00 GMT', now)).toBe(0); // past date clamps
+  });
+
+  it('sameHostRetryDelayMs: default backoff, Retry-After honored ≤5s, slow attempts skip', () => {
+    expect(sameHostRetryDelayMs({})).toBe(800);
+    expect(sameHostRetryDelayMs({ elapsedMs: 100, retryAfterMs: null })).toBe(800);
+    expect(sameHostRetryDelayMs({ elapsedMs: 100, retryAfterMs: 2000 })).toBe(2000);
+    expect(sameHostRetryDelayMs({ elapsedMs: 100, retryAfterMs: 0 })).toBe(0);
+    expect(sameHostRetryDelayMs({ elapsedMs: 100, retryAfterMs: 5001 })).toBeNull();
+    expect(sameHostRetryDelayMs({ elapsedMs: 20001, retryAfterMs: 100 })).toBeNull();
+    expect(sameHostRetryDelayMs({ elapsedMs: 20000, retryAfterMs: 100 })).toBe(100);
+  });
+
+  it('isTransientProviderFailure: status wins over message text', () => {
+    expect(isTransientProviderFailure({ status: 429, error: 'anything' })).toBe(true);
+    expect(isTransientProviderFailure({ status: 500 })).toBe(true);
+    expect(isTransientProviderFailure({ status: 401, error: '429 in text' })).toBe(false);
+    expect(isTransientProviderFailure({ error: 'fetch failed ECONNRESET' })).toBe(true);
+    expect(isTransientProviderFailure({ error: 'model not found' })).toBe(false);
+    expect(isTransientProviderFailure(null)).toBe(false);
+    expect(isTransientProviderFailure(undefined)).toBe(false);
   });
 
   it('buildFailoverPlan: builds once, refuses unconfigured/same-endpoint', () => {

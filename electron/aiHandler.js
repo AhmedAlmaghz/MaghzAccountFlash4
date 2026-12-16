@@ -14,6 +14,9 @@ import {
   extractModelIds as extractModelIdsMain,
   transientStatusMessage as transientStatusMessageMain,
   validateCallPayload as validateCallPayloadMain,
+  isTransientProviderFailure as isTransientProviderFailureMain,
+  parseRetryAfterMs as parseRetryAfterMsMain,
+  sameHostRetryDelayMs as sameHostRetryDelayMsMain,
 } from '../api/_lib/providerPolicy.js';
 // Phase-23 shared job-queue core: THE single implementation of every
 // ai_job_* statement — the web bridge (browserBridge.ts) executes this
@@ -412,9 +415,11 @@ async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, tem
       // Phase-27: classification by STATUS via the shared core (500/502/524
       // included), not by message-text luck.
       const transientMsg = transientStatusMessageMain(res.status);
-      if (transientMsg) return { success: false, error: transientMsg };
+      // Phase-49: status + Retry-After ride along for the same-host retry.
+      const retryAfterMs = parseRetryAfterMsMain(res.headers?.get?.('retry-after') ?? null);
+      if (transientMsg) return { success: false, error: transientMsg, status: res.status, retryAfterMs };
       const msg = data?.error?.message || data?.message || text?.slice(0, 300) || `HTTP ${res.status}`;
-      return { success: false, error: `LLM provider error (${res.status}): ${msg}` };
+      return { success: false, error: `LLM provider error (${res.status}): ${msg}`, status: res.status, retryAfterMs };
     }
 
     const choice = data?.choices?.[0];
@@ -1096,6 +1101,7 @@ export function registerAiHandlers() {
         presetDefaults: PRESET_MODEL_BY_HOST,
         globalDefault: DEFAULT_MODEL,
       });
+      const completionStartedAt = Date.now();
       const completion = await callChatCompletion({
         baseUrl: primaryBaseUrl,
         apiKey,
@@ -1111,9 +1117,35 @@ export function registerAiHandlers() {
       }
       // B3 failover: ONE extra attempt on the fallback route when the
       // primary fails transiently. Anything else fails fast.
-      if (!isTransientProviderErrorMain(completion.error)) {
+      if (!isTransientProviderFailureMain(completion)) {
         refundProviderCall(meterUserId, acquiredStamp);
         return completion;
+      }
+      // Phase-49 same-host retry: ONE bounded retry on the SAME route
+      // (Retry-After honored ≤5s; skipped after slow first attempts)
+      // before cross-host failover — mirror of browserBridge.ts.
+      const retryDelayMs = sameHostRetryDelayMsMain({
+        elapsedMs: Date.now() - completionStartedAt,
+        retryAfterMs: completion.retryAfterMs ?? null,
+      });
+      if (retryDelayMs !== null) {
+        console.warn(`[ai] same-host retry after transient failure (delay ${retryDelayMs}ms)`);
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        const retried = await callChatCompletion({
+          baseUrl: primaryBaseUrl,
+          apiKey,
+          model: primaryModel,
+          messages,
+          tools,
+          temperature,
+          maxTokens,
+          promptCache: isPromptCacheEnabled(settings),
+        });
+        if (retried.success) return retried;
+        if (!isTransientProviderFailureMain(retried)) {
+          refundProviderCall(meterUserId, acquiredStamp);
+          return retried;
+        }
       }
       const host = mainHostOf(primaryBaseUrl);
       const plan = await resolveFallbackTrip(companyId, settings, {
