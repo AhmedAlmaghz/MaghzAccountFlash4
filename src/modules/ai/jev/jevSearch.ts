@@ -20,7 +20,7 @@
 import { getTool, getVisibleTools } from '../tools/registry';
 import type { ToolContext } from '../types';
 import { jevSystemOne } from './jevClient';
-import { estimateJevCost, recordJevMetric } from './jevMetrics';
+import { jevUsageFromResult, recordJevMetric, type JevReportedUsage } from './jevMetrics';
 import { normalizeArabic } from '@/core/utils/normalizeArabic';
 
 // ─── Entity-type table ───────────────────────────────────────────────────
@@ -137,7 +137,7 @@ export interface RoutedFamily {
 export async function jevRouteSearch(
   companyId: string,
   query: string,
-): Promise<{ families: RoutedFamily[]; dominant: string | null; jevUsed: boolean; latencyMs: number }> {
+): Promise<{ families: RoutedFamily[]; dominant: string | null; jevUsed: boolean; latencyMs: number; usage?: JevReportedUsage }> {
   const start = Date.now();
   const families = visibleFamilies();
   const empty = { families: [] as RoutedFamily[], dominant: null as string | null, jevUsed: false, latencyMs: Date.now() - start };
@@ -202,15 +202,16 @@ export async function jevRouteSearch(
   const dominant = typeof domAns?.choice === 'string' ? domAns.choice : (routed[0]?.key ?? null);
 
   const latencyMs = Date.now() - start;
+  const routeUsage = jevUsageFromResult(res, { query: query.slice(0, 1000) });
   recordJevMetric({
     at: Date.now(), label: 'search-route', latencyMs,
-    inputTokens: 200 + families.length * 15, outputTokens: 0,
-    costUsd: estimateJevCost(200 + families.length * 15),
+    inputTokens: routeUsage.inputTokens, outputTokens: routeUsage.outputTokens,
+    costUsd: routeUsage.costUsd,
     confidence: routed[0]?.prob ?? 0, jevUsed: true,
   });
   setCachedRoute(query, routed.slice(0, SEARCH_MAX_FAMILIES).map((r) => r.key));
 
-  return { families: routed.slice(0, SEARCH_MAX_FAMILIES), dominant, jevUsed: true, latencyMs };
+  return { families: routed.slice(0, SEARCH_MAX_FAMILIES), dominant, jevUsed: true, latencyMs, usage: routeUsage };
 }
 
 // ─── Orchestrator ──────────────────────────────────────────────────────────
@@ -437,10 +438,13 @@ export async function jevSearchAll(
   }
 
   const latencyMs = Date.now() - start;
-  // Honest accounting: fallback reads cost nothing on JEV (local DB only).
+  // Operation-latency row only: the route and entity-link stages already
+  // recorded their own provider-reported usage above, so charging tokens
+  // here again would double-count the same JEV calls. Fallback reads
+  // (local DB only) likewise cost nothing on JEV.
   recordJevMetric({
     at: Date.now(), label: 'search-all', latencyMs,
-    inputTokens: jevUsed ? 120 : 0, outputTokens: 0, costUsd: jevUsed ? estimateJevCost(120) : 0,
+    inputTokens: 0, outputTokens: 0, costUsd: 0,
     jevUsed,
   });
 

@@ -7,6 +7,7 @@ export * from './jevConfig';
 export * from './jevClient';
 export * from './jevToolRouter';
 export * from './jevGuard';
+export * from './jevPostIntent';
 export * from './jevMetrics';
 export * from './jevScoring';
 export * from './jevPostingGuard';

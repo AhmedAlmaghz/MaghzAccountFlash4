@@ -13,7 +13,7 @@
  */
 
 import { jevSystemOne } from './jevClient';
-import { estimateJevCost, estimateJevInputTokens, recordJevMetric } from './jevMetrics';
+import { jevUsageFromResult, recordJevMetric } from './jevMetrics';
 
 // ─── Generic helpers ────────────────────────────────────────────────────────
 
@@ -122,8 +122,8 @@ export async function jevScoreLead(
   }
 
   const latencyMs = Date.now() - start;
-  const estLeadTokens = estimateJevInputTokens({ lead });
-  recordJevMetric({ at: Date.now(), label: 'score-lead', latencyMs, inputTokens: estLeadTokens, outputTokens: 0, costUsd: estimateJevCost(estLeadTokens), confidence: minConf, jevUsed: true });
+  const leadUsage = jevUsageFromResult(res, { lead });
+  recordJevMetric({ at: Date.now(), label: 'score-lead', latencyMs, inputTokens: leadUsage.inputTokens, outputTokens: leadUsage.outputTokens, costUsd: leadUsage.costUsd, confidence: minConf, jevUsed: true });
 
   return { dimensions: dims, composite, confidence: minConf, jevUsed: true, latencyMs };
 }
@@ -177,8 +177,8 @@ export async function jevScoreStockItem(
   }
 
   const latencyMs = Date.now() - start;
-  const estStockTokens = estimateJevInputTokens({ item });
-  recordJevMetric({ at: Date.now(), label: 'score-stock', latencyMs, inputTokens: estStockTokens, outputTokens: 0, costUsd: estimateJevCost(estStockTokens), confidence: minConf, jevUsed: true });
+  const stockUsage = jevUsageFromResult(res, { item });
+  recordJevMetric({ at: Date.now(), label: 'score-stock', latencyMs, inputTokens: stockUsage.inputTokens, outputTokens: stockUsage.outputTokens, costUsd: stockUsage.costUsd, confidence: minConf, jevUsed: true });
   return { dimensions: dims, composite, confidence: minConf, jevUsed: true, latencyMs };
 }
 
@@ -213,8 +213,8 @@ export async function jevScoreTicket(
   const composite = 0.5 * urg + 0.5 * fruNorm;
   const conf = fru?.confidence ?? 0.5;
   const latencyMs = Date.now() - start;
-  const estTicketTokens = estimateJevInputTokens({ ticket });
-  recordJevMetric({ at: Date.now(), label: 'score-ticket', latencyMs, inputTokens: estTicketTokens, outputTokens: 0, costUsd: estimateJevCost(estTicketTokens), confidence: conf, jevUsed: true });
+  const ticketUsage = jevUsageFromResult(res, { ticket });
+  recordJevMetric({ at: Date.now(), label: 'score-ticket', latencyMs, inputTokens: ticketUsage.inputTokens, outputTokens: ticketUsage.outputTokens, costUsd: ticketUsage.costUsd, confidence: conf, jevUsed: true });
   return {
     dimensions: [
       { key: 'urgency', score: urg, max: 1, normalized: urg, confidence: urg > 0.7 || urg < 0.3 ? 0.8 : 0.5, probabilities: {} },

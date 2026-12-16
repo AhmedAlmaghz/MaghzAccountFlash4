@@ -21,6 +21,40 @@ const metrics: JevCallMetric[] = [];
 const COST_PER_MTOK = 0.042;
 const COST_PER_TOKEN = COST_PER_MTOK / 1_000_000;
 
+export interface JevReportedUsage {
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  /** True when the provider reported usage; false = local floor estimate. */
+  reported: boolean;
+}
+
+/**
+ * Phase-2: prefer the provider-reported `usage` the System One result now
+ * carries (`usage.input_tokens`, output free) over the local floor estimate.
+ * The estimate remains the fallback only when the transport omitted usage —
+ * callers stop inventing magic constants (120, live.length*40, …) whenever
+ * the real number is already in hand.
+ */
+export function jevUsageFromResult(
+  result: { usage?: { input_tokens?: unknown; output_tokens?: unknown } | null } | null | undefined,
+  fallbackPayload: unknown,
+): JevReportedUsage {
+  const inputRaw = Number(result?.usage?.input_tokens);
+  const outputRaw = Number(result?.usage?.output_tokens);
+  if (Number.isFinite(inputRaw) && inputRaw > 0) {
+    const inputTokens = Math.floor(inputRaw);
+    return {
+      inputTokens,
+      outputTokens: Number.isFinite(outputRaw) && outputRaw >= 0 ? Math.floor(outputRaw) : 0,
+      costUsd: estimateJevCost(inputTokens),
+      reported: true,
+    };
+  }
+  const estimated = estimateJevInputTokens(fallbackPayload);
+  return { inputTokens: estimated, outputTokens: 0, costUsd: estimateJevCost(estimated), reported: false };
+}
+
 /**
  * Honest input-token FLOOR estimate from the serialized state payload
  * (~3.5 chars/token blended AR/EN, same heuristic as engine/usageMeter).
@@ -146,7 +180,11 @@ export function getJevMetricsSummary(): {
   const fallbackCalls = totalCalls - jevCalls;
   const jevLatencies = metrics.filter((m) => m.jevUsed).map((m) => m.latencyMs).sort((a, b) => a - b);
   const avgLatencyMs = jevLatencies.length ? jevLatencies.reduce((a, b) => a + b, 0) / jevLatencies.length : null;
-  const p95LatencyMs = jevLatencies.length ? jevLatencies[Math.floor(jevLatencies.length * 0.95)] ?? jevLatencies[jevLatencies.length - 1] : null;
+  // Nearest-rank p95: index ceil(0.95*n)-1 (floor(n*0.95) overshoots by one
+  // from n=100 up and was the audit's flagged off-by-one).
+  const p95LatencyMs = jevLatencies.length
+    ? jevLatencies[Math.max(0, Math.ceil(jevLatencies.length * 0.95) - 1)]
+    : null;
   const totalCostUsd = metrics.reduce((a, m) => a + m.costUsd, 0);
   const totalTokens = metrics.reduce((a, m) => a + m.inputTokens + m.outputTokens, 0);
   const confidences = metrics.filter((m) => m.confidence != null).map((m) => m.confidence as number);

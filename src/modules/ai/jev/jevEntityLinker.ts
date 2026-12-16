@@ -13,7 +13,7 @@
  */
 
 import { jevSystemOne } from './jevClient';
-import { estimateJevCost, recordJevMetric } from './jevMetrics';
+import { jevUsageFromResult, recordJevMetric } from './jevMetrics';
 
 export interface LinkCandidate {
   id: string;
@@ -101,7 +101,8 @@ export async function jevLinkGroups(
   });
 
   const best = Math.max(0, ...out.map((o) => o.confidence));
-  recordJevMetric({ at: Date.now(), label, latencyMs: Date.now() - start, inputTokens: live.length * 40, outputTokens: 0, costUsd: estimateJevCost(live.length * 40), confidence: best, jevUsed: true });
+  const linkUsage = jevUsageFromResult(res, { groups: live.map((g) => g.token) });
+  recordJevMetric({ at: Date.now(), label, latencyMs: Date.now() - start, inputTokens: linkUsage.inputTokens, outputTokens: linkUsage.outputTokens, costUsd: linkUsage.costUsd, confidence: best, jevUsed: true });
 
   return out;
 }

@@ -63,6 +63,84 @@ function typeIssue(field: string, expected: string, value: unknown): string | nu
   }
 }
 
+function normScalar(x: unknown): string {
+  return toLatinDigits(String(x ?? '')).trim().toLowerCase();
+}
+
+function numericValue(v: unknown): number | undefined {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  return parseFlexibleNumber(v);
+}
+
+/**
+ * Joint rules between sibling fields of ONE record (top level or a nested
+ * object / invoice line). Conservative by construction — each rule names
+ * the exact fields it relates, and fires only when those fields are
+ * declared/present, so legitimate alias spellings keep passing.
+ */
+function checkRecordCrossFields(
+  path: string,
+  rec: SchemaRecord,
+  issues: string[],
+  declared?: SchemaRecord,
+): void {
+  if (issues.length >= 6) return;
+  const label = (f: string) => (path ? `${path}.${f}` : f);
+  const declares = (f: string) => !declared || Object.prototype.hasOwnProperty.call(declared, f);
+
+  // Invoice/purchase document lines (the shared LINES_SCHEMA shape:
+  // productId + quantity + unitPrice, no materialId) cannot carry both
+  // the unit ID and the unit NAME — parseLines rejects it, but only
+  // after the card is minted. Fail at the gate. Other line shapes
+  // (BOM materials, stock adjustments) resolve unitId-first inside
+  // resolveBaseQty and legitimately accept both, so they never trip.
+  const isDocumentLine =
+    declares('productId') && declares('quantity') && declares('unitPrice') && !declares('materialId');
+  if (
+    isDocumentLine
+    && !isMissing(rec.productId)
+    && !isMissing(rec.quantity)
+    && !isMissing(rec.unitId)
+    && !isMissing(rec.unitName)
+  ) {
+    issues.push(`الحقل "${label('unitId')}" و"${label('unitName')}" لا يُمرَّران معاً — اختر واحداً فقط (unitId الدقيق من search.product_units، أو unitName نصاً)`);
+  }
+
+  // Payment allocation without its invoice is meaningless (receipt tools
+  // enforce this inside execute(); catching it here saves the round-trip).
+  const applied = numericValue(rec.amountApplied);
+  if (declares('amountApplied') && declares('invoiceId') && applied !== undefined && applied > 0 && isMissing(rec.invoiceId)) {
+    issues.push(`الحقل "${label('amountApplied')}" يتطلب "${label('invoiceId')}" — للدفعة على الحساب اترك الحقلين فارغين`);
+  }
+}
+
+/**
+ * Top-level joint rules that depend on the tool's declared schema:
+ * a cash invoice/POS sale without its cash box can never book the
+ * treasury leg it promises (the executors already error — this moves the
+ * same truth to the gate, with the search hint, before any card exists).
+ */
+function checkTopLevelCrossFields(
+  properties: SchemaRecord,
+  args: Record<string, unknown>,
+  issues: string[],
+): void {
+  checkRecordCrossFields('', args, issues, properties);
+  if (issues.length >= 6) return;
+  const declares = (f: string) => Object.prototype.hasOwnProperty.call(properties, f);
+
+  if (declares('paymentType') && declares('cashBoxId') && normScalar(args.paymentType) === 'cash' && isMissing(args.cashBoxId)) {
+    issues.push('الحقل "cashBoxId" مطلوب عند paymentType="cash" — استخدم search.cash_boxes أولاً لتحديد الخزنة');
+  }
+
+  if (declares('cashAmount') && declares('cashBoxId')) {
+    const cash = numericValue(args.cashAmount);
+    if (cash !== undefined && cash > 0 && isMissing(args.cashBoxId)) {
+      issues.push('الحقل "cashBoxId" مطلوب عندما يكون الجزء النقدي أكبر من صفر — استخدم search.cash_boxes أولاً');
+    }
+  }
+}
+
 /**
  * Validate `args` against a tool's declared JSON-Schema `parameters`.
  * Returns Arabic issue strings (empty = valid). Never throws.
@@ -89,6 +167,14 @@ export function validateToolArgs(parameters: unknown, args: Record<string, unkno
     checkValue(field, prop, value, issues, 0);
     if (issues.length >= 6) break;
   }
+
+  // Cross-field rules (Phase-2): combinations that are individually
+  // well-typed but jointly meaningless — the exact class the model used to
+  // sail past the schema gate into a late execute() error (or a silent
+  // wrong booking). Schema-driven only: a rule fires solely when the tool
+  // declares the fields it relates, so read/report tools with a
+  // paymentType FILTER are never affected.
+  if (issues.length < 6) checkTopLevelCrossFields(properties, args, issues);
 
   return issues.slice(0, 6);
 }
@@ -170,6 +256,8 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
     const rec = asRecord(value);
     if (!rec) return;
     const nestedProps = asRecord(prop.properties) ?? {};
+    checkRecordCrossFields(path, rec, issues, nestedProps);
+    if (issues.length >= 6) return;
     if (Array.isArray(prop.required)) {
       for (const f of prop.required) {
         if (typeof f === 'string' && isMissing(rec[f])) {

@@ -94,14 +94,18 @@ export async function routeCycleTools(deps: ToolRoutingDeps): Promise<LlmTool[]>
       // Cached hits cost zero tokens — record honestly (no phantom
       // cost); uncached estimates derive from the actual routed text.
       const lastUserMsg = [...deps.getHistory()].reverse().find((m) => m.role === 'user');
-      const estTokens = jevRouted.cached ? 0 : estimateTokensFromText(lastUserMsg ? llmTextOf(lastUserMsg.content) : '');
+      // Phase-2: provider-reported usage wins; cached hits stay honestly zero.
+      const reported = jevRouted.cached ? undefined : jevRouted.usage;
+      const estTokens = jevRouted.cached
+        ? 0
+        : reported?.inputTokens ?? estimateTokensFromText(lastUserMsg ? llmTextOf(lastUserMsg.content) : '');
       recordJevMetric({
         at: Date.now(),
         label: jevRouted.cached ? 'router-cached' : 'router',
         latencyMs,
         inputTokens: estTokens,
-        outputTokens: 0,
-        costUsd: estimateJevCost(estTokens),
+        outputTokens: jevRouted.cached ? 0 : (reported?.outputTokens ?? 0),
+        costUsd: jevRouted.cached ? 0 : (reported?.costUsd ?? estimateJevCost(estTokens)),
         confidence: jevConfidence,
         intent: jevIntent,
         jevUsed: true,

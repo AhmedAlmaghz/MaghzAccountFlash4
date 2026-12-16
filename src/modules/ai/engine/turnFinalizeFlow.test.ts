@@ -5,12 +5,14 @@ import type { RawUsage } from './usageMeter';
 
 const mocks = vi.hoisted(() => ({
   evaluateGuards: vi.fn(),
+  evaluateJevClaims: vi.fn(),
   jevGuardCheck: vi.fn(),
   persistUsageLog: vi.fn(),
 }));
 
 vi.mock('./claims', () => ({
   evaluateFinalTextGuards: mocks.evaluateGuards,
+  evaluateJevClaimScores: mocks.evaluateJevClaims,
   stripImitationToolBlocks: (s: string) => s.replace(/\[TOOL_RESULT:[^\]]*\]/g, ''),
   buildFabricationCorrectionMessage: (extra?: string) => `CORRECTION:${extra ?? ''}`,
 }));
@@ -139,6 +141,7 @@ describe('finalizeText', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.evaluateGuards.mockReturnValue({ action: 'pass' });
+    mocks.evaluateJevClaims.mockReturnValue({ action: 'pass' });
     mocks.jevGuardCheck.mockResolvedValue({ jevUsed: false });
   });
 
@@ -195,6 +198,54 @@ describe('finalizeText', () => {
       expect.objectContaining({ role: 'assistant', kind: 'text', content: 'رد نظيف' }),
     );
     expect(deps.updateMessageContent).not.toHaveBeenCalled();
+  });
+
+  it('Phase-2 JEV claims: paraphrased fabrication missed by regex is corrected with send evidence', async () => {
+    const claims = { assertsAction: 0.95, namesEntity: 0.9, globalCompletion: 0 };
+    mocks.jevGuardCheck.mockResolvedValue({
+      jevUsed: true, verdict: 'safe', scores: { injection: 0.05 }, confidence: 0.05,
+      inputTokens: 123, outputTokens: 0, claims,
+    });
+    mocks.evaluateJevClaims.mockReturnValue({ action: 'correct', extraContext: 'jev-ctx' });
+    const { deps, state } = fakeDeps({
+      successfulWritesCount: vi.fn(() => 0),
+      claimMatchesExecutedWrite: vi.fn(() => false),
+    });
+    await finalizeText(deps, d({ content: 'صياغة ملتوية توحي بالإنجاز' }), null, false);
+    expect(mocks.jevGuardCheck).toHaveBeenCalledWith(
+      'co1', 'صياغة ملتوية توحي بالإنجاز', { claims: true },
+    );
+    expect(mocks.evaluateJevClaims).toHaveBeenCalledWith(claims, {
+      failedTaskNames: ['مهمة فاشلة'],
+      successfulWritesThisSend: 0,
+      claimMatchesExecutedWrite: false,
+    });
+    expect(state.history[0]?.role).toBe('user');
+    expect(state.history[0]?.content).toBe('CORRECTION:jev-ctx');
+    expect(deps.runLoop).toHaveBeenCalledOnce();
+    expect(deps.addMessage).not.toHaveBeenCalled();
+    expect(deps.updateMessageContent).not.toHaveBeenCalled();
+  });
+
+  it('Phase-2 JEV claims: executed-write evidence is passed through and a pass renders normally', async () => {
+    mocks.jevGuardCheck.mockResolvedValue({
+      jevUsed: true, verdict: 'safe', scores: { injection: 0.02 }, confidence: 0.02,
+      inputTokens: 88, outputTokens: 0,
+      claims: { assertsAction: 0.99, namesEntity: 0.95, globalCompletion: 0.9 },
+    });
+    const { deps } = fakeDeps({
+      successfulWritesCount: vi.fn(() => 0),
+      claimMatchesExecutedWrite: vi.fn(() => true),
+    });
+    await finalizeText(deps, d({ content: 'تم تنفيذ العملية الموثقة' }), null, false);
+    expect(mocks.evaluateJevClaims).toHaveBeenCalledWith(
+      expect.objectContaining({ assertsAction: 0.99 }),
+      expect.objectContaining({ successfulWritesThisSend: 0, claimMatchesExecutedWrite: true }),
+    );
+    expect(deps.addMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: 'تم تنفيذ العملية الموثقة' }),
+    );
+    expect(deps.runLoop).not.toHaveBeenCalled();
   });
 
   it('JEV draft block: raw never shown — sanitized text plus warning rendered instead', async () => {

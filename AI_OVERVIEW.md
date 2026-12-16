@@ -1449,6 +1449,60 @@ could not see. Each fix below is pinned by a test that failed before it.
   aiGuards 28 · store+MessageBubble+RichText+AiChatPage+streamStageFlow
   31 · BatchProgressCard 12. Tool count unchanged: 295. Version `0.53.0`.
 
+## 5ao. Phase-41 accuracy — JEV semantic second opinions, cross-field args, reported usage (2026-12-16)
+
+- **Posting intent gets a semantic second opinion.** The deterministic
+  `detectExplicitPostIntent` regex remains first and authoritative (an
+  explicit «رحّلها» never waits on the network), but paraphrases it cannot
+  safely enumerate («اعتمدها نهائياً») now fall through to ONE JEV call in
+  the new `jev/jevPostIntent.ts`: a Choice over post/draft/none plus the
+  companion negation Noul (a Choice always picks something, so "no option
+  fits" needs its own question). JEV may only ADD permission at
+  confidence ≥ 0.75 with negation < 0.35; negation ≥ 0.60 vetoes absolutely;
+  disabled/missing/rejected/transport-failure all degrade to the current
+  fail-safe draft verdict. Wired at the send stamp in `chatEngine.send`,
+  always before any tool can run and always from the user's own words.
+- **Final-text fabrication guard gains semantic paraphrase coverage.**
+  `jevGuardCheck` now accepts `{ claims: true }` and asks three extra
+  Nouls (asserts-action / names-entity / global-completion) in the SAME
+  speculative call as the draft safety guard — no extra round-trip.
+  `finalizeText` asks after the deterministic guard passes and hands the
+  scores to the new pure `evaluateJevClaimScores`, which combines them
+  with this send's successful-write count, matched executed-write
+  evidence and failed ledger items. Thresholds: action+entity
+  ≥ 0.80/0.60 with zero writes and no evidence; global completion
+  ≥ 0.80 over failed tasks (trips even after partial writes, mirroring
+  the deterministic rule); ≥ 0.85 with zero writes and no evidence.
+  Real execution evidence is never overridden. Outer deadline stays 1.5s;
+  any miss falls through to the deterministic verdict.
+- **Cross-field argument validation at the schema gate.** Individually
+  well-typed but jointly meaningless calls now fail before any card is
+  minted: `paymentType="cash"` (or a positive POS `cashAmount`) without
+  `cashBoxId` — only when the tool schema declares both fields, so
+  report filters with a `paymentType` parameter never trip; document
+  lines (shared LINES_SCHEMA shape only: productId+quantity+unitPrice,
+  no materialId) carrying both `unitId` and `unitName`, which
+  `parseLines` would reject late (BOM/stock line shapes that resolve
+  unitId-first legitimately accept both and are not gated); and
+  `amountApplied > 0` without `invoiceId`.
+- **JEV metrics now use provider-reported usage.** The System One result
+  carries `usage.input_tokens` (output is free); the new central
+  `jevUsageFromResult` prefers it everywhere (guard, posting guard,
+  scoring, entity linker, search route, tool router, post-intent) and
+  keeps the local floor estimate only when the transport omitted it —
+  replacing the invented constants (120, live.length*40, 200+15/family).
+  `search-all` is now an operation-latency row with zero tokens so the
+  same call is never charged twice. The p95 latency off-by-one
+  (floor(n·0.95)) is fixed to nearest-rank ceil(0.95n)−1.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `vite
+  build` OK · `vitest --pool=threads`: accuracy core (argValidator +
+  antiFabrication + turnFinalizeFlow + jevMetrics + jevGuard +
+  jevPostIntent + jevSearch + jevScoring) 99 passed · jevToolRouter +
+  jevClient + jevConfig + postGate + postGateFlow + toolRoutingFlow +
+  sendTurnFlow 60 passed · chatEngine + chatEngine.phase0 35 passed ·
+  toolsContract 18 passed (tool count pinned). Tool count unchanged: 295.
+  Version `0.54.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

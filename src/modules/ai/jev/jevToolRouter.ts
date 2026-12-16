@@ -16,6 +16,7 @@ import { getVisibleTools } from '../tools/registry';
 import { getJevConfig } from './jevConfig';
 import { jevSystemOne } from './jevClient';
 import { routeToolsForCycle as legacyRouteToolsForCycle, MAX_ADVERTISED_TOOLS, type RoutedTools } from '../engine/toolRouter';
+import { jevUsageFromResult, type JevReportedUsage } from './jevMetrics';
 
 // ─── Intent taxonomy — 13 buckets covering every domain ────────────────────
 
@@ -94,6 +95,8 @@ export interface JevRouteResult extends RoutedTools {
   jevUsed: boolean;
   /** True when this result came from the per-send cache (no new JEV call). */
   cached?: boolean;
+  /** Provider-reported usage of the routing call (Phase-2); absent on fallback. */
+  usage?: JevReportedUsage;
 }
 
 /**
@@ -214,11 +217,12 @@ export async function jevRouteToolsForCycle(
   const winner = answer.choice as JevIntent;
   const confidence = answer.confidence ?? 0;
   const probs = answer.probabilities ?? {};
+  const usage = jevUsageFromResult(result, { userText });
 
   // Low confidence → fall back to legacy router (don't guess intent)
   if (confidence < LOW_CONFIDENCE) {
     const legacy = legacyRouteToolsForCycle(messages, extraToolNames);
-    const out: JevRouteResult = { ...legacy, intent: winner, probabilities: probs, confidence, jevUsed: true };
+    const out: JevRouteResult = { ...legacy, intent: winner, probabilities: probs, confidence, jevUsed: true, usage };
     setCachedRoute(cacheKey, out);
     return out;
   }
@@ -322,6 +326,7 @@ export async function jevRouteToolsForCycle(
     probabilities: probs,
     confidence,
     jevUsed: true,
+    usage,
   };
   setCachedRoute(cacheKey, out);
   return out;

@@ -16,7 +16,7 @@
  */
 
 import { jevSystemOne } from './jevClient';
-import { estimateJevCost, estimateJevInputTokens, recordJevMetric } from './jevMetrics';
+import { jevUsageFromResult, recordJevMetric } from './jevMetrics';
 import { getJevConfig } from './jevConfig';
 import { deadlineOr } from '../engine/deadline';
 
@@ -372,8 +372,8 @@ export async function jevPostingGuard(
   const confidence = risk?.confidence ?? 0.5;
   const latencyMs = Date.now() - start;
 
-  const estPostingTokens = estimateJevInputTokens({ document: input });
-  recordJevMetric({ at: Date.now(), label: 'posting-guard', latencyMs, inputTokens: estPostingTokens, outputTokens: 0, costUsd: estimateJevCost(estPostingTokens), confidence, jevUsed: true });
+  const postingUsage = jevUsageFromResult(res, { document: input });
+  recordJevMetric({ at: Date.now(), label: 'posting-guard', latencyMs, inputTokens: postingUsage.inputTokens, outputTokens: postingUsage.outputTokens, costUsd: postingUsage.costUsd, confidence, jevUsed: true });
 
   let verdict: PostingVerdict = 'allow';
   let reason = 'الفحص الضوئي سليم — مسموح بالترحيل';
