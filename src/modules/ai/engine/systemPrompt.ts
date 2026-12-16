@@ -4,6 +4,7 @@ import type { ToolDefinition } from '../types';
 import type { Skill } from '../skills/types';
 import { renderSkillsBlock } from '../skills/registry';
 import { localToday } from './dateUtils';
+import { PROMPT_CACHE_BOUNDARY } from '../api/providerPolicy.js';
 
 /**
  * Builds the Arabic system prompt for the assistant, injecting live context:
@@ -253,17 +254,17 @@ export function buildSystemPrompt({ tools, activeSkills = [], liveContext = {}, 
 
   const skillsBlock = renderSkillsBlock(activeSkills);
 
-  return [
+  // Phase-1 prompt-cache layout: EVERY stable block first, then ONE explicit
+  // boundary, then the per-request tail (company/VAT/date/user, task ledger,
+  // pinned memory, triggered skills). Prefix caches (OpenAI/Gemini implicit,
+  // Anthropic/OpenRouter explicit breakpoints in providerPolicy) key on the
+  // unchanged beginning of the prompt — previously the dynamic company date
+  // sat ~200 chars in, so the whole ~22K-char system prompt missed cache on
+  // every turn. Instruction hierarchy is unchanged: it is still one system
+  // message, and the dynamic tail remains part of it.
+  const staticCore = [
     `أنت "مغزى" — المساعد الذكي لنظام maghzaccount-pro، نظام ERP محاسبي متكامل - من تطوير المهندس /أحمد المغز  - شركة Maghz AI.`,
     `تساعد المستخدم في الاستعلام عن البيانات، إنشاء المستندات، التنقل في النظام، وتحليل التقارير.`,
-    ``,
-    renderCompanyContext(company, liveContext, today, `- المستخدم: ${user?.fullName || user?.username || 'غير معروف'} (الدور: ${user?.role ?? 'غير معروف'})`),
-    ``,
-    // سجل المهمة يُحقن مباشرة بعد السياق الحي — المهمة الأصلية تبقى مرئية
-    // في كل دورة مهما نمت الجلسة وسقطت من نافذة السياق (30 رسالة).
-    ledgerBlock,
-    // الحقائق المثبتة (C2) — معتمدة من المستخدم، لا تُطلب مجدداً أبداً.
-    memoryBlock,
     ``,
     TERMINOLOGY_GLOSSARY,
     ``,
@@ -279,6 +280,17 @@ export function buildSystemPrompt({ tools, activeSkills = [], liveContext = {}, 
     SITUATION_TIPS,
     ``,
     RULES,
+  ].filter(Boolean).join('\n');
+
+  const dynamicTail = [
+    renderCompanyContext(company, liveContext, today, `- المستخدم: ${user?.fullName || user?.username || 'غير معروف'} (الدور: ${user?.role ?? 'غير معروف'})`),
+    // سجل المهمة يبقى مرئياً في كل دورة مهما نمت الجلسة وسقطت من نافذة
+    // السياق (30 رسالة) — الآن في الذيل الديناميكي بعد حد التخزين المؤقت.
+    ledgerBlock,
+    // الحقائق المثبتة (C2) — معتمدة من المستخدم، لا تُطلب مجدداً أبداً.
+    memoryBlock,
     skillsBlock,
   ].filter(Boolean).join('\n');
+
+  return dynamicTail ? `${staticCore}${PROMPT_CACHE_BOUNDARY}${dynamicTail}` : staticCore;
 }

@@ -37,7 +37,10 @@ export default function AiChatPage() {
   const company = useAppStore((s) => s.activeCompany);
   const canUse = usePermission('ai.use');
   const canConfigure = usePermission('ai.settings');
-  const messages = useAiStore((s) => s.messages);
+  // Phase-1: subscribe to the COUNT only. The header/toolbar must not
+  // re-render on every streamed chunk; export handlers read the live array
+  // via getState() at click time instead.
+  const messageCount = useAiStore((s) => s.messages.length);
   const sessionId = useAiStore((s) => s.sessionId);
   const isProcessing = useAiStore((s) => s.isProcessing);
   const [configStatus, setConfigStatus] = useState<'loading' | 'configured' | 'not_configured'>('loading');
@@ -115,7 +118,7 @@ export default function AiChatPage() {
     // with no confirmation and no save — unsaved messages since the last
     // autosave would vanish silently. Block while processing; confirm first.
     if (isProcessing) return;
-    if (messages.length > 0 && typeof window !== 'undefined' && !window.confirm(t('ai.clearConfirm'))) return;
+    if (messageCount > 0 && typeof window !== 'undefined' && !window.confirm(t('ai.clearConfirm'))) return;
     getChatEngine().reset();
   };
 
@@ -170,7 +173,7 @@ export default function AiChatPage() {
   // ── Export actions (moved here from the old in-chat header) ────────────────
   const exportJson = useCallback(() => {
     setExportOpen(false);
-    const json = JSON.stringify(messages, null, 2);
+    const json = JSON.stringify(useAiStore.getState().messages, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -178,12 +181,12 @@ export default function AiChatPage() {
     a.download = `ai-chat-${localToday()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [messages]);
+  }, []);
 
   const exportMarkdown = useCallback(() => {
     setExportOpen(false);
     const lines: string[] = [`# ${t('ai.title')}\n`];
-    for (const msg of messages) {
+    for (const msg of useAiStore.getState().messages) {
       const role = msg.role === 'user' ? t('ai.you') || 'You' : t('ai.title');
       if (msg.content) {
         // Defense-in-depth: internal history markers ([TOOL_RESULT:], fenced
@@ -205,7 +208,7 @@ export default function AiChatPage() {
     a.download = `ai-chat-${localToday()}.md`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [messages, t]);
+  }, [t]);
 
   if (!canUse) {
     return (
@@ -281,7 +284,7 @@ export default function AiChatPage() {
     );
   }
 
-  const hasMessages = messages.length > 0;
+  const hasMessages = messageCount > 0;
 
   // ── Shared toolbar buttons ─────────────────────────────────────────────────
   const toolbarButtons = (

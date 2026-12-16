@@ -15,6 +15,9 @@ import {
   validateCallPayload,
   MAX_TOOLS_PER_CALL,
   MAX_TOKEN_BUDGET,
+  PROMPT_CACHE_BOUNDARY,
+  PROMPT_CACHE_MIN_CHARS,
+  resolvePromptCacheMode,
 } from './providerPolicy.js';
 
 /**
@@ -123,6 +126,78 @@ describe('providerPolicy (shared core)', () => {
     expect(on.stream_options).toEqual({ include_usage: true });
     const off = buildChatCompletionBody({ model: 'm', messages: [], stream: true, supportsStreamOptions: false });
     expect(off).not.toHaveProperty('stream_options');
+  });
+
+  // ── Phase-1: endpoint-gated prompt caching ─────────────────────────────
+  // Unknown/custom hosts must keep the plain body byte-for-byte; known
+  // Anthropic/OpenRouter hosts get an explicit breakpoint on the stable
+  // prefix only; OpenAI direct gets a stable routing key. The caller's
+  // messages array is never mutated.
+  it('prompt cache: dialect resolves only for known hosts', () => {
+    expect(resolvePromptCacheMode({ baseUrl: 'https://api.anthropic.com/v1' })).toBe('anthropic-control');
+    expect(resolvePromptCacheMode({ baseUrl: 'https://openrouter.ai/api/v1' })).toBe('anthropic-control');
+    expect(resolvePromptCacheMode({ baseUrl: 'https://api.openai.com/v1' })).toBe('openai-key');
+    expect(resolvePromptCacheMode({ baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' })).toBeNull();
+    expect(resolvePromptCacheMode({ baseUrl: 'http://localhost:11434/v1' })).toBeNull();
+    expect(resolvePromptCacheMode({ baseUrl: 'https://gateway.example.com/v1' })).toBeNull();
+    expect(resolvePromptCacheMode({})).toBeNull();
+    expect(resolvePromptCacheMode({ baseUrl: 'https://api.openai.com/v1', promptCache: false })).toBeNull();
+    expect(resolvePromptCacheMode({ baseUrl: 'https://gateway.example.com/v1', promptCache: 'openai-key' })).toBe('openai-key');
+  });
+
+  it('prompt cache: anthropic-control marks only the static prefix and never mutates input', () => {
+    const staticCore = 'ثابت '.repeat(PROMPT_CACHE_MIN_CHARS);
+    const messages = [
+      { role: 'system', content: `${staticCore}${PROMPT_CACHE_BOUNDARY}السياق الحالي: شركة اختبار` },
+      { role: 'user', content: 'hi' },
+    ];
+    const body = buildChatCompletionBody({
+      model: 'claude-sonnet-4-5', baseUrl: 'https://api.anthropic.com/v1', messages,
+    });
+    const wire = body.messages as Array<{ role: string; content: unknown }>;
+    expect(wire[0].role).toBe('system');
+    const blocks = wire[0].content as Array<{ type: string; text: string; cache_control?: { type: string } }>;
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].cache_control).toEqual({ type: 'ephemeral' });
+    expect(blocks[0].text).toContain('ثابت');
+    expect(blocks[0].text).not.toContain('شركة اختبار');
+    expect(blocks[1].text).toContain('شركة اختبار');
+    expect(blocks[1]).not.toHaveProperty('cache_control');
+    // Caller-owned messages untouched (string content preserved).
+    expect(typeof messages[0].content).toBe('string');
+    expect(messages[0].content).toContain(PROMPT_CACHE_BOUNDARY.trim());
+  });
+
+  it('prompt cache: short or unannotated systems stay plain', () => {
+    const messages = [{ role: 'system', content: 'قصير' }, { role: 'user', content: 'hi' }];
+    const body = buildChatCompletionBody({
+      model: 'claude-sonnet-4-5', baseUrl: 'https://api.anthropic.com/v1', messages,
+    });
+    expect(body.messages).toBe(messages);
+  });
+
+  it('prompt cache: openai-key is stable for the same prefix and opt-out removes it', () => {
+    const messages = [{ role: 'system', content: 'stable instructions' }, { role: 'user', content: 'hi' }];
+    const a = buildChatCompletionBody({ model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', messages });
+    const b = buildChatCompletionBody({ model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', messages });
+    expect(a.prompt_cache_key).toBe(b.prompt_cache_key);
+    expect(String(a.prompt_cache_key)).toMatch(/^maghz-api\.openai\.com-[0-9a-f]{8}$/);
+    const off = buildChatCompletionBody({ model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', messages, promptCache: false });
+    expect(off).not.toHaveProperty('prompt_cache_key');
+    const custom = buildChatCompletionBody({ model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1', messages, promptCacheKey: 'tenant-42' });
+    expect(custom.prompt_cache_key).toBe('tenant-42');
+  });
+
+  it('prompt cache: unknown hosts receive the plain body (no cache fields, no content rewrite)', () => {
+    const messages = [
+      { role: 'system', content: `${'ثابت '.repeat(PROMPT_CACHE_MIN_CHARS)}${PROMPT_CACHE_BOUNDARY}السياق` },
+    ];
+    const body = buildChatCompletionBody({
+      model: 'llama3.1', baseUrl: 'http://localhost:11434/v1', messages,
+    });
+    expect(body.messages).toBe(messages);
+    expect(body).not.toHaveProperty('prompt_cache_key');
+    expect(body).not.toHaveProperty('cache_control');
   });
 
   it('resolveDefaultModel: explicit wins, then host preset, then global', () => {

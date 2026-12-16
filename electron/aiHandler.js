@@ -20,6 +20,27 @@ import {
 // exact code against PGlite. See api/_lib/batchQueueCore.js header.
 import * as batchCore from '../api/_lib/batchQueueCore.js';
 
+// Phase-1: one pooled HTTP dispatcher for every provider/JEV fetch in the
+// main process. Node's default global agent keeps sockets only ~4s, so the
+// sequential tool-loop turns (search → write → resume) paid a fresh DNS/TCP/
+// TLS handshake on most cycles. Undici is a direct production dependency;
+// the dynamic import is deliberate belt-and-braces — if a packaged build
+// somehow lacks it, the default dispatcher still serves every request.
+let providerDispatcherInstalled = false;
+function installProviderDispatcher() {
+  if (providerDispatcherInstalled) return;
+  providerDispatcherInstalled = true;
+  import('undici')
+    .then(({ Agent, setGlobalDispatcher }) => {
+      setGlobalDispatcher(new Agent({
+        connections: 16,
+        keepAliveTimeout: 60_000,
+        keepAliveMaxTimeout: 600_000,
+      }));
+    })
+    .catch(() => { providerDispatcherInstalled = false; });
+}
+
 /**
  * AI Harness — LLM proxy (Electron main process).
  *
@@ -46,6 +67,8 @@ const FALLBACK_PROVIDER_SETTING = 'ai.fallback_provider';
 const FALLBACK_BASE_URL_SETTING = 'ai.fallback_base_url';
 const FALLBACK_MODEL_SETTING = 'ai.fallback_model';
 const FALLBACK_KEY_SETTING = 'ai.fallback_api_key';
+/** Phase-1 prompt-cache switch: only the literal 'false' disables. */
+const PROMPT_CACHE_SETTING = 'ai.prompt_cache_enabled';
 
 const DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 // Default model (kept in sync with src/modules/ai/api/browserBridge.ts and
@@ -112,6 +135,10 @@ async function readAiSettings(companyId) {
   const map = {};
   for (const row of result.rows) map[row.key] = row.value;
   return map;
+}
+
+function isPromptCacheEnabled(settings) {
+  return !settings || settings[PROMPT_CACHE_SETTING] !== 'false';
 }
 
 async function upsertAiSetting(companyId, key, value) {
@@ -357,10 +384,10 @@ async function callSystemOne({ baseUrl, apiKey, model, state, questions, timeout
   }
 }
 
-async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, temperature, maxTokens, timeoutMs }) {
+async function callChatCompletion({ baseUrl, apiKey, model, messages, tools, temperature, maxTokens, promptCache, timeoutMs }) {
   // Phase-25: shared body builder (reasoning models get
   // max_completion_tokens and no temperature — the legacy shape 400s).
-  const body = buildChatCompletionBodyMain({ model, messages, tools, temperature, maxTokens });
+  const body = buildChatCompletionBodyMain({ model, baseUrl, promptCache, messages, tools, temperature, maxTokens });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs ?? REQUEST_TIMEOUT_MS);
@@ -469,10 +496,11 @@ async function* callChatCompletionStream({
   tools,
   temperature,
   maxTokens,
+  promptCache,
   timeoutMs,
 }) {
   const body = buildChatCompletionBodyMain({
-    model, messages, tools, temperature, maxTokens, stream: true,
+    model, baseUrl, promptCache, messages, tools, temperature, maxTokens, stream: true,
   });
 
   const controller = new AbortController();
@@ -787,6 +815,7 @@ function parseMessageAttachments(raw) {
 // so one user can never read or tamper with another user's chats or keys.
 
 export function registerAiHandlers() {
+  installProviderDispatcher();
   // Get current AI configuration for the caller's company (key masked).
   // P3 fix: was `settings.view` while the route guard requires `ai.settings`
   // and chat callers only have `ai.use`. Allow either AI permission so both
@@ -837,6 +866,7 @@ export function registerAiHandlers() {
             const n = Number(settings['ai.token_budget_per_session']);
             return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
           })(),
+          promptCacheEnabled: isPromptCacheEnabled(settings),
           hasFallbackKey: Boolean(decryptApiKey(settings[FALLBACK_KEY_SETTING])),
           maskedFallbackKey: maskKey(decryptApiKey(settings[FALLBACK_KEY_SETTING])),
           fallbackProvider: settings[FALLBACK_PROVIDER_SETTING] || null,
@@ -860,7 +890,7 @@ export function registerAiHandlers() {
       }
       if (!auth.ok) return { success: false, error: auth.error };
       const companyId = auth.session.user.companyId;
-      const { provider, baseUrl, model, apiKey, enabled, tokenBudget, revokeKey } = payload;
+      const { provider, baseUrl, model, apiKey, enabled, tokenBudget, promptCacheEnabled, revokeKey } = payload;
 
       // Phase-25 VALIDATE-FIRST (both transports): an invalid token budget
       // must reject BEFORE anything is written — the old ordering persisted
@@ -916,6 +946,9 @@ export function registerAiHandlers() {
         // 0/null = unlimited. Validated above (validate-first) — plain write.
         const n = tokenBudget === null ? 0 : Math.floor(Number(tokenBudget));
         await upsertAiSetting(companyId, 'ai.token_budget_per_session', String(n));
+      }
+      if (promptCacheEnabled !== undefined) {
+        await upsertAiSetting(companyId, PROMPT_CACHE_SETTING, promptCacheEnabled ? 'true' : 'false');
       }
 
       if (typeof apiKey === 'string' && apiKey.trim()) {
@@ -1071,6 +1104,7 @@ export function registerAiHandlers() {
         tools,
         temperature,
         maxTokens,
+        promptCache: isPromptCacheEnabled(settings),
       });
       if (completion.success) {
         return completion;
@@ -1100,6 +1134,7 @@ export function registerAiHandlers() {
         tools,
         temperature,
         maxTokens,
+        promptCache: isPromptCacheEnabled(settings),
       });
       if (second.success) {
         return { success: true, data: { ...second.data, failoverFrom: host } };
@@ -1263,6 +1298,7 @@ export function registerAiHandlers() {
           tools,
           temperature,
           maxTokens,
+          promptCache: isPromptCacheEnabled(settings),
         });
         for await (const chunk of stream) {
           // Renderer moved on (stop button / watchdog timeout) or the window

@@ -46,7 +46,27 @@ export interface ChatCompletionBodyOptions {
   reasoningEffort?: string;
   stream?: boolean;
   supportsStreamOptions?: boolean;
+  /** Endpoint used to resolve the prompt-caching dialect (Phase-1). */
+  baseUrl?: string;
+  /** false disables caching fields; a mode string forces one; true/auto resolves by endpoint. */
+  promptCache?: boolean | 'anthropic-control' | 'openai-key';
+  /** Explicit OpenAI cache-routing key; derived from the static prefix when omitted. */
+  promptCacheKey?: string;
 }
+
+/** Boundary between the stable system-prompt prefix and its dynamic tail. */
+export const PROMPT_CACHE_BOUNDARY: string;
+/** Minimum system-prefix size worth an explicit cache breakpoint. */
+export const PROMPT_CACHE_MIN_CHARS: number;
+
+/**
+ * Explicit prompt-caching dialect for an endpoint, or null for the plain
+ * body. Known hosts only — custom gateways never receive cache fields.
+ */
+export function resolvePromptCacheMode(opts?: {
+  baseUrl?: string;
+  promptCache?: boolean | 'anthropic-control' | 'openai-key';
+}): 'anthropic-control' | 'openai-key' | null;
 
 export function buildChatCompletionBody(opts: ChatCompletionBodyOptions): Record<string, unknown>;
 

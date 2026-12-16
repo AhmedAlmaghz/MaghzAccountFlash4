@@ -550,6 +550,8 @@
       "tokenBudget": "Session token budget",
       "tokenBudgetPlaceholder": "e.g. 200000 (empty for unlimited)",
       "tokenBudgetHint": "Max total tokens per chat session — warning at 80%, honest stop at 100%. Zero or empty = unlimited.",
+      "promptCache": "Prompt caching",
+      "promptCacheHint": "Sends cache markers for the stable system-prompt prefix only, with Anthropic, OpenRouter and OpenAI — faster and cheaper when the provider has a cache hit. Disable it if your gateway rejects the new fields.",
       "tokenUsage": "Usage {usage}",
       "fallbackTitle": "Fallback provider",
       "fallbackSubtitle": "Tried once when the primary fails transiently (429/503/529) — saved with the form above",

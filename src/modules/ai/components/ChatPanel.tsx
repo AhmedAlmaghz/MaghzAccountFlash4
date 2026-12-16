@@ -55,10 +55,20 @@ export function ChatPanel() {
     if (companyId) getChatEngine().ensureCompanyScope(companyId);
   }, [companyId]);
 
-  // Auto-scroll to bottom on new messages
+  // Phase-1 smart stick-to-bottom: follow new content only while the reader
+  // is already near the bottom. Scrolling up to re-read history during a
+  // long stream must not yank the viewport back on every chunk.
+  const stickToBottomRef = useRef(true);
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  }, []);
+
+  // Auto-scroll to bottom on new messages (when stuck)
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) {
+    if (el && stickToBottomRef.current) {
       requestAnimationFrame(() => {
         el.scrollTop = el.scrollHeight;
       });
@@ -167,6 +177,8 @@ export function ChatPanel() {
   const renderedMessages = hiddenCount > 0 ? visibleMessages.slice(-renderLimit) : visibleMessages;
 
   const handleSend = useCallback(async (text: string, attachments: PreparedAttachment[] = []) => {
+    // A fresh user turn always re-sticks to the bottom.
+    stickToBottomRef.current = true;
     await engine.send(text, attachments);
   }, [engine]);
 
@@ -331,7 +343,7 @@ export function ChatPanel() {
         </div>
       )}
       {/* Messages scroll area — centered column, full width on mobile */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto min-h-0">
+      <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto min-h-0">
         <div className="max-w-3xl w-full mx-auto px-3 sm:px-4 py-4 space-y-5">
           {hiddenCount > 0 && (
             <div className="flex justify-center">
@@ -348,6 +360,7 @@ export function ChatPanel() {
               key={msg.id}
               message={msg}
               onConfirm={handleConfirm}
+              streaming={isProcessing && idx + hiddenCount === lastAssistantIndex}
               isLastAssistant={idx + hiddenCount === lastAssistantIndex && !isProcessing}
               onRegenerate={idx + hiddenCount === lastAssistantIndex && !isProcessing ? handleRegenerate : undefined}
               suggestions={idx + hiddenCount === lastAssistantIndex ? lastAssistantSuggestions : undefined}

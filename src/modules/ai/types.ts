@@ -96,6 +96,14 @@ export interface AiPublicConfig {
   browserDisabled: boolean;
   /** Session token budget (B2): max total tokens per chat session; null/0 = unlimited. */
   tokenBudget: number | null;
+  /**
+   * Phase-1 prompt caching: when true (default), known Anthropic/OpenRouter/
+   * OpenAI endpoints receive explicit cache markers/routing keys for the
+   * stable system-prompt prefix. Unknown/custom gateways never receive them
+   * regardless; this switch is the escape hatch for a known host whose
+   * gateway rejects the fields.
+   */
+  promptCacheEnabled: boolean;
   /** Fallback provider presence (B3): a second key is stored (masked below). */
   hasFallbackKey: boolean;
   maskedFallbackKey: string | null;
@@ -118,6 +126,8 @@ export interface AiSaveConfigPayload {
   revokeKey?: boolean;
   /** Session token budget (B2): 0/null = unlimited. */
   tokenBudget?: number | null;
+  /** Phase-1 prompt caching switch (see AiPublicConfig.promptCacheEnabled). */
+  promptCacheEnabled?: boolean;
   /** Fallback provider (B3): second route tried once on transient primary failure. */
   fallbackProvider?: string;
   fallbackBaseUrl?: string;

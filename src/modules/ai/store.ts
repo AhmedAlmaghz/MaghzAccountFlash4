@@ -42,12 +42,18 @@ export const useAiStore = create<AiChatState>()((set) => ({
     return id;
   },
 
+  // Phase-1: a no-op update returns the SAME state (and the same messages
+  // array reference), so subscribers selecting `messages` do not re-render
+  // for a flush that changed nothing. Changed updates copy the array once
+  // and replace only the target bubble object.
   updateMessageContent: (messageId, content) =>
-    set((state) => ({
-      messages: state.messages.map((m) =>
-        m.id === messageId ? { ...m, content } : m
-      ),
-    })),
+    set((state) => {
+      const idx = state.messages.findIndex((m) => m.id === messageId);
+      if (idx < 0 || state.messages[idx].content === content) return state;
+      const messages = state.messages.slice();
+      messages[idx] = { ...messages[idx], content };
+      return { messages };
+    }),
 
   removeMessage: (messageId) =>
     set((state) => ({
@@ -60,13 +66,19 @@ export const useAiStore = create<AiChatState>()((set) => ({
     })),
 
   updateToolCall: (messageId, patch) =>
-    set((state) => ({
-      messages: state.messages.map((m) =>
-        m.id === messageId && m.toolCall ? { ...m, toolCall: { ...m.toolCall, ...patch } } : m
-      ),
-    })),
+    set((state) => {
+      const idx = state.messages.findIndex((m) => m.id === messageId && m.toolCall);
+      if (idx < 0) return state;
+      const current = state.messages[idx].toolCall!;
+      const changed = Object.entries(patch).some(([k, v]) => !Object.is(current[k as keyof PendingToolCall], v));
+      if (!changed) return state;
+      const messages = state.messages.slice();
+      messages[idx] = { ...messages[idx], toolCall: { ...current, ...patch } };
+      return { messages };
+    }),
 
-  setProcessing: (value) => set({ isProcessing: value }),
+  setProcessing: (value) =>
+    set((state) => (state.isProcessing === value ? state : { isProcessing: value })),
 
   clearMessages: () => set({ messages: [], isProcessing: false, sessionId: null }),
 

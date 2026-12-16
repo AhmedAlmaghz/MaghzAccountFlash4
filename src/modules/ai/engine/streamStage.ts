@@ -108,20 +108,34 @@ export async function drainStreamingStage(
     });
 
     const chunks: LlmStreamChunk[] = [];
-    // Incremental accumulation + rAF-throttled flushes: re-joining
-    // every chunk was O(n²) and each chunk triggered a full
-    // message-list render.
+    // Incremental accumulation + throttled flushes: re-joining every chunk
+    // was O(n²) and each chunk triggered a full message-list render.
+    // Phase-1: cap placeholder paints at ~10fps — imperceptible for
+    // typewriter text, ~6x fewer store writes / markdown-safe strips, and
+    // the final text is always rendered from the completed response.
     const sid = streamingId;
-    let flushScheduled = false;
+    const FLUSH_MIN_MS = 100;
+    let flushPending = false;
+    let lastFlushAt = 0;
+    const visibleStreamingContent = () =>
+      // stripImitationToolBlocks only ever removes bracketed markers; skip
+      // the regex scan entirely on the overwhelmingly common plain path.
+      contentAcc.includes('[') ? stripImitationToolBlocks(contentAcc) : contentAcc;
     const scheduleFlush = () => {
-      if (flushScheduled) return;
-      flushScheduled = true;
+      if (flushPending) return;
+      flushPending = true;
       const run = () => {
-        flushScheduled = false;
-        deps.updateMessageContent(sid, stripImitationToolBlocks(contentAcc));
+        flushPending = false;
+        lastFlushAt = Date.now();
+        deps.updateMessageContent(sid, visibleStreamingContent());
       };
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
-      else setTimeout(run, 16);
+      const fire = () => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+        else run();
+      };
+      const wait = Math.max(0, FLUSH_MIN_MS - (Date.now() - lastFlushAt));
+      if (wait > 0) setTimeout(fire, wait);
+      else fire();
     };
 
     // Stream watchdog: race the drain against a hard ceiling. A stuck

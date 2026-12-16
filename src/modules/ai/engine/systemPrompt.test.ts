@@ -218,7 +218,8 @@ describe('buildSystemPrompt', () => {
     const prompt = buildSystemPrompt({ tools: [] });
     expect(prompt).toContain('لا تطلب من المستخدم إعادة إرسال');
     expect(prompt).toContain('ممنوع تكرار الإنشاء');
-    expect(prompt).toContain('استأنف من نقطة التوقف');
+    expect(prompt).toContain('ثم استأنف نفس الدفعة');
+    expect(prompt).toContain('لا تبدأ من الصفر');
   });
 
   // ── الحقائق المثبتة (C2 — long-term memory) ───────────────────────────────
@@ -244,5 +245,33 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('ai.remember_fact');
     expect(prompt).toContain('ai.recall_facts');
     expect(prompt).toContain('ai.forget_fact');
+  });
+
+  // ── Phase-1: cache-friendly layout ─────────────────────────────────────
+  // The stable core (glossary/model/rules) must precede the dynamic tail
+  // (company context, ledger, memory, skills): prefix caches key on the
+  // unchanged beginning, and a per-request date at character ~200 used to
+  // invalidate the whole system prompt every turn.
+  it('puts the stable core before the dynamic tail behind one cache boundary', () => {
+    useAppStore.setState({ activeCompany: { id: 'c1', name: 'شركة الترتيب', currency: 'YER' } });
+    const prompt = buildSystemPrompt({
+      tools: [],
+      ledgerBlock: 'سجل-مهمة-اختبار',
+      memoryBlock: 'ذاكرة-مثبتة-اختبار',
+    });
+    const rulesAt = prompt.indexOf('قواعد صارمة');
+    const boundaryAt = prompt.indexOf('--- السياق الديناميكي الحالي ---');
+    const companyAt = prompt.indexOf('شركة الترتيب');
+    const ledgerAt = prompt.indexOf('سجل-مهمة-اختبار');
+    const memoryAt = prompt.indexOf('ذاكرة-مثبتة-اختبار');
+    expect(rulesAt).toBeGreaterThan(-1);
+    expect(boundaryAt).toBeGreaterThan(rulesAt);
+    expect(companyAt).toBeGreaterThan(boundaryAt);
+    expect(ledgerAt).toBeGreaterThan(boundaryAt);
+    expect(memoryAt).toBeGreaterThan(boundaryAt);
+    // Exactly one boundary — the provider builder splits on it.
+    expect(prompt.split('--- السياق الديناميكي الحالي ---')).toHaveLength(2);
+    // The static core itself is large enough to matter for prefix caching.
+    expect(boundaryAt).toBeGreaterThan(5_000);
   });
 });

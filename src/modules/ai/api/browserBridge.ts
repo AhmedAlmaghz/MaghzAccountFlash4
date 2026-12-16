@@ -70,6 +70,8 @@ const BROWSER_DISABLED_SETTING = 'ai.browser_disabled';
 const BROWSER_DISABLED_ERROR = 'وضع المتصفح للذكاء الاصطناعي معطّل لهذه الشركة — فعّله من إعدادات الذكاء الاصطناعي أو استخدم تطبيق سطح المكتب';
 /** Session token budget (B2): total tokens per chat session; 0/missing = unlimited. */
 const BUDGET_SETTING = 'ai.token_budget_per_session';
+/** Phase-1 prompt-cache switch: only the literal 'false' disables. */
+const PROMPT_CACHE_SETTING = 'ai.prompt_cache_enabled';
 /** Fallback provider (B3): tried ONCE when the primary fails transiently. */
 const FALLBACK_PROVIDER_SETTING = 'ai.fallback_provider';
 const FALLBACK_BASE_URL_SETTING = 'ai.fallback_base_url';
@@ -79,6 +81,10 @@ const FALLBACK_KEY_SETTING = 'ai.fallback_api_key';
 function readTokenBudget(settings: Record<string, string>): number | null {
   const n = Number(settings[BUDGET_SETTING]);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;
+}
+
+function isPromptCacheEnabled(settings: Record<string, string>): boolean {
+  return settings[PROMPT_CACHE_SETTING] !== 'false';
 }
 
 // ─── Provider call budget ────────────────────────────────────────────────────
@@ -397,6 +403,8 @@ interface CallOptions {
   tools?: LlmTool[];
   temperature?: number;
   maxTokens?: number;
+  /** Phase-1 prompt-cache switch (settings ai.prompt_cache_enabled). */
+  promptCache?: boolean;
   timeoutMs?: number;
   /** Fallback route for B3 failover (raw partial config; plan decides). */
   fallback?: { provider?: string; baseUrl?: string; model?: string; apiKey?: string };
@@ -406,6 +414,8 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
   // Phase-25: shared body builder (reasoning models adapted per-model).
   const body = buildChatCompletionBody({
     model: opts.model,
+    baseUrl: opts.baseUrl,
+    promptCache: opts.promptCache,
     messages: opts.messages,
     tools: opts.tools,
     temperature: opts.temperature,
@@ -547,9 +557,11 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
   // The old code built it once with the primary model and reused it on
   // the fallback host — a different-model fallback (the normal case)
   // sent an unknown model name and 404'd.
-  const makeBody = (model: string): Record<string, unknown> =>
+  const makeBody = (model: string, baseUrl: string): Record<string, unknown> =>
     buildChatCompletionBody({
       model,
+      baseUrl,
+      promptCache: opts.promptCache,
       messages: opts.messages,
       tools: opts.tools,
       temperature: opts.temperature,
@@ -568,7 +580,7 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify(makeBody(model)),
+      body: JSON.stringify(makeBody(model, baseUrl)),
       signal: controller.signal,
     });
   const fallbackPlan = () => {
@@ -930,6 +942,7 @@ export const browserAiBridge = {
           keyStorage: apiKey ? storage : storage === 'foreign-envelope' ? 'foreign-envelope' : 'none',
           browserDisabled: isBrowserDisabled(settings),
           tokenBudget: readTokenBudget(settings),
+          promptCacheEnabled: isPromptCacheEnabled(settings),
           hasFallbackKey: !!fallbackKey,
           maskedFallbackKey: maskKey(fallbackKey),
           fallbackProvider: fallbackCfg.provider || null,
@@ -977,6 +990,9 @@ export const browserAiBridge = {
         // 0/null = unlimited. Validated above (validate-first) — plain write.
         const n = payload.tokenBudget === null ? 0 : Math.floor(Number(payload.tokenBudget));
         await upsertAiSetting(companyId, BUDGET_SETTING, String(n));
+      }
+      if (payload.promptCacheEnabled !== undefined) {
+        await upsertAiSetting(companyId, PROMPT_CACHE_SETTING, payload.promptCacheEnabled ? 'true' : 'false');
       }
       // Revocation deletes the row entirely (rotation = revoke here, then
       // paste the new provider-side key). Runs before apiKey handling so a
@@ -1142,6 +1158,7 @@ export const browserAiBridge = {
         tools: payload.tools,
         temperature: payload.temperature,
         maxTokens: payload.maxTokens,
+        promptCache: isPromptCacheEnabled(settings),
       };
       const first = await callChatCompletion({ ...attempt, apiKey });
       if (first.success) {
@@ -1248,6 +1265,7 @@ export const browserAiBridge = {
           tools: payload.tools,
           temperature: payload.temperature,
           maxTokens: payload.maxTokens,
+          promptCache: isPromptCacheEnabled(settings),
           streamId: payload.streamId,
           fallback: await readFallbackConfig(payload.companyId, settings),
         });

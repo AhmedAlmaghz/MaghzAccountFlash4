@@ -1391,6 +1391,64 @@ could not see. Each fix below is pinned by a test that failed before it.
   runToolCallsFlow + registry 58 · providerDefaults + browserBridge +
   preloadParity 25 · packagingGate 7. Tool count: 295. Version `0.52.2`.
 
+## 5an. Phase-40 performance — prompt caching, pooled fetch, streaming paints (2026-12-16)
+
+- **Cache-friendly system prompt.** `buildSystemPrompt` now emits every
+  stable block first (identity, glossary, accounting model, style, tool
+  inventory, usage guide, tips, rules) and only then — behind the shared
+  `PROMPT_CACHE_BOUNDARY` — the per-request tail (company/VAT/date/user,
+  task ledger, pinned memory, triggered skills). Previously the dynamic
+  company context sat ~200 chars in, so any prefix cache missed from the
+  first changed byte on every turn. Same single system message, same
+  content, new order: pinned by a layout test (stable core &gt; 5K chars
+  before the one boundary; dynamic markers after it).
+- **Endpoint-gated explicit caching** in the shared body builder
+  (`api/_lib/providerPolicy.js`). `resolvePromptCacheMode` resolves a
+  dialect ONLY for known hosts: Anthropic direct + OpenRouter get an
+  explicit `cache_control` breakpoint on the stable prefix block (the
+  dynamic tail rides as a second, uncached text block; OpenRouter
+  translates the marker for OpenAI models too), OpenAI direct gets a
+  stable derived `prompt_cache_key`. Unknown/custom gateways receive the
+  plain body byte-for-byte — free provider choice stays safe. Caller
+  messages are never mutated. Covered by unit tests (dialect resolution,
+  prefix-only marking, short-system no-op, key stability/opt-out).
+- **Prompt-cache switch** (`ai.prompt_cache_enabled`, default on): plumbed
+  through both transports' get/save-config, the settings UI (ar/en), and
+  every primary+fallback attempt (complete and stream). It is the escape
+  hatch for a known host whose gateway rejects the cache fields.
+- **Pooled provider fetch in Electron main.** `undici` is now a direct
+  production dependency (it previously existed only transitively via
+  jsdom/@electron/get, so it could not be relied on in the packaged app).
+  `registerAiHandlers` installs one global Agent (16 connections,
+  60s keep-alive) for all main-process provider/JEV fetches — the Node
+  default agent's ~4s socket lifetime forced a fresh DNS/TCP/TLS handshake
+  on most tool-loop cycles. The import is dynamic and failure-tolerant:
+  a build without the package keeps the default dispatcher instead of
+  failing startup.
+- **Streaming paint cost.** The placeholder flush is now capped at ~10fps
+  (was: every rAF) and skips the imitation-marker regex unless a `[`
+  appears. The chat store returns the identical state/array reference for
+  no-op content/tool-call/processing updates and copies only the touched
+  bubble otherwise. `AiChatPage` subscribes to the message COUNT and reads
+  the live array via `getState()` in export actions, so the header no
+  longer re-renders per chunk. `ChatPanel` sticks to the bottom only while
+  the reader is near it (a fresh send re-sticks). The streaming bubble
+  renders plain pre-wrap text and promotes to RichText on completion;
+  `RichText` memoizes its block parse; speech prep is memoized/skipped
+  while streaming, and copy/speech timers are cleaned up per bubble.
+- **One batch-header poller.** `BatchProgressCard` instances previously
+  each ran their own sequential `listBatches()` loop; a single shared
+  module loop now fetches headers once per tick and fans them out (per-card
+  detail reloads on terminal flip/new failures unchanged).
+- Deliberately NOT done here: the single-call JEV preamble (guard+router
+  in one System One request). It needs the router's intent cache re-keyed
+  on the guard's view of the turn and is disabled-by-default anyway; it
+  stays a Phase-2 candidate behind the golden measurement.
+- Verification: `tsc -b` 0 · `eslint` 0/0 · providerPolicy+systemPrompt+
+  promptBudget 49 · AiSettingsPage+browserBridge+providerDefaults+
+  aiGuards 28 · store+MessageBubble+RichText+AiChatPage+streamStageFlow
+  31 · BatchProgressCard 12. Tool count unchanged: 295. Version `0.53.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
