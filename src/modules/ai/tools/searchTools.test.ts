@@ -45,6 +45,7 @@ vi.mock('@/modules/accounting/api', () => ({
     getReceiptVouchersPaginated: vi.fn(),
     getPaymentVouchersPaginated: vi.fn(),
     getTransactionsPaginated: vi.fn(),
+    searchAccounts: vi.fn(),
   },
 }));
 
@@ -69,6 +70,8 @@ vi.mock('@/modules/manufacturing/api', () => ({
 vi.mock('@/modules/hr/api', () => ({
   hrApi: {
     getEmployeesPaginated: vi.fn(),
+    getAttendance: vi.fn(),
+    getAttendancePaginated: vi.fn(),
     getLeavesPaginated: vi.fn(),
     getEndOfServicesPaginated: vi.fn(),
     getPayrollRunsPaginated: vi.fn(),
@@ -268,7 +271,7 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       // Regression (chat transcript): user asked "سند صرف سداد اشتراك الانترنت".
       // Old behavior: substring filter `name.includes("اشتراك انترنت")` failed
       // against "مصروفات الإنترنت والاتصالات" → "لا توجد نتائج".
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [
           makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' }),
@@ -282,7 +285,7 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('ranks exact name matches above token-only matches', async () => {
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [
           makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' }),
@@ -296,19 +299,31 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('matches accounts by code prefix', async () => {
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' })],
       });
 
       const result = await findTool('search.accounts').execute({ query: '51103' }, ctx);
       expect((result as { matches: { id: string }[] }).matches[0]?.id).toBe('a1');
+      // Phase-53: server pass answered — the full chart was never fetched.
+      expect(accountingApi.searchAccounts).toHaveBeenCalledWith('c1', '51103');
+      expect(accountingApi.getAccounts).not.toHaveBeenCalled();
     });
 
     it('suggests suitable expense accounts when nothing matches', async () => {
       // Regression (chat): "سداد اشتراك الانترنت" with NO internet account in
       // the chart → the agent should receive fallback expense suggestions and
       // post on the most suitable one instead of dead-ending.
+      // Phase-53: server pass returns only the expense leaves; the fuzzy
+      // miss then triggers the full-tree fallback (same suggestions).
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
+        success: true,
+        data: [
+          makeAccount({ id: 'a1', code: '52101', nameAr: 'رواتب الموظفين' }),
+          makeAccount({ id: 'a2', code: '52201', nameAr: 'مصروفات الإيجار' }),
+        ],
+      });
       vi.mocked(accountingApi.getAccounts).mockResolvedValue({
         success: true,
         data: [
@@ -687,6 +702,41 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       expect(result.matches.map((m) => m.id)).toContain('tr-deep');
       expect(inventoryApi.getStockTransfers).not.toHaveBeenCalled();
       expect(inventoryApi.getStockTransfersPaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'TR-0009' });
+    });
+
+    it('Phase-52: attendance by employee name (no date) searches across months and finds deep records', async () => {
+      vi.mocked(hrApi.getAttendancePaginated).mockImplementation(async (
+        _c: string, _p: number, _s: number, filters?: { search?: string },
+      ) => (filters?.search
+        ? {
+            success: true,
+            data: { items: [{ id: 'at-deep', employeeName: 'أحمد سالم', date: '2024-03-15', status: 'present', checkIn: '08:00', checkOut: '16:00' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }
+        : {
+            success: true,
+            data: { items: [{ id: 'at-recent', employeeName: 'خالد عمر', date: '2026-12-01', status: 'present', checkIn: '08:00', checkOut: '16:00' }], total: 1, page: 1, pageSize: 200, totalPages: 1 },
+          }) as never);
+
+      const result = (await findTool('search.attendance').execute({ query: 'أحمد سالم' }, ctx)) as {
+        matches: Array<{ id: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('at-deep');
+      expect(hrApi.getAttendance).not.toHaveBeenCalled();
+      expect(hrApi.getAttendancePaginated).toHaveBeenCalledWith('c1', 1, 200, { search: 'أحمد سالم' });
+    });
+
+    it('Phase-52: attendance with a date token stays on the month-directed fetch', async () => {
+      vi.mocked(hrApi.getAttendance).mockResolvedValue({
+        success: true,
+        data: [{ id: 'at-month', employeeName: 'أحمد سالم', date: '2024-03-15', status: 'late', checkIn: '09:30', checkOut: '16:00' }],
+      } as never);
+
+      const result = (await findTool('search.attendance').execute({ query: 'حضور أحمد 2024-03-15' }, ctx)) as {
+        matches: Array<{ id: string }>;
+      };
+      expect(result.matches.map((m) => m.id)).toContain('at-month');
+      expect(hrApi.getAttendance).toHaveBeenCalledWith('c1', 3, 2024);
+      expect(hrApi.getAttendancePaginated).not.toHaveBeenCalled();
     });
 
     it('Phase-48: empty query browses the head instead of erroring (both tools)', async () => {

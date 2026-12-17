@@ -757,7 +757,7 @@ const SQL_MODULE_TABLE_RULES = [
   },
   // stock is touched by the POS checkout batch (ensure rows + decrement) —
   // same cross-module write precedent as stock_movements below.
-  { module: 'inventory', tables: ['stock', 'stock_adjustments', 'warehouse_transfers', 'warehouse_transfer_lines', 'inventory_layers'], writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'pos.create', 'pos.post'] },
+  { module: 'inventory', tables: ['stock', 'stock_adjustments', 'stock_adjustment_lines', 'warehouse_transfers', 'warehouse_transfer_lines', 'inventory_layers'], writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'pos.create', 'pos.post'] },
   // Warehouses & stock movements are touched by cross-module posting flows:
   // completing a work order books material consumption (out) and finished
   // goods (in) against the first warehouse; POS checkout decrements stock
@@ -825,14 +825,14 @@ const SQL_MODULE_TABLE_RULES = [
 const TABLE_TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
 const WRITE_TARGET_PATTERN = /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+([a-z_][a-z0-9_]*)/gi;
 const CTE_NAME_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
-const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set']);
+const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set', 'unnest']);
 const RAW_SQL_FORBIDDEN_TABLES = new Set();
 const RAW_SQL_APPEND_ONLY_TABLES = new Set(['audit_logs']);
 const RAW_SQL_CHILD_TABLES = new Set([
   'product_product_categories', 'warehouse_transfer_lines', 'quotation_lines',
   'sales_invoice_lines', 'sales_return_lines', 'purchase_invoice_lines',
   'purchase_order_lines', 'purchase_return_lines', 'bom_lines',
-  'work_order_consumptions', 'payroll_lines',
+  'work_order_consumptions', 'payroll_lines', 'stock_adjustment_lines',
 ]);
 const RAW_SQL_TENANT_TABLES = new Set(
   SQL_MODULE_TABLE_RULES.flatMap((rule) => rule.tables).filter((table) => !RAW_SQL_CHILD_TABLES.has(table)),
@@ -849,6 +849,7 @@ const RAW_SQL_CHILD_PARENT_RULES = new Map([
   ['bom_lines', { parentTable: 'boms', foreignKey: 'bom_id' }],
   ['work_order_consumptions', { parentTable: 'work_orders', foreignKey: 'work_order_id' }],
   ['payroll_lines', { parentTable: 'payroll_runs', foreignKey: 'payroll_run_id' }],
+  ['stock_adjustment_lines', { parentTable: 'stock_adjustments', foreignKey: 'adjustment_id' }],
 ]);
 const RAW_SQL_FORBIDDEN_COLUMN_PATTERN = /\b(?:password_hash|secret|private_key|api_key)\b/i;
 const DELETE_AS_EDIT_TABLES = new Set([
@@ -856,6 +857,7 @@ const DELETE_AS_EDIT_TABLES = new Set([
   'purchase_invoice_lines', 'purchase_order_lines', 'purchase_return_lines',
   'bom_lines', 'work_order_consumptions', 'payroll_lines',
   'product_product_categories', 'warehouse_transfer_lines', 'pos_payments',
+  'stock_adjustment_lines',
 ]);
 const FINANCIAL_UPDATE_RULES = new Map([
   ['sales_invoices', { permission: 'sales.post', fields: /\b(?:status|paid_amount|base_currency_paid|payment_type|subtotal|discount_amount|vat_amount|total_amount)\b/ }],
@@ -880,9 +882,26 @@ function extractTableNames(sql) {
   const normalized = String(sql || '').toLowerCase();
   const ctes = new Set();
   for (const m of normalized.matchAll(CTE_NAME_PATTERN)) ctes.add(m[1]);
+  // Phase-54: defined aliases — EXTRACT(YEAR FROM NOW()) / FROM a.date
+  // must not read the function/alias as a table. Collect FROM/JOIN and
+  // subquery aliases first; a capture followed by '.' is a qualified
+  // column ref when it is an alias, else schema.table -> table.
+  const aliases = new Set();
+  for (const m of normalized.matchAll(/\b(?:from|join)\s+(?:lateral\s+)?([a-z_][a-z0-9_]*)(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?/gi)) {
+    if (m[2] && !['on', 'where', 'group', 'order', 'limit', 'offset', 'left', 'right', 'inner', 'join', 'union'].includes(m[2])) aliases.add(m[2]);
+  }
+  for (const m of normalized.matchAll(/\)\s+(?:as\s+)?([a-z_][a-z0-9_]*)/gi)) aliases.add(m[1]);
   const names = new Set();
   for (const m of normalized.matchAll(TABLE_TARGET_PATTERN)) {
-    const name = m[1];
+    let name = m[1];
+    if (ctes.has(name) || SQL_NON_TABLE_TOKENS.has(name)) continue;
+    const after = normalized[m.index + m[0].length];
+    if (after === '(') continue; // function in FROM/JOIN position (unnest(...), now() via EXTRACT)
+    if (after === '.') {
+      if (aliases.has(name)) continue; // qualified column via alias: EXTRACT(MONTH FROM a.date)
+      const mm = /^\.([a-z_][a-z0-9_]*)/.exec(normalized.slice(m.index + m[0].length));
+      if (mm) name = mm[1]; // schema-qualified ref: schema.table -> table
+    }
     if (ctes.has(name) || SQL_NON_TABLE_TOKENS.has(name)) continue;
     names.add(name);
   }
@@ -1631,6 +1650,32 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            ORDER BY a.code`,
       params: [session.user.companyId, p.ownedByUserId ? String(p.ownedByUserId) : null],
     }),
+  });
+
+  // Phase-53: server-side account search for the AI tool — token-OR ILIKE
+  // matches (≤200) UNION active leaf EXPENSE accounts (≤500 suggestion pool).
+  registerRpc('accounting.searchAccounts', {
+    paramCount: null,
+    compose: (p, session) => {
+      const tokens = [...new Set((Array.isArray(p.tokens) ? p.tokens : [])
+        .map((t) => String(t).trim())
+        .filter((t) => t.length >= 2))].slice(0, 8);
+      const params = [session.user.companyId];
+      const tokenConds = tokens.map((t) => {
+        params.push(`%${t}%`);
+        const i = params.length;
+        return `(a.code ILIKE $${i} OR a.name_ar ILIKE $${i} OR a.name_en ILIKE $${i})`;
+      });
+      const matchCond = tokenConds.length ? `(${tokenConds.join(' OR ')})` : 'false';
+      return {
+        sql: `SELECT * FROM (
+          (SELECT a.* FROM accounts a WHERE a.company_id = $1::uuid AND ${matchCond} LIMIT 200)
+          UNION ALL
+          (SELECT a.* FROM accounts a WHERE a.company_id = $1::uuid AND a.type = 'expense' AND a.is_group = false AND a.is_active = true LIMIT 500)
+        ) s`,
+        params,
+      };
+    },
   });
 
   // accounting.createAccount — 12 columns, not 9.
@@ -2553,7 +2598,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // came with it are gone. The caller derives the display number from the
   // bumped sequence row.
   registerRpc('core.getNextDocumentNumber', {
-    paramCount: 1,
+    paramCount: 3,
     validate: (p) => {
       if (!KNOWN_DOC_TYPES.has(String(p.documentType || ''))) throw new Error('unknown documentType');
     },
@@ -3745,7 +3790,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // loop over two INSERTs, so a failure on the second left a half-written
   // country/timezone pair; unnest makes the pair a single round trip.
   registerRpc('tax.setContext', {
-    paramCount: 2,
+    paramCount: 3,
     compose: (p, session) => {
       const entries = (Array.isArray(p.entries) ? p.entries : []).map((e) => ({
         key: String(e && e.key),
@@ -5969,6 +6014,41 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              ORDER BY a.date DESC`,
       params: [session.user.companyId, Number(p.month), Number(p.year)],
     }),
+  });
+
+  // Phase-52: paginated attendance across all months (window + server
+  // search) — same total_count LEFT JOIN LATERAL shape as the other paged reads.
+  registerRpc('hr.getAttendancePaginated', {
+    paramCount: 6,
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
+      const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      const status = typeof p.status === 'string' && p.status ? p.status : null;
+      const employeeId = UUID_FILTER(p.employeeId);
+      const search = TEXT_FILTER(p.search);
+      return {
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                  FROM (SELECT COUNT(*)::int AS total_count
+                          FROM attendance a JOIN employees e ON a.employee_id = e.id
+                         WHERE a.company_id = $1::uuid
+                  AND ($2::text IS NULL OR a.status = $2)
+                  AND ($3::uuid IS NULL OR a.employee_id = $3)
+                  AND ($4::text IS NULL OR e.full_name ILIKE $4 OR a.status ILIKE $4 OR a.date::text ILIKE $4)) c
+                  LEFT JOIN LATERAL (
+                    SELECT * FROM (
+                      SELECT a.*, e.full_name AS employee_name
+                        FROM attendance a JOIN employees e ON a.employee_id = e.id
+                       WHERE a.company_id = $1::uuid
+                  AND ($2::text IS NULL OR a.status = $2)
+                  AND ($3::uuid IS NULL OR a.employee_id = $3)
+                  AND ($4::text IS NULL OR e.full_name ILIKE $4 OR a.status ILIKE $4 OR a.date::text ILIKE $4)
+                      ORDER BY a.date DESC
+                      LIMIT $5 OFFSET $6
+                    ) _p
+                  ) pg ON true`,
+        params: [session.user.companyId, status, employeeId, search, limit, offset],
+      };
+    },
   });
 
   // hr.saveAttendance — fetch-then-upsert inside one transaction. `attendance`

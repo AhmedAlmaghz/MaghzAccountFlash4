@@ -180,6 +180,32 @@ describe('memoryTools (C2)', () => {
     expect(facts[facts.length - 1].text).toBe('حقيقة رقم 0');
   });
 
+  it('Phase-51: relevant OLD fact wins an inject slot over fresh irrelevant ones', async () => {
+    // 10 facts: the discount policy is the OLDEST (outside freshest-8);
+    // nine newer fillers crowd it out under the old selection.
+    const rows = [
+      settingRow('ai.memory.policy', JSON.stringify({ text: 'سياسة خصم العملاء الدائم خمسة بالمئة', createdAt: '2025-01-01T00:00:00.000Z' })),
+      ...Array.from({ length: 9 }, (_, i) =>
+        settingRow(
+          `ai.memory.f${i}`,
+          JSON.stringify({ text: `حقيقة عامة رقم ${i} عن أمور روتينية`, createdAt: `2026-02-${String(i + 1).padStart(2, '0')}T00:00:00.000Z` }),
+        ),
+      ),
+    ];
+    getSettings.mockResolvedValue({ success: true, data: rows });
+
+    // Without userText: freshest-8 behavior is unchanged (policy evicted).
+    const blind = (await loadMemoryBlock('c1'))!;
+    expect(blind).not.toContain('سياسة خصم العملاء');
+
+    // With the request text: the relevant policy fact is injected FIRST
+    // (selected), freshest fill the remaining slots, cap still 8 lines.
+    const aware = (await loadMemoryBlock('c1', undefined, 'ما نسبة خصم العملاء الدائم؟'))!;
+    expect(aware).toContain('سياسة خصم العملاء الدائم خمسة بالمئة');
+    const factLines = aware.split('\n').filter((l) => l.startsWith('- '));
+    expect(factLines).toHaveLength(8);
+  });
+
   it('Phase-3: ownership — facts inject only for their owner; legacy facts stay company-wide', async () => {
     getSettings.mockResolvedValue({
       success: true,

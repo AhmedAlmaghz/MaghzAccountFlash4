@@ -85,16 +85,57 @@ function visibleTo(fact: MemoryFact, userId?: string): boolean {
 }
 
 /**
+ * Relevance of a fact to a query — the Phase-3/6 blend (normalized token
+ * overlap + char-trigram Jaccard). Shared by ai.recall_facts ranking and
+ * (Phase-51) auto-inject selection so the two can never drift.
+ */
+export function scoreFactRelevance(query: string, factText: string): { score: number; tokenScore: number; triScore: number } {
+  const nq = normalizeArabic(query.toLowerCase());
+  const qTokens = [...new Set(nq.split(/\s+/).filter((t) => t.length >= 2))];
+  const nt = normalizeArabic(factText.toLowerCase());
+  const hits = qTokens.filter((t) => nt.includes(t)).length;
+  const tokenScore = qTokens.length ? hits / qTokens.length : 0;
+  const trigrams = (s: string): Set<string> => {
+    const padded = `  ${s} `;
+    const out = new Set<string>();
+    for (let i = 0; i + 3 <= padded.length; i++) out.add(padded.slice(i, i + 3));
+    return out;
+  };
+  const qTri = trigrams(nq);
+  const fTri = trigrams(nt);
+  let inter = 0;
+  for (const t of qTri) if (fTri.has(t)) inter++;
+  const triScore = qTri.size && fTri.size ? inter / (qTri.size + fTri.size - inter) : 0;
+  return { score: 0.6 * tokenScore + 0.4 * triScore, tokenScore, triScore };
+}
+
+/**
  * Render the auto-injected prompt block (null = nothing pinned).
  * Best-effort by design: unreadable store ⇒ no block, never an error.
+ * Phase-51: with a userText, relevant facts are selected FIRST (the
+ * freshest-8 window could evict the one fact this request needs);
+ * remaining slots fill with the freshest facts, rendered oldest→newest.
  */
-export async function loadMemoryBlock(companyId: string, userId?: string): Promise<string | null> {
+export async function loadMemoryBlock(companyId: string, userId?: string, userText?: string): Promise<string | null> {
   const all = await loadMemoryFacts(companyId);
   const facts = userId ? all.filter((f) => visibleTo(f, userId)) : all;
   if (facts.length === 0) return null;
+  let selected = facts.slice(-INJECT_MAX_FACTS);
+  if (userText?.trim() && facts.length > INJECT_MAX_FACTS) {
+    const scored = facts
+      .map((f) => ({ f, ...scoreFactRelevance(userText, f.text) }))
+      .filter((s) => s.tokenScore > 0 || s.triScore >= 0.3)
+      .sort((a, b) => b.score - a.score || b.f.createdAt.localeCompare(a.f.createdAt));
+    if (scored.length > 0) {
+      const picked = scored.slice(0, INJECT_MAX_FACTS).map((s) => s.f);
+      const pickedIds = new Set(picked.map((f) => f.id));
+      const fill = facts.filter((f) => !pickedIds.has(f.id)).slice(-(INJECT_MAX_FACTS - picked.length));
+      selected = [...picked, ...fill].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }
+  }
   const lines: string[] = [];
   let used = 0;
-  for (const f of facts.slice(-INJECT_MAX_FACTS)) {
+  for (const f of selected) {
     const line = `- ${f.text}`;
     if (used + line.length > INJECT_MAX_CHARS) break;
     lines.push(line);
@@ -185,29 +226,10 @@ export const memoryTools: ToolDefinition[] = [
       // the single-token special case), recency breaks ties.
       // Phase-6 blend: + char-trigram Jaccard so spelling variants and
       // word-order variants rank sanely (semantic-lite, no embeddings dep).
-      const nq = normalizeArabic(q.toLowerCase());
-      const qTokens = [...new Set(nq.split(/\s+/).filter((t) => t.length >= 2))];
-      const trigrams = (s: string): Set<string> => {
-        const padded = `  ${s} `;
-        const out = new Set<string>();
-        for (let i = 0; i + 3 <= padded.length; i++) out.add(padded.slice(i, i + 3));
-        return out;
-      };
-      const qTri = trigrams(nq);
-      const jaccard = (a: Set<string>, b: Set<string>): number => {
-        if (a.size === 0 || b.size === 0) return 0;
-        let inter = 0;
-        for (const x of a) if (b.has(x)) inter++;
-        return inter / (a.size + b.size - inter);
-      };
+      // Phase-51: the blend lives in scoreFactRelevance, shared with the
+      // auto-inject selection in loadMemoryBlock.
       const scored = facts
-        .map((f) => {
-          const nt = normalizeArabic(f.text.toLowerCase());
-          const hits = qTokens.filter((t) => nt.includes(t)).length;
-          const tokenScore = qTokens.length ? hits / qTokens.length : 0;
-          const triScore = jaccard(qTri, trigrams(nt));
-          return { f, score: 0.6 * tokenScore + 0.4 * triScore, tokenScore, triScore };
-        })
+        .map((f) => ({ f, ...scoreFactRelevance(q, f.text) }))
         .filter((s) => s.tokenScore > 0 || s.triScore >= 0.3)
         .sort((a, b) => b.score - a.score || b.f.createdAt.localeCompare(a.f.createdAt));
       return { facts: scored.slice(0, 50).map((s) => s.f), totalFacts: facts.length };

@@ -128,7 +128,7 @@ const SQL_MODULE_TABLE_RULES = [
     tables: ['products', 'product_types', 'product_categories', 'product_product_categories', 'product_units'],
     readPermissions: ['inventory.view', 'inventory.own', 'pos.view', 'pos.own'],
   },
-  { module: 'inventory', tables: ['stock', 'stock_adjustments', 'warehouse_transfers', 'warehouse_transfer_lines', 'inventory_layers'], writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'pos.create', 'pos.post'] },
+  { module: 'inventory', tables: ['stock', 'stock_adjustments', 'stock_adjustment_lines', 'warehouse_transfers', 'warehouse_transfer_lines', 'inventory_layers'], writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'pos.create', 'pos.post'] },
   { module: 'inventory', tables: ['warehouses'], readAny: true, writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post'] },
   { module: 'inventory', tables: ['stock', 'stock_movements', 'warehouses'], writePermissions: ['inventory.create', 'inventory.edit', 'inventory.post', 'manufacturing.create', 'manufacturing.edit', 'manufacturing.post', 'pos.create', 'pos.post'] },
   {
@@ -176,14 +176,14 @@ const SQL_MODULE_TABLE_RULES = [
 const TABLE_TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
 const WRITE_TARGET_PATTERN = /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+([a-z_][a-z0-9_]*)/gi;
 const CTE_NAME_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
-const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set']);
+const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set', 'unnest']);
 const RAW_SQL_FORBIDDEN_TABLES = new Set();
 const RAW_SQL_APPEND_ONLY_TABLES = new Set(['audit_logs']);
 const RAW_SQL_CHILD_TABLES = new Set([
   'product_product_categories', 'warehouse_transfer_lines', 'quotation_lines',
   'sales_invoice_lines', 'sales_return_lines', 'purchase_invoice_lines',
   'purchase_order_lines', 'purchase_return_lines', 'bom_lines',
-  'work_order_consumptions', 'payroll_lines',
+  'work_order_consumptions', 'payroll_lines', 'stock_adjustment_lines',
 ]);
 const RAW_SQL_TENANT_TABLES = new Set(
   SQL_MODULE_TABLE_RULES.flatMap((rule) => rule.tables).filter((table) => !RAW_SQL_CHILD_TABLES.has(table)),
@@ -200,6 +200,7 @@ const RAW_SQL_CHILD_PARENT_RULES = new Map([
   ['bom_lines', { parentTable: 'boms', foreignKey: 'bom_id' }],
   ['work_order_consumptions', { parentTable: 'work_orders', foreignKey: 'work_order_id' }],
   ['payroll_lines', { parentTable: 'payroll_runs', foreignKey: 'payroll_run_id' }],
+  ['stock_adjustment_lines', { parentTable: 'stock_adjustments', foreignKey: 'adjustment_id' }],
 ]);
 const RAW_SQL_FORBIDDEN_COLUMN_PATTERN = /\b(?:password_hash|secret|private_key|api_key)\b/i;
 const DELETE_AS_EDIT_TABLES = new Set([
@@ -207,6 +208,7 @@ const DELETE_AS_EDIT_TABLES = new Set([
   'purchase_invoice_lines', 'purchase_order_lines', 'purchase_return_lines',
   'bom_lines', 'work_order_consumptions', 'payroll_lines',
   'product_product_categories', 'warehouse_transfer_lines', 'pos_payments',
+  'stock_adjustment_lines',
 ]);
 const FINANCIAL_UPDATE_RULES = new Map([
   ['sales_invoices', { permission: 'sales.post', fields: /\b(?:status|paid_amount|base_currency_paid|payment_type|subtotal|discount_amount|vat_amount|total_amount)\b/ }],
@@ -228,9 +230,26 @@ function extractTableNames(sql) {
   const normalized = String(sql || '').toLowerCase();
   const ctes = new Set();
   for (const m of normalized.matchAll(CTE_NAME_PATTERN)) ctes.add(m[1]);
+  // Phase-54: defined aliases — EXTRACT(YEAR FROM NOW()) / FROM a.date
+  // must not read the function/alias as a table. Collect FROM/JOIN and
+  // subquery aliases first; a capture followed by '.' is a qualified
+  // column ref when it is an alias, else schema.table -> table.
+  const aliases = new Set();
+  for (const m of normalized.matchAll(/\b(?:from|join)\s+(?:lateral\s+)?([a-z_][a-z0-9_]*)(?:\s+(?:as\s+)?([a-z_][a-z0-9_]*))?/gi)) {
+    if (m[2] && !['on', 'where', 'group', 'order', 'limit', 'offset', 'left', 'right', 'inner', 'join', 'union'].includes(m[2])) aliases.add(m[2]);
+  }
+  for (const m of normalized.matchAll(/\)\s+(?:as\s+)?([a-z_][a-z0-9_]*)/gi)) aliases.add(m[1]);
   const names = new Set();
   for (const m of normalized.matchAll(TABLE_TARGET_PATTERN)) {
-    const name = m[1];
+    let name = m[1];
+    if (ctes.has(name) || SQL_NON_TABLE_TOKENS.has(name)) continue;
+    const after = normalized[m.index + m[0].length];
+    if (after === '(') continue; // function in FROM/JOIN position (unnest(...), now() via EXTRACT)
+    if (after === '.') {
+      if (aliases.has(name)) continue; // qualified column via alias: EXTRACT(MONTH FROM a.date)
+      const mm = /^\.([a-z_][a-z0-9_]*)/.exec(normalized.slice(m.index + m[0].length));
+      if (mm) name = mm[1]; // schema-qualified ref: schema.table -> table
+    }
     if (ctes.has(name) || SQL_NON_TABLE_TOKENS.has(name)) continue;
     names.add(name);
   }

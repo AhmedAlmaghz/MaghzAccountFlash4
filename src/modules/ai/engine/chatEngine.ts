@@ -335,7 +335,9 @@ class ChatEngine {
         recordRequest: (t) => this.ledger.recordRequest(t),
         renderLedger: () => this.ledger.render(),
         fetchLiveContext: () => this.fetchLiveContext(),
-        loadMemoryBlock: () => loadMemoryBlock(this.ctx.companyId, this.ctx.userId),
+        // Phase-51: relevance-aware inject — facts matching THIS request
+        // win slots over merely-fresh ones.
+        loadMemoryBlock: () => loadMemoryBlock(this.ctx.companyId, this.ctx.userId, text),
         resolveEntities: (requests) => resolveEntities(requests, this.ctx.companyId),
         resetCycleState: ({ tokenBudget, plannedWriteTool }) => {
           this.iterationCount = 0;

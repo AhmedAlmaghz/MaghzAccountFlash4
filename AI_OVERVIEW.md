@@ -1800,6 +1800,150 @@ could not see. Each fix below is pinned by a test that failed before it.
   suite updated for status-transient 500 retries). Tool count
   unchanged: 295. Version `0.62.0`.
 
+## 5ax. Phase-50 streaming same-host retry — pre-chunk recovery completed in both transports (2026-12-17)
+
+- **Phase-49's deliberate scope limit, now closed.** The streaming path
+  kept only its pre-chunk cross-host failover; a transient 429/503 or a
+  fast connect reset on the primary therefore still failed the turn
+  whenever no fallback route was configured. Both transports now apply
+  the SAME shared policy (`sameHostRetryDelayMs`, Retry-After honored
+  ≤5s, skipped after >20s elapsed or any abort) exactly once, strictly
+  PRE-CHUNK: browser `runStream` retries after a connect throw and
+  after a transient HTTP response before any body is read (the
+  already-buffered first text still feeds the message-regex backstop);
+  the Electron handler retries `runWith(primary)` when the generator
+  throws before `emitted` flips, with stop/window-gone re-checked
+  after the delay before burning the retry. Post-chunk failures remain
+  unresumable by design — no chunk is ever replayed.
+- **Status threading:** the Electron stream generator now attaches
+  `status`/`retryAfterMs` to its thrown errors so the handler applies
+  the identical status-first classification as the completion path and
+  the browser stream; handler failover classification also moved from
+  message-regex to the shared `isTransientProviderFailure`.
+- **Metering unchanged:** one acquired hourly stamp covers primary +
+  same-host retry + failover; failed streams still refund exactly once
+  (the budget suite's fetch count for a persistently-500 stream is now
+  3 calls — attempt + retry + the follow-up success — with the budget
+  assertion itself unchanged).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/aiHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: browserBridge 14 passed (incl. 429→SSE
+  same-host recovery and the updated failed-stream count). Tool count
+  unchanged: 295. Version `0.63.0`.
+
+## 5ay. Phase-51 relevance-aware memory injection — the needed fact beats fresh fillers (2026-12-17)
+
+- **Selection, not just budget.** The auto-injected memory block was
+  capped (freshest 8 facts / 1200 chars) but selected purely by recency:
+  with 100 pinned facts, the one fact the current request actually
+  needs (a standing discount policy, a consignor rule) aged out of the
+  freshest-8 window and the model answered without it — while eight
+  irrelevant recent facts rode along. `loadMemoryBlock` now accepts
+  the current user text: when visible facts exceed the inject cap,
+  relevant facts (same token-overlap + trigram blend ai.recall_facts
+  has used since Phase-3/6, now extracted as the shared
+  `scoreFactRelevance` helper so ranking and injection cannot drift)
+  are picked first and remaining slots fill with the freshest — still
+  rendered oldest→newest, still fenced as untrusted data, still capped.
+  Without user text (session restore path) behavior is byte-identical
+  to the freshest-8 rule.
+- **Wiring:** `chatEngine.send` passes its raw text into the memory
+  load; restore keeps the freshness-only selection (the next send
+  rebuilds with relevance anyway).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: memoryTools 13 passed (incl.
+  oldest-relevant-fact injection + unchanged blind behavior) ·
+  chatEngine.phase0 2 passed. Tool count unchanged: 295. Version
+  `0.64.0`.
+
+## 5az. Phase-52 attendance across months — paginated endpoint + dual-mode tool (2026-12-17)
+
+- **Gap:** `search.attendance` fetched exactly one month — the current
+  month, or the month of a YYYY-MM-DD token in the query (the Phase P2
+  fix). A name-only query ("حضور أحمد") therefore searched only this
+  month and silently missed every older record.
+- **New endpoint:** `hrApi.getAttendancePaginated` on both transports
+  (fallback COUNT+page queries with the employees join the search
+  condition references; Electron RPC `hr.getAttendancePaginated` in the
+  total_count LEFT JOIN LATERAL shape with appended status/employee/
+  search parameters; preload channel, adapter payload type and e2e
+  implementation added). Search matches employee name, status or date
+  text (ILIKE), newest first.
+- **Tool split by intent:** a date token keeps the precise
+  month-directed `getAttendance` fetch (whole-month fuzzy recall);
+  without a date, the tool runs the newest-200 paginated window in
+  parallel with the server search pass and merges deduped — older
+  attendance by employee name/status is findable again, at the usual
+  one extra indexed query.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 31 passed (incl. cross-month deep
+  hit + date-token month path) · preloadParity 5 passed. Tool count
+  unchanged: 295. Version `0.65.0`.
+
+## 5ba. Phase-53 server-side account search — the chart is no longer downloaded per search (2026-12-17)
+
+- **Gap:** `search.accounts` (always-advertised, called constantly)
+  fetched the ENTIRE chart of accounts via `getAccounts` on every call
+  and flattened it in the renderer — fine for hundreds of accounts,
+  wasteful and slow for thousands, and pure repeated payload.
+- **New endpoint** `accountingApi.searchAccounts(companyId, query)` on
+  both transports: token-OR ILIKE matches over code/name_ar/name_en
+  (≤200) UNION active leaf EXPENSE accounts (≤500 — the suggestion pool
+  the tool's fallback needs), one statement, in the Electron RPC
+  `accounting.searchAccounts` (dynamic token parameters, paramCount
+  null) and the fallback query builder; preload channel, adapter
+  payload type and e2e implementation added. The chart UI keeps using
+  the full-tree `getAccounts` untouched.
+- **Tool behavior preserved exactly on the miss path:** the server set
+  is fuzzy-ranked in JS as before (multi-word token requests still find
+  non-substring names via the imported expense pool); only when fuzzy
+  yields nothing does the tool fetch the full tree — so typo tolerance
+  over the whole chart is never lost, it just stops being the default
+  cost. Expense-suggestion fallback operates on whichever set answered.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: searchTools 31 passed (incl. server-path assertion — full
+  chart not fetched on a hit) · preloadParity 5 passed. Tool count
+  unchanged: 295. Version `0.66.0`.
+
+## 5bb. Phase-54 SQL-guard coverage audit — three latent desktop-PG breakages fixed (2026-12-17)
+
+- **Audit method:** every table referenced by renderer SQL and by every
+  registered RPC's composed SQL in `electron/dbHandler.js` was checked
+  against `SQL_MODULE_TABLE_RULES` (both guards' table sets were first
+  verified identical, 138=138). Three real defects surfaced — all the
+  Phase-39 class (works on PGlite, dies on ElectronPG/relay):
+- **`stock_adjustment_lines` was missing everywhere it needed to be:**
+  not in either guard's module rules, not in RAW_SQL_CHILD_TABLES, the
+  child-parent map, or DELETE_AS_EDIT_TABLES — while
+  `inventory.getStockAdjustments` (and Phase-48's paginated variant)
+  embeds a lines subquery, so both RPCs threw "SQL operation not
+  permitted" on desktop PG. Registered in all four places in BOTH
+  guards (parent `stock_adjustments`, fk `adjustment_id`).
+- **`extractTableNames` misread two SQL idioms as tables:** `EXTRACT(YEAR
+  FROM NOW())` captured `now`, and `EXTRACT(MONTH FROM a.date)` captured
+  the alias `a` — breaking `core.getNextDocumentNumber` and
+  `hr.getAttendance` authorization. The extractor (both files) now
+  collects FROM/JOIN and subquery aliases first, skips alias-qualified
+  column refs, resolves schema-qualified refs to the table after the
+  dot, and skips function names in FROM position (`unnest(...)` also
+  joined SQL_NON_TABLE_TOKENS for the `tax.setContext` insert).
+- **Wrong parameter counts:** `tax.setContext` declared paramCount 2
+  for 3 params and `core.getNextDocumentNumber` declared 1 for 3 — the
+  RPC wrapper rejected both before SQL ever ran. Corrected to 3/3.
+- **Regression pin:** new `src/test/sqlGuardCoverage.test.ts` exercises
+  the relay guard live (EXTRACT/unnest/schema cases, adjustments
+  coverage) and pins the dbHandler mirror statically (registrations,
+  paramCounts, child registries). A full-RPC sweep script was used for
+  the audit itself; remaining extractor noise in it is CTE/alias
+  artifacts, verified absent from the real guard path.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler OK · `vite build` OK · `vitest
+  --pool=forks`: sqlGuardCoverage 4 passed · relaySeedGuard +
+  desktopRawSqlGate 10 passed. Tool count unchanged: 295. Version
+  `0.67.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

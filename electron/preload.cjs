@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('electronDB', {
   // to a fixed SQL statement and reuses the same auth/RBAC surface.
   accounting: {
     getAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.getAccounts', { ...payload, sessionToken }),
+    searchAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.searchAccounts', { ...payload, sessionToken }),
     createAccount: (payload) => ipcRenderer.invoke('db:rpc:accounting.createAccount', { ...payload, sessionToken }),
     getLedger: (payload) => ipcRenderer.invoke('db:rpc:accounting.getLedger', { ...payload, sessionToken }),
     getTransactions: (payload) => ipcRenderer.invoke('db:rpc:accounting.getTransactions', { ...payload, sessionToken }),
@@ -249,6 +250,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     updateEmployee: (payload) => ipcRenderer.invoke('db:rpc:hr.updateEmployee', { ...payload, sessionToken }),
     deleteEmployee: (payload) => ipcRenderer.invoke('db:rpc:hr.deleteEmployee', { ...payload, sessionToken }),
     getAttendance: (payload) => ipcRenderer.invoke('db:rpc:hr.getAttendance', { ...payload, sessionToken }),
+    getAttendancePaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getAttendancePaginated', { ...payload, sessionToken }),
     saveAttendance: (payload) => ipcRenderer.invoke('db:rpc:hr.saveAttendance', { ...payload, sessionToken }),
     getPayrollRuns: (payload) => ipcRenderer.invoke('db:rpc:hr.getPayrollRuns', { ...payload, sessionToken }),
     getPayrollRunsPaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getPayrollRunsPaginated', { ...payload, sessionToken }),

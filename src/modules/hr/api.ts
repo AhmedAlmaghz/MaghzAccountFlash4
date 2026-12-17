@@ -577,6 +577,66 @@ export const hrApi = {
     }
   },
 
+  // Phase-52: paginated attendance across ALL months (window + server
+  // search) — the month-scoped getAttendance above remains for the
+  // date-directed path; name/status lookups without a date use this.
+  async getAttendancePaginated(
+    companyId: string,
+    page: number = 1,
+    pageSize: number = 25,
+    filters?: { status?: string; employeeId?: string; search?: string }
+  ): Promise<PaginatedQueryResult<AttendanceRecord>> {
+    try {
+      const cidValidation = validateInput(companyIdSchema, companyId);
+      if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      const { page: p, pageSize: ps, offset } = clampPageArgs(page, pageSize);
+      if (isElectronPg()) {
+        const result = await invokeHrRpc('getAttendancePaginated', {
+          page: p,
+          pageSize: ps,
+          status: filters?.status ?? null,
+          employeeId: filters?.employeeId ?? null,
+          search: filters?.search ?? null,
+        });
+        if (!result.success) return { success: false, error: result.error };
+        const { rows, total } = splitPagedRpcRows(result.rows);
+        return { success: true, data: paginatedResult(rows.map((r: Record<string, unknown>) => mapAttendanceRow(r)), total, p, ps) };
+      }
+      const adapter = await getDbAdapter();
+      const conditions: string[] = ['a.company_id = $1'];
+      const params: unknown[] = [companyId];
+      if (filters?.status) {
+        params.push(filters.status);
+        conditions.push(`a.status = $${params.length}`);
+      }
+      if (filters?.employeeId) {
+        params.push(filters.employeeId);
+        conditions.push(`a.employee_id = $${params.length}`);
+      }
+      if (filters?.search) {
+        params.push(`%${filters.search}%`);
+        conditions.push(`(e.full_name ILIKE $${params.length} OR a.status ILIKE $${params.length} OR a.date::text ILIKE $${params.length})`);
+      }
+      const where = conditions.join(' AND ');
+      const countResult = await adapter.query(
+        `SELECT COUNT(*)::int AS total FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE ${where}`,
+        params
+      );
+      const total = Number(countResult.rows?.[0]?.total || 0);
+      params.push(ps);
+      params.push(offset);
+      const dataResult = await adapter.query(
+        `SELECT a.*, e.full_name as employee_name FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE ${where} ORDER BY a.date DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      );
+      if (!dataResult.success) return { success: false, error: dataResult.error };
+      const items = (dataResult.rows || []).map((r: Record<string, unknown>) => mapAttendanceRow(r));
+      return { success: true, data: paginatedResult(items, total, p, ps) };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
   async saveAttendance(records: Omit<AttendanceRecord, 'id'>[], _userId?: string): Promise<{ success: boolean; error?: string }> {
     try {
       if (records.length === 0) return { success: true };

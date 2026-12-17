@@ -334,17 +334,27 @@ export const searchTools: ToolDefinition[] = [
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
       if (!query) return { error: 'نص البحث مطلوب' };
-      const res = await accountingApi.getAccounts(ctx.companyId);
+      // Phase-53: server-side token search (matches ∪ leaf expenses)
+      // instead of downloading the whole chart per call. On a fuzzy
+      // miss the full tree is fetched as before — typo recall preserved.
+      const res = await accountingApi.searchAccounts(ctx.companyId, query);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const flat = flattenAccounts(res.data);
+      let flat = res.data;
       // Token-aware fuzzy matching: "اشتراك انترنت" must find
       // "مصروفات الإنترنت والاتصالات" even though neither phrase is a
       // contiguous substring of the other.
-      const matches = fuzzySearch(
+      let matches = fuzzySearch(
         query,
         flat,
         (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`,
       );
+      if (matches.length === 0) {
+        const full = await accountingApi.getAccounts(ctx.companyId);
+        if (full.success && full.data) {
+          flat = flattenAccounts(full.data);
+          matches = fuzzySearch(query, flat, (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`);
+        }
+      }
 
       // Fallback: no name match at all → suggest suitable leaf EXPENSE
       // accounts so the agent can still complete the posting ("سداد
@@ -1396,24 +1406,31 @@ export const searchTools: ToolDefinition[] = [
       // so past-date queries silently returned empty despite existing data.
       const { localDateParts } = await import('../engine/dateUtils');
       const dateTok = query.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
-      let month: number;
-      let year: number;
+      // Phase-52: a date token keeps the month-directed fetch; without
+      // one, search across ALL months (paginated window + server pass)
+      // instead of silently limiting to the current month.
+      let items: NonNullable<Awaited<ReturnType<typeof hrApi.getAttendance>>['data']> = [];
+      let serverItems: NonNullable<Awaited<ReturnType<typeof hrApi.getAttendance>>['data']> | undefined;
       if (dateTok) {
         const parts = localDateParts(`${dateTok[1]}-${dateTok[2].padStart(2, '0')}-${dateTok[3].padStart(2, '0')}`);
         const now = new Date();
-        month = parts ? parts.month : now.getMonth() + 1;
-        year = parts ? parts.year : now.getFullYear();
+        const month = parts ? parts.month : now.getMonth() + 1;
+        const year = parts ? parts.year : now.getFullYear();
+        const res = await hrApi.getAttendance(ctx.companyId, month, year);
+        if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+        items = res.data;
       } else {
-        const now = new Date();
-        month = now.getMonth() + 1;
-        year = now.getFullYear();
+        const [res, serverRes] = await Promise.all([
+          hrApi.getAttendancePaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT),
+          hrApi.getAttendancePaginated(ctx.companyId, 1, FUZZY_FETCH_LIMIT, { search: query }),
+        ]);
+        if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
+        items = res.data.items || [];
+        serverItems = serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined;
       }
-      const res = await hrApi.getAttendance(ctx.companyId, month, year);
-      if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const matches = fuzzySearch(
-        query,
-        res.data,
-        (a) => `${a.employeeName ?? ''} ${a.date ?? ''} ${a.status ?? ''}`,
+      const matches = appendServerHits(
+        fuzzySearch(query, items, (a) => `${a.employeeName ?? ''} ${a.date ?? ''} ${a.status ?? ''}`).slice(0, 8),
+        serverItems,
       ).slice(0, 8);
       return {
         matches: matches.map((m) => ({

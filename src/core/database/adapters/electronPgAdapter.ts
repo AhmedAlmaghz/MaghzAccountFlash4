@@ -24,6 +24,7 @@ export interface ElectronDB extends PreloadDB {
   // the main process; the renderer never composes SQL.
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    searchAccounts(payload: { tokens: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createAccount(payload: { companyId: string; code: string; nameAr: string; nameEn?: string; parentId?: string | null; type?: string; nature?: string; isGroup?: boolean; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // One channel, fixed slots. The company is the session's, so a caller
     // cannot read another tenant's ledger; the two date slots may be null.
@@ -168,6 +169,7 @@ export interface ElectronDB extends PreloadDB {
     updateEmployee(payload: { id: string; employeeNumber?: string; fullName?: string; nationalId?: string | null; phone?: string | null; email?: string | null; address?: string | null; departmentId?: string | null; position?: string | null; grade?: string | null; hireDate?: string | null; terminationDate?: string | null; baseSalary?: number; isActive?: boolean; photoUrl?: string | null; attachments?: string[] | string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteEmployee(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getAttendance(payload: { month: number; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAttendancePaginated(payload: { page: number; pageSize: number; status?: string | null; employeeId?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     saveAttendance(payload: { data: { records: Array<{ employeeId: string; date: string; checkIn?: string | null; checkOut?: string | null; overtimeHours?: number | null; status?: string; notes?: string | null }> } }): Promise<{ success: boolean; error?: string }>;
     getPayrollRuns(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPayrollRunsPaginated(payload: { page: number; pageSize: number; status?: string | null; month?: number | null; year?: number | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
