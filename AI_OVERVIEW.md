@@ -1944,6 +1944,33 @@ could not see. Each fix below is pinned by a test that failed before it.
   desktopRawSqlGate 10 passed. Tool count unchanged: 295. Version
   `0.67.0`.
 
+## 5bc. Phase-55 RPC paramCount sweep — 26 registrations corrected, sweep pinned as a test (2026-12-17)
+
+- **Continuation of the Phase-54 audit, same latent class.** The typed-RPC
+  wrapper rejects any fixed-`paramCount` registration whose composed
+  params array differs in length — so a wrong declaration breaks the
+  channel on ElectronPG/relay while PGlite (which never crosses the
+  wrapper) keeps working. A static sweep of all 253 registrations in
+  `electron/dbHandler.js` (declared count vs literal params arrays,
+  top-level-comma aware) found **26 mismatches, every one exactly one
+  short**: whole tranches declared the count WITHOUT the session
+  companyId the compose always prepends (reference reads declared 0
+  for `[companyId]`; by-id reads and deletes declared 1 for
+  `[id, companyId]`; `core.findAccountByCode` 2→3; `hr.createEmployee`
+  16→17). Each was verified against its compose body before correction;
+  the one apparent extra hit (`pos.getProducts`, two return branches
+  under `paramCount: null`) is correct as-is. All 26 declarations now
+  equal their literal params lengths; the wrapper itself is unchanged
+  (the majority convention already includes the company parameter).
+- **Pinned forever:** `sqlGuardCoverage.test.ts` now sweeps every
+  fixed-paramCount registration in dbHandler statically and fails on
+  any future mismatch — the same style as the existing packaging and
+  raw-SQL ratchet gates.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: sqlGuardCoverage 5 passed (incl. the sweep).
+  Tool count unchanged: 295. Version `0.68.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

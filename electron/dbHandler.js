@@ -1636,7 +1636,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // The company comes from the session: the earlier version took companyId
   // from the payload, which is a tenant hole wearing an allow-list.
   registerRpc('accounting.getAccounts', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (p.ownedByUserId && !UUID_RE.test(String(p.ownedByUserId))) throw new Error('ownedByUserId must be a uuid');
     },
@@ -2477,7 +2477,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // cleared rather than set to an empty value. Same session-derived scoping.
   registerRpc('core.deleteSetting', {
     permission: 'settings.edit',
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!p.key) throw new Error('key required');
     },
@@ -2539,7 +2539,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   const KNOWN_DOC_TYPES = new Set(Object.keys(DOC_TYPE_TO_TABLE));
 
   registerRpc('core.getDocumentSequences', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT * FROM document_sequences WHERE company_id = $1::uuid ORDER BY document_type`,
       params: [session.user.companyId],
@@ -2581,7 +2581,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // peek — read-only, no increment. Used by the UI to preview a number.
   registerRpc('core.peekNextDocumentNumber', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!KNOWN_DOC_TYPES.has(String(p.documentType || ''))) throw new Error('unknown documentType');
     },
@@ -2629,7 +2629,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // erasing the names from the source and silently switching that check off.
   // Verbose source, verified wiring.
   registerRpc('core.getProductTypes', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM product_types WHERE company_id = $1::uuid ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2637,7 +2637,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getUnits', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM units WHERE company_id = $1::uuid AND is_active = true ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2645,7 +2645,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getCashBoxes', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM cash_boxes WHERE company_id = $1::uuid AND is_active = true ORDER BY name',
       params: [session.user.companyId],
@@ -2653,7 +2653,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getCostCenters', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM cost_centers WHERE company_id = $1::uuid AND is_active = true ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2661,7 +2661,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getPayrollComponents', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM payroll_components WHERE company_id = $1::uuid AND is_active = true ORDER BY type, name_ar',
       params: [session.user.companyId],
@@ -2669,7 +2669,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getDefaultAccounts', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM default_accounts WHERE company_id = $1::uuid ORDER BY function_key',
       params: [session.user.companyId],
@@ -2908,7 +2908,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // of postingService with no accounting effect, so it moves on its own; the
   // transactions stay put until the compensation gap below is settled.
   registerRpc('accounting.getSalesInvoiceForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2920,7 +2920,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getSalesReturnForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2933,7 +2933,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getPurchaseInvoiceForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2945,7 +2945,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getPurchaseReturnForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2975,7 +2975,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // channel would be a third shape rather than a translation. Existence of a
   // channel is not evidence of a completed migration.
   registerRpc('accounting.getAccountById', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2991,7 +2991,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // mapping into `entries[].account` stays in the renderer, so the two paths
   // cannot disagree about the object the UI receives.
   registerRpc('accounting.getTransactionById', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3489,7 +3489,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // the same snapshot. The SQL and the message text are lifted from the
   // renderer, not retyped, so the user-visible wording is unchanged.
   registerRpc('inventory.deleteWarehouse', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3532,7 +3532,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // statement, so they cannot interleave and both read the same snapshot.
   // SQL and message text are lifted from the renderer, not retyped.
   registerRpc('inventory.deleteProduct', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3573,7 +3573,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // statement, with the line delete reading the parent RETURNING output, so the
   // order is guaranteed and the orphan window does not exist.
   registerRpc('inventory.deleteStockTransfer', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3598,7 +3598,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteInventoryTransaction: a single DELETE with no guard - the lifted statement,
   // scoped by the session company rather than a payload one.
   registerRpc('inventory.deleteInventoryTransaction', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3611,7 +3611,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteStockAdjustment: a single DELETE with no guard - the lifted statement,
   // scoped by the session company rather than a payload one.
   registerRpc('inventory.deleteStockAdjustment', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3742,7 +3742,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteProductCategory: one DELETE FROM, no guard, statement lifted from the
   // renderer and scoped by the session company instead of a payload one.
   registerRpc('inventory.deleteProductCategory', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3768,7 +3768,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // (single source of truth stays in tax/engine.ts) but are constrained to the
   // tax namespace, so the channel can never be used as a generic settings read.
   registerRpc('tax.getContext', {
-    paramCount: 1,
+    paramCount: 2,
     compose: (p, session) => {
       const keys = (Array.isArray(p.keys) ? p.keys : []).map((k) => String(k));
       return {
@@ -4385,7 +4385,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // single raw SELECT here was the whole dependency for every posting path.
   // Read-only, and default_accounts is readAny, so no explicit permission.
   registerRpc('core.getDefaultAccountId', {
-    paramCount: 1,
+    paramCount: 2,
     compose: (p, session) => ({
       sql: `SELECT account_id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2`,
       params: [session.user.companyId, String(p.functionKey || '')],
@@ -4400,7 +4400,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // (journalEntryGenerator owns that map) so there is no second copy to drift;
   // main only executes. An exact code match outranks a name match.
   registerRpc('core.findAccountByCode', {
-    paramCount: 2,
+    paramCount: 3,
     compose: (p, session) => ({
       sql: `SELECT id FROM accounts
              WHERE company_id = $1::uuid
@@ -5921,7 +5921,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // The renderer still resolves `employeeNumber` upfront via the guarded
   // document_sequences flow, so it is required here.
   registerRpc('hr.createEmployee', {
-    paramCount: 16,
+    paramCount: 17,
     validate: async (p, session) => {
       if (!p.employeeNumber || !p.fullName) throw new Error('employeeNumber and fullName required');
       if (!p.hireDate) throw new Error('hireDate required');
