@@ -1907,6 +1907,43 @@ could not see. Each fix below is pinned by a test that failed before it.
   chart not fetched on a hit) · preloadParity 5 passed. Tool count
   unchanged: 295. Version `0.66.0`.
 
+## 5bb. Phase-54 SQL-guard coverage audit — three latent desktop-PG breakages fixed (2026-12-17)
+
+- **Audit method:** every table referenced by renderer SQL and by every
+  registered RPC's composed SQL in `electron/dbHandler.js` was checked
+  against `SQL_MODULE_TABLE_RULES` (both guards' table sets were first
+  verified identical, 138=138). Three real defects surfaced — all the
+  Phase-39 class (works on PGlite, dies on ElectronPG/relay):
+- **`stock_adjustment_lines` was missing everywhere it needed to be:**
+  not in either guard's module rules, not in RAW_SQL_CHILD_TABLES, the
+  child-parent map, or DELETE_AS_EDIT_TABLES — while
+  `inventory.getStockAdjustments` (and Phase-48's paginated variant)
+  embeds a lines subquery, so both RPCs threw "SQL operation not
+  permitted" on desktop PG. Registered in all four places in BOTH
+  guards (parent `stock_adjustments`, fk `adjustment_id`).
+- **`extractTableNames` misread two SQL idioms as tables:** `EXTRACT(YEAR
+  FROM NOW())` captured `now`, and `EXTRACT(MONTH FROM a.date)` captured
+  the alias `a` — breaking `core.getNextDocumentNumber` and
+  `hr.getAttendance` authorization. The extractor (both files) now
+  collects FROM/JOIN and subquery aliases first, skips alias-qualified
+  column refs, resolves schema-qualified refs to the table after the
+  dot, and skips function names in FROM position (`unnest(...)` also
+  joined SQL_NON_TABLE_TOKENS for the `tax.setContext` insert).
+- **Wrong parameter counts:** `tax.setContext` declared paramCount 2
+  for 3 params and `core.getNextDocumentNumber` declared 1 for 3 — the
+  RPC wrapper rejected both before SQL ever ran. Corrected to 3/3.
+- **Regression pin:** new `src/test/sqlGuardCoverage.test.ts` exercises
+  the relay guard live (EXTRACT/unnest/schema cases, adjustments
+  coverage) and pins the dbHandler mirror statically (registrations,
+  paramCounts, child registries). A full-RPC sweep script was used for
+  the audit itself; remaining extractor noise in it is CTE/alias
+  artifacts, verified absent from the real guard path.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler OK · `vite build` OK · `vitest
+  --pool=forks`: sqlGuardCoverage 4 passed · relaySeedGuard +
+  desktopRawSqlGate 10 passed. Tool count unchanged: 295. Version
+  `0.67.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
