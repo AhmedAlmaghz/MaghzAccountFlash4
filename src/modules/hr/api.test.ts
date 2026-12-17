@@ -731,7 +731,7 @@ describe('hrApi.postPayrollRun — atomic gross-up journal entry', () => {
     expect(txStatements).toHaveLength(2);
     const jeSql = txStatements[0].sql;
     expect(jeSql).toMatch(/WITH new_tx AS \(\s*INSERT INTO transactions/);
-    expect(jeSql).toContain("VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted')");
+    expect(jeSql).toContain("VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)");
     // Gross-up entries: Dr salaries (gross) / Cr payable (net) / Cr deductions
     const jeParams = txStatements[0].params as unknown[];
     expect(jeParams).toContain(507500);   // totalAmount = gross
@@ -1300,9 +1300,9 @@ describe('hrApi.postLeaveProvision — IAS 19 unused-leave liability (Phase 5)',
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_salaries')).toMatchObject({ debit: 10000, credit: 0 });
     expect(legs.find((l) => l.acc === 'acc-default_leave_provision')).toMatchObject({ debit: 0, credit: 10000 });
@@ -1317,9 +1317,9 @@ describe('hrApi.postLeaveProvision — IAS 19 unused-leave liability (Phase 5)',
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_leave_provision')).toMatchObject({ debit: 5000, credit: 0 });
   });

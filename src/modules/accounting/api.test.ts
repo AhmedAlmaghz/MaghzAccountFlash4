@@ -1429,9 +1429,9 @@ describe('Phase 2 (IAS 21) — base-currency posting + realized FX', () => {
     // FX windfall on a receipt: Dr debtors 50,000 / Cr FX 50,000
     const fxFlat = jes[1].params || [];
     const fxLegs = [0, 1].map((i) => ({
-      acc: String(fxFlat[6 + i * 4]),
-      debit: Number(fxFlat[6 + i * 4 + 1]),
-      credit: Number(fxFlat[6 + i * 4 + 2]),
+      acc: String(fxFlat[8 + i * 4]),
+      debit: Number(fxFlat[8 + i * 4 + 1]),
+      credit: Number(fxFlat[8 + i * 4 + 2]),
     }));
     expect(fxLegs[0]).toMatchObject({ acc: 'acc-default_debtors', debit: 50000, credit: 0 });
     expect(fxLegs[1]).toMatchObject({ acc: 'acc-default_exchange_difference', debit: 0, credit: 50000 });
@@ -1528,9 +1528,9 @@ describe('Phase 2 (IAS 21) — base-currency posting + realized FX', () => {
     expect(jes).toHaveLength(2);
     const fxFlat = jes[1].params || [];
     const fxLegs = [0, 1].map((i) => ({
-      acc: String(fxFlat[6 + i * 4]),
-      debit: Number(fxFlat[6 + i * 4 + 1]),
-      credit: Number(fxFlat[6 + i * 4 + 2]),
+      acc: String(fxFlat[8 + i * 4]),
+      debit: Number(fxFlat[8 + i * 4 + 1]),
+      credit: Number(fxFlat[8 + i * 4 + 2]),
     }));
     expect(fxLegs[0]).toMatchObject({ acc: 'acc-default_exchange_difference', debit: 50000, credit: 0 });
     expect(fxLegs[1]).toMatchObject({ acc: 'acc-default_creditors', debit: 0, credit: 50000 });
@@ -1638,10 +1638,10 @@ describe('Phase 2 (IAS 21) — period-end revaluation', () => {
     expect(res.data?.loss).toBe(25000);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     const dr = legs.reduce((s, l) => s + l.debit, 0);
     const cr = legs.reduce((s, l) => s + l.credit, 0);

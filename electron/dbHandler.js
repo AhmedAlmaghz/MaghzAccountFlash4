@@ -4286,6 +4286,65 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-56: period mutations (open/generate upsert + close/reopen flips)
+  // — completes the yearEnd migration; the renderer fallback statements
+  // stay for PGlite/e2e only.
+  registerRpc('accounting.periodUpsert', {
+    paramCount: 5,
+    compose: (p, session) => ({
+      sql: `INSERT INTO accounting_periods (company_id, year, period_type, start_date, end_date, status)
+             VALUES ($1::uuid, $2, $3, $4::date, $5::date, 'open')
+             ON CONFLICT (company_id, start_date, end_date) DO UPDATE SET updated_at = NOW()
+             RETURNING id, company_id, year, period_type, start_date, end_date, status, closed_at`,
+      params: [session.user.companyId, Number(p.year), String(p.periodType), String(p.startDate), String(p.endDate)],
+    }),
+    validate: (p) => {
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) throw new Error('year must be an integer in 2000-2100');
+      if (!['annual', 'monthly', 'quarterly', 'half'].includes(String(p.periodType || ''))) throw new Error('periodType must be annual|monthly|quarterly|half');
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  registerRpc('accounting.periodById', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id, year, period_type, start_date, end_date, status
+              FROM accounting_periods WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.setPeriodStatus', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `UPDATE accounting_periods SET status = $2, closed_at = NOW(), updated_at = NOW()
+             WHERE id = $3::uuid AND company_id = $1::uuid
+               AND (status = 'open' OR (status = 'soft_closed' AND $2 = 'closed'))`,
+      params: [session.user.companyId, String(p.status), String(p.id)],
+    }),
+    validate: (p) => {
+      if (!['soft_closed', 'closed'].includes(String(p.status || ''))) throw new Error('status must be soft_closed|closed');
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.reopenPeriodStatus', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `UPDATE accounting_periods SET status = 'open', closed_at = NULL, updated_at = NOW()
+             WHERE id = $2::uuid AND company_id = $1::uuid AND status <> 'open'`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // ── Pre-write reads for close/dispose/delete (Phase 8 RPC tranche) ───────
   // Session-derived company; these are read-only probes that gate the
   // guarded transaction channel (CLS journal, disposal, delete reversal).

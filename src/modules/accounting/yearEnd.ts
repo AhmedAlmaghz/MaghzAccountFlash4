@@ -67,12 +67,13 @@ function mapPeriodRow(r: Record<string, unknown>): AccountingPeriod {
 }
 
 /**
- * Typed-RPC reads for the fiscal-period layer (fiscal start, covering
- * periods, period list, close preview, sequencing guards, CLS probes).
- * On desktop the SQL lives in the main process (company from the session);
- * the adapter fallback below serves PGlite/e2e with identical statements.
- * MUTATIONS (open/generate/close/reopen flips and the CLS journal) stay on
- * the guarded transaction channel by design.
+ * Typed-RPC reads AND mutations for the fiscal-period layer (fiscal
+ * start, covering periods, period list, close preview, sequencing
+ * guards, CLS probes, period upsert/status flips — Phase-56 completed
+ * the migration). On desktop the SQL lives in the main process
+ * (company from the session); the adapter fallback below serves
+ * PGlite/e2e with identical statements. The CLS journal itself stays
+ * on the guarded transaction channel by design.
  */
 type PeriodRpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
 
@@ -383,6 +384,16 @@ export async function openAccountingPeriod(
     }
     const adapter = await getDbAdapter();
     const { startDate, endDate } = await getFiscalYearBounds(companyId, year, adapter);
+    // Phase-56: typed-RPC upsert on desktop (fallback below for PGlite/e2e).
+    if (isElectronPg() && periodsRpcReady('periodUpsert')) {
+      const rpcRes = (await accountingRpc()!.periodUpsert!({ year, periodType: 'annual', startDate, endDate })) as PeriodRpcEnvelope;
+      if (!rpcRes.success || !rpcRes.rows?.[0]) return { success: false, error: rpcRes.error || 'Could not open period' };
+      const period = mapPeriodRow(rpcRes.rows[0]);
+      if (period.status === 'closed') {
+        return { success: false, error: `Fiscal year ${year} is closed — reopen it explicitly instead of opening` };
+      }
+      return { success: true, data: period };
+    }
     const res = await adapter.query(
       `INSERT INTO accounting_periods (company_id, year, period_type, start_date, end_date, status)
        VALUES ($1::uuid, $2, 'annual', $3::date, $4::date, 'open')
@@ -444,6 +455,15 @@ export async function generateSubPeriods(
       cursor = new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1);
     }
     const out: AccountingPeriod[] = [];
+    // Phase-56: typed-RPC upsert per range on desktop.
+    if (isElectronPg() && periodsRpcReady('periodUpsert')) {
+      for (const r of ranges) {
+        const rpcRes = (await accountingRpc()!.periodUpsert!({ year, periodType, startDate: r.start, endDate: r.end })) as PeriodRpcEnvelope;
+        if (!rpcRes.success || !rpcRes.rows?.[0]) return { success: false, error: rpcRes.error };
+        out.push(mapPeriodRow(rpcRes.rows[0]));
+      }
+      return { success: true, data: out };
+    }
     for (const r of ranges) {
       const res = await adapter.query(
         `INSERT INTO accounting_periods (company_id, year, period_type, start_date, end_date, status)
@@ -948,13 +968,21 @@ export async function closeAccountingPeriod(
     const idv = validateInput(idCompanySchema, { id: periodId, companyId });
     if (!idv.success) return { success: false, error: idv.error };
     const adapter = await getDbAdapter();
-    const cur = await adapter.query(
-      `SELECT id, year, period_type, start_date, end_date, status
-         FROM accounting_periods WHERE id = $1::uuid AND company_id = $2::uuid`,
-      [periodId, companyId]
-    );
-    if (!cur.success) return { success: false, error: cur.error };
-    const row = (cur.rows?.[0] as Record<string, unknown> | undefined);
+    // Phase-56: typed-RPC reads/flips on desktop (fallbacks below).
+    let row: Record<string, unknown> | undefined;
+    if (isElectronPg() && periodsRpcReady('periodById')) {
+      const byIdRes = (await accountingRpc()!.periodById!({ id: periodId })) as PeriodRpcEnvelope;
+      if (!byIdRes.success) return { success: false, error: byIdRes.error };
+      row = byIdRes.rows?.[0] as Record<string, unknown> | undefined;
+    } else {
+      const cur = await adapter.query(
+        `SELECT id, year, period_type, start_date, end_date, status
+           FROM accounting_periods WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [periodId, companyId]
+      );
+      if (!cur.success) return { success: false, error: cur.error };
+      row = cur.rows?.[0] as Record<string, unknown> | undefined;
+    }
     if (!row) return { success: false, error: 'Accounting period not found' };
     const target: AccountingPeriodStatus = mode === 'soft' ? 'soft_closed' : 'closed';
     if (String(row.status) === target) return { success: true };
@@ -970,13 +998,18 @@ export async function closeAccountingPeriod(
     }
     // soft_closed → closed (final) is a legal promotion: the old
     // `status = 'open'` guard matched zero rows yet reported success.
-    const res = await adapter.query(
-      `UPDATE accounting_periods SET status = $1, closed_at = NOW(), updated_at = NOW()
-        WHERE id = $2::uuid AND company_id = $3::uuid
-          AND (status = 'open' OR (status = 'soft_closed' AND $1 = 'closed'))`,
-      [target, periodId, companyId]
-    );
-    if (!res.success) return { success: false, error: res.error };
+    if (isElectronPg() && periodsRpcReady('setPeriodStatus')) {
+      const updRes = (await accountingRpc()!.setPeriodStatus!({ id: periodId, status: target })) as PeriodRpcEnvelope;
+      if (!updRes.success) return { success: false, error: updRes.error };
+    } else {
+      const res = await adapter.query(
+        `UPDATE accounting_periods SET status = $1, closed_at = NOW(), updated_at = NOW()
+          WHERE id = $2::uuid AND company_id = $3::uuid
+            AND (status = 'open' OR (status = 'soft_closed' AND $1 = 'closed'))`,
+        [target, periodId, companyId]
+      );
+      if (!res.success) return { success: false, error: res.error };
+    }
     await logAudit({
       companyId,
       userId: safeUserId(userId) || 'system',
@@ -1005,12 +1038,19 @@ export async function reopenAccountingPeriodById(
     const idv = validateInput(idCompanySchema, { id: periodId, companyId });
     if (!idv.success) return { success: false, error: idv.error };
     const adapter = await getDbAdapter();
-    const cur = await adapter.query(
-      `SELECT end_date, status FROM accounting_periods WHERE id = $1::uuid AND company_id = $2::uuid`,
-      [periodId, companyId]
-    );
-    if (!cur.success) return { success: false, error: cur.error };
-    const row = (cur.rows?.[0] as Record<string, unknown> | undefined);
+    let row: Record<string, unknown> | undefined;
+    if (isElectronPg() && periodsRpcReady('periodById')) {
+      const byIdRes = (await accountingRpc()!.periodById!({ id: periodId })) as PeriodRpcEnvelope;
+      if (!byIdRes.success) return { success: false, error: byIdRes.error };
+      row = byIdRes.rows?.[0] as Record<string, unknown> | undefined;
+    } else {
+      const cur = await adapter.query(
+        `SELECT end_date, status FROM accounting_periods WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [periodId, companyId]
+      );
+      if (!cur.success) return { success: false, error: cur.error };
+      row = cur.rows?.[0] as Record<string, unknown> | undefined;
+    }
     if (!row) return { success: false, error: 'Accounting period not found' };
     if (String(row.status) === 'open') return { success: true };
     const end = toDateString(row.end_date) || '';
@@ -1020,12 +1060,17 @@ export async function reopenAccountingPeriodById(
     if (later.rows?.length) {
       return { success: false, error: 'Cannot reopen — a later period is closed. Reopen newest-first' };
     }
-    const res = await adapter.query(
-      `UPDATE accounting_periods SET status = 'open', closed_at = NULL, updated_at = NOW()
-        WHERE id = $1::uuid AND company_id = $2::uuid AND status <> 'open'`,
-      [periodId, companyId]
-    );
-    if (!res.success) return { success: false, error: res.error };
+    if (isElectronPg() && periodsRpcReady('reopenPeriodStatus')) {
+      const updRes = (await accountingRpc()!.reopenPeriodStatus!({ id: periodId })) as PeriodRpcEnvelope;
+      if (!updRes.success) return { success: false, error: updRes.error };
+    } else {
+      const res = await adapter.query(
+        `UPDATE accounting_periods SET status = 'open', closed_at = NULL, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND status <> 'open'`,
+        [periodId, companyId]
+      );
+      if (!res.success) return { success: false, error: res.error };
+    }
     await logAudit({
       companyId,
       userId: safeUserId(userId) || 'system',

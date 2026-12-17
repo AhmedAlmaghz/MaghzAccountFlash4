@@ -175,7 +175,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * follow-up; this records the engine honestly, it does not bless new
  * ad-hoc raw SQL elsewhere.
  */
-const CEILING = 394;
+// Lowered 394 -> 388 (Phase-56): yearEnd's last six desktop-reachable
+// statements (open/generate upserts, close/reopen flips) migrated to
+// typed RPCs (accounting.periodUpsert/periodById/setPeriodStatus/
+// reopenPeriodStatus) — yearEnd leaves the baseline entirely.
+const CEILING = 388;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -205,7 +209,6 @@ const BASELINE: Record<string, number> = {
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 6,
   'src/modules/sales/api.ts': 13,
   'src/modules/accounting/assets.ts': 3,
   'src/core/services/postingService.ts': 10,

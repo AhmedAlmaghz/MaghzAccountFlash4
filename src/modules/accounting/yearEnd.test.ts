@@ -353,11 +353,11 @@ describe('closeFiscalYear', () => {
       // flowed through RPC, not the adapter fallback.
       const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
       const flat = je.params || [];
-      const n = (flat.length - 6) / 4;
+      const n = (flat.length - 8) / 4;
       const legs = Array.from({ length: n }, (_, i) => ({
-        acc: String(flat[6 + i * 4]),
-        debit: Number(flat[6 + i * 4 + 1]),
-        credit: Number(flat[6 + i * 4 + 2]),
+        acc: String(flat[8 + i * 4]),
+        debit: Number(flat[8 + i * 4 + 1]),
+        credit: Number(flat[8 + i * 4 + 2]),
       }));
       expect(legs.find((l) => l.acc === 'a-exp')).toMatchObject({ debit: 0, credit: 400 });
       expect(legs.find((l) => l.acc === 'a-retained')).toMatchObject({ debit: 400, credit: 0 });
@@ -397,11 +397,11 @@ describe('closeFiscalYear', () => {
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     expect(je).toBeDefined();
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'a-rev')).toMatchObject({ debit: 1000, credit: 0 });
     expect(legs.find((l) => l.acc === 'a-exp')).toMatchObject({ debit: 0, credit: 400 });
@@ -464,11 +464,11 @@ describe('closeFiscalYear', () => {
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     expect(je).toBeDefined();
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Delta only: Dr revenue 400 (the reopened-year activity) / Cr retained 400.
     expect(legs.find((l) => l.acc === 'a-rev')).toMatchObject({ debit: 400, credit: 0 });

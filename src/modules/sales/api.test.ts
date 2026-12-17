@@ -672,10 +672,10 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
     // 1) Debit side of the JE = the cash box GL account, NOT Debtors.
     // buildJournalEntryStatement params layout: [companyId, date, ref, desc,
-    // total, companyId, ...entries.flatMap(l => [accountId, debit, credit, memo])]
+    // total, companyId, sourceType, sourceId, ...entries.flatMap(l => [accountId, debit, credit, memo])]
     const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
     expect(jeInsert).toBeDefined();
-    const flat = (jeInsert!.params || []).slice(6);
+    const flat = (jeInsert!.params || []).slice(8);
     expect(String(flat[0])).toBe('cash-gl-acc');
     expect(Number(flat[1])).toBe(1150);
     expect(Number(flat[2])).toBe(0);
@@ -705,7 +705,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     expect(res.success).toBe(true);
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
     const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
-    const flat = (jeInsert!.params || []).slice(6);
+    const flat = (jeInsert!.params || []).slice(8);
     expect(String(flat[0])).toBe('acc-default_debtors');
     expect(Number(flat[1])).toBe(1150);
     // No cash-box lookup happened at all
@@ -751,7 +751,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
     const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
     expect(jeInsert).toBeDefined();
-    const flat = (jeInsert!.params || []).slice(6);
+    const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];
     for (let i = 0; i < flat.length; i += 4) {
       legs.push({ account: flat[i], debit: Number(flat[i + 1]), credit: Number(flat[i + 2]) });
@@ -904,8 +904,8 @@ describe('salesApi perpetual COGS (IAS 2)', () => {
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
     const je = txStmts.find((q) => q.sql.includes('WITH new_tx'));
     expect(je).toBeDefined();
-    // revenue legs only: 3 entries x 4 params + 6 header params
-    expect(je!.params!.length).toBe(6 + 3 * 4);
+    // revenue legs only: 3 entries x 4 params + 8 header params
+    expect(je!.params!.length).toBe(8 + 3 * 4);
   });
 
   it('postReturn reverses the actual sale-time cost, not a ratio', async () => {
@@ -1443,11 +1443,11 @@ describe('salesApi.postReturn reverses VAT + original cost (Phase 1)', () => {
     expect(res.success, 'postReturn failed: ' + (res.error || '')).toBe(true);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // revenue reverses at NET, VAT on its own leg, COGS at original 2×400
     expect(legs.find((l) => l.acc === 'acc-default_sales_returns')).toMatchObject({ debit: 1000 });

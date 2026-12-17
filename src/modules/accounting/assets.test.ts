@@ -188,9 +188,9 @@ describe('fixedAssetsApi CRUD guards', () => {
     expect(je.params?.[2]).toBe('FA-0007');
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_fixed_assets')).toMatchObject({ debit: 60000, credit: 0 });
     expect(legs.find((l) => l.acc === 'acc-box')).toMatchObject({ debit: 0, credit: 60000 });
@@ -258,9 +258,9 @@ describe('fixedAssetsApi CRUD guards', () => {
     expect(je.params?.[2]).toBe('REV-FA-0001');
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Mirror of capitalization: Cr fixed assets 60000 / Dr funding 60000.
     expect(legs.find((l) => l.acc === 'acc-fixed')).toMatchObject({ debit: 0, credit: 60000 });
@@ -458,9 +458,9 @@ describe('fixedAssetsApi.runDepreciation', () => {
     const flat = je.params || [];
     expect(flat[2]).toBe('DEP-2026-04-FA-0001');
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs[0]).toMatchObject({ debit: 1000, credit: 0 });
     expect(legs[1]).toMatchObject({ debit: 0, credit: 1000 });
@@ -544,11 +544,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     expect(res.data?.loss).toBe(0);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Dr catch-up expense 4000 + Dr accumulated cleared 7000 + Dr cash 7000
     // = Cr accumulated catch-up 4000 + Cr cost 12000 + Cr gain 2000.
@@ -588,11 +588,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     expect(res.data?.gain).toBe(5000);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_asset_disposal_gain')).toMatchObject({ credit: 5000 });
   });
@@ -619,11 +619,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     if (!res.success) return;
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_inventory_surplus')).toMatchObject({ credit: 5000 });
   });

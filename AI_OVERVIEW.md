@@ -1971,6 +1971,45 @@ could not see. Each fix below is pinned by a test that failed before it.
   `vitest --pool=forks`: sqlGuardCoverage 5 passed (incl. the sweep).
   Tool count unchanged: 295. Version `0.68.0`.
 
+## 5bd. Phase-56 JE header layout repair + yearEnd mutations migrated to typed RPCs (2026-12-17)
+
+- **yearEnd mutations migrated (the tracked follow-up, done):** the last
+  six desktop-reachable raw statements in `yearEnd.ts` (open/generate
+  upserts, close/reopen current-row reads and status flips) now run
+  through four new typed RPCs — `accounting.periodUpsert`,
+  `accounting.periodById`, `accounting.setPeriodStatus`,
+  `accounting.reopenPeriodStatus` (session company, allow-listed
+  period types/statuses, uuid/date validation; preload, adapter types
+  and e2e implementations added) — behind the existing
+  `periodsRpcReady` pattern with identical PGlite fallbacks. The
+  desktopRawSqlGate ceiling drops 394 → 388 and yearEnd leaves the
+  baseline entirely; the CLS journal itself stays on the guarded
+  transaction channel by design.
+- **Root cause (found via the failing yearEnd tests):** the Dec-15 journal
+  source-link commit added `sourceType`/`sourceId` to
+  `buildJournalEntryStatement`'s header (6 → 8 params, legs now start
+  at index 8). Production consumer `reversal.ts:mirrorJeStatement`
+  still assumed the 6-param header: its `(len-6)%4` guard now rejects
+  EVERY real JE statement, so JE reversal mirroring has been throwing
+  "Cannot mirror a non-JE statement" since that commit. Fixed to the
+  8-param layout (reference stays at index 2; legs stride from 8).
+- **Test drift repaired across 10 suites** that parsed JE params at
+  offset 6 (`flat[6 + i*4]`, `(flat.length - 6) / 4`, `.slice(6)`, a
+  `6 + 3*4` length assertion, and one exact VALUES-clause string):
+  accounting api/assets/reversal/yearEnd, sales, purchases, pos, hr,
+  tax engine, and journalEntryGenerator tests now parse at the true
+  8-param header. These suites had been silently failing since Dec-15
+  wherever they were not in the routinely-run set (yearEnd's three CLS
+  tests finally surfaced it). The two builder families were verified
+  separately: tx.ts (8) vs journalEntryGenerator-delegated statements
+  (also 8 via the shared builder) — no 6-header production parser
+  remains besides the unrelated audit-log params index.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: yearEnd+reversal 40 passed ·
+  assets+journalEntryGenerator+tax 89 passed · sales+purchases+pos+hr+
+  accounting api 313 passed · sqlGuardCoverage+desktopRawSqlGate 13
+  passed. Tool count unchanged: 295. Version `0.69.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

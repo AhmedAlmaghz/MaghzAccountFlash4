@@ -315,7 +315,7 @@ describe('journalEntryGenerator', () => {
       expect(stmts[0].sql).toContain('WITH new_tx');
       expect(stmts[0].sql).toContain('journal_entries');
       // Phase 1: without explicit costing the JE carries revenue + debtor
-      // legs only (2 entries x 4 params + 6 header params) — the retired
+      // legs only (2 entries x 4 params + 8 header params incl. source stamp) — the retired
       // 70%-of-amount estimate is gone.
       expect(stmts[0].params!.length).toBe(8 + 2 * 4); // +2 = source_type/source_id (0021)
     });
@@ -612,7 +612,7 @@ describe('journalEntryGenerator', () => {
       );
       expect(stmts).toHaveLength(1);
       const flat = stmts[0].params!;
-      const n = (flat.length - 6) / 4;
+      const n = (flat.length - 8) / 4;
       const legs = Array.from({ length: n }, (_, i) => ({
         acc: String(flat[8 + i * 4]),
         debit: Number(flat[8 + i * 4 + 1]),
@@ -639,7 +639,7 @@ describe('journalEntryGenerator', () => {
       if (!res.success) return;
       const je = res.statements.find((s) => s.sql.includes('WITH new_tx'))!;
       const flat = je.params!;
-      const n = (flat.length - 6) / 4;
+      const n = (flat.length - 8) / 4;
       const legs = Array.from({ length: n }, (_, i) => ({
         acc: String(flat[8 + i * 4]),
         debit: Number(flat[8 + i * 4 + 1]),
