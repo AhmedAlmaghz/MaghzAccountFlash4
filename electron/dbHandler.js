@@ -1633,6 +1633,32 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-53: server-side account search for the AI tool — token-OR ILIKE
+  // matches (≤200) UNION active leaf EXPENSE accounts (≤500 suggestion pool).
+  registerRpc('accounting.searchAccounts', {
+    paramCount: null,
+    compose: (p, session) => {
+      const tokens = [...new Set((Array.isArray(p.tokens) ? p.tokens : [])
+        .map((t) => String(t).trim())
+        .filter((t) => t.length >= 2))].slice(0, 8);
+      const params = [session.user.companyId];
+      const tokenConds = tokens.map((t) => {
+        params.push(`%${t}%`);
+        const i = params.length;
+        return `(a.code ILIKE $${i} OR a.name_ar ILIKE $${i} OR a.name_en ILIKE $${i})`;
+      });
+      const matchCond = tokenConds.length ? `(${tokenConds.join(' OR ')})` : 'false';
+      return {
+        sql: `SELECT * FROM (
+          (SELECT a.* FROM accounts a WHERE a.company_id = $1::uuid AND ${matchCond} LIMIT 200)
+          UNION ALL
+          (SELECT a.* FROM accounts a WHERE a.company_id = $1::uuid AND a.type = 'expense' AND a.is_group = false AND a.is_active = true LIMIT 500)
+        ) s`,
+        params,
+      };
+    },
+  });
+
   // accounting.createAccount — 12 columns, not 9.
   // The 9-column version had two silent losses: the caller's is_active was
   // dropped (the column default won, so "create this account disabled" created

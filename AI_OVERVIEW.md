@@ -1881,6 +1881,32 @@ could not see. Each fix below is pinned by a test that failed before it.
   hit + date-token month path) · preloadParity 5 passed. Tool count
   unchanged: 295. Version `0.65.0`.
 
+## 5ba. Phase-53 server-side account search — the chart is no longer downloaded per search (2026-12-17)
+
+- **Gap:** `search.accounts` (always-advertised, called constantly)
+  fetched the ENTIRE chart of accounts via `getAccounts` on every call
+  and flattened it in the renderer — fine for hundreds of accounts,
+  wasteful and slow for thousands, and pure repeated payload.
+- **New endpoint** `accountingApi.searchAccounts(companyId, query)` on
+  both transports: token-OR ILIKE matches over code/name_ar/name_en
+  (≤200) UNION active leaf EXPENSE accounts (≤500 — the suggestion pool
+  the tool's fallback needs), one statement, in the Electron RPC
+  `accounting.searchAccounts` (dynamic token parameters, paramCount
+  null) and the fallback query builder; preload channel, adapter
+  payload type and e2e implementation added. The chart UI keeps using
+  the full-tree `getAccounts` untouched.
+- **Tool behavior preserved exactly on the miss path:** the server set
+  is fuzzy-ranked in JS as before (multi-word token requests still find
+  non-substring names via the imported expense pool); only when fuzzy
+  yields nothing does the tool fetch the full tree — so typo tolerance
+  over the whole chart is never lost, it just stops being the default
+  cost. Expense-suggestion fallback operates on whichever set answered.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: searchTools 31 passed (incl. server-path assertion — full
+  chart not fetched on a hit) · preloadParity 5 passed. Tool count
+  unchanged: 295. Version `0.66.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

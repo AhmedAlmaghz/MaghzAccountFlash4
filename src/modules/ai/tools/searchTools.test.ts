@@ -45,6 +45,7 @@ vi.mock('@/modules/accounting/api', () => ({
     getReceiptVouchersPaginated: vi.fn(),
     getPaymentVouchersPaginated: vi.fn(),
     getTransactionsPaginated: vi.fn(),
+    searchAccounts: vi.fn(),
   },
 }));
 
@@ -270,7 +271,7 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
       // Regression (chat transcript): user asked "سند صرف سداد اشتراك الانترنت".
       // Old behavior: substring filter `name.includes("اشتراك انترنت")` failed
       // against "مصروفات الإنترنت والاتصالات" → "لا توجد نتائج".
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [
           makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' }),
@@ -284,7 +285,7 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('ranks exact name matches above token-only matches', async () => {
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [
           makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' }),
@@ -298,19 +299,31 @@ describe('AI search tools — fuzzy matching against DB rows', () => {
     });
 
     it('matches accounts by code prefix', async () => {
-      vi.mocked(accountingApi.getAccounts).mockResolvedValue({
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
         success: true,
         data: [makeAccount({ id: 'a1', code: '51103', nameAr: 'مصروفات الإنترنت والاتصالات' })],
       });
 
       const result = await findTool('search.accounts').execute({ query: '51103' }, ctx);
       expect((result as { matches: { id: string }[] }).matches[0]?.id).toBe('a1');
+      // Phase-53: server pass answered — the full chart was never fetched.
+      expect(accountingApi.searchAccounts).toHaveBeenCalledWith('c1', '51103');
+      expect(accountingApi.getAccounts).not.toHaveBeenCalled();
     });
 
     it('suggests suitable expense accounts when nothing matches', async () => {
       // Regression (chat): "سداد اشتراك الانترنت" with NO internet account in
       // the chart → the agent should receive fallback expense suggestions and
       // post on the most suitable one instead of dead-ending.
+      // Phase-53: server pass returns only the expense leaves; the fuzzy
+      // miss then triggers the full-tree fallback (same suggestions).
+      vi.mocked(accountingApi.searchAccounts).mockResolvedValue({
+        success: true,
+        data: [
+          makeAccount({ id: 'a1', code: '52101', nameAr: 'رواتب الموظفين' }),
+          makeAccount({ id: 'a2', code: '52201', nameAr: 'مصروفات الإيجار' }),
+        ],
+      });
       vi.mocked(accountingApi.getAccounts).mockResolvedValue({
         success: true,
         data: [

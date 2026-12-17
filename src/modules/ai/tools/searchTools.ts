@@ -334,17 +334,27 @@ export const searchTools: ToolDefinition[] = [
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
       if (!query) return { error: 'نص البحث مطلوب' };
-      const res = await accountingApi.getAccounts(ctx.companyId);
+      // Phase-53: server-side token search (matches ∪ leaf expenses)
+      // instead of downloading the whole chart per call. On a fuzzy
+      // miss the full tree is fetched as before — typo recall preserved.
+      const res = await accountingApi.searchAccounts(ctx.companyId, query);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
-      const flat = flattenAccounts(res.data);
+      let flat = res.data;
       // Token-aware fuzzy matching: "اشتراك انترنت" must find
       // "مصروفات الإنترنت والاتصالات" even though neither phrase is a
       // contiguous substring of the other.
-      const matches = fuzzySearch(
+      let matches = fuzzySearch(
         query,
         flat,
         (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`,
       );
+      if (matches.length === 0) {
+        const full = await accountingApi.getAccounts(ctx.companyId);
+        if (full.success && full.data) {
+          flat = flattenAccounts(full.data);
+          matches = fuzzySearch(query, flat, (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`);
+        }
+      }
 
       // Fallback: no name match at all → suggest suitable leaf EXPENSE
       // accounts so the agent can still complete the posting ("سداد

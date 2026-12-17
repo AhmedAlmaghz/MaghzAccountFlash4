@@ -204,6 +204,45 @@ export const accountingApi = {
     }
   },
 
+  // Phase-53: server-side account search for the AI tool — token-OR
+  // ILIKE matches (≤200) UNION active leaf EXPENSE accounts (≤500, the
+  // suggestion pool). The chart UI keeps using getAccounts' full tree.
+  async searchAccounts(companyId: string, query: string): Promise<{ success: boolean; data?: Account[]; error?: string }> {
+    try {
+      const cidValidation = validateInput(companyIdSchema, companyId);
+      if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      const tokens = [...new Set(String(query || '').trim().split(/\s+/).filter((t) => t.length >= 2))].slice(0, 8);
+      const coerce = (rows: Account[]) => rows.map((a) => ({ ...a, code: String(a.code ?? ''), balance: Number(a.balance) || 0 }));
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.searchAccounts({ tokens })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: coerce(mapRows<Account>(res.rows || [])) };
+      }
+      const adapter = await getDbAdapter();
+      const params: unknown[] = [companyId];
+      const tokenConds = tokens.map((t) => {
+        params.push(`%${t}%`);
+        const i = params.length;
+        return `(a.code ILIKE $${i} OR a.name_ar ILIKE $${i} OR a.name_en ILIKE $${i})`;
+      });
+      const matchCond = tokenConds.length ? `(${tokenConds.join(' OR ')})` : 'false';
+      const result = await adapter.query(
+        `SELECT * FROM (
+           (SELECT a.* FROM accounts a WHERE a.company_id = $1 AND ${matchCond} LIMIT 200)
+           UNION ALL
+           (SELECT a.* FROM accounts a WHERE a.company_id = $1 AND a.type = 'expense' AND a.is_group = false AND a.is_active = true LIMIT 500)
+         ) s`,
+        params
+      );
+      if (!result.success) return { success: false, error: result.error };
+      return { success: true, data: coerce(mapRows<Account>(result.rows || [])) };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
   async createAccount(data: Omit<Account, 'id'>, userId: string): Promise<{ success: boolean; id?: string; error?: string; warning?: string }> {
     try {
       const cidValidation = validateInput(companyIdSchema, data.companyId);

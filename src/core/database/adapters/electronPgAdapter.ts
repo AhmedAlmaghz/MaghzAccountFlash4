@@ -24,6 +24,7 @@ export interface ElectronDB extends PreloadDB {
   // the main process; the renderer never composes SQL.
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    searchAccounts(payload: { tokens: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createAccount(payload: { companyId: string; code: string; nameAr: string; nameEn?: string; parentId?: string | null; type?: string; nature?: string; isGroup?: boolean; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // One channel, fixed slots. The company is the session's, so a caller
     // cannot read another tenant's ledger; the two date slots may be null.
