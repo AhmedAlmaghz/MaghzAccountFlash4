@@ -376,6 +376,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     paginatedRows: (payload) => ipcRenderer.invoke('db:rpc:assets.paginatedRows', { ...payload, sessionToken }),
     txByReference: (payload) => ipcRenderer.invoke('db:rpc:assets.txByReference', { ...payload, sessionToken }),
     txLegs: (payload) => ipcRenderer.invoke('db:rpc:assets.txLegs', { ...payload, sessionToken }),
+    updateFixedAsset: (payload) => ipcRenderer.invoke('db:rpc:assets.updateFixedAsset', { ...payload, sessionToken }),
+    deleteFixedAsset: (payload) => ipcRenderer.invoke('db:rpc:assets.deleteFixedAsset', { ...payload, sessionToken }),
   },
   pos: {
     getProducts: (payload = {}) => ipcRenderer.invoke('db:rpc:pos.getProducts', { ...payload, sessionToken }),

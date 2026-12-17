@@ -179,7 +179,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // statements (open/generate upserts, close/reopen flips) migrated to
 // typed RPCs (accounting.periodUpsert/periodById/setPeriodStatus/
 // reopenPeriodStatus) — yearEnd leaves the baseline entirely.
-const CEILING = 388;
+// Lowered 388 -> 385 (Phase-57): assets.ts mutations migrated
+// (assets.updateFixedAsset/deleteFixedAsset RPCs + byId reads in
+// delete/dispose) — assets leaves the baseline entirely.
+const CEILING = 385;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -210,7 +213,6 @@ const BASELINE: Record<string, number> = {
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
   'src/modules/sales/api.ts': 13,
-  'src/modules/accounting/assets.ts': 3,
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,

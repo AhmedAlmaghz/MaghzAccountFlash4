@@ -339,6 +339,52 @@ describe('fixedAssetsApi CRUD guards', () => {
     }
   });
 
+  it('Phase-57: updateFixedAsset writes through the typed RPC on desktop (no raw UPDATE)', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const byId = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        id: ASSET_ID, company_id: COMPANY_ID, code: 'FA-1', name_ar: 'أصل', purchase_date: '2026-01-01',
+        cost: 1000, salvage_value: 100, useful_life_months: 12, method: 'straight_line',
+        accumulated_depreciation: 0, status: 'active',
+      }],
+    }));
+    const updateFixedAsset = vi.fn(async () => ({ success: true, rows: [] }));
+    (window as unknown as Record<string, unknown>).electronDB = { assets: { byId, updateFixedAsset } };
+    try {
+      const res = await fixedAssetsApi.updateFixedAsset(ASSET_ID, COMPANY_ID, { nameAr: 'اسم جديد' }, USER_ID);
+      expect(res.success).toBe(true);
+      expect(updateFixedAsset).toHaveBeenCalledWith({
+        id: ASSET_ID,
+        data: expect.objectContaining({ nameAr: 'اسم جديد' }),
+      });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
+  it('Phase-57: deleteFixedAsset reads via byId RPC and deletes via RPC when no capitalization JE exists', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const byId = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: ASSET_ID, status: 'active', accumulated_depreciation: 0, code: 'FA-1' }],
+    }));
+    const txByReference = vi.fn(async () => ({ success: true, rows: [] }));
+    const deleteFixedAsset = vi.fn(async () => ({ success: true, rows: [] }));
+    (window as unknown as Record<string, unknown>).electronDB = {
+      assets: { byId, txByReference, deleteFixedAsset },
+    };
+    try {
+      const res = await fixedAssetsApi.deleteFixedAsset(ASSET_ID, COMPANY_ID, USER_ID);
+      expect(res.success, res.success ? '' : (res as { error?: string }).error).toBe(true);
+      expect(deleteFixedAsset).toHaveBeenCalledWith({ id: ASSET_ID });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
   it('updateFixedAsset locks the purchase date once depreciation posted', async () => {
     const { adapter } = mockDb(async () => ({
       success: true, rows: [{ status: 'active', accumulated_depreciation: 100 }],

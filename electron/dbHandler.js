@@ -4039,6 +4039,55 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-57: asset update/delete mutations (dynamic SET allow-list
+  // mirrors the renderer's field list; updated_by from the session).
+  registerRpc('assets.updateFixedAsset', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      pushField(data.nameAr !== undefined, 'name_ar', data.nameAr);
+      pushField(data.nameEn !== undefined, 'name_en', data.nameEn || null);
+      pushField(data.category !== undefined, 'category', data.category || null);
+      if (data.purchaseDate !== undefined) { fields.push(`purchase_date = $${idx++}::date`); values.push(data.purchaseDate); }
+      if (data.salvageValue !== undefined) { fields.push(`salvage_value = $${idx++}::numeric`); values.push(data.salvageValue); }
+      pushField(data.usefulLifeMonths !== undefined, 'useful_life_months', data.usefulLifeMonths);
+      pushField(data.method !== undefined, 'method', data.method);
+      pushField(data.location !== undefined, 'location', data.location || null);
+      pushField(data.custodian !== undefined, 'custodian', data.custodian || null);
+      pushField(data.serialNumber !== undefined, 'serial_number', data.serialNumber || null);
+      if (data.warrantyExpiry !== undefined) { fields.push(`warranty_expiry = $${idx++}::date`); values.push(data.warrantyExpiry || null); }
+      pushField(data.notes !== undefined, 'notes', data.notes || null);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE fixed_assets SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('assets.deleteFixedAsset', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `DELETE FROM fixed_assets WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // assets.previewRows — active assets purchased on/before the run date.
   registerRpc('assets.previewRows', {
     paramCount: 2,

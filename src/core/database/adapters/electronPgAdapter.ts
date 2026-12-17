@@ -316,6 +316,8 @@ export interface ElectronDB extends PreloadDB {
     // Pre-write journal probes (session company in the main process).
     txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     txLegs(payload: { transactionId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateFixedAsset(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteFixedAsset(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

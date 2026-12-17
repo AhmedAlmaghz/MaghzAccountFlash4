@@ -2010,6 +2010,30 @@ could not see. Each fix below is pinned by a test that failed before it.
   accounting api 313 passed · sqlGuardCoverage+desktopRawSqlGate 13
   passed. Tool count unchanged: 295. Version `0.69.0`.
 
+## 5be. Phase-57 assets mutations migrated — assets leaves the raw-SQL baseline (2026-12-17)
+
+- **Last three desktop-reachable statements in `assets.ts` migrated:**
+  `updateFixedAsset`'s dynamic UPDATE, `deleteFixedAsset`'s current-row
+  read and single-delete, and `disposeFixedAsset`'s current-row read
+  (its byId branch lacked the early return the ratchet scanner
+  requires, so it counted reachable despite having an RPC path).
+  Two new typed RPCs — `assets.updateFixedAsset` (dynamic SET over the
+  same field allow-list as the renderer, `updated_by` stamped from the
+  session, `paramCount: null`) and `assets.deleteFixedAsset` — join the
+  existing `assets.byId` read; preload channels, adapter payload types
+  and e2e implementations added. The delete-with-capitalization-reversal
+  path still runs JE + DELETE through the guarded transaction channel
+  (unchanged semantics, same as the CLS journal).
+- **Ratchet:** desktopRawSqlGate ceiling 388 → 385; `assets.ts` leaves
+  BASELINE entirely (yearEnd left it in Phase-56). Next-largest files
+  by reachable count are accounting/api.ts (39), hr/api.ts (38) and
+  manufacturing/api.ts (34) — the standing follow-up list.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: assets 31 passed (incl. RPC
+  update/delete desktop-path tests) · desktopRawSqlGate +
+  typedRpcSurfaceGate + channelWiringGate 11+ passed. Tool count
+  unchanged: 295. Version `0.70.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
