@@ -1198,6 +1198,51 @@ describe('accountingApi.postTransaction — draft-only + balance gate (Phase 0)'
     }
   });
 
+  it('Phase-58: updateAccount writes through the typed RPC on desktop', async () => {
+    const updateAccount = vi.fn().mockResolvedValue({ success: true, rows: [] });
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { updateAccount } },
+    });
+    try {
+      const res = await accountingApi.updateAccount(TX, CO, 'user-1', { isActive: false });
+      expect(res.success).toBe(true);
+      expect(updateAccount).toHaveBeenCalledWith({ id: TX, data: { isActive: false } });
+      expect(getDbAdapter).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-58: deleteAccount surfaces child/JE guards from the single-statement RPC', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const deleteAccount = vi.fn()
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 2, je_count: 0, exists_flag: true, deleted_count: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 0, je_count: 3, exists_flag: true, deleted_count: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 0, je_count: 0, exists_flag: true, deleted_count: 1 }] });
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { deleteAccount } },
+    });
+    try {
+      const blockedChildren = await accountingApi.deleteAccount(TX, CO);
+      expect(blockedChildren.success).toBe(false);
+      expect(blockedChildren.error).toContain('حساب فرعي');
+      const blockedJe = await accountingApi.deleteAccount(TX, CO);
+      expect(blockedJe.success).toBe(false);
+      expect(blockedJe.error).toContain('قيود يومية');
+      const ok = await accountingApi.deleteAccount(TX, CO);
+      expect(ok.success).toBe(true);
+      expect(deleteAccount).toHaveBeenCalledTimes(3);
+      expect(getDbAdapter).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('rejects posting an already-POSTED transaction (no silent re-post)', async () => {
     const queries: string[] = [];
     const adapter = makeMockAdapter(async (sql) => {

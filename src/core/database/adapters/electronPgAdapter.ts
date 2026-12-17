@@ -32,6 +32,8 @@ export interface ElectronDB extends PreloadDB {
     getTransactions(payload: { companyId: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     postTransaction(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getAccountById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateAccount(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteAccount(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getTransactionById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReceiptVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPaymentVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

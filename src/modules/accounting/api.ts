@@ -302,6 +302,17 @@ export const accountingApi = {
     try {
       const cidValidation = validateInput(idCompanySchema, { id, companyId });
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-58: typed-RPC update on desktop (dynamic SET allow-list in
+      // the main process; updated_by stamped from the session there).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.updateAccount) return { success: false, error: 'RPC unavailable' };
+        const hasAny = ['nameAr', 'nameEn', 'code', 'parentId', 'type', 'nature', 'isGroup', 'isActive']
+          .some((k) => (data as Record<string, unknown>)[k] !== undefined);
+        if (!hasAny) return { success: false, error: 'لا توجد حقول للتعديل' };
+        const res = (await surface.updateAccount({ id, data })) as AccountingRpcEnvelope;
+        return res.success ? { success: true } : { success: false, error: res.error };
+      }
       const adapter = await getDbAdapter();
       const userIdOrNull = userId && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(userId) ? userId : null;
       // P1 fix: dynamic-SET. The old full-column UPDATE wrote every omitted
@@ -343,6 +354,23 @@ export const accountingApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-58: typed-RPC delete on desktop — guards + delete in ONE
+      // statement (counts come back for the same Arabic errors below).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.deleteAccount) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.deleteAccount({ id })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        const childCount = Number(row.child_count) || 0;
+        if (childCount > 0) {
+          return { success: false, error: `لا يمكن حذف الحساب لوجود ${childCount} حساب فرعي مرتبط به. انقلها أولاً.` };
+        }
+        if (Number(row.je_count) > 0) {
+          return { success: false, error: 'لا يمكن حذف حساب له قيود يومية' };
+        }
+        return { success: true };
+      }
       const adapter = await getDbAdapter();
       // Child accounts first: accounts.parent_id has no foreign key, so deleting a
       // parent left the subtree pointing at a row that no longer exists, and the

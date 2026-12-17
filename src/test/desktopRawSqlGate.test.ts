@@ -182,7 +182,9 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 388 -> 385 (Phase-57): assets.ts mutations migrated
 // (assets.updateFixedAsset/deleteFixedAsset RPCs + byId reads in
 // delete/dispose) — assets leaves the baseline entirely.
-const CEILING = 385;
+// Lowered 385 -> 381 (Phase-58): account update/delete migrated to
+// typed RPCs (accounting.updateAccount/deleteAccount).
+const CEILING = 381;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -206,7 +208,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 39,
+  'src/modules/accounting/api.ts': 35,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,

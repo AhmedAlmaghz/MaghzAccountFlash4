@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     postTransaction: (payload) => ipcRenderer.invoke('db:rpc:accounting.postTransaction', { ...payload, sessionToken }),
     createTransaction: (payload) => ipcRenderer.invoke('db:rpc:accounting.createTransaction', { ...payload, sessionToken }),
     getAccountById: (payload) => ipcRenderer.invoke('db:rpc:accounting.getAccountById', { ...payload, sessionToken }),
+    updateAccount: (payload) => ipcRenderer.invoke('db:rpc:accounting.updateAccount', { ...payload, sessionToken }),
+    deleteAccount: (payload) => ipcRenderer.invoke('db:rpc:accounting.deleteAccount', { ...payload, sessionToken }),
     getTransactionById: (payload) => ipcRenderer.invoke('db:rpc:accounting.getTransactionById', { ...payload, sessionToken }),
     getTransactionsPaginated: (payload) => ipcRenderer.invoke('db:rpc:accounting.getTransactionsPaginated', { ...payload, sessionToken }),
     getReceiptVouchersPaginated: (payload) => ipcRenderer.invoke('db:rpc:accounting.getReceiptVouchersPaginated', { ...payload, sessionToken }),

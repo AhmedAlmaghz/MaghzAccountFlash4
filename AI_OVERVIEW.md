@@ -2034,6 +2034,26 @@ could not see. Each fix below is pinned by a test that failed before it.
   typedRpcSurfaceGate + channelWiringGate 11+ passed. Tool count
   unchanged: 295. Version `0.70.0`.
 
+## 5bf. Phase-58 account update/delete migrated to typed RPCs (2026-12-17)
+
+- **Slice of the accounting/api.ts ratchet (39 → 35):** `updateAccount`'s
+  dynamic UPDATE and `deleteAccount`'s three statements (children
+  count, journal-entries count, DELETE) now run through typed RPCs on
+  desktop — `accounting.updateAccount` (dynamic SET over the same
+  field allow-list, `updated_by` stamped from the session,
+  `paramCount: null`) and `accounting.deleteAccount`, which folds the
+  guards and the delete into ONE statement (CTE counts + guarded
+  DELETE … RETURNING) and returns the counts so the renderer produces
+  the identical Arabic refusal errors. Fallbacks are byte-identical
+  for PGlite/e2e; preload channels, adapter payload types and e2e
+  implementations added. Ceiling 385 → 381.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate 88 passed
+  (incl. RPC update/delete desktop-path tests) · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.71.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

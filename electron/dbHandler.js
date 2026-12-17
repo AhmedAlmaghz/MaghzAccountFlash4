@@ -3013,6 +3013,66 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-58: account update/delete mutations. updateFixedAsset-style
+  // dynamic SET over an allow-list (balance is never writable here);
+  // delete folds the children/JE guards into one statement so the
+  // renderer branches on returned counts instead of pre-querying.
+  registerRpc('accounting.updateAccount', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      pushField(data.nameAr !== undefined, 'name_ar', data.nameAr);
+      pushField(data.nameEn !== undefined, 'name_en', data.nameEn);
+      pushField(data.code !== undefined, 'code', data.code);
+      if (data.parentId !== undefined) { fields.push(`parent_id = $${idx++}::uuid`); values.push(data.parentId || null); }
+      pushField(data.type !== undefined, 'type', data.type);
+      pushField(data.nature !== undefined, 'nature', data.nature);
+      pushField(data.isGroup !== undefined, 'is_group', data.isGroup);
+      pushField(data.isActive !== undefined, 'is_active', data.isActive);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE accounts SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.deleteAccount', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `WITH g AS (
+              SELECT
+                (SELECT COUNT(*)::int FROM accounts WHERE parent_id = $2::uuid AND company_id = $1::uuid) AS child_count,
+                (SELECT COUNT(*)::int FROM journal_entries WHERE account_id = $2 AND company_id = $1) AS je_count,
+                EXISTS(SELECT 1 FROM accounts WHERE id = $2::uuid AND company_id = $1::uuid) AS exists_flag
+            ),
+            del AS (
+              DELETE FROM accounts a USING g
+               WHERE a.id = $2::uuid AND a.company_id = $1::uuid
+                 AND g.child_count = 0 AND g.je_count = 0
+              RETURNING a.id
+            )
+            SELECT g.child_count, g.je_count, g.exists_flag,
+                   (SELECT COUNT(*)::int FROM del) AS deleted_count FROM g`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // ── Flat voucher lists (Phase 0 tranche 8e) ───────────────────────────────
   // Faithful ports. Each keeps the renderer's optional ownedByUserId semantics,
   // where the filter is added ONLY when the argument is supplied, so the
