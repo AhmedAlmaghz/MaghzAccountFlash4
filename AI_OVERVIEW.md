@@ -1831,6 +1831,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   same-host recovery and the updated failed-stream count). Tool count
   unchanged: 295. Version `0.63.0`.
 
+## 5ay. Phase-51 relevance-aware memory injection — the needed fact beats fresh fillers (2026-12-17)
+
+- **Selection, not just budget.** The auto-injected memory block was
+  capped (freshest 8 facts / 1200 chars) but selected purely by recency:
+  with 100 pinned facts, the one fact the current request actually
+  needs (a standing discount policy, a consignor rule) aged out of the
+  freshest-8 window and the model answered without it — while eight
+  irrelevant recent facts rode along. `loadMemoryBlock` now accepts
+  the current user text: when visible facts exceed the inject cap,
+  relevant facts (same token-overlap + trigram blend ai.recall_facts
+  has used since Phase-3/6, now extracted as the shared
+  `scoreFactRelevance` helper so ranking and injection cannot drift)
+  are picked first and remaining slots fill with the freshest — still
+  rendered oldest→newest, still fenced as untrusted data, still capped.
+  Without user text (session restore path) behavior is byte-identical
+  to the freshest-8 rule.
+- **Wiring:** `chatEngine.send` passes its raw text into the memory
+  load; restore keeps the freshness-only selection (the next send
+  rebuilds with relevance anyway).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: memoryTools 13 passed (incl.
+  oldest-relevant-fact injection + unchanged blind behavior) ·
+  chatEngine.phase0 2 passed. Tool count unchanged: 295. Version
+  `0.64.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
