@@ -249,6 +249,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     updateEmployee: (payload) => ipcRenderer.invoke('db:rpc:hr.updateEmployee', { ...payload, sessionToken }),
     deleteEmployee: (payload) => ipcRenderer.invoke('db:rpc:hr.deleteEmployee', { ...payload, sessionToken }),
     getAttendance: (payload) => ipcRenderer.invoke('db:rpc:hr.getAttendance', { ...payload, sessionToken }),
+    getAttendancePaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getAttendancePaginated', { ...payload, sessionToken }),
     saveAttendance: (payload) => ipcRenderer.invoke('db:rpc:hr.saveAttendance', { ...payload, sessionToken }),
     getPayrollRuns: (payload) => ipcRenderer.invoke('db:rpc:hr.getPayrollRuns', { ...payload, sessionToken }),
     getPayrollRunsPaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getPayrollRunsPaginated', { ...payload, sessionToken }),

@@ -5971,6 +5971,41 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-52: paginated attendance across all months (window + server
+  // search) — same total_count LEFT JOIN LATERAL shape as the other paged reads.
+  registerRpc('hr.getAttendancePaginated', {
+    paramCount: 6,
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(500, Number(p.pageSize) || 25));
+      const offset = Math.max(0, (Number(p.page) || 1) - 1) * limit;
+      const status = typeof p.status === 'string' && p.status ? p.status : null;
+      const employeeId = UUID_FILTER(p.employeeId);
+      const search = TEXT_FILTER(p.search);
+      return {
+        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
+                  FROM (SELECT COUNT(*)::int AS total_count
+                          FROM attendance a JOIN employees e ON a.employee_id = e.id
+                         WHERE a.company_id = $1::uuid
+                  AND ($2::text IS NULL OR a.status = $2)
+                  AND ($3::uuid IS NULL OR a.employee_id = $3)
+                  AND ($4::text IS NULL OR e.full_name ILIKE $4 OR a.status ILIKE $4 OR a.date::text ILIKE $4)) c
+                  LEFT JOIN LATERAL (
+                    SELECT * FROM (
+                      SELECT a.*, e.full_name AS employee_name
+                        FROM attendance a JOIN employees e ON a.employee_id = e.id
+                       WHERE a.company_id = $1::uuid
+                  AND ($2::text IS NULL OR a.status = $2)
+                  AND ($3::uuid IS NULL OR a.employee_id = $3)
+                  AND ($4::text IS NULL OR e.full_name ILIKE $4 OR a.status ILIKE $4 OR a.date::text ILIKE $4)
+                      ORDER BY a.date DESC
+                      LIMIT $5 OFFSET $6
+                    ) _p
+                  ) pg ON true`,
+        params: [session.user.companyId, status, employeeId, search, limit, offset],
+      };
+    },
+  });
+
   // hr.saveAttendance — fetch-then-upsert inside one transaction. `attendance`
   // has no UNIQUE(employee_id, date) constraint, so ON CONFLICT is not usable;
   // we pre-fetch existing ids for the session's company then UPDATE/INSERT.

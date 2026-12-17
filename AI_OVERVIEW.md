@@ -1856,6 +1856,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   chatEngine.phase0 2 passed. Tool count unchanged: 295. Version
   `0.64.0`.
 
+## 5az. Phase-52 attendance across months — paginated endpoint + dual-mode tool (2026-12-17)
+
+- **Gap:** `search.attendance` fetched exactly one month — the current
+  month, or the month of a YYYY-MM-DD token in the query (the Phase P2
+  fix). A name-only query ("حضور أحمد") therefore searched only this
+  month and silently missed every older record.
+- **New endpoint:** `hrApi.getAttendancePaginated` on both transports
+  (fallback COUNT+page queries with the employees join the search
+  condition references; Electron RPC `hr.getAttendancePaginated` in the
+  total_count LEFT JOIN LATERAL shape with appended status/employee/
+  search parameters; preload channel, adapter payload type and e2e
+  implementation added). Search matches employee name, status or date
+  text (ILIKE), newest first.
+- **Tool split by intent:** a date token keeps the precise
+  month-directed `getAttendance` fetch (whole-month fuzzy recall);
+  without a date, the tool runs the newest-200 paginated window in
+  parallel with the server search pass and merges deduped — older
+  attendance by employee name/status is findable again, at the usual
+  one extra indexed query.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: searchTools 31 passed (incl. cross-month deep
+  hit + date-token month path) · preloadParity 5 passed. Tool count
+  unchanged: 295. Version `0.65.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
