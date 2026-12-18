@@ -2611,6 +2611,36 @@ export const accountingApi = {
   ): Promise<{ success: boolean; error?: string }> {
     try {
       const safeUpdatedBy = safeUserId(userId);
+      // Phase-65: typed-RPC application on desktop — duplicate check,
+      // outstanding cap, status CASE and party balance in ONE statement;
+      // the snapshot counts map to the exact refusal precedence below.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.applyPaymentToInvoice) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.applyPaymentToInvoice({
+          voucherId, invoiceId, amountApplied, baseCurrencyApplied, voucherType,
+          updatedBy: safeUpdatedBy,
+        })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = (res.rows?.[0] || {}) as Record<string, unknown>;
+        // At-most-once duplicate: success no-op — checked FIRST, exactly
+        // like the fallback's best-effort pre-read.
+        if (Number(row.voucher_found) > 0
+          && String(row.voucher_invoice_id || '') === invoiceId
+          && (Number(row.voucher_amount_applied) || 0) >= amountApplied) {
+          return { success: true };
+        }
+        if (Number(row.inv_found) === 0) return { success: false, error: 'Invoice not found' };
+        if (String(row.inv_status || '') === 'cancelled') {
+          return { success: false, error: 'Cannot apply a payment to a cancelled invoice' };
+        }
+        const outstanding = (Number(row.inv_total) || 0) - (Number(row.inv_paid) || 0);
+        if (amountApplied > outstanding) {
+          return { success: false, error: `Applied amount (${amountApplied}) exceeds the invoice outstanding (${outstanding})` };
+        }
+        if (Number(row.party_updated) === 0) return { success: false, error: 'Invoice not found' };
+        return { success: true };
+      }
       const table = voucherType === 'receipt' ? 'sales_invoices' : 'purchase_invoices';
       const partyTable = voucherType === 'receipt' ? 'customers' : 'suppliers';
       const partyIdColumn = voucherType === 'receipt' ? 'customer_id' : 'supplier_id';

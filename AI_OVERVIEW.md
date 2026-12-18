@@ -2196,6 +2196,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   flakes in this environment; passes on rerun/separate files, as in
   prior phases). Tool count unchanged: 295. Version `0.77.0`.
 
+## 5bm. Phase-65 applyPaymentToInvoice migrated — duplicate guard, outstanding cap and party balance in one RPC statement (2026-12-18)
+
+- **Slice of accounting/api.ts (14 → 12):** `applyPaymentToInvoice`'s
+  duplicate pre-read + invoice snapshot now run through the typed RPC
+  `accounting.applyPaymentToInvoice` on desktop: ONE statement whose
+  CTEs snapshot the voucher application state and the invoice, then
+  apply the guarded invoice update (status CASE, outstanding cap and
+  the NOT-EXISTS duplicate guard all inside the statement, so a race
+  cannot double-apply) and the party balance decrement together. The
+  invoice-rate base accrual is computed in SQL from the snapshot.
+  Snapshot counts return so the renderer's refusal precedence is
+  unchanged (duplicate no-op → not found → cancelled → exceeds
+  outstanding → party-row miss). Table names come from a fixed
+  receipt/payment whitelist in the main process; `updatedBy` keeps its
+  COALESCE semantics via the renderer's sanitized value. The PGlite
+  fallback retains the original reads + atomic batch.
+  Preload/adapter/e2e parity included. Ceiling 360 → 358.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api (incl. RPC success, duplicate-precedence and
+  exceeds-outstanding cases) + desktopRawSqlGate + sqlGuardCoverage
+  104 passed (one worker-startup flake, passed on rerun) ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
+  unchanged: 295. Version `0.78.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

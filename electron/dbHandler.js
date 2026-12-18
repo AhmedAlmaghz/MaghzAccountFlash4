@@ -2180,6 +2180,93 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-65: accounting.applyPaymentToInvoice — voucher duplicate
+  // pre-check, invoice snapshot, guarded invoice update (status CASE +
+  // outstanding cap + duplicate guard, all inside the statement) and
+  // the party balance decrement in ONE statement. Returns the snapshot
+  // counts so the renderer keeps its exact refusal precedence/messages
+  // (duplicate no-op → not found → cancelled → exceeds outstanding →
+  // party-row miss). Table names come from a fixed whitelist keyed by
+  // voucherType — never from the payload. $1 company (session),
+  // $2 voucherId, $3 invoiceId, $4 amountApplied,
+  // $5 caller baseCurrencyApplied, $6 updatedBy (uuid|null).
+  // The invoice-rate base accrual (Phase 2) is computed in SQL from the
+  // inv snapshot, mirroring the renderer's invRate derivation.
+  registerRpc('accounting.applyPaymentToInvoice', {
+    paramCount: 6,
+    validate: (p) => {
+      if (p.voucherType !== 'receipt' && p.voucherType !== 'payment') throw new Error('voucherType must be receipt or payment');
+      if (!UUID_RE.test(String(p.voucherId || ''))) throw new Error('voucherId must be a uuid');
+      if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid');
+      if (!Number.isFinite(Number(p.amountApplied)) || !Number.isFinite(Number(p.baseCurrencyApplied))) {
+        throw new Error('amountApplied/baseCurrencyApplied must be finite numbers');
+      }
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) {
+        throw new Error('updatedBy must be a uuid');
+      }
+    },
+    compose: (p, session) => {
+      const TABLES = {
+        receipt: { invoice: 'sales_invoices', party: 'customers', partyId: 'customer_id', voucher: 'receipt_vouchers' },
+        payment: { invoice: 'purchase_invoices', party: 'suppliers', partyId: 'supplier_id', voucher: 'payment_vouchers' },
+      };
+      const t = TABLES[p.voucherType];
+      const sql = `WITH vchr AS (
+                      SELECT amount_applied, invoice_id FROM ${t.voucher}
+                       WHERE id = $2::uuid AND company_id = $1::uuid
+                    ),
+                    inv AS (
+                      SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                             CASE WHEN total_amount > 0 AND COALESCE(base_currency_amount, 0) > 0
+                                  THEN base_currency_amount / total_amount
+                                  ELSE COALESCE(exchange_rate, 0) END AS inv_rate
+                        FROM ${t.invoice} WHERE id = $3::uuid AND company_id = $1::uuid
+                    ),
+                    upd AS (
+                      UPDATE ${t.invoice} AS i
+                         SET paid_amount = COALESCE(i.paid_amount, 0) + $4,
+                             base_currency_paid = COALESCE(i.base_currency_paid, 0)
+                               + COALESCE((SELECT CASE WHEN inv_rate > 0
+                                                        THEN round($4::numeric * inv_rate * 100) / 100
+                                                        ELSE $5::numeric END FROM inv), $5::numeric),
+                             status = CASE
+                               WHEN COALESCE(i.paid_amount, 0) + $4 >= i.total_amount
+                                 AND i.status NOT IN ('cancelled', 'paid') THEN 'paid'
+                               WHEN COALESCE(i.paid_amount, 0) + $4 > 0
+                                 AND i.status NOT IN ('cancelled', 'paid') THEN 'partially_paid'
+                               ELSE i.status END,
+                             updated_at = NOW(), updated_by = COALESCE($6::uuid, i.updated_by)
+                       WHERE i.id = $3::uuid AND i.company_id = $1::uuid
+                         AND i.status NOT IN ('cancelled', 'paid')
+                         AND COALESCE(i.paid_amount, 0) + $4 <= i.total_amount
+                         AND NOT EXISTS (SELECT 1 FROM vchr WHERE invoice_id = $3::uuid AND amount_applied >= $4)
+                      RETURNING i.${t.partyId}
+                    ),
+                    partyUpd AS (
+                      UPDATE ${t.party} SET balance = COALESCE(balance, 0) - $4::numeric, updated_at = NOW()
+                       WHERE id = (SELECT ${t.partyId} FROM upd) AND company_id = $1::uuid
+                      RETURNING id
+                    )
+                    SELECT (SELECT count(*)::int FROM vchr) AS voucher_found,
+                           COALESCE((SELECT invoice_id::text FROM vchr), '') AS voucher_invoice_id,
+                           COALESCE((SELECT amount_applied FROM vchr), 0) AS voucher_amount_applied,
+                           (SELECT count(*)::int FROM inv) AS inv_found,
+                           COALESCE((SELECT status FROM inv), '') AS inv_status,
+                           COALESCE((SELECT total_amount FROM inv), 0) AS inv_total,
+                           COALESCE((SELECT paid_amount FROM inv), 0) AS inv_paid,
+                           (SELECT count(*)::int FROM upd) AS updated,
+                           (SELECT count(*)::int FROM partyUpd) AS party_updated`;
+      return {
+        sql,
+        params: [
+          session.user.companyId, String(p.voucherId), String(p.invoiceId),
+          Number(p.amountApplied), Number(p.baseCurrencyApplied),
+          p.updatedBy ? String(p.updatedBy) : null,
+        ],
+      };
+    },
+  });
+
   // Phase-64: accounting.getCashFlowAggregates — the IAS 7 indirect
   // statement's ~20 sequential aggregate reads collapse into ONE
   // statement of scalar subqueries over one row. The code-prefix groups

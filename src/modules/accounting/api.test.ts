@@ -198,6 +198,87 @@ describe('accountingApi.applyPaymentToInvoice', () => {
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/not found/i);
   });
+
+  it('Phase-65: desktop path applies via ONE RPC call with no renderer queries', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const applyPaymentToInvoice = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        voucher_found: 1, voucher_invoice_id: 'inv-1', voucher_amount_applied: 0,
+        inv_found: 1, inv_status: 'posted', inv_total: 1000, inv_paid: 0,
+        updated: 1, party_updated: 1,
+      }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { applyPaymentToInvoice } },
+    });
+    try {
+      const res = await accountingApi.applyPaymentToInvoice('rv-1', 'comp-1', 'inv-1', 250, 250, 'receipt', 'user-1');
+      expect(res.success).toBe(true);
+      expect(applyPaymentToInvoice).toHaveBeenCalledTimes(1);
+      expect(applyPaymentToInvoice).toHaveBeenCalledWith(expect.objectContaining({
+        voucherId: 'rv-1', invoiceId: 'inv-1', amountApplied: 250, voucherType: 'receipt',
+      }));
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-65: duplicate application is a success no-op BEFORE the cancelled check (precedence preserved)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const applyPaymentToInvoice = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        voucher_found: 1, voucher_invoice_id: 'inv-1', voucher_amount_applied: 500,
+        inv_found: 1, inv_status: 'cancelled', inv_total: 1000, inv_paid: 0,
+        updated: 0, party_updated: 0,
+      }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { applyPaymentToInvoice } },
+    });
+    try {
+      const res = await accountingApi.applyPaymentToInvoice('rv-1', 'comp-1', 'inv-1', 500, 500, 'receipt', 'user-1');
+      expect(res.success).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-65: exceeds-outstanding from the RPC snapshot refuses with the computed outstanding', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const applyPaymentToInvoice = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        voucher_found: 0, voucher_invoice_id: '', voucher_amount_applied: 0,
+        inv_found: 1, inv_status: 'partially_paid', inv_total: 1000, inv_paid: 900,
+        updated: 0, party_updated: 0,
+      }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { applyPaymentToInvoice } },
+    });
+    try {
+      const res = await accountingApi.applyPaymentToInvoice('rv-1', 'comp-1', 'inv-1', 500, 500, 'receipt', 'user-1');
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/exceeds the invoice outstanding \(100\)/i);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.createReceiptVoucher with payment application', () => {
