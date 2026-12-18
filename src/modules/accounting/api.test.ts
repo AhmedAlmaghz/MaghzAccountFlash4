@@ -772,6 +772,112 @@ describe('accountingApi.create vouchers with empty/undefined optional UUIDs (def
     expect(res.error).toMatch(/supplier or expense account/i);
   });
 
+  it('Phase-68: desktop draft creation goes through ONE createPaymentVoucher RPC with no JE/allocation', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createPaymentVoucher = vi.fn(async (p: { voucher: { id: string } }) => ({
+      success: true, rows: [{ id: p.voucher.id }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createPaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.createPaymentVoucher({
+        companyId: 'comp-1', voucherNumber: 'PV-001', date: '2026-06-01',
+        supplierId: 'sup-1', amount: 300, amountApplied: 0,
+        paymentMethod: 'cash', status: 'draft',
+      } as never, 'user-1');
+      expect(res.success).toBe(true);
+      expect(createPaymentVoucher).toHaveBeenCalledTimes(1);
+      const sent = (createPaymentVoucher.mock.calls[0][0] as { voucher: Record<string, unknown> }).voucher;
+      expect(sent.je).toBeNull();
+      expect(sent.fxJe).toBeNull();
+      expect(sent.invoiceAllocation).toBeNull();
+      expect(sent.supplierId).toBe('sup-1');
+      expect(res.id).toBe(sent.id);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-68: desktop posted creation sends JE spec + allocation + FX spec with invoice-rate accrual', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const ACC: Record<string, string> = {
+      default_cash: 'acc-cash', default_creditors: 'acc-creditors', default_exchange_difference: 'acc-fx',
+    };
+    const getDefaultAccountId = vi.fn(async (p: { functionKey: string }) => ({
+      success: true, rows: [{ account_id: ACC[p.functionKey] }],
+    }));
+    const invoiceForVoucherApplication = vi.fn(async () => ({
+      success: true,
+      rows: [{ total_amount: 1000, paid_amount: 0, status: 'posted', currency_code: 'YER', exchange_rate: 2, base_currency_amount: 2000 }],
+    }));
+    const createPaymentVoucher = vi.fn(async (p: { voucher: { id: string } }) => ({
+      success: true, rows: [{ id: p.voucher.id }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { core: { getDefaultAccountId }, accounting: { createPaymentVoucher, invoiceForVoucherApplication } },
+    });
+    try {
+      const res = await accountingApi.createPaymentVoucher({
+        companyId: 'comp-1', voucherNumber: 'PV-001', date: '2026-06-01',
+        supplierId: 'sup-1', invoiceId: 'pinv-1',
+        amount: 250, amountApplied: 250, exchangeRate: 1,
+        paymentMethod: 'cash', status: 'posted',
+      } as never, 'user-1');
+      expect(res.success, res.error || '').toBe(true);
+      expect(invoiceForVoucherApplication).toHaveBeenCalledWith({ id: 'pinv-1', kind: 'purchase' });
+      const sent = (createPaymentVoucher.mock.calls[0][0] as { voucher: Record<string, unknown> }).voucher;
+      const je = sent.je as { entries: Array<{ accountId: string; debit: number; credit: number }>; reference: string };
+      expect(je.reference).toBe('PV-001');
+      expect(je.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-creditors', debit: 250, credit: 0 }));
+      expect(je.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-cash', debit: 0, credit: 250 }));
+      expect(sent.invoiceAllocation).toEqual({ invoiceId: 'pinv-1', amountApplied: 250, invoiceBaseApplied: 500 });
+      const fx = sent.fxJe as { reference: string; entries: Array<{ accountId: string; debit: number; credit: number }> };
+      expect(fx.reference).toBe('PV-001-FX');
+      expect(fx.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-creditors', debit: 250 }));
+      expect(fx.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-fx', credit: 250 }));
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-68: insufficient cash-box balance refuses BEFORE the RPC when negative cashbox is not allowed', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/FROM cash_boxes/.test(sql)) return { success: true, rows: [{ account_id: 'acc-cash' }] };
+      if (/SUM\(je\.debit - je\.credit\)/.test(sql)) return { success: true, rows: [{ balance: 10 }] };
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createPaymentVoucher = vi.fn(async () => ({ success: true, rows: [{ id: 'x' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createPaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.createPaymentVoucher({
+        companyId: 'comp-1', voucherNumber: 'PV-002', date: '2026-06-01',
+        supplierId: 'sup-1', cashBoxId: 'box-1',
+        amount: 250, amountApplied: 0, exchangeRate: 1,
+        paymentMethod: 'cash', status: 'posted',
+      } as never, 'user-1');
+      expect(res.success).toBe(false);
+      expect(String(res.error)).toMatch(/رصيد الخزينة لا يكفي للصرف/);
+      expect(createPaymentVoucher).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('createReceiptVoucher: accepts voucher with no invoice and amountApplied=0 (on-account payment)', async () => {
     const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);

@@ -1793,13 +1793,23 @@ export const accountingApi = {
     try {
       // P0-9 idempotency: fast-path return if this voucher was already created
       if (data.idempotencyKey) {
-        const adapter = await getDbAdapter();
-        const existing = await adapter.query(
-          `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
-          [data.idempotencyKey, data.companyId]
-        );
-        if (existing.success && existing.rows?.[0]) {
-          return { success: true, id: String(existing.rows[0].id) };
+        // Phase-68: typed-RPC fast-path read on desktop (mirror).
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+          if (!surface?.getPaymentVoucherByIdempotencyKey) return { success: false, error: 'RPC unavailable' };
+          const res = (await surface.getPaymentVoucherByIdempotencyKey({ key: data.idempotencyKey })) as AccountingRpcEnvelope;
+          if (res.success && res.rows?.[0]) {
+            return { success: true, id: String(res.rows[0].id) };
+          }
+        } else {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM payment_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId]
+          );
+          if (existing.success && existing.rows?.[0]) {
+            return { success: true, id: String(existing.rows[0].id) };
+          }
         }
       }
       const validation = validateInput(createPaymentVoucherSchema, data);
@@ -1822,6 +1832,108 @@ export const accountingApi = {
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.amount * exchangeRate);
       const amountApplied = data.amountApplied ?? 0;
       const baseCurrencyApplied = data.baseCurrencyApplied ?? (amountApplied * exchangeRate);
+
+      // Phase-68: typed-RPC atomic creation on desktop (mirror of
+      // createReceiptVoucher). Shared validations above; fiscal gate,
+      // Phase-4 cash-box guard, JE/FX specs and invoice checks below
+      // mirror the fallback's order and messages.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.createPaymentVoucher) return { success: false, error: 'RPC unavailable' };
+        type JeSpec = Extract<Awaited<ReturnType<typeof buildPaymentVoucherStatements>>, { success: true }>['entry'];
+        let jeSpec: JeSpec | null = null;
+        let fxSpec: JeSpec | null = null;
+        let allocation: { invoiceId: string; amountApplied: number; invoiceBaseApplied: number } | null = null;
+        if (data.status === 'posted') {
+          const { assertAccountingPeriodOpen: assertFiscalPayDirect } = await import('@/modules/accounting/yearEnd');
+          const fiscalPayDirectGate = await assertFiscalPayDirect(data.companyId, String(data.date || ''));
+          if (!fiscalPayDirectGate.open) {
+            return { success: false, error: `السنة المالية ${fiscalPayDirectGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
+          }
+          const adapter = await getDbAdapter();
+          const {
+            getStockPolicies: getPayPolicies, getCashBoxGlBalance: getPayBoxBalance, auditOverride: auditPay,
+          } = await import('@/core/utils/stockPolicy');
+          const payPolicies = await getPayPolicies(data.companyId, adapter);
+          const payBoxBalance = await getPayBoxBalance(data.companyId, data.cashBoxId, adapter);
+          if (payBoxBalance !== null && payBoxBalance - baseCurrencyAmount < 0) {
+            const msg = `رصيد الخزينة لا يكفي للصرف (المتاح ${payBoxBalance} — المطلوب ${baseCurrencyAmount})`;
+            if (!payPolicies.allowNegativeCashbox) {
+              return { success: false, error: msg };
+            }
+            await auditPay({
+              companyId: data.companyId, userId: safeUserId(userId), kind: 'negative-cashbox',
+              recordId: id, label: `سند صرف ${data.voucherNumber}`,
+              detail: { balance: payBoxBalance, amount: baseCurrencyAmount },
+            });
+          }
+          const je = await buildPaymentVoucherStatements(data.companyId, {
+            voucherNumber: data.voucherNumber,
+            date: data.date,
+            supplierName: '',
+            supplierId: data.supplierId || '',
+            expenseAccountId: data.expenseAccountId,
+            amount: data.amount,
+            paymentMethod: data.paymentMethod || 'cash',
+            cashBoxId: data.cashBoxId,
+            baseAmount: baseCurrencyAmount,
+          });
+          if (!je.success) return { success: false, error: je.error };
+          jeSpec = je.entry;
+          if (data.invoiceId && amountApplied > 0) {
+            if (!surface.invoiceForVoucherApplication) return { success: false, error: 'RPC unavailable' };
+            const invRes = (await surface.invoiceForVoucherApplication({ id: data.invoiceId, kind: 'purchase' })) as AccountingRpcEnvelope;
+            if (!invRes.success) return { success: false, error: invRes.error };
+            const invRow = invRes.rows?.[0] as Record<string, unknown> | undefined;
+            if (!invRow) return { success: false, error: 'Linked invoice not found' };
+            if (String(invRow.status) === 'cancelled') {
+              return { success: false, error: 'Cannot link a voucher to a cancelled invoice' };
+            }
+            if (String(invRow.currency_code || '') !== String(data.currencyCode || YER_CODE)) {
+              return { success: false, error: `Voucher currency (${data.currencyCode || YER_CODE}) must match the invoice currency (${invRow.currency_code})` };
+            }
+            const invTotal = Number(invRow.total_amount) || 0;
+            const invPaid = Number(invRow.paid_amount) || 0;
+            if (amountApplied > invTotal - invPaid) {
+              return { success: false, error: `Applied amount (${amountApplied}) exceeds the invoice outstanding (${invTotal - invPaid})` };
+            }
+            const invStoredBase = Number(invRow.base_currency_amount) || 0;
+            const invRate = invTotal > 0 && invStoredBase > 0 ? invStoredBase / invTotal : (Number(invRow.exchange_rate) || 0);
+            const invoiceBaseApplied = Math.round(amountApplied * (invRate > 0 ? invRate : exchangeRate) * 100) / 100;
+            allocation = { invoiceId: data.invoiceId, amountApplied, invoiceBaseApplied };
+            const fxDiff = Math.round((invoiceBaseApplied - baseCurrencyApplied) * 100) / 100;
+            if (Math.abs(fxDiff) >= 0.01) {
+              const fxAccs = await resolvePostingAccounts(data.companyId, ['default_creditors', 'default_exchange_difference']);
+              if (!fxAccs.success) return { success: false, error: fxAccs.error };
+              fxSpec = buildFxDifferenceEntry(data.companyId, {
+                reference: data.voucherNumber,
+                date: data.date,
+                memo: `فرق صرف محقق - سند ${data.voucherNumber}`,
+                amount: Math.abs(fxDiff),
+                debitAccount: fxDiff > 0 ? fxAccs.ids.default_creditors : fxAccs.ids.default_exchange_difference,
+                creditAccount: fxDiff > 0 ? fxAccs.ids.default_exchange_difference : fxAccs.ids.default_creditors,
+              });
+            }
+          }
+        }
+        const res = (await surface.createPaymentVoucher({
+          voucher: {
+            id, voucherNumber: data.voucherNumber, date: data.date,
+            supplierId: data.supplierId || null, invoiceId: data.invoiceId || null,
+            expenseAccountId: data.expenseAccountId || null,
+            amount: data.amount, amountApplied, currencyCode, exchangeRate,
+            baseCurrencyAmount, baseCurrencyApplied, paymentMethod: data.paymentMethod,
+            cashBoxId: data.cashBoxId || null, checkNumber: data.checkNumber || null,
+            checkDate: data.checkDate || null, notes: data.notes ?? null, status: data.status,
+            reference: data.reference || null, idempotencyKey: data.idempotencyKey || null,
+            je: jeSpec, fxJe: fxSpec, invoiceAllocation: allocation,
+          },
+        })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        if (row.conflicted) return { success: true, id: String(row.id) };
+        return { success: true, id };
+      }
 
       // Atomic batch: voucher INSERT (+ application) +, when posted directly,
       // JE + supplier balance — all or nothing.

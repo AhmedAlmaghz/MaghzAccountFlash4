@@ -826,7 +826,7 @@ export async function buildReceiptVoucherStatements(
 export async function buildPaymentVoucherStatements(
   companyId: string,
   v: { id?: string; voucherNumber: string; date: string; supplierName: string; supplierId?: string; expenseAccountId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
-): Promise<{ success: true; statements: TxStatement[] } | { success: false; error: string }> {
+): Promise<{ success: true; statements: TxStatement[]; entry: JournalEntryInput } | { success: false; error: string }> {
   const resolved = await resolvePostingAccounts(companyId, ['default_cash', 'default_creditors']);
   if (!resolved.success) return resolved;
   const { default_cash: cashId, default_creditors: creditorsId } = resolved.ids;
@@ -834,23 +834,25 @@ export async function buildPaymentVoucherStatements(
   const debitAccount = v.expenseAccountId || creditorsId;
   const amount = Math.round((Number(v.baseAmount ?? v.amount) || 0) * 100) / 100;
 
+  // Phase-68: spec also returned (`entry`) for the desktop typed RPC,
+  // mirroring buildReceiptVoucherStatements (Phase-67).
+  const entry: JournalEntryInput = {
+    reference: v.voucherNumber,
+    description: `سند صرف - رقم ${v.voucherNumber}${v.supplierName ? ` - ${v.supplierName}` : ''}`,
+    // Guard: same normalization as receipt vouchers (raw pg DATE values).
+    date: normalizeDate(v.date),
+    totalAmount: amount,
+    entries: [
+      { accountId: debitAccount, debit: amount, credit: 0, memo: `صرف إلى ${v.supplierName || v.supplierId || 'المورد'}` },
+      { accountId: creditAccount, debit: 0, credit: amount, memo: `سحب من الخزنة` },
+    ],
+    sourceType: 'payment_voucher',
+    sourceId: v.id ?? null,
+  };
   return {
     success: true,
-    statements: [
-      buildJournalEntryStatement(companyId, {
-        reference: v.voucherNumber,
-        description: `سند صرف - رقم ${v.voucherNumber}${v.supplierName ? ` - ${v.supplierName}` : ''}`,
-        // Guard: same normalization as receipt vouchers (raw pg DATE values).
-        date: normalizeDate(v.date),
-        totalAmount: amount,
-        entries: [
-          { accountId: debitAccount, debit: amount, credit: 0, memo: `صرف إلى ${v.supplierName || v.supplierId || 'المورد'}` },
-          { accountId: creditAccount, debit: 0, credit: amount, memo: `سحب من الخزنة` },
-        ],
-        sourceType: 'payment_voucher',
-        sourceId: v.id ?? null,
-      }),
-    ],
+    statements: [buildJournalEntryStatement(companyId, entry)],
+    entry,
   };
 }
 
