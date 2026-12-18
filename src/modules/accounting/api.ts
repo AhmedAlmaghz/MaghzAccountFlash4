@@ -653,17 +653,28 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
       // Phase 0 fix: a POSTED transaction is immutable — editing it rewrites
       // SUM(journal_entries) retroactively while the books already report it.
       // Correct posted entries with a REVERSAL entry, never an UPDATE.
       // (Mirrors the draft-only guard on deleteTransaction below.)
-      const cur = await adapter.query<{ status: string; date: string }>(
-        `SELECT status, date FROM transactions WHERE id = $1 AND company_id = $2`,
-        [id, companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
-      const curRow = (cur.rows?.[0] || {}) as { status: string; date: string };
-      const curStatus = String(curRow.status ?? '');
+      // Phase-63: status read via the typed RPC on desktop; the write
+      // itself is one atomic statement (below).
+      let curStatus: string;
+      if (isElectronPg() && surface?.getTransactionById) {
+        const curRes = (await surface.getTransactionById({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success) return { success: false, error: curRes.error };
+        const curTx = curRes.rows?.[0]?.transaction as { status?: unknown } | undefined;
+        curStatus = String(curTx?.status ?? '');
+      } else {
+        const cur = await adapter.query<{ status: string; date: string }>(
+          `SELECT status, date FROM transactions WHERE id = $1 AND company_id = $2`,
+          [id, companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        const curRow = (cur.rows?.[0] || {}) as { status: string; date: string };
+        curStatus = String(curRow.status ?? '');
+      }
       if (!curStatus) return { success: false, error: 'Transaction not found' };
       if (curStatus !== 'draft') {
         return { success: false, error: 'لا يمكن تعديل قيد مرحّل — أنشئ قيداً عكسياً بدلاً من التعديل' };
@@ -698,6 +709,31 @@ export const accountingApi = {
           success: false,
           error: 'Posting is not a field update. Use postTransaction(id) so the row lock, balance and period gates apply.',
         };
+      }
+      // Phase-63: atomic typed-RPC update on desktop — header SET +
+      // line replacement in ONE statement with the draft guard inside
+      // it (a concurrent post between read and write now loses cleanly
+      // instead of being overwritten). Status refusals map identically.
+      if (isElectronPg() && surface?.updateTransaction) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.entries && data.entries.length > 0) {
+          rpcData.entries = data.entries.map((e) => ({
+            id: (e as { id?: string }).id || crypto.randomUUID(),
+            accountId: e.accountId,
+            debit: e.debit,
+            credit: e.credit,
+            memo: (e as { memo?: string | null }).memo ?? null,
+          }));
+        }
+        const updRes = (await surface.updateTransaction({ id, data: rpcData })) as AccountingRpcEnvelope;
+        if (!updRes.success) return { success: false, error: updRes.error };
+        const st = String(updRes.rows?.[0]?.status ?? '');
+        if (!st) return { success: false, error: 'Transaction not found' };
+        if (st !== 'draft') {
+          return { success: false, error: 'لا يمكن تعديل قيد مرحّل — أنشئ قيداً عكسياً بدلاً من التعديل' };
+        }
+        return { success: true };
       }
       // Dynamic SET: only provided fields are touched. The previous code
       // unconditionally overwrote date/reference/description/total with

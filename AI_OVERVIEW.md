@@ -2143,6 +2143,32 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate 11 passed. Tool count unchanged: 295. Version
   `0.75.0`.
 
+## 5bk. Phase-63 updateTransaction migrated — atomic header + line replacement in one RPC statement (2026-12-17)
+
+- **Slice of accounting/api.ts (24 → 20):** `updateTransaction`'s four
+  desktop-reachable statements (status read, header UPDATE, line
+  DELETE, line INSERTs via a separate transaction batch) now run
+  through the typed RPC `accounting.updateTransaction` on desktop: ONE
+  statement whose CTEs snapshot the current status, apply the dynamic
+  header SET only when the row is still draft, then replace the lines
+  only when the header update landed — a concurrent post between the
+  read and the write now loses cleanly instead of being overwritten
+  (the old fallback path, kept for PGlite/e2e, retains its
+  check-then-write shape). Status is read through the existing
+  `accounting.getTransactionById` RPC so refusal precedence/messages
+  are unchanged; balance and posted-transition validations stay
+  renderer-side before the call, and the RPC re-validates entries
+  (uuid accounts, non-negative finite amounts, ≤1000 lines).
+  Updated_at/by are stamped in the main process from the session.
+  Preload/adapter/e2e parity included; ceiling 370 → 366.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 87 passed (incl. RPC success + posted-refusal
+  cases — an earlier combined run flaked once on worker startup and
+  passed on rerun) · desktopRawSqlGate 8 passed · typedRpcSurfaceGate
+  + channelWiringGate + sqlGuardCoverage 16 passed. Tool count
+  unchanged: 295. Version `0.76.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

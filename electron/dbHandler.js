@@ -2107,6 +2107,79 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-63: atomic draft-only transaction update — header SET +
+  // optional line replacement in ONE statement (the draft guard is
+  // evaluated inside the statement, so a concurrent post cannot slip
+  // between the check and the write).
+  registerRpc('accounting.updateTransaction', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::timestamptz`); values.push(data.date); }
+      pushField(data.reference !== undefined, 'reference', data.reference);
+      pushField(data.description !== undefined, 'description', data.description);
+      pushField(data.totalAmount !== undefined, 'total_amount', data.totalAmount);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      const entries = Array.isArray(data.entries) && data.entries.length > 0 ? data.entries : null;
+      let entriesCtes = '';
+      if (entries) {
+        const rows = entries.map((e) => {
+          const base = idx;
+          idx += 5;
+          values.push(String(e.id), String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null);
+          return `($${base}::uuid, $2::uuid, $${base + 1}::uuid, $${base + 2}::numeric, $${base + 3}::numeric, $${base + 4})`;
+        });
+        entriesCtes = `,
+            del AS (
+              DELETE FROM journal_entries WHERE transaction_id = $2::uuid AND company_id = $1::uuid
+                AND EXISTS (SELECT 1 FROM upd) RETURNING id
+            ),
+            ins AS (
+              INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id)
+              SELECT v.id, $2::uuid, v.account_id, v.debit, v.credit, v.memo, $1::uuid
+                FROM upd JOIN (VALUES ${rows.join(', ')}) v(id, account_id, debit, credit, memo)
+              RETURNING id
+            )`;
+      }
+      return {
+        sql: `WITH cur AS (
+                SELECT status FROM transactions WHERE id = $2::uuid AND company_id = $1::uuid
+              ),
+              upd AS (
+                UPDATE transactions t SET ${fields.join(', ')}
+                 WHERE t.id = $2::uuid AND t.company_id = $1::uuid
+                   AND EXISTS (SELECT 1 FROM cur WHERE status = 'draft')
+                RETURNING t.id
+              )${entriesCtes}
+              SELECT COALESCE((SELECT status FROM cur), '') AS status,
+                     (SELECT count(*)::int FROM upd) AS updated`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const entries = p.data && Array.isArray(p.data.entries) ? p.data.entries : null;
+      if (entries) {
+        if (entries.length > 1000) throw new Error('entries exceeds 1000 lines');
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e && e.accountId || ''))) throw new Error('entry accountId must be a uuid');
+          if (!Number.isFinite(Number(e.debit)) || !Number.isFinite(Number(e.credit)) || Number(e.debit) < 0 || Number(e.credit) < 0) {
+            throw new Error('entry debit/credit must be non-negative numbers');
+          }
+        }
+      }
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

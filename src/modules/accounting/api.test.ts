@@ -1225,6 +1225,69 @@ describe('accountingApi.updateTransaction — posted guard + balance check (Phas
     // still scoped to drafts
     expect(header.sql).toMatch(/AND status = 'draft'/);
   });
+
+  it('Phase-63: desktop path reads status via getTransactionById RPC and writes atomically via updateTransaction RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getTransactionById = vi.fn(async () => ({
+      success: true,
+      rows: [{ transaction: { id: TX, status: 'draft' }, entries: [] }],
+    }));
+    const updateTransaction = vi.fn(async () => ({ success: true, rows: [{ status: 'draft', updated: 1 }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getTransactionById, updateTransaction } },
+    });
+    try {
+      const res = await accountingApi.updateTransaction(TX, CO, 'user-1', {
+        description: 'new desc',
+        entries: [
+          { accountId: 'a1', debit: 500, credit: 0 },
+          { accountId: 'a2', debit: 0, credit: 500 },
+        ],
+      } as never);
+      expect(res.success).toBe(true);
+      expect(getTransactionById).toHaveBeenCalledWith({ id: TX });
+      expect(updateTransaction).toHaveBeenCalledWith({
+        id: TX,
+        data: expect.objectContaining({
+          description: 'new desc',
+          entries: expect.arrayContaining([
+            expect.objectContaining({ accountId: 'a1', debit: 500, credit: 0, memo: null }),
+          ]),
+        }),
+      });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-63: posted status from the RPC read refuses before the update RPC is called', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getTransactionById = vi.fn(async () => ({
+      success: true,
+      rows: [{ transaction: { id: TX, status: 'posted' }, entries: [] }],
+    }));
+    const updateTransaction = vi.fn(async () => ({ success: true, rows: [{ status: 'posted', updated: 0 }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getTransactionById, updateTransaction } },
+    });
+    try {
+      const res = await accountingApi.updateTransaction(TX, CO, 'user-1', { description: 'x' } as never);
+      expect(res.success).toBe(false);
+      expect(String(res.error)).toMatch(/عكسي|مرحّل/);
+      expect(updateTransaction).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.postTransaction — draft-only + balance gate (Phase 0)', () => {
