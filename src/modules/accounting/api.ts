@@ -113,17 +113,6 @@ function mapTransactionEntries(rows: unknown): Transaction['entries'] {
   }));
 }
 
-async function invokePostTransactionRpc(id: string): Promise<AccountingRpcEnvelope | null> {
-  if (!isElectronPg()) return null;
-  const fn = typeof window !== 'undefined' ? window.electronDB?.accounting?.postTransaction : undefined;
-  if (!fn) return { success: false, error: 'RPC unavailable' };
-  try {
-    return await fn({ id });
-  } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
 export const accountingApi = {
   // ─── Chart of Accounts ────────────────────────────────────────────────────
   async getAccounts(companyId: string, ownedByUserId?: string): Promise<{ success: boolean; data?: Account[]; error?: string }> {
@@ -436,6 +425,17 @@ export const accountingApi = {
       const adapter = await getDbAdapter();
       // Soft delete (0018): deleted rows are excluded unless explicitly requested.
       if (ownedByUserId || opts?.includeDeleted) {
+        // Phase-66: typed-RPC list variant on desktop.
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+          if (!surface?.getTransactionsOwned) return { success: false, error: 'RPC unavailable' };
+          const res = (await surface.getTransactionsOwned({
+            ownedByUserId: ownedByUserId ?? null,
+            includeDeleted: opts?.includeDeleted === true,
+          })) as AccountingRpcEnvelope;
+          if (!res.success) return { success: false, error: res.error };
+          return { success: true, data: mapRows<Transaction>(res.rows) };
+        }
         const params: unknown[] = [companyId];
         let sql = `SELECT t.* FROM transactions t WHERE t.company_id = $1`;
         if (ownedByUserId) {
@@ -777,8 +777,19 @@ export const accountingApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
-      const rpcResult = await invokePostTransactionRpc(id);
-      if (rpcResult) return { success: rpcResult.success, error: rpcResult.error };
+      // Phase-66: the desktop guard is inlined here (it used to hide
+      // behind invokePostTransactionRpc) so the fallback below is
+      // visibly PGlite-only — on desktop the typed RPC is the ONLY path.
+      if (isElectronPg()) {
+        const fn = typeof window !== 'undefined' ? window.electronDB?.accounting?.postTransaction : undefined;
+        if (!fn) return { success: false, error: 'RPC unavailable' };
+        try {
+          const rpcResult = (await fn({ id })) as AccountingRpcEnvelope;
+          return { success: rpcResult.success, error: rpcResult.error };
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
       const adapter = await getDbAdapter();
       // Phase 0 fix: posting is draft → posted ONLY, and only when the
       // stored lines balance. Previously ANY transaction (including an

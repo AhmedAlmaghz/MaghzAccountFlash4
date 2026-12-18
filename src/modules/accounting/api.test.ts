@@ -1371,6 +1371,60 @@ describe('accountingApi.updateTransaction — posted guard + balance check (Phas
   });
 });
 
+describe('accountingApi.getTransactions — owned/includeDeleted RPC (Phase-66)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const CO = '00000000-0000-0000-0000-000000000001';
+  const USER = '00000000-0000-0000-0000-000000000002';
+
+  it('desktop path reads the owned list via ONE getTransactionsOwned RPC call', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getTransactionsOwned = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: 't1', company_id: CO, status: 'draft' }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getTransactionsOwned } },
+    });
+    try {
+      const res = await accountingApi.getTransactions(CO, USER, { includeDeleted: true });
+      expect(res.success).toBe(true);
+      expect(getTransactionsOwned).toHaveBeenCalledTimes(1);
+      expect(getTransactionsOwned).toHaveBeenCalledWith({ ownedByUserId: USER, includeDeleted: true });
+      expect(adapter.query).not.toHaveBeenCalled();
+      expect(res.data?.[0]?.id).toBe('t1');
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('includeDeleted-only call passes a null owner and propagates RPC failure', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getTransactionsOwned = vi.fn(async () => ({ success: false, error: 'boom' }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getTransactionsOwned } },
+    });
+    try {
+      const res = await accountingApi.getTransactions(CO, undefined, { includeDeleted: true });
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('boom');
+      expect(getTransactionsOwned).toHaveBeenCalledWith({ ownedByUserId: null, includeDeleted: true });
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});
+
 describe('accountingApi.postTransaction — draft-only + balance gate (Phase 0)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

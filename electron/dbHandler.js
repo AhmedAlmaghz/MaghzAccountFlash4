@@ -2364,6 +2364,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-66: accounting.getTransactionsOwned — the owned/includeDeleted
+  // list variant (plain t.* rows, no entries fan-out, unlike
+  // accounting.getTransactions above). $1 company (session),
+  // $2 ownedByUserId (uuid|null), $3 includeDeleted.
+  registerRpc('accounting.getTransactionsOwned', {
+    paramCount: 3,
+    validate: (p) => {
+      if (p.ownedByUserId && !UUID_RE.test(String(p.ownedByUserId))) throw new Error('ownedByUserId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT t.* FROM transactions t
+             WHERE t.company_id = $1::uuid
+               AND ($2::uuid IS NULL OR t.created_by = $2::uuid OR t.created_by IS NULL)
+               AND ($3::boolean IS TRUE OR t.deleted_at IS NULL)
+             ORDER BY t.date DESC`,
+      params: [session.user.companyId, p.ownedByUserId ? String(p.ownedByUserId) : null, p.includeDeleted === true],
+    }),
+  });
+
   // accounting.createTransaction — composes the dynamic CTE + VALUES in
   // the main process so the renderer only sends structured data. The
   // paramCount varies with entry count, so this method opts out of the

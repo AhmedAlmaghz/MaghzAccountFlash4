@@ -202,7 +202,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 360 -> 358 (Phase-65): applyPaymentToInvoice's duplicate +
 // invoice pre-reads migrated to the guarded
 // accounting.applyPaymentToInvoice RPC.
-const CEILING = 358;
+// Lowered 358 -> 354 (Phase-66): getTransactions' owned/includeDeleted
+// list migrated to accounting.getTransactionsOwned, and postTransaction's
+// desktop guard (already RPC-only via a helper) inlined so the fallback
+// is visibly PGlite-only.
+const CEILING = 354;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -226,7 +230,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 12,
+  'src/modules/accounting/api.ts': 8,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,

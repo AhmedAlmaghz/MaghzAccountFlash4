@@ -2221,6 +2221,36 @@ could not see. Each fix below is pinned by a test that failed before it.
   typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
   unchanged: 295. Version `0.78.0`.
 
+## 5bn. Phase-66 journal list + posting guard completed — getTransactionsOwned RPC; postTransaction guard inlined (2026-12-19)
+
+- **Slice of accounting/api.ts (12 → 8):** Two completions. (1)
+  `getTransactions`' owned/includeDeleted list variant (the last
+  raw-reachable shape of that method) now runs through the new typed
+  RPC `accounting.getTransactionsOwned` on desktop — plain `t.*` rows
+  with the session company, nullable owner filter and soft-delete
+  toggle as fixed slots; the default entries-carrying shape keeps
+  using `accounting.getTransactions` via the adapter. This also
+  settles the standing `accounting.getTransactions` divergence entry
+  in `channelWiringGate` (removed there, with the reason recorded):
+  the two shapes now have two faithful channels. (2)
+  `postTransaction` was already RPC-only on desktop, but its guard
+  hid behind the `invokePostTransactionRpc` helper, so the raw-SQL
+  gate could not see the fallback as PGlite-only; the guard is now
+  inlined (helper deleted, behaviour identical) and the gate credits
+  the three fallback statements accordingly. Preload/adapter/e2e
+  parity included. Ceiling 358 → 354.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed · accounting/api 93 passed
+  (incl. the two new getTransactionsOwned cases; postTransaction RPC
+  tests pass unchanged against the inlined guard) · sqlGuardCoverage
+  5 passed · channelWiringGate 3 passed (after removing the settled
+  divergent entry — the gate caught it, as designed) ·
+  typedRpcSurfaceGate 8 passed. Combined multi-file runs kept hitting
+  worker-startup timeouts in this environment; per-file runs passed
+  (same pattern as prior phases). Tool count unchanged: 295.
+  Version `0.79.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
