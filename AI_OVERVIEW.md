@@ -2307,6 +2307,33 @@ could not see. Each fix below is pinned by a test that failed before it.
   desktopRawSqlGate 8 passed · typedRpcSurfaceGate + channelWiringGate
   11 passed. Tool count unchanged: 295. Version `0.81.0`.
 
+## 5bq. Phase-69 HR leave pre-reads migrated — hr.getLeaveById RPC; deleteLeave divergence settled (2026-12-19)
+
+- **Slice of hr/api.ts (38 → 34):** Opening the HR file (largest
+  remaining baseline). `updateLeaveStatus` and `deleteLeave` already
+  invoked their typed write RPCs on desktop, but both ran a raw
+  `adapter.query` leave pre-read BEFORE the guard — desktop-reachable
+  raw SQL the gate correctly counted. Both pre-reads now go through
+  the new `hr.getLeaveById` RPC on desktop (session company, fixed
+  slots), with the state-machine/balance guards and the
+  check-then-write orchestration byte-identical — failure behaviour
+  unchanged, which is also why `hr.deleteLeave` could leave the
+  `channelWiringGate` divergent list (the gate caught it, as
+  designed; rationale recorded there). The PGlite fallback keeps the
+  original selects. Preload/adapter/e2e parity included. Ceiling
+  346 → 342. Remaining HR debt concentrates in the payroll helpers
+  (`loadHrPolicy`, `loadPayrollComponents`, `buildPayrollInputs`,
+  `resolveHrAccountId`) and the payroll/EOS write paths.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 70 passed (incl. four new desktop cases; one
+  assertion initially tripped on the used-days helper's own leaves
+  read and was corrected to the pre-read shape) · desktopRawSqlGate
+  8 passed (first run hit the 5s test timeout under load, passed on
+  rerun) · channelWiringGate 3 passed (after removing the settled
+  divergent entry) · typedRpcSurfaceGate + sqlGuardCoverage 13
+  passed. Tool count unchanged: 295. Version `0.82.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

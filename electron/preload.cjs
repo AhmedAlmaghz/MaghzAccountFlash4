@@ -285,6 +285,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     createLeave: (payload) => ipcRenderer.invoke('db:rpc:hr.createLeave', { ...payload, sessionToken }),
     updateLeaveStatus: (payload) => ipcRenderer.invoke('db:rpc:hr.updateLeaveStatus', { ...payload, sessionToken }),
     deleteLeave: (payload) => ipcRenderer.invoke('db:rpc:hr.deleteLeave', { ...payload, sessionToken }),
+    getLeaveById: (payload) => ipcRenderer.invoke('db:rpc:hr.getLeaveById', { ...payload, sessionToken }),
     getEndOfServices: (payload) => ipcRenderer.invoke('db:rpc:hr.getEndOfServices', { ...payload, sessionToken }),
     getEndOfServicesPaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getEndOfServicesPaginated', { ...payload, sessionToken }),
     createEndOfService: (payload) => ipcRenderer.invoke('db:rpc:hr.createEndOfService', { ...payload, sessionToken }),

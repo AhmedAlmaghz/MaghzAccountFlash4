@@ -51,7 +51,7 @@ vi.mock('@/core/database/tx', async () => {
 });
 
 import { hrApi } from './api';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 
 function makeMockAdapter(queryImpl: (sql: string, params: unknown[]) => Promise<{ success: boolean; rows?: unknown[]; error?: string }>) {
   return {
@@ -554,6 +554,63 @@ describe('hrApi.updateLeaveStatus — state machine + strict balance', () => {
     expect(res.success).toBe(true);
     expect(updateCalled).toBe(true);
   });
+
+  it('Phase-69: desktop path reads the leave via getLeaveById RPC and writes via updateLeaveStatus RPC', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (sql.includes("status IN ('pending', 'approved')")) {
+        return { success: true, rows: [{ total: '5' }] };
+      }
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({
+      success: true,
+      rows: [{ employee_id: EMP_ID, type: 'annual', start_date: '2026-08-01', end_date: '2026-08-05', status: 'pending' }],
+    }));
+    const updateLeaveStatus = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, updateLeaveStatus } },
+    });
+    try {
+      const res = await hrApi.updateLeaveStatus('l1', COMPANY_ID, 'approved');
+      expect(res.success, res.error || '').toBe(true);
+      expect(getLeaveById).toHaveBeenCalledWith({ id: 'l1' });
+      expect(updateLeaveStatus).toHaveBeenCalledWith({ id: 'l1', status: 'approved' });
+      // The leave PRE-READ must NOT go through the raw adapter anymore
+      // (the used-days helper still reads leaves by employee/year).
+      const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+      expect(rawCalls.some((s) => s.includes('approved_at FROM leaves'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-69: desktop invalid transition is refused from the RPC snapshot before any write RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({
+      success: true,
+      rows: [{ employee_id: EMP_ID, type: 'annual', start_date: '2026-08-01', end_date: '2026-08-10', status: 'approved' }],
+    }));
+    const updateLeaveStatus = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, updateLeaveStatus } },
+    });
+    try {
+      const res = await hrApi.updateLeaveStatus('l1', COMPANY_ID, 'rejected');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('لا يمكن الانتقال');
+      expect(updateLeaveStatus).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('hrApi.deleteLeave — approved-leave protection', () => {
@@ -572,6 +629,50 @@ describe('hrApi.deleteLeave — approved-leave protection', () => {
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
     const res = await hrApi.deleteLeave('l1', COMPANY_ID);
     expect(res.success).toBe(true);
+  });
+
+  it('Phase-69: desktop path reads status via getLeaveById RPC and refuses approved leaves without the delete RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({ success: true, rows: [{ status: 'approved' }] }));
+    const deleteLeave = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, deleteLeave } },
+    });
+    try {
+      const res = await hrApi.deleteLeave('l1', COMPANY_ID);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('إجازة معتمدة');
+      expect(getLeaveById).toHaveBeenCalledWith({ id: 'l1' });
+      expect(deleteLeave).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-69: desktop pending leave deletes via RPC only', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({ success: true, rows: [{ status: 'pending' }] }));
+    const deleteLeave = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, deleteLeave } },
+    });
+    try {
+      const res = await hrApi.deleteLeave('l1', COMPANY_ID);
+      expect(res.success).toBe(true);
+      expect(deleteLeave).toHaveBeenCalledWith({ id: 'l1' });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 
