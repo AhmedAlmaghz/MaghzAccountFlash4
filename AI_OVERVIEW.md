@@ -2169,6 +2169,33 @@ could not see. Each fix below is pinned by a test that failed before it.
   + channelWiringGate + sqlGuardCoverage 16 passed. Tool count
   unchanged: 295. Version `0.76.0`.
 
+## 5bl. Phase-64 getCashFlow migrated — ~20 sequential aggregate reads collapse into one RPC statement (2026-12-18)
+
+- **Slice of accounting/api.ts (20 → 14):** `getCashFlow`'s six
+  desktop-reachable statements (`bsAsOf`, `movement`, depreciation
+  account read, configured/overlap nets, DSP proceeds) executed ~20
+  sequential round-trips per statement render. On desktop they now run
+  through ONE typed RPC `accounting.getCashFlowAggregates`: a single
+  SELECT of scalar subqueries over one row (fixed code-prefix groups as
+  compile-time constants in the main process; only the three validated
+  dates travel). Movement nets are single-direction SUMs
+  (credit−debit for revenue, debit−credit elsewhere) — arithmetically
+  identical to the dr/cr pairs; the IAS 7 assembly (operating/
+  investing/financing lines, zero-line filter, reconciliation) is
+  unchanged and shared via hoisted `line`/`prevDay` helpers. The
+  PGlite fallback keeps the original multi-query path byte-for-byte.
+  Preload/adapter/e2e parity included (the e2e shim object lives inside
+  the plugin's template literal, so its function uses string
+  concatenation like its neighbours — template literals there break the
+  outer literal). Ceiling 366 → 360.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api (incl. the new one-RPC-call cash-flow case)
+  + sqlGuardCoverage 93 passed · desktopRawSqlGate 8 passed ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed (worker-startup
+  flakes in this environment; passes on rerun/separate files, as in
+  prior phases). Tool count unchanged: 295. Version `0.77.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

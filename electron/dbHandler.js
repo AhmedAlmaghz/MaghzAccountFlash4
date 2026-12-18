@@ -2180,6 +2180,83 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-64: accounting.getCashFlowAggregates — the IAS 7 indirect
+  // statement's ~20 sequential aggregate reads collapse into ONE
+  // statement of scalar subqueries over one row. The code-prefix groups
+  // are compile-time constants of the statement definition (never user
+  // input); the only payload values are the three validated dates.
+  // $1 company (session), $2 from, $3 to, $4 begin (day before from).
+  // Net-direction expressions keep each movement to a single subquery:
+  // rev_net_credit = SUM(credit-debit) on '4%', the debit nets are
+  // SUM(debit-credit) — arithmetically identical to the renderer's
+  // dr/cr pairs it replaces.
+  registerRpc('accounting.getCashFlowAggregates', {
+    paramCount: 4,
+    validate: (p) => {
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      if (!day.test(String(p.fromDate || '')) || !day.test(String(p.toDate || '')) || !day.test(String(p.beginDate || ''))) {
+        throw new Error('fromDate/toDate/beginDate must be YYYY-MM-DD');
+      }
+      if (String(p.fromDate) > String(p.toDate)) throw new Error('Invalid date range');
+    },
+    compose: (p, session) => {
+      const bs = (prefix, dateSlot, excludes = '') => `(SELECT COALESCE(SUM(je.debit - je.credit), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+          JOIN accounts a ON a.id = je.account_id
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date < ($${dateSlot}::date + INTERVAL '1 day')
+           AND a.code LIKE '${prefix}%'${excludes})`;
+      const net = (expr, likeCond) => `(SELECT COALESCE(SUM(${expr}), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+          JOIN accounts a ON a.id = je.account_id
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+           AND (${likeCond}))`;
+      const depAccount = `(SELECT account_id FROM default_accounts
+                            WHERE company_id = $1::uuid AND function_key = 'default_depreciation_expense' LIMIT 1)`;
+      const depNet = (withAccounts) => `(SELECT COALESCE(SUM(je.debit - je.credit), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id${withAccounts ? ' JOIN accounts a ON a.id = je.account_id' : ''}
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+           AND je.account_id = ${depAccount}${withAccounts ? " AND (a.code LIKE '526%' OR a.code LIKE '527%')" : ''})`;
+      const equityExcl = " AND t.reference NOT LIKE 'CLS-%' AND t.reference NOT LIKE 'OPENING-%'";
+      const sql = `SELECT ${net('je.credit - je.debit', "a.code LIKE '4%'")} AS rev_net_credit,
+                            ${net('je.debit - je.credit', "a.code LIKE '5%'")} AS exp_net_debit,
+                            ${net('je.debit - je.credit', "(a.code LIKE '526%' OR a.code LIKE '527%')")} AS dep_net,
+                            ${depNet(false)} AS dep_only,
+                            ${depNet(true)} AS dep_overlap,
+                            ${bs('112', 3)} AS ar_end,
+                            ${bs('112', 4)} AS ar_begin,
+                            ${bs('211', 3)} AS ap_end,
+                            ${bs('211', 4)} AS ap_begin,
+                            ${bs('113', 3)} AS inv_end,
+                            ${bs('113', 4)} AS inv_begin,
+                            ${bs('213', 3)} AS vat_end,
+                            ${bs('213', 4)} AS vat_begin,
+                            ${bs('215', 3)} AS pay_end,
+                            ${bs('215', 4)} AS pay_begin,
+                            ${bs('111', 3)} AS cash_end,
+                            ${bs('111', 4)} AS cash_begin,
+                            ${bs('3', 3, equityExcl)} AS equity_end,
+                            ${bs('3', 4, equityExcl)} AS equity_begin,
+                            ${net('je.debit - je.credit', "a.code LIKE '12101%'")} AS capex_net,
+                            (SELECT COALESCE(SUM(je.debit), 0)
+                               FROM journal_entries je
+                               JOIN transactions t ON t.id = je.transaction_id
+                               JOIN accounts a ON a.id = je.account_id
+                              WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+                                AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+                                AND t.reference LIKE 'DSP-%' AND a.code LIKE '111%') AS proceeds`;
+      return {
+        sql,
+        params: [session.user.companyId, String(p.fromDate), String(p.toDate), String(p.beginDate)],
+      };
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

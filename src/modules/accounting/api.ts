@@ -2358,8 +2358,69 @@ export const accountingApi = {
       if (!dayRe.test(fromDate) || !dayRe.test(toDate) || fromDate > toDate) {
         return { success: false, error: 'Invalid date range' };
       }
-      const adapter = await getDbAdapter();
       const num = (v: unknown) => Number(v) || 0;
+      const line = (key: string, amount: number) => ({ key, amount: Math.round(amount * 100) / 100 });
+      // Day before a date (local-time math — opening balances are cumulative
+      // "everything before from", so begin = bsAsOf(day before from)).
+      const prevDay = (day: string): string => {
+        const d = new Date(`${day}T00:00:00`);
+        d.setDate(d.getDate() - 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      // Phase-64: one aggregates RPC on desktop replaces the ~20
+      // sequential aggregate reads below (bsAsOf/movement/dep/proceeds);
+      // the IAS 7 assembly arithmetic is identical in both paths.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.getCashFlowAggregates) return { success: false, error: 'RPC unavailable' };
+        const aggRes = (await surface.getCashFlowAggregates({
+          fromDate, toDate, beginDate: prevDay(fromDate),
+        })) as AccountingRpcEnvelope;
+        if (!aggRes.success) return { success: false, error: aggRes.error };
+        const agg = (aggRes.rows?.[0] || {}) as Record<string, unknown>;
+        const netProfit = num(agg.rev_net_credit) - num(agg.exp_net_debit);
+        const depAddBack = num(agg.dep_net) + num(agg.dep_only) - num(agg.dep_overlap);
+        const operating = [
+          line('netProfit', netProfit),
+          line('depreciation', depAddBack),
+          line('receivablesChange', -(num(agg.ar_end) - num(agg.ar_begin))),
+          line('payablesChange', num(agg.ap_end) - num(agg.ap_begin)),
+          line('inventoryChange', -(num(agg.inv_end) - num(agg.inv_begin))),
+          line('vatChange', num(agg.vat_end) - num(agg.vat_begin)),
+          line('payrollChange', num(agg.pay_end) - num(agg.pay_begin)),
+        ].filter((l) => Math.abs(l.amount) >= 0.005);
+        const operatingTotal = Math.round(operating.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const investing = [
+          line('capex', -num(agg.capex_net)),
+          line('proceeds', num(agg.proceeds)),
+        ].filter((l) => Math.abs(l.amount) >= 0.005);
+        const investingTotal = Math.round(investing.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const financing = [line('equityChange', num(agg.equity_end) - num(agg.equity_begin))].filter((l) => Math.abs(l.amount) >= 0.005);
+        const financingTotal = Math.round(financing.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const netChange = Math.round((operatingTotal + investingTotal + financingTotal) * 100) / 100;
+        const cashBegin = num(agg.cash_begin);
+        const cashEnd = num(agg.cash_end);
+        const cashChange = Math.round((cashEnd - cashBegin) * 100) / 100;
+        return {
+          success: true,
+          data: {
+            from: fromDate,
+            to: toDate,
+            operating,
+            operatingTotal,
+            investing,
+            investingTotal,
+            financing,
+            financingTotal,
+            netChange,
+            cashBegin: Math.round(cashBegin * 100) / 100,
+            cashEnd: Math.round(cashEnd * 100) / 100,
+            cashChange,
+            unexplained: Math.round((netChange - cashChange) * 100) / 100,
+          },
+        };
+      }
+      const adapter = await getDbAdapter();
       // Signed BS balance of code-prefix groups as of a date (inclusive).
       const bsAsOf = async (prefixes: string[], asOf: string, excludeRefs: string[] = []): Promise<number> => {
         const like = prefixes.map((_p, i) => `a.code LIKE $${i + 4}`).join(' OR ');
@@ -2394,15 +2455,6 @@ export const accountingApi = {
         const row = (res.rows?.[0] as Record<string, unknown> | undefined) || {};
         return { dr: num(row.dr), cr: num(row.cr) };
       };
-      const line = (key: string, amount: number) => ({ key, amount: Math.round(amount * 100) / 100 });
-      // Day before a date (local-time math — opening balances are cumulative
-      // "everything before from", so begin = bsAsOf(day before from)).
-      const prevDay = (day: string): string => {
-        const d = new Date(`${day}T00:00:00`);
-        d.setDate(d.getDate() - 1);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      };
-
       // ── Operating ──
       const rev = await movement(['4']);
       const exp = await movement(['5']);

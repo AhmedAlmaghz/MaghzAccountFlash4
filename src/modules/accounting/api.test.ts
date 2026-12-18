@@ -2107,6 +2107,45 @@ describe('accountingApi.getCashFlow — IAS 7 indirect (Phase 5)', () => {
     expect(d.unexplained).toBe(-110);
   });
 
+  it('Phase-64: desktop path fetches all aggregates in ONE RPC call and assembles identical lines', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getCashFlowAggregates = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        rev_net_credit: 10000, exp_net_debit: 8000, dep_net: 400, dep_only: 0, dep_overlap: 0,
+        ar_end: 1400, ar_begin: 1000, ap_end: 700, ap_begin: 500, inv_end: 2300, inv_begin: 2000,
+        vat_end: 160, vat_begin: 100, pay_end: 330, pay_begin: 300, cash_end: 5600, cash_begin: 5000,
+        equity_end: 20000, equity_begin: 20000, capex_net: 1500, proceeds: 0,
+      }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getCashFlowAggregates } },
+    });
+    try {
+      const res = await accountingApi.getCashFlow('comp-1', '2026-09-01', '2026-09-30');
+      expect(res.success, res.error || '').toBe(true);
+      expect(getCashFlowAggregates).toHaveBeenCalledTimes(1);
+      expect(getCashFlowAggregates).toHaveBeenCalledWith({
+        fromDate: '2026-09-01', toDate: '2026-09-30', beginDate: '2026-08-31',
+      });
+      expect(adapter.query).not.toHaveBeenCalled();
+      if (!res.success || !res.data) return;
+      const get = (rows: { key: string; amount: number }[], key: string) =>
+        rows.find((l) => l.key === key)?.amount ?? NaN;
+      expect(get(res.data.operating, 'netProfit')).toBe(2000);
+      expect(get(res.data.operating, 'depreciation')).toBe(400);
+      expect(res.data.operatingTotal).toBe(1990);
+      expect(res.data.netChange).toBe(490);
+      expect(res.data.unexplained).toBe(-110);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('omits zero lines (empty period = empty sections)', async () => {
     const adapter = makeMockAdapter(async () => ({ success: true, rows: [{ dr: 0, cr: 0, bal: 0 }] }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
