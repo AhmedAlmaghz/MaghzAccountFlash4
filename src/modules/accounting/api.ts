@@ -789,6 +789,22 @@ export const accountingApi = {
       // Soft delete (0018): a reason is mandatory — it is persisted on the row.
       const reasonError = validateDeleteReason(reason);
       if (reasonError) return { success: false, error: reasonError };
+      // Phase-60: typed-RPC guarded soft-delete on desktop (counts come
+      // back so the refusals below keep their exact wording).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.deleteTransaction) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.deleteTransaction({ id, reason: String(reason).trim() })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        if (Number(row.found) === 0) return { success: false, error: 'القيد غير موجود' };
+        if (row.deleted_at) return { success: false, error: 'هذا القيد محذوف مسبقاً' };
+        if (String(row.status || '') !== 'draft') {
+          return { success: false, error: 'لا يمكن حذف قيد مرحّل — أنشئ قيداً عكسياً بدلاً من الحذف' };
+        }
+        if (Number(row.deleted) === 0) return { success: false, error: 'القيد غير موجود' };
+        return { success: true };
+      }
       const adapter = await getDbAdapter();
       // P1 fix: draft-only guard at the API layer. Deleting a POSTED
       // transaction cascades its journal_entries (FK CASCADE) and

@@ -2077,6 +2077,27 @@ could not see. Each fix below is pinned by a test that failed before it.
   typedRpcSurfaceGate + channelWiringGate + sqlGuardCoverage 16 passed.
   Tool count unchanged: 295. Version `0.72.0`.
 
+## 5bh. Phase-60 guarded transaction delete migrated — one atomic RPC statement (2026-12-17)
+
+- **Slice of accounting/api.ts (31 → 29):** `deleteTransaction` ran
+  three sequential statements on the desktop raw channel (current-row
+  read, draft-status guard in JS interleaved with the write — a
+  check-then-act race). It now runs through the typed RPC
+  `accounting.deleteTransaction` on desktop: ONE statement whose CTE
+  counts the row/status/deleted state and soft-deletes only when the
+  row exists, is undeleted and still draft — the guards and the flip
+  cannot interleave. The renderer maps the returned counts to the
+  identical Arabic refusals (not found / already deleted / posted →
+  reversal-only), and the fallback keeps the original three statements
+  for PGlite/e2e. Preload channel, adapter payload type and e2e
+  implementation added; ceiling 377 → 375.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate +
+  sqlGuardCoverage 96 passed · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.73.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

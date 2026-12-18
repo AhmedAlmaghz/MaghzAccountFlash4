@@ -338,6 +338,39 @@ describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)',
     expect(res.success).toBe(true);
     expect(deleteCalled).toBe(true);
   });
+
+  it('Phase-60: desktop path runs the guarded RPC delete and maps its counts to the same refusals', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const deleteTransaction = vi.fn()
+      .mockResolvedValueOnce({ success: true, rows: [{ found: 1, status: 'posted', deleted_at: '', deleted: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ found: 1, status: 'draft', deleted_at: '', deleted: 1 }] });
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { deleteTransaction } },
+    });
+    try {
+      const posted = await accountingApi.deleteTransaction(
+        '00000000-0000-0000-0000-000000000001',
+        '00000000-0000-0000-0000-000000000001',
+        'سبب تجريبي',
+      );
+      expect(posted.success).toBe(false);
+      expect(String(posted.error)).toMatch(/عكسي|مرحّل/);
+      const draft = await accountingApi.deleteTransaction(
+        '00000000-0000-0000-0000-000000000001',
+        '00000000-0000-0000-0000-000000000001',
+        'سبب تجريبي',
+      );
+      expect(draft.success).toBe(true);
+      expect(deleteTransaction).toHaveBeenCalledTimes(2);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.deleteReceiptVoucher with applied payment protection', () => {

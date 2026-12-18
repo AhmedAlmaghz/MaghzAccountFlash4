@@ -2009,6 +2009,36 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-60: guarded soft-delete of a DRAFT transaction in ONE
+  // statement (counts returned so the renderer keeps its exact Arabic
+  // refusals; the status/deleted guards cannot interleave with the flip).
+  registerRpc('accounting.deleteTransaction', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `WITH cur AS (
+              SELECT status, deleted_at FROM transactions
+               WHERE id = $2::uuid AND company_id = $1::uuid
+            ), upd AS (
+              UPDATE transactions t
+                 SET deleted_at = NOW(), deleted_by = $4::uuid, deleted_reason = $3,
+                     updated_by = $4::uuid, updated_at = NOW()
+               WHERE t.id = $2::uuid AND t.company_id = $1::uuid
+                 AND t.deleted_at IS NULL AND t.status = 'draft'
+                 AND EXISTS (SELECT 1 FROM cur)
+              RETURNING t.id
+            )
+            SELECT (SELECT count(*) FROM cur)::int AS found,
+                   COALESCE((SELECT status FROM cur), '') AS status,
+                   COALESCE((SELECT deleted_at::text FROM cur), '') AS deleted_at,
+                   (SELECT count(*) FROM upd)::int AS deleted`,
+      params: [session.user.companyId, String(p.id), String(p.reason).trim(), session.user.id],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

@@ -187,7 +187,9 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 381 -> 377 (Phase-59): voucher updates migrated
 // (accounting.receiptVoucherCurrent/paymentVoucherCurrent +
 // updateReceiptVoucher/updatePaymentVoucher RPCs).
-const CEILING = 377;
+// Lowered 377 -> 375 (Phase-60): deleteTransaction migrated to the
+// guarded accounting.deleteTransaction RPC.
+const CEILING = 375;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -211,7 +213,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 31,
+  'src/modules/accounting/api.ts': 29,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
