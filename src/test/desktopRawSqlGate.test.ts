@@ -209,7 +209,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 354 -> 350 (Phase-67): createReceiptVoucher migrated to the
 // atomic accounting.createReceiptVoucher RPC (idempotency fast-path via
 // accounting.getReceiptVoucherByIdempotencyKey).
-const CEILING = 350;
+// Lowered 350 -> 346 (Phase-68): createPaymentVoucher migrated to the
+// atomic accounting.createPaymentVoucher RPC — accounting/api.ts now
+// has ZERO desktop-reachable raw statements and leaves the baseline.
+const CEILING = 346;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -233,7 +236,6 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 4,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,

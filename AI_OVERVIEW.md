@@ -2282,6 +2282,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
   unchanged: 295. Version `0.80.0`.
 
+## 5bp. Phase-68 createPaymentVoucher migrated — accounting/api.ts reaches ZERO desktop-reachable raw SQL (2026-12-19)
+
+- **Slice of accounting/api.ts (4 → 0):** `createPaymentVoucher` now
+  runs on desktop through `accounting.createPaymentVoucher`, mirroring
+  Phase-67: ONE main-process transaction (voucher INSERT with
+  idempotency arbitration, JE(s) from structured specs, conditional
+  supplier balance, purchase-invoice allocation, FX JE). Shared
+  validations, the fiscal gate, the Phase-4 cash-box guard (refuse or
+  audit before any write, identical messages), builder calls and
+  invoice checks keep their order; the idempotency fast-path uses the
+  new `accounting.getPaymentVoucherByIdempotencyKey` RPC.
+  `buildPaymentVoucherStatements` gained the same additive `entry`
+  spec return as its receipt sibling. The PGlite fallback is untouched.
+  **Milestone: `src/modules/accounting/api.ts` now has zero
+  desktop-reachable raw statements and leaves the gate baseline**
+  (the first module file to fully clear since the ratchet began).
+  Preload/adapter/e2e parity included. Ceiling 350 → 346.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 99 passed (incl. desktop draft, posted +
+  allocation + FX-spec, and cash-box refusal cases) ·
+  journalEntryGenerator + sqlGuardCoverage 30 passed ·
+  desktopRawSqlGate 8 passed · typedRpcSurfaceGate + channelWiringGate
+  11 passed. Tool count unchanged: 295. Version `0.81.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
