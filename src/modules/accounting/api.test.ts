@@ -1409,6 +1409,55 @@ describe('accountingApi.updatePaymentVoucher — posted guard + date placeholder
     expect(upd).toMatch(/date = \$\d+::date/);
     expect(upd).not.toMatch(/date = \d+::date/);
   });
+
+  it('Phase-59: routes current+update through typed RPCs on desktop (no adapter query)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const paymentVoucherCurrent = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'draft', amount_applied: 0, base_currency_applied: 0, invoice_id: null }],
+    }));
+    const updatePaymentVoucher = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { paymentVoucherCurrent, updatePaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.updatePaymentVoucher(PV, CO, 'user-1', { notes: 'تصحيح' } as never);
+      expect(res.success).toBe(true);
+      expect(paymentVoucherCurrent).toHaveBeenCalledWith({ id: PV });
+      expect(updatePaymentVoucher).toHaveBeenCalledWith({ id: PV, data: { notes: 'تصحيح' } });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-59: posted guard still fires from the RPC current row (update RPC untouched)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const paymentVoucherCurrent = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'posted', amount_applied: 0, base_currency_applied: 0, invoice_id: null }],
+    }));
+    const updatePaymentVoucher = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { paymentVoucherCurrent, updatePaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.updatePaymentVoucher(PV, CO, 'user-1', { amount: 999 } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/posted voucher/i);
+      expect(updatePaymentVoucher).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('Phase 2 (IAS 21) — base-currency posting + realized FX', () => {

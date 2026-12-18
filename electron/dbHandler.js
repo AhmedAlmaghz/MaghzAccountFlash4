@@ -1904,6 +1904,111 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-59: voucher update path (current-row read + dynamic SET flips)
+  // — mirrors the renderer fallbacks' field allow-lists exactly.
+  registerRpc('accounting.receiptVoucherCurrent', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.paymentVoucherCurrent', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.updateReceiptVoucher', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date ? String(data.date).slice(0, 10) : null); }
+      pushField(data.customerId !== undefined, 'customer_id', data.customerId);
+      pushField(data.invoiceId !== undefined, 'invoice_id', data.invoiceId || null);
+      pushField(data.amount !== undefined, 'amount', data.amount);
+      pushField(data.amountApplied !== undefined, 'amount_applied', data.amountApplied);
+      pushField(data.currencyCode !== undefined, 'currency_code', data.currencyCode);
+      pushField(data.exchangeRate !== undefined, 'exchange_rate', data.exchangeRate);
+      pushField(data.baseCurrencyAmount !== undefined, 'base_currency_amount', data.baseCurrencyAmount);
+      pushField(data.baseCurrencyApplied !== undefined, 'base_currency_applied', data.baseCurrencyApplied);
+      pushField(data.paymentMethod !== undefined, 'payment_method', data.paymentMethod);
+      pushField(data.cashBoxId !== undefined, 'cash_box_id', data.cashBoxId || null);
+      pushField(data.checkNumber !== undefined, 'check_number', data.checkNumber || null);
+      if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}::date`); values.push(data.checkDate ? String(data.checkDate).slice(0, 10) : null); }
+      pushField(data.reference !== undefined, 'reference', data.reference || null);
+      pushField(data.notes !== undefined, 'notes', data.notes);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE receipt_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.updatePaymentVoucher', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date ? String(data.date).slice(0, 10) : null); }
+      pushField(data.supplierId !== undefined, 'supplier_id', data.supplierId || null);
+      pushField(data.invoiceId !== undefined, 'invoice_id', data.invoiceId || null);
+      pushField(data.expenseAccountId !== undefined, 'expense_account_id', data.expenseAccountId || null);
+      pushField(data.amount !== undefined, 'amount', data.amount);
+      pushField(data.amountApplied !== undefined, 'amount_applied', data.amountApplied);
+      pushField(data.currencyCode !== undefined, 'currency_code', data.currencyCode);
+      pushField(data.exchangeRate !== undefined, 'exchange_rate', data.exchangeRate);
+      pushField(data.baseCurrencyAmount !== undefined, 'base_currency_amount', data.baseCurrencyAmount);
+      pushField(data.baseCurrencyApplied !== undefined, 'base_currency_applied', data.baseCurrencyApplied);
+      pushField(data.paymentMethod !== undefined, 'payment_method', data.paymentMethod);
+      pushField(data.cashBoxId !== undefined, 'cash_box_id', data.cashBoxId || null);
+      pushField(data.checkNumber !== undefined, 'check_number', data.checkNumber || null);
+      if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}::date`); values.push(data.checkDate ? String(data.checkDate).slice(0, 10) : null); }
+      pushField(data.reference !== undefined, 'reference', data.reference || null);
+      pushField(data.notes !== undefined, 'notes', data.notes);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE payment_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

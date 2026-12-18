@@ -2054,6 +2054,29 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate 11 passed. Tool count unchanged: 295. Version
   `0.71.0`.
 
+## 5bg. Phase-59 voucher updates migrated to typed RPCs (2026-12-17)
+
+- **Slice of accounting/api.ts (35 → 31):** `updateReceiptVoucher` and
+  `updatePaymentVoucher` — the last two functions whose every statement
+  crossed the desktop raw channel — now run through four new typed
+  RPCs on desktop: `accounting.receiptVoucherCurrent` /
+  `accounting.paymentVoucherCurrent` (status/applied/invoice probe)
+  and `accounting.updateReceiptVoucher` / `accounting.updatePaymentVoucher`
+  (dynamic SET over the same field allow-lists as the renderer,
+  `updated_by` stamped from the session in the main process). All
+  renderer-side business guards (reversed-terminal, reversed-status
+  refusal, posted-voucher financial immutability) are unchanged and
+  still decide before either path; date/check fields are normalized
+  with the same `toDateString` rule on the RPC payload. Fallbacks are
+  byte-identical for PGlite/e2e; preload channels, adapter payload
+  types and e2e implementations added. Ceiling 381 → 377.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 82 passed (incl. RPC current+update and the
+  posted-guard-via-RPC cases) · desktopRawSqlGate 8 passed ·
+  typedRpcSurfaceGate + channelWiringGate + sqlGuardCoverage 16 passed.
+  Tool count unchanged: 295. Version `0.72.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -1332,14 +1332,24 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const current = await adapter.query(
-        'SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
-      );
-      if (!current.success || !current.rows?.[0]) {
-        return { success: false, error: 'Voucher not found' };
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let cv: Record<string, unknown>;
+      if (isElectronPg() && surface?.receiptVoucherCurrent) {
+        const curRes = (await surface.receiptVoucherCurrent({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success || !curRes.rows?.[0]) {
+          return { success: false, error: curRes.error || 'Voucher not found' };
+        }
+        cv = curRes.rows[0];
+      } else {
+        const current = await adapter.query(
+          'SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        if (!current.success || !current.rows?.[0]) {
+          return { success: false, error: 'Voucher not found' };
+        }
+        cv = current.rows[0] as Record<string, unknown>;
       }
-      const cv = current.rows[0] as Record<string, unknown>;
       const currentStatus = String(cv.status);
       // Phase 5: reversed vouchers are terminal — the mirror JE already
       // netted every effect. Only reverseVoucher may set this status.
@@ -1387,6 +1397,18 @@ export const accountingApi = {
       fields.push(`updated_by = $${idx++}`); values.push(safeUserId(userId));
       values.push(id);
       values.push(companyId);
+      // Phase-59: typed-RPC update on desktop (dynamic SET allow-list in
+      // the main process; date fields normalized like the fallback).
+      if (isElectronPg() && surface?.updateReceiptVoucher) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.checkDate !== undefined) {
+          const cd = toDateString(data.checkDate);
+          if (cd) rpcData.checkDate = cd;
+        }
+        const updRes = (await surface.updateReceiptVoucher({ id, data: rpcData })) as AccountingRpcEnvelope;
+        return updRes.success ? { success: true } : { success: false, error: updRes.error };
+      }
       return await adapter.query(
         `UPDATE receipt_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`,
         values
@@ -1776,14 +1798,24 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const current = await adapter.query(
-        'SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
-      );
-      if (!current.success || !current.rows?.[0]) {
-        return { success: false, error: 'Voucher not found' };
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let cv: Record<string, unknown>;
+      if (isElectronPg() && surface?.paymentVoucherCurrent) {
+        const curRes = (await surface.paymentVoucherCurrent({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success || !curRes.rows?.[0]) {
+          return { success: false, error: curRes.error || 'Voucher not found' };
+        }
+        cv = curRes.rows[0];
+      } else {
+        const current = await adapter.query(
+          'SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        if (!current.success || !current.rows?.[0]) {
+          return { success: false, error: 'Voucher not found' };
+        }
+        cv = current.rows[0] as Record<string, unknown>;
       }
-      const cv = current.rows[0] as Record<string, unknown>;
       const currentStatus = String(cv.status);
       // Phase 5: reversed vouchers are terminal (see updateReceiptVoucher).
       if (currentStatus === 'reversed') {
@@ -1831,6 +1863,17 @@ export const accountingApi = {
       fields.push(`updated_by = $${idx++}`); values.push(safeUserId(userId));
       values.push(id);
       values.push(companyId);
+      // Phase-59: typed-RPC update on desktop (see updateReceiptVoucher).
+      if (isElectronPg() && surface?.updatePaymentVoucher) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.checkDate !== undefined) {
+          const cd = toDateString(data.checkDate);
+          if (cd) rpcData.checkDate = cd;
+        }
+        const updRes = (await surface.updatePaymentVoucher({ id, data: rpcData })) as AccountingRpcEnvelope;
+        return updRes.success ? { success: true } : { success: false, error: updRes.error };
+      }
       return await adapter.query(
         `UPDATE payment_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`,
         values
