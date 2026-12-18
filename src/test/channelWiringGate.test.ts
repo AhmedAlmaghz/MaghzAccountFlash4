@@ -178,7 +178,14 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
   // accounting.getTransactionsOwned, for the plain owned/includeDeleted
   // shape — so the divergence it documented no longer exists.
 
-  // The five HR channels are registered with dynamic SQL, and their renderer
+  // hr.deleteLeave used to sit here with the deletes below. Phase-69
+  // settled it faithfully: the renderer's status-check-then-delete
+  // orchestration is unchanged (failure behaviour included) — only the
+  // status pre-read moved to the new hr.getLeaveById RPC, and the delete
+  // itself was already the typed channel. So the divergence it
+  // documented no longer exists.
+
+  // The remaining four HR channels are registered with dynamic SQL, and their renderer
   // counterparts run two or more statements: a status/dependency guard, then the
   // mutation. So the main-process version is an atomic consolidation rather than a
   // line-for-line translation. That is an improvement, not a bug - but it changes
@@ -189,10 +196,6 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
     'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
     'changes the failure behaviour and needs its handler read first',
   'hr.deleteEndOfService':
-    'renderer runs a status check then the delete as separate statements; the channel is ' +
-    'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
-    'changes the failure behaviour and needs its handler read first',
-  'hr.deleteLeave':
     'renderer runs a status check then the delete as separate statements; the channel is ' +
     'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
     'changes the failure behaviour and needs its handler read first',

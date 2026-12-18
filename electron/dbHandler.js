@@ -7213,6 +7213,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   // hr.getLeaves
+  registerRpc('hr.getLeaveById', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getLeaves', {
     paramCount: 1,
     compose: (_p, session) => ({

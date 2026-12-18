@@ -1384,11 +1384,22 @@ export const hrApi = {
         return { success: false, error: 'حالة إجازة غير صالحة.' };
       }
       const adapter = await getDbAdapter();
-      const leaveRes = await adapter.query(
-        `SELECT employee_id, type, start_date, end_date, status, approved_at FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const leave = leaveRes.rows?.[0] as { employee_id: string; type: string; start_date: unknown; end_date: unknown; status: string; approved_at?: unknown } | undefined;
+      // Phase-69: the leave pre-read goes through hr.getLeaveById on
+      // desktop (was a raw adapter query before the RPC write, i.e.
+      // still desktop-reachable raw SQL); guards below are shared.
+      type LeaveRow = { employee_id: string; type: string; start_date: unknown; end_date: unknown; status: string; approved_at?: unknown };
+      let leave: LeaveRow | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getLeaveById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        leave = readRes.rows?.[0] as LeaveRow | undefined;
+      } else {
+        const leaveRes = await adapter.query(
+          `SELECT employee_id, type, start_date, end_date, status, approved_at FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        leave = leaveRes.rows?.[0] as LeaveRow | undefined;
+      }
       if (!leave) return { success: false, error: 'الإجازة غير موجودة.' };
 
       // State machine guards
@@ -1456,11 +1467,19 @@ export const hrApi = {
       const adapter = await getDbAdapter();
       // Only pending/rejected leaves may be deleted; approved leaves must be
       // cancelled instead (preserves the attendance/history trail).
-      const statusRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const st = statusRes.rows?.[0]?.status;
+      // Phase-69: status pre-read via hr.getLeaveById on desktop.
+      let st: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getLeaveById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        st = readRes.rows?.[0]?.status as string | undefined;
+      } else {
+        const statusRes = await adapter.query<{ status: string }>(
+          `SELECT status FROM leaves WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        st = statusRes.rows?.[0]?.status;
+      }
       if (!st) return { success: false, error: 'الإجازة غير موجودة.' };
       if (st === 'approved') return { success: false, error: 'لا يمكن حذف إجازة معتمدة — استخدم "إلغاء" بدلاً من الحذف.' };
       if (isElectronPg()) {
