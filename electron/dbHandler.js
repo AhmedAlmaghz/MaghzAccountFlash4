@@ -2074,6 +2074,39 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-62: revaluation pre-reads (currencies + open foreign invoices).
+  registerRpc('accounting.revalCurrencies', {
+    paramCount: 1,
+    compose: (p, session) => ({
+      sql: `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
+              FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.revalOpenInvoices', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
+      return {
+        sql: `SELECT id, invoice_number, currency_code,
+                     total_amount,
+                     (total_amount - COALESCE(paid_amount, 0)) AS out,
+                     COALESCE(exchange_rate, 0) AS exchange_rate,
+                     COALESCE(base_currency_amount, 0) AS base_currency_amount,
+                     last_reval_rate
+                FROM ${table}
+               WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
+                 AND currency_code <> $2
+                 AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
+        params: [session.user.companyId, String(p.baseCode || '')],
+      };
+    },
+    validate: (p) => {
+      if (!['sales', 'purchase'].includes(String(p.kind || ''))) throw new Error('kind must be sales|purchase');
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

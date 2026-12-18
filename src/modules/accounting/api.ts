@@ -594,6 +594,26 @@ export const accountingApi = {
       }));
       const date = toDateString(data.date) || (toDateString(new Date()) ?? '');
 
+      // Phase-62: typed-RPC draft creation on desktop (same DTO the
+      // adapter channel sends; company from the session in main).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.createTransaction) return { success: false, error: 'RPC unavailable' };
+        const rpcRes = (await surface.createTransaction({
+          data: {
+            companyId: data.companyId,
+            date,
+            reference: data.reference,
+            description: data.description || '',
+            totalAmount: data.totalAmount,
+            status: 'draft',
+            entries: entries as unknown as Array<{ accountId: string; debit: number; credit: number; memo?: string }>,
+          },
+        })) as AccountingRpcEnvelope;
+        const newId = rpcRes.success ? rpcRes.rows?.[0]?.transaction_id : undefined;
+        if (!rpcRes.success || !newId) return { success: false, error: rpcRes.error || 'Failed to create transaction' };
+        return { success: true, id: String(newId) };
+      }
       const adapter = await getDbAdapter();
       const draft = await adapter.createTransaction({
         companyId: data.companyId,
@@ -2015,13 +2035,22 @@ export const accountingApi = {
       }
 
       // Current rates + base currency resolution.
-      const curRes = await adapter.query<{ code: string; exchange_rate: number; is_default: boolean }>(
-        `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
-           FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
-        [companyId]
-      );
-      if (!curRes.success) return { success: false, error: curRes.error };
-      const currencies = (curRes.rows || []) as { code: string; exchange_rate: number; is_default: boolean }[];
+      // Phase-62: typed-RPC reads on desktop (fallbacks below).
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let currencies: { code: string; exchange_rate: number; is_default: boolean }[];
+      if (isElectronPg() && surface?.revalCurrencies) {
+        const curRes = (await surface.revalCurrencies({})) as AccountingRpcEnvelope;
+        if (!curRes.success) return { success: false, error: curRes.error };
+        currencies = (curRes.rows || []) as unknown as { code: string; exchange_rate: number; is_default: boolean }[];
+      } else {
+        const curRes = await adapter.query<{ code: string; exchange_rate: number; is_default: boolean }>(
+          `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
+             FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
+          [companyId]
+        );
+        if (!curRes.success) return { success: false, error: curRes.error };
+        currencies = (curRes.rows || []) as { code: string; exchange_rate: number; is_default: boolean }[];
+      }
       const baseRow = currencies.find((c) => c.is_default) || currencies.find((c) => String(c.code).toUpperCase() === YER_CODE);
       const baseCode = baseRow ? String(baseRow.code) : YER_CODE;
       const rates = new Map<string, number>();
@@ -2051,21 +2080,32 @@ export const accountingApi = {
       ];
       const open: Array<OpenInv & { side: 'sales' | 'purchase' }> = [];
       for (const s of sides) {
-        const r = await adapter.query(
-          `SELECT id, ${s.numberColumn} AS invoice_number, currency_code,
-                  total_amount,
-                  (total_amount - COALESCE(paid_amount, 0)) AS out,
-                  COALESCE(exchange_rate, 0) AS exchange_rate,
-                  COALESCE(base_currency_amount, 0) AS base_currency_amount,
-                  last_reval_rate
-             FROM ${s.table}
-            WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
-              AND currency_code <> $2
-              AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
-          [companyId, baseCode]
-        );
-        if (!r.success) return { success: false, error: r.error };
-        for (const row of (r.rows || []) as Record<string, unknown>[]) {
+        let sideRows: Record<string, unknown>[];
+        if (isElectronPg() && surface?.revalOpenInvoices) {
+          const invRes = (await surface.revalOpenInvoices({
+            kind: s.party === 'customer' ? 'sales' : 'purchase',
+            baseCode,
+          })) as AccountingRpcEnvelope;
+          if (!invRes.success) return { success: false, error: invRes.error };
+          sideRows = (invRes.rows || []) as Record<string, unknown>[];
+        } else {
+          const r = await adapter.query(
+            `SELECT id, ${s.numberColumn} AS invoice_number, currency_code,
+                    total_amount,
+                    (total_amount - COALESCE(paid_amount, 0)) AS out,
+                    COALESCE(exchange_rate, 0) AS exchange_rate,
+                    COALESCE(base_currency_amount, 0) AS base_currency_amount,
+                    last_reval_rate
+               FROM ${s.table}
+              WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
+                AND currency_code <> $2
+                AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
+            [companyId, baseCode]
+          );
+          if (!r.success) return { success: false, error: r.error };
+          sideRows = (r.rows || []) as Record<string, unknown>[];
+        }
+        for (const row of sideRows) {
           open.push({
             id: String(row.id),
             invoice_number: String(row.invoice_number || ''),

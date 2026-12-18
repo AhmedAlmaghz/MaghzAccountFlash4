@@ -2122,6 +2122,27 @@ could not see. Each fix below is pinned by a test that failed before it.
   8 passed · typedRpcSurfaceGate + channelWiringGate 11 passed. Tool
   count unchanged: 295. Version `0.74.0`.
 
+## 5bj. Phase-62 draft creation + revaluation reads migrated (2026-12-17)
+
+- **Slice of accounting/api.ts (27 → 24):** `createTransaction`'s draft
+  insert now goes through the existing typed RPC
+  `accounting.createTransaction` on desktop (the adapter channel
+  already delegated there — the renderer now calls the surface
+  directly with the identical DTO and maps `transaction_id` back);
+  `revalueForeignBalances`' two pre-reads (active currencies and open
+  foreign invoices per side) run through new
+  `accounting.revalCurrencies` / `accounting.revalOpenInvoices` RPCs
+  (kind allow-listed main-side, base currency as parameter). All
+  period gates, anchor/delta math and statement composition are
+  unchanged; fallbacks byte-identical for PGlite/e2e. Ceiling
+  373 → 370.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate 93 passed
+  (incl. RPC draft-creation test) · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.75.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

@@ -993,6 +993,29 @@ describe('accountingApi.createTransaction — draft/posted routing (Phase 0)', (
     expect((createTransaction.mock.calls as unknown[][])[0]?.[0] as Record<string, unknown>).toMatchObject({ status: 'draft', companyId: 'comp-1' });
   });
 
+  it('Phase-62: creates the draft through the typed RPC on desktop (adapter untouched)', async () => {
+    const adapterCreate = vi.fn(async () => ({ success: true, id: 'adapter-id' }));
+    vi.mocked(getDbAdapter).mockResolvedValue({ query: vi.fn(), transaction: vi.fn(), createTransaction: adapterCreate } as never);
+    const rpcCreate = vi.fn(async () => ({ success: true, rows: [{ transaction_id: 'tx-rpc-1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createTransaction: rpcCreate } },
+    });
+    try {
+      const res = await accountingApi.createTransaction({ ...baseData, status: 'draft' } as never, 'user-1');
+      expect(res.success).toBe(true);
+      expect(res.id).toBe('tx-rpc-1');
+      expect(rpcCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ status: 'draft', companyId: 'comp-1', reference: 'JV-1' }),
+      });
+      expect(adapterCreate).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('REFUSES status: posted on the generic create path (Phase 2 #5)', async () => {
     const createTransaction = vi.fn(async () => ({ success: true, id: 'draft-1' }));
     const adapter = { query: vi.fn(), transaction: vi.fn(), createTransaction };
