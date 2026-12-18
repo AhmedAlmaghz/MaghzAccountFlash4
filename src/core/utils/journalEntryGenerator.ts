@@ -1,5 +1,5 @@
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
-import { runTransaction, buildJournalEntryStatement, type TxStatement } from '@/core/database/tx';
+import { runTransaction, buildJournalEntryStatement, type TxStatement, type JournalEntryInput } from '@/core/database/tx';
 import { toDateString } from '@/core/utils/mapPgRow';
 /**
  * Automatically generates journal entries (accounting transactions)
@@ -751,24 +751,31 @@ export async function buildStockAdjustmentPostingStatements(
  *   payment, shortfall (paid less base value than relieved) → Dr creditors / Cr FX
  *   payment, windfall  → Dr FX / Cr creditors
  */
+export function buildFxDifferenceEntry(
+  companyId: string,
+  fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string }
+): JournalEntryInput | null {
+  void companyId;
+  const amount = Math.round((Number(fx.amount) || 0) * 100) / 100;
+  if (amount <= 0) return null;
+  return {
+    reference: `${fx.reference}-FX`,
+    description: `قيد تلقائي - فروق صرف ${fx.reference}`,
+    date: fx.date,
+    totalAmount: amount,
+    entries: [
+      { accountId: fx.debitAccount, debit: amount, credit: 0, memo: fx.memo },
+      { accountId: fx.creditAccount, debit: 0, credit: amount, memo: fx.memo },
+    ],
+  };
+}
+
 export function buildFxDifferenceStatements(
   companyId: string,
   fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string }
 ): TxStatement[] {
-  const amount = Math.round((Number(fx.amount) || 0) * 100) / 100;
-  if (amount <= 0) return [];
-  return [
-    buildJournalEntryStatement(companyId, {
-      reference: `${fx.reference}-FX`,
-      description: `قيد تلقائي - فروق صرف ${fx.reference}`,
-      date: fx.date,
-      totalAmount: amount,
-      entries: [
-        { accountId: fx.debitAccount, debit: amount, credit: 0, memo: fx.memo },
-        { accountId: fx.creditAccount, debit: 0, credit: amount, memo: fx.memo },
-      ],
-    }),
-  ];
+  const entry = buildFxDifferenceEntry(companyId, fx);
+  return entry ? [buildJournalEntryStatement(companyId, entry)] : [];
 }
 
 /**
@@ -780,7 +787,7 @@ export function buildFxDifferenceStatements(
 export async function buildReceiptVoucherStatements(
   companyId: string,
   v: { id?: string; voucherNumber: string; date: string; customerName: string; customerId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
-): Promise<{ success: true; statements: TxStatement[] } | { success: false; error: string }> {
+): Promise<{ success: true; statements: TxStatement[]; entry: JournalEntryInput } | { success: false; error: string }> {
   const resolved = await resolvePostingAccounts(companyId, ['default_cash', 'default_debtors']);
   if (!resolved.success) return resolved;
   const { default_cash: cashId, default_debtors: debtorsId } = resolved.ids;
@@ -788,24 +795,27 @@ export async function buildReceiptVoucherStatements(
   const debitAccount = (await getCashBoxAccountId(companyId, v.cashBoxId)) || cashId;
   const amount = Math.round((Number(v.baseAmount ?? v.amount) || 0) * 100) / 100;
 
+  // Phase-67: the spec is also returned (`entry`) so the desktop typed
+  // RPC can compose the same JE in the main process from structured
+  // legs instead of receiving renderer-authored SQL.
+  const entry: JournalEntryInput = {
+    reference: v.voucherNumber,
+    description: `سند قبض - رقم ${v.voucherNumber}${v.customerName ? ` - ${v.customerName}` : ''}`,
+    // Guard: callers may forward raw pg DATE values (JS Date at UTC
+    // midnight) — normalize before the timestamptz INSERT.
+    date: normalizeDate(v.date),
+    totalAmount: amount,
+    entries: [
+      { accountId: debitAccount, debit: amount, credit: 0, memo: `قبض من ${v.customerName || v.customerId || 'العميل'}` },
+      { accountId: debtorsId, debit: 0, credit: amount, memo: `تسديد دين` },
+    ],
+    sourceType: 'receipt_voucher',
+    sourceId: v.id ?? null,
+  };
   return {
     success: true,
-    statements: [
-      buildJournalEntryStatement(companyId, {
-        reference: v.voucherNumber,
-        description: `سند قبض - رقم ${v.voucherNumber}${v.customerName ? ` - ${v.customerName}` : ''}`,
-        // Guard: callers may forward raw pg DATE values (JS Date at UTC
-        // midnight) — normalize before the timestamptz INSERT.
-        date: normalizeDate(v.date),
-        totalAmount: amount,
-        entries: [
-          { accountId: debitAccount, debit: amount, credit: 0, memo: `قبض من ${v.customerName || v.customerId || 'العميل'}` },
-          { accountId: debtorsId, debit: 0, credit: amount, memo: `تسديد دين` },
-        ],
-        sourceType: 'receipt_voucher',
-        sourceId: v.id ?? null,
-      }),
-    ],
+    statements: [buildJournalEntryStatement(companyId, entry)],
+    entry,
   };
 }
 

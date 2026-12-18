@@ -206,7 +206,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // list migrated to accounting.getTransactionsOwned, and postTransaction's
 // desktop guard (already RPC-only via a helper) inlined so the fallback
 // is visibly PGlite-only.
-const CEILING = 354;
+// Lowered 354 -> 350 (Phase-67): createReceiptVoucher migrated to the
+// atomic accounting.createReceiptVoucher RPC (idempotency fast-path via
+// accounting.getReceiptVoucherByIdempotencyKey).
+const CEILING = 350;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -230,7 +233,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 8,
+  'src/modules/accounting/api.ts': 4,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,

@@ -366,6 +366,111 @@ describe('accountingApi.createReceiptVoucher with payment application', () => {
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/amount applied/i);
   });
+
+  it('Phase-67: desktop draft creation goes through ONE createReceiptVoucher RPC with no JE/allocation', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createReceiptVoucher = vi.fn(async (p: { voucher: { id: string } }) => ({
+      success: true, rows: [{ id: p.voucher.id }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createReceiptVoucher } },
+    });
+    try {
+      const res = await accountingApi.createReceiptVoucher({
+        companyId: 'comp-1', voucherNumber: 'RV-001', date: '2026-06-01',
+        customerId: 'cust-1', customerName: 'Cust 1', amount: 100,
+        paymentMethod: 'cash', status: 'draft',
+      } as never, 'user-1');
+      expect(res.success).toBe(true);
+      expect(createReceiptVoucher).toHaveBeenCalledTimes(1);
+      const sent = (createReceiptVoucher.mock.calls[0][0] as { voucher: Record<string, unknown> }).voucher;
+      expect(sent.je).toBeNull();
+      expect(sent.fxJe).toBeNull();
+      expect(sent.invoiceAllocation).toBeNull();
+      expect(sent.status).toBe('draft');
+      expect(res.id).toBe(sent.id);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-67: desktop posted creation sends JE spec + allocation + FX spec with invoice-rate accrual', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const ACC: Record<string, string> = {
+      default_cash: 'acc-cash', default_debtors: 'acc-debtors', default_exchange_difference: 'acc-fx',
+    };
+    const getDefaultAccountId = vi.fn(async (p: { functionKey: string }) => ({
+      success: true, rows: [{ account_id: ACC[p.functionKey] }],
+    }));
+    const invoiceForVoucherApplication = vi.fn(async () => ({
+      success: true,
+      rows: [{ total_amount: 1000, paid_amount: 0, status: 'posted', currency_code: 'YER', exchange_rate: 2, base_currency_amount: 2000 }],
+    }));
+    const createReceiptVoucher = vi.fn(async (p: { voucher: { id: string } }) => ({
+      success: true, rows: [{ id: p.voucher.id }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { core: { getDefaultAccountId }, accounting: { createReceiptVoucher, invoiceForVoucherApplication } },
+    });
+    try {
+      const res = await accountingApi.createReceiptVoucher({
+        companyId: 'comp-1', voucherNumber: 'RV-001', date: '2026-06-01',
+        customerId: 'cust-1', customerName: 'Cust 1', invoiceId: 'inv-1',
+        amount: 250, amountApplied: 250, exchangeRate: 1,
+        paymentMethod: 'cash', status: 'posted',
+      } as never, 'user-1');
+      expect(res.success, res.error || '').toBe(true);
+      expect(invoiceForVoucherApplication).toHaveBeenCalledWith({ id: 'inv-1', kind: 'sales' });
+      const sent = (createReceiptVoucher.mock.calls[0][0] as { voucher: Record<string, unknown> }).voucher;
+      const je = sent.je as { entries: Array<{ accountId: string; debit: number; credit: number }>; reference: string };
+      expect(je.reference).toBe('RV-001');
+      expect(je.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-cash', debit: 250, credit: 0 }));
+      expect(je.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-debtors', debit: 0, credit: 250 }));
+      // Invoice rate 2000/1000 = 2 → base applied 500 at invoice rate;
+      // moved base at payment rate 250 → FX difference JE 250.
+      expect(sent.invoiceAllocation).toEqual({ invoiceId: 'inv-1', amountApplied: 250, invoiceBaseApplied: 500 });
+      const fx = sent.fxJe as { reference: string; entries: Array<{ accountId: string; debit: number; credit: number }> };
+      expect(fx.reference).toBe('RV-001-FX');
+      expect(fx.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-fx', debit: 250 }));
+      expect(fx.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-debtors', credit: 250 }));
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-67: idempotency conflict from the RPC returns the EXISTING voucher id', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getReceiptVoucherByIdempotencyKey = vi.fn(async () => ({ success: true, rows: [] }));
+    const createReceiptVoucher = vi.fn(async () => ({ success: true, rows: [{ id: 'existing-9', conflicted: 1 }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createReceiptVoucher, getReceiptVoucherByIdempotencyKey } },
+    });
+    try {
+      const res = await accountingApi.createReceiptVoucher({
+        companyId: 'comp-1', voucherNumber: 'RV-001', date: '2026-06-01',
+        customerId: 'cust-1', customerName: 'Cust 1', amount: 100,
+        paymentMethod: 'cash', status: 'draft', idempotencyKey: 'k1',
+      } as never, 'user-1');
+      expect(getReceiptVoucherByIdempotencyKey).toHaveBeenCalledWith({ key: 'k1' });
+      expect(res.success).toBe(true);
+      expect(res.id).toBe('existing-9');
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)', () => {

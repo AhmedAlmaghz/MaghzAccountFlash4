@@ -2251,6 +2251,37 @@ could not see. Each fix below is pinned by a test that failed before it.
   (same pattern as prior phases). Tool count unchanged: 295.
   Version `0.79.0`.
 
+## 5bo. Phase-67 createReceiptVoucher migrated — atomic voucher + JE + allocation in one main-process transaction (2026-12-19)
+
+- **Slice of accounting/api.ts (8 → 4):** `createReceiptVoucher` now
+  runs on desktop through the custom handler
+  `accounting.createReceiptVoucher`: ONE main-process transaction —
+  voucher INSERT with the partial-unique idempotency arbitration,
+  JE(s) composed from structured entry specs (main JE + optional
+  realized-FX JE), customer balance decrement and invoice allocation.
+  This replaces the renderer's two-phase insert-then-rest plus
+  soft-delete compensation: a failed leg now rolls the voucher insert
+  back too, so no posted voucher can lack its journal entry and no
+  zombie soft-deleted voucher remains. Shared renderer validations,
+  fiscal gate, builder calls and invoice checks keep their exact
+  order/messages (invoice read via the Phase-61
+  `invoiceForVoucherApplication` RPC, extended with `currency_code`;
+  idempotency fast-path via the new
+  `accounting.getReceiptVoucherByIdempotencyKey` RPC). Builders gained
+  additive structured returns (`entry` spec on
+  `buildReceiptVoucherStatements`, extracted `buildFxDifferenceEntry`)
+  so desktop sends legs, never SQL; the PGlite fallback is untouched.
+  `created_by`/`updated_by` are stamped from the session.
+  Preload/adapter/e2e parity included. Ceiling 354 → 350.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 96 passed (incl. desktop draft, posted +
+  allocation + FX-spec, and idempotency-conflict cases) ·
+  journalEntryGenerator 25 passed (builder refactor) ·
+  desktopRawSqlGate 8 passed · sqlGuardCoverage 5 passed ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
+  unchanged: 295. Version `0.80.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

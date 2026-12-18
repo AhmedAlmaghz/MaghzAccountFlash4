@@ -146,6 +146,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     getCashFlowAggregates: (payload) => ipcRenderer.invoke('db:rpc:accounting.getCashFlowAggregates', { ...payload, sessionToken }),
     applyPaymentToInvoice: (payload) => ipcRenderer.invoke('db:rpc:accounting.applyPaymentToInvoice', { ...payload, sessionToken }),
     getTransactionsOwned: (payload) => ipcRenderer.invoke('db:rpc:accounting.getTransactionsOwned', { ...payload, sessionToken }),
+    getReceiptVoucherByIdempotencyKey: (payload) => ipcRenderer.invoke('db:rpc:accounting.getReceiptVoucherByIdempotencyKey', { ...payload, sessionToken }),
+    createReceiptVoucher: (payload) => ipcRenderer.invoke('db:rpc:accounting.createReceiptVoucher', { ...payload, sessionToken }),
     voucherById: (payload) => ipcRenderer.invoke('db:rpc:accounting.voucherById', { ...payload, sessionToken }),
     invoiceForVoucherApplication: (payload) => ipcRenderer.invoke('db:rpc:accounting.invoiceForVoucherApplication', { ...payload, sessionToken }),
     revalCurrencies: (payload = {}) => ipcRenderer.invoke('db:rpc:accounting.revalCurrencies', { ...payload, sessionToken }),

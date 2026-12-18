@@ -54,6 +54,8 @@ export interface ElectronDB extends PreloadDB {
     getCashFlowAggregates(payload: { fromDate: string; toDate: string; beginDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     applyPaymentToInvoice(payload: { voucherId: string; invoiceId: string; amountApplied: number; baseCurrencyApplied: number; voucherType: 'receipt' | 'payment'; updatedBy?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getTransactionsOwned(payload: { ownedByUserId?: string | null; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReceiptVoucherByIdempotencyKey(payload: { key: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    createReceiptVoucher(payload: { voucher: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     voucherById(payload: { id: string; type: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     invoiceForVoucherApplication(payload: { id: string; kind: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     revalCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

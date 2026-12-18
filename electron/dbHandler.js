@@ -2039,6 +2039,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-67: receipt-voucher idempotency fast-path read (the renderer
+  // checks it BEFORE validation, mirroring the fallback's precedence).
+  registerRpc('accounting.getReceiptVoucherByIdempotencyKey', {
+    paramCount: 2,
+    validate: (p) => {
+      if (!p.key || typeof p.key !== 'string') throw new Error('key must be a non-empty string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM receipt_vouchers WHERE idempotency_key = $2::varchar AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.key)],
+    }),
+  });
+
   // Phase-61: postVoucher pre-reads (voucher row + linked invoice row) —
   // table chosen main-side from the allow-listed kind.
   registerRpc('accounting.voucherById', {
@@ -2062,6 +2075,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
       return {
         sql: `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                     COALESCE(currency_code, '') AS currency_code,
                      COALESCE(exchange_rate, 0) AS exchange_rate,
                      COALESCE(base_currency_amount, 0) AS base_currency_amount
                 FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
@@ -2458,6 +2472,150 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       return { success: true, rows: result.rows, rowCount: result.rowCount };
     } catch (err) {
       return { success: false, error: err.message };
+    }
+  });
+
+  // Phase-67: accounting.createReceiptVoucher — atomic receipt-voucher
+  // creation in ONE main-process transaction: voucher INSERT (partial-
+  // unique idempotency arbitration), optional JE(s) composed from
+  // structured specs, customer balance and invoice allocation. One
+  // transaction replaces the renderer's two-phase insert-then-rest +
+  // soft-delete compensation: a failed leg now rolls the voucher
+  // insert back too, so no posted voucher can lack its journal entry
+  // and no zombie soft-deleted voucher remains. Session-only
+  // authorization (voucher-family precedent); created_by/updated_by
+  // are stamped from the session.
+  ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload?.voucher && typeof payload.voucher === 'object' ? payload.voucher : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('voucher id must be a uuid');
+      if (!UUID_RE.test(String(p.customerId || ''))) throw new Error('customerId must be a uuid');
+      if (p.invoiceId && !UUID_RE.test(String(p.invoiceId))) throw new Error('invoiceId must be a uuid');
+      if (p.cashBoxId && !UUID_RE.test(String(p.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.status !== 'draft' && p.status !== 'posted') throw new Error('Invalid voucher status');
+      if (!p.voucherNumber || typeof p.voucherNumber !== 'string') throw new Error('voucherNumber required');
+      if (!dayRe.test(String(p.date || ''))) throw new Error('date must be YYYY-MM-DD');
+      for (const f of ['amount', 'amountApplied', 'exchangeRate', 'baseCurrencyAmount', 'baseCurrencyApplied']) {
+        if (!Number.isFinite(Number(p[f]))) throw new Error(`${f} must be a finite number`);
+      }
+      const validateJe = (spec, label) => {
+        if (!spec || typeof spec !== 'object') throw new Error(`${label} must be an object`);
+        if (!dayRe.test(String(spec.date || ''))) throw new Error(`${label}.date must be YYYY-MM-DD`);
+        if (!Number.isFinite(Number(spec.totalAmount))) throw new Error(`${label}.totalAmount must be a finite number`);
+        const entries = Array.isArray(spec.entries) ? spec.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error(`${label} entries out of range`);
+        let dr = 0;
+        let cr = 0;
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error(`${label} entry accountId must be a uuid`);
+          const d = Number(e.debit);
+          const c = Number(e.credit);
+          if (!Number.isFinite(d) || !Number.isFinite(c) || d < 0 || c < 0) throw new Error(`${label} entry amounts must be non-negative finite numbers`);
+          dr += d;
+          cr += c;
+        }
+        if (Math.abs(dr - cr) > 0.01 || dr === 0) throw new Error(`${label} is not balanced`);
+      };
+      if (p.je) validateJe(p.je, 'je');
+      if (p.fxJe) validateJe(p.fxJe, 'fxJe');
+      if (p.invoiceAllocation) {
+        const a = p.invoiceAllocation;
+        if (!UUID_RE.test(String(a.invoiceId || ''))) throw new Error('invoiceAllocation.invoiceId must be a uuid');
+        if (!Number.isFinite(Number(a.amountApplied)) || !Number.isFinite(Number(a.invoiceBaseApplied))) {
+          throw new Error('invoiceAllocation amounts must be finite numbers');
+        }
+      }
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      const conflictClause = p.idempotencyKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id'
+        : '';
+      const ins = await run(
+        `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${conflictClause}`,
+        [String(p.id), companyId, p.voucherNumber, p.date, String(p.customerId), p.invoiceId || null,
+          Number(p.amount), Number(p.amountApplied), p.currencyCode || null, Number(p.exchangeRate),
+          Number(p.baseCurrencyAmount), Number(p.baseCurrencyApplied), p.paymentMethod || null,
+          p.cashBoxId || null, p.checkNumber || null, p.checkDate || null, p.notes ?? null, p.status,
+          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null],
+      );
+      if (p.idempotencyKey && (!ins.rows || ins.rows.length === 0)) {
+        const ex = await run(
+          `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [String(p.idempotencyKey), companyId],
+        );
+        if (!ex.rows?.[0]) throw new Error('تعارض idempotency دون صف موجود — أعد المحاولة');
+        await client.query('COMMIT');
+        began = false;
+        return { success: true, rows: [{ id: ex.rows[0].id, conflicted: 1 }], rowCount: 1 };
+      }
+
+      const insertJe = async (spec) => {
+        const rows = spec.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
+            Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
+            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      };
+
+      if (p.je) {
+        await insertJe(p.je);
+        await run(
+          `UPDATE customers SET balance = COALESCE(balance,0) - $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
+          [Number(p.amount), String(p.customerId), companyId],
+        );
+      }
+      if (p.invoiceAllocation) {
+        await run(
+          `UPDATE sales_invoices AS i
+              SET paid_amount = COALESCE(i.paid_amount, 0) + $1,
+                  base_currency_paid = COALESCE(i.base_currency_paid, 0) + $2,
+                  status = CASE
+                    WHEN COALESCE(i.paid_amount, 0) + $1 >= i.total_amount AND i.status NOT IN ('cancelled', 'paid') THEN 'paid'
+                    WHEN COALESCE(i.paid_amount, 0) + $1 > 0 AND i.status NOT IN ('cancelled', 'paid') THEN 'partially_paid'
+                    ELSE i.status END,
+                  updated_at = NOW()
+              WHERE i.id = $3::uuid AND i.company_id = $4::uuid`,
+          [Number(p.invoiceAllocation.amountApplied), Number(p.invoiceAllocation.invoiceBaseApplied), String(p.invoiceAllocation.invoiceId), companyId],
+        );
+      }
+      if (p.fxJe) await insertJe(p.fxJe);
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
     }
   });
 
