@@ -1,6 +1,6 @@
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { runTransaction } from '@/core/database/tx';
-import { buildReceiptVoucherStatements, buildPaymentVoucherStatements, buildFxDifferenceStatements, resolvePostingAccounts } from '@/core/utils/journalEntryGenerator';
+import { buildReceiptVoucherStatements, buildPaymentVoucherStatements, buildFxDifferenceStatements, buildFxDifferenceEntry, resolvePostingAccounts } from '@/core/utils/journalEntryGenerator';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
@@ -111,17 +111,6 @@ function mapTransactionEntries(rows: unknown): Transaction['entries'] {
     credit: Number(row.credit) || 0,
     memo: row.memo,
   }));
-}
-
-async function invokePostTransactionRpc(id: string): Promise<AccountingRpcEnvelope | null> {
-  if (!isElectronPg()) return null;
-  const fn = typeof window !== 'undefined' ? window.electronDB?.accounting?.postTransaction : undefined;
-  if (!fn) return { success: false, error: 'RPC unavailable' };
-  try {
-    return await fn({ id });
-  } catch (error) {
-    return { success: false, error: error instanceof Error ? error.message : String(error) };
-  }
 }
 
 export const accountingApi = {
@@ -436,6 +425,17 @@ export const accountingApi = {
       const adapter = await getDbAdapter();
       // Soft delete (0018): deleted rows are excluded unless explicitly requested.
       if (ownedByUserId || opts?.includeDeleted) {
+        // Phase-66: typed-RPC list variant on desktop.
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+          if (!surface?.getTransactionsOwned) return { success: false, error: 'RPC unavailable' };
+          const res = (await surface.getTransactionsOwned({
+            ownedByUserId: ownedByUserId ?? null,
+            includeDeleted: opts?.includeDeleted === true,
+          })) as AccountingRpcEnvelope;
+          if (!res.success) return { success: false, error: res.error };
+          return { success: true, data: mapRows<Transaction>(res.rows) };
+        }
         const params: unknown[] = [companyId];
         let sql = `SELECT t.* FROM transactions t WHERE t.company_id = $1`;
         if (ownedByUserId) {
@@ -653,17 +653,28 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
       // Phase 0 fix: a POSTED transaction is immutable — editing it rewrites
       // SUM(journal_entries) retroactively while the books already report it.
       // Correct posted entries with a REVERSAL entry, never an UPDATE.
       // (Mirrors the draft-only guard on deleteTransaction below.)
-      const cur = await adapter.query<{ status: string; date: string }>(
-        `SELECT status, date FROM transactions WHERE id = $1 AND company_id = $2`,
-        [id, companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
-      const curRow = (cur.rows?.[0] || {}) as { status: string; date: string };
-      const curStatus = String(curRow.status ?? '');
+      // Phase-63: status read via the typed RPC on desktop; the write
+      // itself is one atomic statement (below).
+      let curStatus: string;
+      if (isElectronPg() && surface?.getTransactionById) {
+        const curRes = (await surface.getTransactionById({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success) return { success: false, error: curRes.error };
+        const curTx = curRes.rows?.[0]?.transaction as { status?: unknown } | undefined;
+        curStatus = String(curTx?.status ?? '');
+      } else {
+        const cur = await adapter.query<{ status: string; date: string }>(
+          `SELECT status, date FROM transactions WHERE id = $1 AND company_id = $2`,
+          [id, companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        const curRow = (cur.rows?.[0] || {}) as { status: string; date: string };
+        curStatus = String(curRow.status ?? '');
+      }
       if (!curStatus) return { success: false, error: 'Transaction not found' };
       if (curStatus !== 'draft') {
         return { success: false, error: 'لا يمكن تعديل قيد مرحّل — أنشئ قيداً عكسياً بدلاً من التعديل' };
@@ -698,6 +709,31 @@ export const accountingApi = {
           success: false,
           error: 'Posting is not a field update. Use postTransaction(id) so the row lock, balance and period gates apply.',
         };
+      }
+      // Phase-63: atomic typed-RPC update on desktop — header SET +
+      // line replacement in ONE statement with the draft guard inside
+      // it (a concurrent post between read and write now loses cleanly
+      // instead of being overwritten). Status refusals map identically.
+      if (isElectronPg() && surface?.updateTransaction) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.entries && data.entries.length > 0) {
+          rpcData.entries = data.entries.map((e) => ({
+            id: (e as { id?: string }).id || crypto.randomUUID(),
+            accountId: e.accountId,
+            debit: e.debit,
+            credit: e.credit,
+            memo: (e as { memo?: string | null }).memo ?? null,
+          }));
+        }
+        const updRes = (await surface.updateTransaction({ id, data: rpcData })) as AccountingRpcEnvelope;
+        if (!updRes.success) return { success: false, error: updRes.error };
+        const st = String(updRes.rows?.[0]?.status ?? '');
+        if (!st) return { success: false, error: 'Transaction not found' };
+        if (st !== 'draft') {
+          return { success: false, error: 'لا يمكن تعديل قيد مرحّل — أنشئ قيداً عكسياً بدلاً من التعديل' };
+        }
+        return { success: true };
       }
       // Dynamic SET: only provided fields are touched. The previous code
       // unconditionally overwrote date/reference/description/total with
@@ -741,8 +777,19 @@ export const accountingApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
-      const rpcResult = await invokePostTransactionRpc(id);
-      if (rpcResult) return { success: rpcResult.success, error: rpcResult.error };
+      // Phase-66: the desktop guard is inlined here (it used to hide
+      // behind invokePostTransactionRpc) so the fallback below is
+      // visibly PGlite-only — on desktop the typed RPC is the ONLY path.
+      if (isElectronPg()) {
+        const fn = typeof window !== 'undefined' ? window.electronDB?.accounting?.postTransaction : undefined;
+        if (!fn) return { success: false, error: 'RPC unavailable' };
+        try {
+          const rpcResult = (await fn({ id })) as AccountingRpcEnvelope;
+          return { success: rpcResult.success, error: rpcResult.error };
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
       const adapter = await getDbAdapter();
       // Phase 0 fix: posting is draft → posted ONLY, and only when the
       // stored lines balance. Previously ANY transaction (including an
@@ -989,13 +1036,24 @@ export const accountingApi = {
     try {
       // P0-9 idempotency: fast-path return if this voucher was already created
       if (data.idempotencyKey) {
-        const adapter = await getDbAdapter();
-        const existing = await adapter.query(
-          `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
-          [data.idempotencyKey, data.companyId]
-        );
-        if (existing.success && existing.rows?.[0]) {
-          return { success: true, id: String(existing.rows[0].id) };
+        // Phase-67: typed-RPC fast-path read on desktop (falls through
+        // on lookup failure exactly like the raw read below).
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+          if (!surface?.getReceiptVoucherByIdempotencyKey) return { success: false, error: 'RPC unavailable' };
+          const res = (await surface.getReceiptVoucherByIdempotencyKey({ key: data.idempotencyKey })) as AccountingRpcEnvelope;
+          if (res.success && res.rows?.[0]) {
+            return { success: true, id: String(res.rows[0].id) };
+          }
+        } else {
+          const adapter = await getDbAdapter();
+          const existing = await adapter.query(
+            `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+            [data.idempotencyKey, data.companyId]
+          );
+          if (existing.success && existing.rows?.[0]) {
+            return { success: true, id: String(existing.rows[0].id) };
+          }
         }
       }
       const validation = validateInput(createReceiptVoucherSchema, data);
@@ -1015,6 +1073,90 @@ export const accountingApi = {
       const baseCurrencyAmount = data.baseCurrencyAmount ?? (data.amount * exchangeRate);
       const amountApplied = data.amountApplied ?? 0;
       const baseCurrencyApplied = data.baseCurrencyApplied ?? (amountApplied * exchangeRate);
+
+      // Phase-67: typed-RPC atomic creation on desktop. The shared
+      // validations above run first; fiscal gate, JE/FX specs and the
+      // invoice allocation checks below mirror the fallback's order
+      // and messages exactly. The main process composes every
+      // statement; only structured data crosses the wire.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.createReceiptVoucher) return { success: false, error: 'RPC unavailable' };
+        type JeSpec = Extract<Awaited<ReturnType<typeof buildReceiptVoucherStatements>>, { success: true }>['entry'];
+        let jeSpec: JeSpec | null = null;
+        let fxSpec: JeSpec | null = null;
+        let allocation: { invoiceId: string; amountApplied: number; invoiceBaseApplied: number } | null = null;
+        if (data.status === 'posted') {
+          const { assertAccountingPeriodOpen: assertFiscalDirect } = await import('@/modules/accounting/yearEnd');
+          const fiscalDirectGate = await assertFiscalDirect(data.companyId, String(data.date || ''));
+          if (!fiscalDirectGate.open) {
+            return { success: false, error: `السنة المالية ${fiscalDirectGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
+          }
+          const je = await buildReceiptVoucherStatements(data.companyId, {
+            voucherNumber: data.voucherNumber,
+            date: data.date,
+            customerName: data.customerName || '',
+            amount: data.amount,
+            paymentMethod: data.paymentMethod || 'cash',
+            customerId: data.customerId,
+            cashBoxId: data.cashBoxId,
+            baseAmount: baseCurrencyAmount,
+          });
+          if (!je.success) return { success: false, error: je.error };
+          jeSpec = je.entry;
+          if (data.invoiceId && amountApplied > 0) {
+            if (!surface.invoiceForVoucherApplication) return { success: false, error: 'RPC unavailable' };
+            const invRes = (await surface.invoiceForVoucherApplication({ id: data.invoiceId, kind: 'sales' })) as AccountingRpcEnvelope;
+            if (!invRes.success) return { success: false, error: invRes.error };
+            const invRow = invRes.rows?.[0] as Record<string, unknown> | undefined;
+            if (!invRow) return { success: false, error: 'Linked invoice not found' };
+            if (String(invRow.status) === 'cancelled') {
+              return { success: false, error: 'Cannot link a voucher to a cancelled invoice' };
+            }
+            if (String(invRow.currency_code || '') !== String(data.currencyCode || YER_CODE)) {
+              return { success: false, error: `Voucher currency (${data.currencyCode || YER_CODE}) must match the invoice currency (${invRow.currency_code})` };
+            }
+            const invTotal = Number(invRow.total_amount) || 0;
+            const invPaid = Number(invRow.paid_amount) || 0;
+            if (amountApplied > invTotal - invPaid) {
+              return { success: false, error: `Applied amount (${amountApplied}) exceeds the invoice outstanding (${invTotal - invPaid})` };
+            }
+            const invStoredBase = Number(invRow.base_currency_amount) || 0;
+            const invRate = invTotal > 0 && invStoredBase > 0 ? invStoredBase / invTotal : (Number(invRow.exchange_rate) || 0);
+            const invoiceBaseApplied = Math.round(amountApplied * (invRate > 0 ? invRate : exchangeRate) * 100) / 100;
+            allocation = { invoiceId: data.invoiceId, amountApplied, invoiceBaseApplied };
+            const fxDiff = Math.round((invoiceBaseApplied - baseCurrencyApplied) * 100) / 100;
+            if (Math.abs(fxDiff) >= 0.01) {
+              const fxAccs = await resolvePostingAccounts(data.companyId, ['default_debtors', 'default_exchange_difference']);
+              if (!fxAccs.success) return { success: false, error: fxAccs.error };
+              fxSpec = buildFxDifferenceEntry(data.companyId, {
+                reference: data.voucherNumber,
+                date: data.date,
+                memo: `فرق صرف محقق - سند ${data.voucherNumber}`,
+                amount: Math.abs(fxDiff),
+                debitAccount: fxDiff > 0 ? fxAccs.ids.default_exchange_difference : fxAccs.ids.default_debtors,
+                creditAccount: fxDiff > 0 ? fxAccs.ids.default_debtors : fxAccs.ids.default_exchange_difference,
+              });
+            }
+          }
+        }
+        const res = (await surface.createReceiptVoucher({
+          voucher: {
+            id, voucherNumber: data.voucherNumber, date: data.date, customerId: data.customerId,
+            invoiceId: data.invoiceId || null, amount: data.amount, amountApplied,
+            currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied,
+            paymentMethod: data.paymentMethod, cashBoxId: data.cashBoxId || null,
+            checkNumber: data.checkNumber || null, checkDate: data.checkDate || null,
+            notes: data.notes ?? null, status: data.status, reference: data.reference || null,
+            idempotencyKey: data.idempotencyKey || null,
+            je: jeSpec, fxJe: fxSpec, invoiceAllocation: allocation,
+          },
+        })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        if (row.conflicted) return { success: true, id: String(row.id) };
+        return { success: true, id };
+      }
 
       // Atomic batch: voucher INSERT (+ payment application) +, when created
       // directly as posted, the journal entry and customer balance adjustment
@@ -2322,8 +2464,69 @@ export const accountingApi = {
       if (!dayRe.test(fromDate) || !dayRe.test(toDate) || fromDate > toDate) {
         return { success: false, error: 'Invalid date range' };
       }
-      const adapter = await getDbAdapter();
       const num = (v: unknown) => Number(v) || 0;
+      const line = (key: string, amount: number) => ({ key, amount: Math.round(amount * 100) / 100 });
+      // Day before a date (local-time math — opening balances are cumulative
+      // "everything before from", so begin = bsAsOf(day before from)).
+      const prevDay = (day: string): string => {
+        const d = new Date(`${day}T00:00:00`);
+        d.setDate(d.getDate() - 1);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      // Phase-64: one aggregates RPC on desktop replaces the ~20
+      // sequential aggregate reads below (bsAsOf/movement/dep/proceeds);
+      // the IAS 7 assembly arithmetic is identical in both paths.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.getCashFlowAggregates) return { success: false, error: 'RPC unavailable' };
+        const aggRes = (await surface.getCashFlowAggregates({
+          fromDate, toDate, beginDate: prevDay(fromDate),
+        })) as AccountingRpcEnvelope;
+        if (!aggRes.success) return { success: false, error: aggRes.error };
+        const agg = (aggRes.rows?.[0] || {}) as Record<string, unknown>;
+        const netProfit = num(agg.rev_net_credit) - num(agg.exp_net_debit);
+        const depAddBack = num(agg.dep_net) + num(agg.dep_only) - num(agg.dep_overlap);
+        const operating = [
+          line('netProfit', netProfit),
+          line('depreciation', depAddBack),
+          line('receivablesChange', -(num(agg.ar_end) - num(agg.ar_begin))),
+          line('payablesChange', num(agg.ap_end) - num(agg.ap_begin)),
+          line('inventoryChange', -(num(agg.inv_end) - num(agg.inv_begin))),
+          line('vatChange', num(agg.vat_end) - num(agg.vat_begin)),
+          line('payrollChange', num(agg.pay_end) - num(agg.pay_begin)),
+        ].filter((l) => Math.abs(l.amount) >= 0.005);
+        const operatingTotal = Math.round(operating.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const investing = [
+          line('capex', -num(agg.capex_net)),
+          line('proceeds', num(agg.proceeds)),
+        ].filter((l) => Math.abs(l.amount) >= 0.005);
+        const investingTotal = Math.round(investing.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const financing = [line('equityChange', num(agg.equity_end) - num(agg.equity_begin))].filter((l) => Math.abs(l.amount) >= 0.005);
+        const financingTotal = Math.round(financing.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+        const netChange = Math.round((operatingTotal + investingTotal + financingTotal) * 100) / 100;
+        const cashBegin = num(agg.cash_begin);
+        const cashEnd = num(agg.cash_end);
+        const cashChange = Math.round((cashEnd - cashBegin) * 100) / 100;
+        return {
+          success: true,
+          data: {
+            from: fromDate,
+            to: toDate,
+            operating,
+            operatingTotal,
+            investing,
+            investingTotal,
+            financing,
+            financingTotal,
+            netChange,
+            cashBegin: Math.round(cashBegin * 100) / 100,
+            cashEnd: Math.round(cashEnd * 100) / 100,
+            cashChange,
+            unexplained: Math.round((netChange - cashChange) * 100) / 100,
+          },
+        };
+      }
+      const adapter = await getDbAdapter();
       // Signed BS balance of code-prefix groups as of a date (inclusive).
       const bsAsOf = async (prefixes: string[], asOf: string, excludeRefs: string[] = []): Promise<number> => {
         const like = prefixes.map((_p, i) => `a.code LIKE $${i + 4}`).join(' OR ');
@@ -2358,15 +2561,6 @@ export const accountingApi = {
         const row = (res.rows?.[0] as Record<string, unknown> | undefined) || {};
         return { dr: num(row.dr), cr: num(row.cr) };
       };
-      const line = (key: string, amount: number) => ({ key, amount: Math.round(amount * 100) / 100 });
-      // Day before a date (local-time math — opening balances are cumulative
-      // "everything before from", so begin = bsAsOf(day before from)).
-      const prevDay = (day: string): string => {
-        const d = new Date(`${day}T00:00:00`);
-        d.setDate(d.getDate() - 1);
-        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      };
-
       // ── Operating ──
       const rev = await movement(['4']);
       const exp = await movement(['5']);
@@ -2523,6 +2717,36 @@ export const accountingApi = {
   ): Promise<{ success: boolean; error?: string }> {
     try {
       const safeUpdatedBy = safeUserId(userId);
+      // Phase-65: typed-RPC application on desktop — duplicate check,
+      // outstanding cap, status CASE and party balance in ONE statement;
+      // the snapshot counts map to the exact refusal precedence below.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.applyPaymentToInvoice) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.applyPaymentToInvoice({
+          voucherId, invoiceId, amountApplied, baseCurrencyApplied, voucherType,
+          updatedBy: safeUpdatedBy,
+        })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = (res.rows?.[0] || {}) as Record<string, unknown>;
+        // At-most-once duplicate: success no-op — checked FIRST, exactly
+        // like the fallback's best-effort pre-read.
+        if (Number(row.voucher_found) > 0
+          && String(row.voucher_invoice_id || '') === invoiceId
+          && (Number(row.voucher_amount_applied) || 0) >= amountApplied) {
+          return { success: true };
+        }
+        if (Number(row.inv_found) === 0) return { success: false, error: 'Invoice not found' };
+        if (String(row.inv_status || '') === 'cancelled') {
+          return { success: false, error: 'Cannot apply a payment to a cancelled invoice' };
+        }
+        const outstanding = (Number(row.inv_total) || 0) - (Number(row.inv_paid) || 0);
+        if (amountApplied > outstanding) {
+          return { success: false, error: `Applied amount (${amountApplied}) exceeds the invoice outstanding (${outstanding})` };
+        }
+        if (Number(row.party_updated) === 0) return { success: false, error: 'Invoice not found' };
+        return { success: true };
+      }
       const table = voucherType === 'receipt' ? 'sales_invoices' : 'purchase_invoices';
       const partyTable = voucherType === 'receipt' ? 'customers' : 'suppliers';
       const partyIdColumn = voucherType === 'receipt' ? 'customer_id' : 'supplier_id';

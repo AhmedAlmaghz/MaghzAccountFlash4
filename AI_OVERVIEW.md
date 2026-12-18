@@ -2143,6 +2143,145 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate 11 passed. Tool count unchanged: 295. Version
   `0.75.0`.
 
+## 5bk. Phase-63 updateTransaction migrated — atomic header + line replacement in one RPC statement (2026-12-17)
+
+- **Slice of accounting/api.ts (24 → 20):** `updateTransaction`'s four
+  desktop-reachable statements (status read, header UPDATE, line
+  DELETE, line INSERTs via a separate transaction batch) now run
+  through the typed RPC `accounting.updateTransaction` on desktop: ONE
+  statement whose CTEs snapshot the current status, apply the dynamic
+  header SET only when the row is still draft, then replace the lines
+  only when the header update landed — a concurrent post between the
+  read and the write now loses cleanly instead of being overwritten
+  (the old fallback path, kept for PGlite/e2e, retains its
+  check-then-write shape). Status is read through the existing
+  `accounting.getTransactionById` RPC so refusal precedence/messages
+  are unchanged; balance and posted-transition validations stay
+  renderer-side before the call, and the RPC re-validates entries
+  (uuid accounts, non-negative finite amounts, ≤1000 lines).
+  Updated_at/by are stamped in the main process from the session.
+  Preload/adapter/e2e parity included; ceiling 370 → 366.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 87 passed (incl. RPC success + posted-refusal
+  cases — an earlier combined run flaked once on worker startup and
+  passed on rerun) · desktopRawSqlGate 8 passed · typedRpcSurfaceGate
+  + channelWiringGate + sqlGuardCoverage 16 passed. Tool count
+  unchanged: 295. Version `0.76.0`.
+
+## 5bl. Phase-64 getCashFlow migrated — ~20 sequential aggregate reads collapse into one RPC statement (2026-12-18)
+
+- **Slice of accounting/api.ts (20 → 14):** `getCashFlow`'s six
+  desktop-reachable statements (`bsAsOf`, `movement`, depreciation
+  account read, configured/overlap nets, DSP proceeds) executed ~20
+  sequential round-trips per statement render. On desktop they now run
+  through ONE typed RPC `accounting.getCashFlowAggregates`: a single
+  SELECT of scalar subqueries over one row (fixed code-prefix groups as
+  compile-time constants in the main process; only the three validated
+  dates travel). Movement nets are single-direction SUMs
+  (credit−debit for revenue, debit−credit elsewhere) — arithmetically
+  identical to the dr/cr pairs; the IAS 7 assembly (operating/
+  investing/financing lines, zero-line filter, reconciliation) is
+  unchanged and shared via hoisted `line`/`prevDay` helpers. The
+  PGlite fallback keeps the original multi-query path byte-for-byte.
+  Preload/adapter/e2e parity included (the e2e shim object lives inside
+  the plugin's template literal, so its function uses string
+  concatenation like its neighbours — template literals there break the
+  outer literal). Ceiling 366 → 360.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api (incl. the new one-RPC-call cash-flow case)
+  + sqlGuardCoverage 93 passed · desktopRawSqlGate 8 passed ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed (worker-startup
+  flakes in this environment; passes on rerun/separate files, as in
+  prior phases). Tool count unchanged: 295. Version `0.77.0`.
+
+## 5bm. Phase-65 applyPaymentToInvoice migrated — duplicate guard, outstanding cap and party balance in one RPC statement (2026-12-18)
+
+- **Slice of accounting/api.ts (14 → 12):** `applyPaymentToInvoice`'s
+  duplicate pre-read + invoice snapshot now run through the typed RPC
+  `accounting.applyPaymentToInvoice` on desktop: ONE statement whose
+  CTEs snapshot the voucher application state and the invoice, then
+  apply the guarded invoice update (status CASE, outstanding cap and
+  the NOT-EXISTS duplicate guard all inside the statement, so a race
+  cannot double-apply) and the party balance decrement together. The
+  invoice-rate base accrual is computed in SQL from the snapshot.
+  Snapshot counts return so the renderer's refusal precedence is
+  unchanged (duplicate no-op → not found → cancelled → exceeds
+  outstanding → party-row miss). Table names come from a fixed
+  receipt/payment whitelist in the main process; `updatedBy` keeps its
+  COALESCE semantics via the renderer's sanitized value. The PGlite
+  fallback retains the original reads + atomic batch.
+  Preload/adapter/e2e parity included. Ceiling 360 → 358.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api (incl. RPC success, duplicate-precedence and
+  exceeds-outstanding cases) + desktopRawSqlGate + sqlGuardCoverage
+  104 passed (one worker-startup flake, passed on rerun) ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
+  unchanged: 295. Version `0.78.0`.
+
+## 5bn. Phase-66 journal list + posting guard completed — getTransactionsOwned RPC; postTransaction guard inlined (2026-12-19)
+
+- **Slice of accounting/api.ts (12 → 8):** Two completions. (1)
+  `getTransactions`' owned/includeDeleted list variant (the last
+  raw-reachable shape of that method) now runs through the new typed
+  RPC `accounting.getTransactionsOwned` on desktop — plain `t.*` rows
+  with the session company, nullable owner filter and soft-delete
+  toggle as fixed slots; the default entries-carrying shape keeps
+  using `accounting.getTransactions` via the adapter. This also
+  settles the standing `accounting.getTransactions` divergence entry
+  in `channelWiringGate` (removed there, with the reason recorded):
+  the two shapes now have two faithful channels. (2)
+  `postTransaction` was already RPC-only on desktop, but its guard
+  hid behind the `invokePostTransactionRpc` helper, so the raw-SQL
+  gate could not see the fallback as PGlite-only; the guard is now
+  inlined (helper deleted, behaviour identical) and the gate credits
+  the three fallback statements accordingly. Preload/adapter/e2e
+  parity included. Ceiling 358 → 354.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed · accounting/api 93 passed
+  (incl. the two new getTransactionsOwned cases; postTransaction RPC
+  tests pass unchanged against the inlined guard) · sqlGuardCoverage
+  5 passed · channelWiringGate 3 passed (after removing the settled
+  divergent entry — the gate caught it, as designed) ·
+  typedRpcSurfaceGate 8 passed. Combined multi-file runs kept hitting
+  worker-startup timeouts in this environment; per-file runs passed
+  (same pattern as prior phases). Tool count unchanged: 295.
+  Version `0.79.0`.
+
+## 5bo. Phase-67 createReceiptVoucher migrated — atomic voucher + JE + allocation in one main-process transaction (2026-12-19)
+
+- **Slice of accounting/api.ts (8 → 4):** `createReceiptVoucher` now
+  runs on desktop through the custom handler
+  `accounting.createReceiptVoucher`: ONE main-process transaction —
+  voucher INSERT with the partial-unique idempotency arbitration,
+  JE(s) composed from structured entry specs (main JE + optional
+  realized-FX JE), customer balance decrement and invoice allocation.
+  This replaces the renderer's two-phase insert-then-rest plus
+  soft-delete compensation: a failed leg now rolls the voucher insert
+  back too, so no posted voucher can lack its journal entry and no
+  zombie soft-deleted voucher remains. Shared renderer validations,
+  fiscal gate, builder calls and invoice checks keep their exact
+  order/messages (invoice read via the Phase-61
+  `invoiceForVoucherApplication` RPC, extended with `currency_code`;
+  idempotency fast-path via the new
+  `accounting.getReceiptVoucherByIdempotencyKey` RPC). Builders gained
+  additive structured returns (`entry` spec on
+  `buildReceiptVoucherStatements`, extracted `buildFxDifferenceEntry`)
+  so desktop sends legs, never SQL; the PGlite fallback is untouched.
+  `created_by`/`updated_by` are stamped from the session.
+  Preload/adapter/e2e parity included. Ceiling 354 → 350.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 96 passed (incl. desktop draft, posted +
+  allocation + FX-spec, and idempotency-conflict cases) ·
+  journalEntryGenerator 25 passed (builder refactor) ·
+  desktopRawSqlGate 8 passed · sqlGuardCoverage 5 passed ·
+  typedRpcSurfaceGate + channelWiringGate 11 passed. Tool count
+  unchanged: 295. Version `0.80.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

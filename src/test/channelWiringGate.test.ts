@@ -171,11 +171,12 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
   // The channel is now 12 columns (is_active plus both audit columns from the
   // session, id database-generated on every driver) and the method calls it, so
   // the divergence it documented no longer exists.
-  'accounting.getTransactions':
-    'the method returns one shape with ownedByUserId (t.*, no entries) and another ' +
-    'without it (rows carrying a json-aggregated entries array); the channel matches ' +
-    'the second, so wiring it would drop the created_by filter for one of the two ' +
-    'callers. Faithful porting needs the shape difference settled, not a name match',
+  // accounting.getTransactions used to sit here: the method returned t.*
+  // (no entries) for the ownedByUserId shape and json-aggregated entries
+  // rows without it, while the channel matched only the second. Phase-66
+  // settled it faithfully with a second channel,
+  // accounting.getTransactionsOwned, for the plain owned/includeDeleted
+  // shape — so the divergence it documented no longer exists.
 
   // The five HR channels are registered with dynamic SQL, and their renderer
   // counterparts run two or more statements: a status/dependency guard, then the

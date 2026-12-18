@@ -2039,6 +2039,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-67: receipt-voucher idempotency fast-path read (the renderer
+  // checks it BEFORE validation, mirroring the fallback's precedence).
+  registerRpc('accounting.getReceiptVoucherByIdempotencyKey', {
+    paramCount: 2,
+    validate: (p) => {
+      if (!p.key || typeof p.key !== 'string') throw new Error('key must be a non-empty string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM receipt_vouchers WHERE idempotency_key = $2::varchar AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.key)],
+    }),
+  });
+
   // Phase-61: postVoucher pre-reads (voucher row + linked invoice row) —
   // table chosen main-side from the allow-listed kind.
   registerRpc('accounting.voucherById', {
@@ -2062,6 +2075,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
       return {
         sql: `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                     COALESCE(currency_code, '') AS currency_code,
                      COALESCE(exchange_rate, 0) AS exchange_rate,
                      COALESCE(base_currency_amount, 0) AS base_currency_amount
                 FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
@@ -2107,6 +2121,243 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-63: atomic draft-only transaction update — header SET +
+  // optional line replacement in ONE statement (the draft guard is
+  // evaluated inside the statement, so a concurrent post cannot slip
+  // between the check and the write).
+  registerRpc('accounting.updateTransaction', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::timestamptz`); values.push(data.date); }
+      pushField(data.reference !== undefined, 'reference', data.reference);
+      pushField(data.description !== undefined, 'description', data.description);
+      pushField(data.totalAmount !== undefined, 'total_amount', data.totalAmount);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      const entries = Array.isArray(data.entries) && data.entries.length > 0 ? data.entries : null;
+      let entriesCtes = '';
+      if (entries) {
+        const rows = entries.map((e) => {
+          const base = idx;
+          idx += 5;
+          values.push(String(e.id), String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null);
+          return `($${base}::uuid, $2::uuid, $${base + 1}::uuid, $${base + 2}::numeric, $${base + 3}::numeric, $${base + 4})`;
+        });
+        entriesCtes = `,
+            del AS (
+              DELETE FROM journal_entries WHERE transaction_id = $2::uuid AND company_id = $1::uuid
+                AND EXISTS (SELECT 1 FROM upd) RETURNING id
+            ),
+            ins AS (
+              INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id)
+              SELECT v.id, $2::uuid, v.account_id, v.debit, v.credit, v.memo, $1::uuid
+                FROM upd JOIN (VALUES ${rows.join(', ')}) v(id, account_id, debit, credit, memo)
+              RETURNING id
+            )`;
+      }
+      return {
+        sql: `WITH cur AS (
+                SELECT status FROM transactions WHERE id = $2::uuid AND company_id = $1::uuid
+              ),
+              upd AS (
+                UPDATE transactions t SET ${fields.join(', ')}
+                 WHERE t.id = $2::uuid AND t.company_id = $1::uuid
+                   AND EXISTS (SELECT 1 FROM cur WHERE status = 'draft')
+                RETURNING t.id
+              )${entriesCtes}
+              SELECT COALESCE((SELECT status FROM cur), '') AS status,
+                     (SELECT count(*)::int FROM upd) AS updated`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const entries = p.data && Array.isArray(p.data.entries) ? p.data.entries : null;
+      if (entries) {
+        if (entries.length > 1000) throw new Error('entries exceeds 1000 lines');
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e && e.accountId || ''))) throw new Error('entry accountId must be a uuid');
+          if (!Number.isFinite(Number(e.debit)) || !Number.isFinite(Number(e.credit)) || Number(e.debit) < 0 || Number(e.credit) < 0) {
+            throw new Error('entry debit/credit must be non-negative numbers');
+          }
+        }
+      }
+    },
+  });
+
+  // Phase-65: accounting.applyPaymentToInvoice — voucher duplicate
+  // pre-check, invoice snapshot, guarded invoice update (status CASE +
+  // outstanding cap + duplicate guard, all inside the statement) and
+  // the party balance decrement in ONE statement. Returns the snapshot
+  // counts so the renderer keeps its exact refusal precedence/messages
+  // (duplicate no-op → not found → cancelled → exceeds outstanding →
+  // party-row miss). Table names come from a fixed whitelist keyed by
+  // voucherType — never from the payload. $1 company (session),
+  // $2 voucherId, $3 invoiceId, $4 amountApplied,
+  // $5 caller baseCurrencyApplied, $6 updatedBy (uuid|null).
+  // The invoice-rate base accrual (Phase 2) is computed in SQL from the
+  // inv snapshot, mirroring the renderer's invRate derivation.
+  registerRpc('accounting.applyPaymentToInvoice', {
+    paramCount: 6,
+    validate: (p) => {
+      if (p.voucherType !== 'receipt' && p.voucherType !== 'payment') throw new Error('voucherType must be receipt or payment');
+      if (!UUID_RE.test(String(p.voucherId || ''))) throw new Error('voucherId must be a uuid');
+      if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid');
+      if (!Number.isFinite(Number(p.amountApplied)) || !Number.isFinite(Number(p.baseCurrencyApplied))) {
+        throw new Error('amountApplied/baseCurrencyApplied must be finite numbers');
+      }
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) {
+        throw new Error('updatedBy must be a uuid');
+      }
+    },
+    compose: (p, session) => {
+      const TABLES = {
+        receipt: { invoice: 'sales_invoices', party: 'customers', partyId: 'customer_id', voucher: 'receipt_vouchers' },
+        payment: { invoice: 'purchase_invoices', party: 'suppliers', partyId: 'supplier_id', voucher: 'payment_vouchers' },
+      };
+      const t = TABLES[p.voucherType];
+      const sql = `WITH vchr AS (
+                      SELECT amount_applied, invoice_id FROM ${t.voucher}
+                       WHERE id = $2::uuid AND company_id = $1::uuid
+                    ),
+                    inv AS (
+                      SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                             CASE WHEN total_amount > 0 AND COALESCE(base_currency_amount, 0) > 0
+                                  THEN base_currency_amount / total_amount
+                                  ELSE COALESCE(exchange_rate, 0) END AS inv_rate
+                        FROM ${t.invoice} WHERE id = $3::uuid AND company_id = $1::uuid
+                    ),
+                    upd AS (
+                      UPDATE ${t.invoice} AS i
+                         SET paid_amount = COALESCE(i.paid_amount, 0) + $4,
+                             base_currency_paid = COALESCE(i.base_currency_paid, 0)
+                               + COALESCE((SELECT CASE WHEN inv_rate > 0
+                                                        THEN round($4::numeric * inv_rate * 100) / 100
+                                                        ELSE $5::numeric END FROM inv), $5::numeric),
+                             status = CASE
+                               WHEN COALESCE(i.paid_amount, 0) + $4 >= i.total_amount
+                                 AND i.status NOT IN ('cancelled', 'paid') THEN 'paid'
+                               WHEN COALESCE(i.paid_amount, 0) + $4 > 0
+                                 AND i.status NOT IN ('cancelled', 'paid') THEN 'partially_paid'
+                               ELSE i.status END,
+                             updated_at = NOW(), updated_by = COALESCE($6::uuid, i.updated_by)
+                       WHERE i.id = $3::uuid AND i.company_id = $1::uuid
+                         AND i.status NOT IN ('cancelled', 'paid')
+                         AND COALESCE(i.paid_amount, 0) + $4 <= i.total_amount
+                         AND NOT EXISTS (SELECT 1 FROM vchr WHERE invoice_id = $3::uuid AND amount_applied >= $4)
+                      RETURNING i.${t.partyId}
+                    ),
+                    partyUpd AS (
+                      UPDATE ${t.party} SET balance = COALESCE(balance, 0) - $4::numeric, updated_at = NOW()
+                       WHERE id = (SELECT ${t.partyId} FROM upd) AND company_id = $1::uuid
+                      RETURNING id
+                    )
+                    SELECT (SELECT count(*)::int FROM vchr) AS voucher_found,
+                           COALESCE((SELECT invoice_id::text FROM vchr), '') AS voucher_invoice_id,
+                           COALESCE((SELECT amount_applied FROM vchr), 0) AS voucher_amount_applied,
+                           (SELECT count(*)::int FROM inv) AS inv_found,
+                           COALESCE((SELECT status FROM inv), '') AS inv_status,
+                           COALESCE((SELECT total_amount FROM inv), 0) AS inv_total,
+                           COALESCE((SELECT paid_amount FROM inv), 0) AS inv_paid,
+                           (SELECT count(*)::int FROM upd) AS updated,
+                           (SELECT count(*)::int FROM partyUpd) AS party_updated`;
+      return {
+        sql,
+        params: [
+          session.user.companyId, String(p.voucherId), String(p.invoiceId),
+          Number(p.amountApplied), Number(p.baseCurrencyApplied),
+          p.updatedBy ? String(p.updatedBy) : null,
+        ],
+      };
+    },
+  });
+
+  // Phase-64: accounting.getCashFlowAggregates — the IAS 7 indirect
+  // statement's ~20 sequential aggregate reads collapse into ONE
+  // statement of scalar subqueries over one row. The code-prefix groups
+  // are compile-time constants of the statement definition (never user
+  // input); the only payload values are the three validated dates.
+  // $1 company (session), $2 from, $3 to, $4 begin (day before from).
+  // Net-direction expressions keep each movement to a single subquery:
+  // rev_net_credit = SUM(credit-debit) on '4%', the debit nets are
+  // SUM(debit-credit) — arithmetically identical to the renderer's
+  // dr/cr pairs it replaces.
+  registerRpc('accounting.getCashFlowAggregates', {
+    paramCount: 4,
+    validate: (p) => {
+      const day = /^\d{4}-\d{2}-\d{2}$/;
+      if (!day.test(String(p.fromDate || '')) || !day.test(String(p.toDate || '')) || !day.test(String(p.beginDate || ''))) {
+        throw new Error('fromDate/toDate/beginDate must be YYYY-MM-DD');
+      }
+      if (String(p.fromDate) > String(p.toDate)) throw new Error('Invalid date range');
+    },
+    compose: (p, session) => {
+      const bs = (prefix, dateSlot, excludes = '') => `(SELECT COALESCE(SUM(je.debit - je.credit), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+          JOIN accounts a ON a.id = je.account_id
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date < ($${dateSlot}::date + INTERVAL '1 day')
+           AND a.code LIKE '${prefix}%'${excludes})`;
+      const net = (expr, likeCond) => `(SELECT COALESCE(SUM(${expr}), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+          JOIN accounts a ON a.id = je.account_id
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+           AND (${likeCond}))`;
+      const depAccount = `(SELECT account_id FROM default_accounts
+                            WHERE company_id = $1::uuid AND function_key = 'default_depreciation_expense' LIMIT 1)`;
+      const depNet = (withAccounts) => `(SELECT COALESCE(SUM(je.debit - je.credit), 0)
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id${withAccounts ? ' JOIN accounts a ON a.id = je.account_id' : ''}
+         WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+           AND je.account_id = ${depAccount}${withAccounts ? " AND (a.code LIKE '526%' OR a.code LIKE '527%')" : ''})`;
+      const equityExcl = " AND t.reference NOT LIKE 'CLS-%' AND t.reference NOT LIKE 'OPENING-%'";
+      const sql = `SELECT ${net('je.credit - je.debit', "a.code LIKE '4%'")} AS rev_net_credit,
+                            ${net('je.debit - je.credit', "a.code LIKE '5%'")} AS exp_net_debit,
+                            ${net('je.debit - je.credit', "(a.code LIKE '526%' OR a.code LIKE '527%')")} AS dep_net,
+                            ${depNet(false)} AS dep_only,
+                            ${depNet(true)} AS dep_overlap,
+                            ${bs('112', 3)} AS ar_end,
+                            ${bs('112', 4)} AS ar_begin,
+                            ${bs('211', 3)} AS ap_end,
+                            ${bs('211', 4)} AS ap_begin,
+                            ${bs('113', 3)} AS inv_end,
+                            ${bs('113', 4)} AS inv_begin,
+                            ${bs('213', 3)} AS vat_end,
+                            ${bs('213', 4)} AS vat_begin,
+                            ${bs('215', 3)} AS pay_end,
+                            ${bs('215', 4)} AS pay_begin,
+                            ${bs('111', 3)} AS cash_end,
+                            ${bs('111', 4)} AS cash_begin,
+                            ${bs('3', 3, equityExcl)} AS equity_end,
+                            ${bs('3', 4, equityExcl)} AS equity_begin,
+                            ${net('je.debit - je.credit', "a.code LIKE '12101%'")} AS capex_net,
+                            (SELECT COALESCE(SUM(je.debit), 0)
+                               FROM journal_entries je
+                               JOIN transactions t ON t.id = je.transaction_id
+                               JOIN accounts a ON a.id = je.account_id
+                              WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+                                AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
+                                AND t.reference LIKE 'DSP-%' AND a.code LIKE '111%') AS proceeds`;
+      return {
+        sql,
+        params: [session.user.companyId, String(p.fromDate), String(p.toDate), String(p.beginDate)],
+      };
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {
@@ -2124,6 +2375,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             GROUP BY t.id
             ORDER BY t.date DESC`,
       params: [session.user.companyId, p.includeDeleted === true],
+    }),
+  });
+
+  // Phase-66: accounting.getTransactionsOwned — the owned/includeDeleted
+  // list variant (plain t.* rows, no entries fan-out, unlike
+  // accounting.getTransactions above). $1 company (session),
+  // $2 ownedByUserId (uuid|null), $3 includeDeleted.
+  registerRpc('accounting.getTransactionsOwned', {
+    paramCount: 3,
+    validate: (p) => {
+      if (p.ownedByUserId && !UUID_RE.test(String(p.ownedByUserId))) throw new Error('ownedByUserId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT t.* FROM transactions t
+             WHERE t.company_id = $1::uuid
+               AND ($2::uuid IS NULL OR t.created_by = $2::uuid OR t.created_by IS NULL)
+               AND ($3::boolean IS TRUE OR t.deleted_at IS NULL)
+             ORDER BY t.date DESC`,
+      params: [session.user.companyId, p.ownedByUserId ? String(p.ownedByUserId) : null, p.includeDeleted === true],
     }),
   });
 
@@ -2202,6 +2472,150 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       return { success: true, rows: result.rows, rowCount: result.rowCount };
     } catch (err) {
       return { success: false, error: err.message };
+    }
+  });
+
+  // Phase-67: accounting.createReceiptVoucher — atomic receipt-voucher
+  // creation in ONE main-process transaction: voucher INSERT (partial-
+  // unique idempotency arbitration), optional JE(s) composed from
+  // structured specs, customer balance and invoice allocation. One
+  // transaction replaces the renderer's two-phase insert-then-rest +
+  // soft-delete compensation: a failed leg now rolls the voucher
+  // insert back too, so no posted voucher can lack its journal entry
+  // and no zombie soft-deleted voucher remains. Session-only
+  // authorization (voucher-family precedent); created_by/updated_by
+  // are stamped from the session.
+  ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload?.voucher && typeof payload.voucher === 'object' ? payload.voucher : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('voucher id must be a uuid');
+      if (!UUID_RE.test(String(p.customerId || ''))) throw new Error('customerId must be a uuid');
+      if (p.invoiceId && !UUID_RE.test(String(p.invoiceId))) throw new Error('invoiceId must be a uuid');
+      if (p.cashBoxId && !UUID_RE.test(String(p.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.status !== 'draft' && p.status !== 'posted') throw new Error('Invalid voucher status');
+      if (!p.voucherNumber || typeof p.voucherNumber !== 'string') throw new Error('voucherNumber required');
+      if (!dayRe.test(String(p.date || ''))) throw new Error('date must be YYYY-MM-DD');
+      for (const f of ['amount', 'amountApplied', 'exchangeRate', 'baseCurrencyAmount', 'baseCurrencyApplied']) {
+        if (!Number.isFinite(Number(p[f]))) throw new Error(`${f} must be a finite number`);
+      }
+      const validateJe = (spec, label) => {
+        if (!spec || typeof spec !== 'object') throw new Error(`${label} must be an object`);
+        if (!dayRe.test(String(spec.date || ''))) throw new Error(`${label}.date must be YYYY-MM-DD`);
+        if (!Number.isFinite(Number(spec.totalAmount))) throw new Error(`${label}.totalAmount must be a finite number`);
+        const entries = Array.isArray(spec.entries) ? spec.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error(`${label} entries out of range`);
+        let dr = 0;
+        let cr = 0;
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error(`${label} entry accountId must be a uuid`);
+          const d = Number(e.debit);
+          const c = Number(e.credit);
+          if (!Number.isFinite(d) || !Number.isFinite(c) || d < 0 || c < 0) throw new Error(`${label} entry amounts must be non-negative finite numbers`);
+          dr += d;
+          cr += c;
+        }
+        if (Math.abs(dr - cr) > 0.01 || dr === 0) throw new Error(`${label} is not balanced`);
+      };
+      if (p.je) validateJe(p.je, 'je');
+      if (p.fxJe) validateJe(p.fxJe, 'fxJe');
+      if (p.invoiceAllocation) {
+        const a = p.invoiceAllocation;
+        if (!UUID_RE.test(String(a.invoiceId || ''))) throw new Error('invoiceAllocation.invoiceId must be a uuid');
+        if (!Number.isFinite(Number(a.amountApplied)) || !Number.isFinite(Number(a.invoiceBaseApplied))) {
+          throw new Error('invoiceAllocation amounts must be finite numbers');
+        }
+      }
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      const conflictClause = p.idempotencyKey
+        ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id'
+        : '';
+      const ins = await run(
+        `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${conflictClause}`,
+        [String(p.id), companyId, p.voucherNumber, p.date, String(p.customerId), p.invoiceId || null,
+          Number(p.amount), Number(p.amountApplied), p.currencyCode || null, Number(p.exchangeRate),
+          Number(p.baseCurrencyAmount), Number(p.baseCurrencyApplied), p.paymentMethod || null,
+          p.cashBoxId || null, p.checkNumber || null, p.checkDate || null, p.notes ?? null, p.status,
+          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null],
+      );
+      if (p.idempotencyKey && (!ins.rows || ins.rows.length === 0)) {
+        const ex = await run(
+          `SELECT id FROM receipt_vouchers WHERE idempotency_key = $1::varchar AND company_id = $2::uuid`,
+          [String(p.idempotencyKey), companyId],
+        );
+        if (!ex.rows?.[0]) throw new Error('تعارض idempotency دون صف موجود — أعد المحاولة');
+        await client.query('COMMIT');
+        began = false;
+        return { success: true, rows: [{ id: ex.rows[0].id, conflicted: 1 }], rowCount: 1 };
+      }
+
+      const insertJe = async (spec) => {
+        const rows = spec.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
+            Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
+            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      };
+
+      if (p.je) {
+        await insertJe(p.je);
+        await run(
+          `UPDATE customers SET balance = COALESCE(balance,0) - $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
+          [Number(p.amount), String(p.customerId), companyId],
+        );
+      }
+      if (p.invoiceAllocation) {
+        await run(
+          `UPDATE sales_invoices AS i
+              SET paid_amount = COALESCE(i.paid_amount, 0) + $1,
+                  base_currency_paid = COALESCE(i.base_currency_paid, 0) + $2,
+                  status = CASE
+                    WHEN COALESCE(i.paid_amount, 0) + $1 >= i.total_amount AND i.status NOT IN ('cancelled', 'paid') THEN 'paid'
+                    WHEN COALESCE(i.paid_amount, 0) + $1 > 0 AND i.status NOT IN ('cancelled', 'paid') THEN 'partially_paid'
+                    ELSE i.status END,
+                  updated_at = NOW()
+              WHERE i.id = $3::uuid AND i.company_id = $4::uuid`,
+          [Number(p.invoiceAllocation.amountApplied), Number(p.invoiceAllocation.invoiceBaseApplied), String(p.invoiceAllocation.invoiceId), companyId],
+        );
+      }
+      if (p.fxJe) await insertJe(p.fxJe);
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
     }
   });
 
