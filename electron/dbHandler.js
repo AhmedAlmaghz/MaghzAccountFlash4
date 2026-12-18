@@ -2039,6 +2039,41 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-61: postVoucher pre-reads (voucher row + linked invoice row) —
+  // table chosen main-side from the allow-listed kind.
+  registerRpc('accounting.voucherById', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.type || '') === 'payment' ? 'payment_vouchers' : 'receipt_vouchers';
+      return {
+        sql: `SELECT * FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
+        params: [session.user.companyId, String(p.id)],
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!['receipt', 'payment'].includes(String(p.type || ''))) throw new Error('type must be receipt|payment');
+    },
+  });
+
+  registerRpc('accounting.invoiceForVoucherApplication', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
+      return {
+        sql: `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                     COALESCE(exchange_rate, 0) AS exchange_rate,
+                     COALESCE(base_currency_amount, 0) AS base_currency_amount
+                FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
+        params: [session.user.companyId, String(p.id)],
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!['sales', 'purchase'].includes(String(p.kind || ''))) throw new Error('kind must be sales|purchase');
+    },
+  });
+
   // accounting.getTransactions — uses json_agg so the renderer no longer
   // needs a second round-trip to fetch journal entries.
   registerRpc('accounting.getTransactions', {

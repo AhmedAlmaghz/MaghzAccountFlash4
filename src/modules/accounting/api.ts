@@ -1164,13 +1164,21 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
       const table = type === 'receipt' ? 'receipt_vouchers' : 'payment_vouchers';
-      const row = await adapter.query(
-        `SELECT * FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
-      if (!row.success || !row.rows?.[0]) return { success: false, error: 'Voucher not found' };
-      const v = row.rows[0] as Record<string, unknown>;
+      let v: Record<string, unknown>;
+      if (isElectronPg() && surface?.voucherById) {
+        const res = (await surface.voucherById({ id, type })) as AccountingRpcEnvelope;
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Voucher not found' };
+        v = res.rows[0];
+      } else {
+        const row = await adapter.query(
+          `SELECT * FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [id, companyId]
+        );
+        if (!row.success || !row.rows?.[0]) return { success: false, error: 'Voucher not found' };
+        v = row.rows[0] as Record<string, unknown>;
+      }
       if (String(v.status) !== 'draft') return { success: false, error: 'Voucher is not in draft status' };
       // Phase 3: posting into a closed/filing tax period is rejected.
       const { assertPeriodOpen: assertVoucherPeriod } = await import('@/modules/tax/engine');
@@ -1212,15 +1220,25 @@ export const accountingApi = {
       const linkedBaseApplied = Number(v.base_currency_applied) || 0;
       const pushInvoiceApplication = async (invoiceTable: 'sales_invoices' | 'purchase_invoices'): Promise<{ success: boolean; error?: string }> => {
         if (!linkedInvoiceId || linkedApplied <= 0) return { success: true };
-        const inv = await adapter.query(
-          `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
-                  COALESCE(exchange_rate, 0) AS exchange_rate,
-                  COALESCE(base_currency_amount, 0) AS base_currency_amount
-             FROM ${invoiceTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
-          [linkedInvoiceId, companyId]
-        );
-        if (!inv.success) return { success: false, error: inv.error };
-        const irow = inv.rows?.[0] as Record<string, unknown> | undefined;
+        let irow: Record<string, unknown> | undefined;
+        if (isElectronPg() && surface?.invoiceForVoucherApplication) {
+          const invRes = (await surface.invoiceForVoucherApplication({
+            id: linkedInvoiceId,
+            kind: type === 'receipt' ? 'sales' : 'purchase',
+          })) as AccountingRpcEnvelope;
+          if (!invRes.success) return { success: false, error: invRes.error };
+          irow = invRes.rows?.[0] as Record<string, unknown> | undefined;
+        } else {
+          const inv = await adapter.query(
+            `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                    COALESCE(exchange_rate, 0) AS exchange_rate,
+                    COALESCE(base_currency_amount, 0) AS base_currency_amount
+               FROM ${invoiceTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
+            [linkedInvoiceId, companyId]
+          );
+          if (!inv.success) return { success: false, error: inv.error };
+          irow = inv.rows?.[0] as Record<string, unknown> | undefined;
+        }
         if (!irow) return { success: false, error: 'Linked invoice not found' };
         if (String(irow.status) === 'cancelled') {
           return { success: false, error: 'Cannot post a voucher linked to a cancelled invoice' };

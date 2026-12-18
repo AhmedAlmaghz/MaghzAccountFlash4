@@ -2098,6 +2098,30 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate 11 passed. Tool count unchanged: 295. Version
   `0.73.0`.
 
+## 5bi. Phase-61 postVoucher pre-reads migrated to typed RPCs (2026-12-17)
+
+- **Slice of accounting/api.ts (29 → 27):** `postVoucher`'s two
+  desktop-reachable reads — the voucher row and the linked-invoice row
+  inside `pushInvoiceApplication` — now run through typed RPCs on
+  desktop: `accounting.voucherById` (table chosen main-side from the
+  allow-listed receipt/payment kind) and
+  `accounting.invoiceForVoucherApplication` (sales/purchase by kind),
+  both session-company scoped with uuid validation. All business
+  guards (draft-only, tax/fiscal period gates, outstanding/FX checks)
+  and statement composition are unchanged; the fallbacks are
+  byte-identical for PGlite/e2e. Preload channels, adapter payload
+  types and e2e implementations added; ceiling 375 → 373.
+- **Gate upkeep:** `channelWiringGate`'s probe sanity threshold
+  lowered 30 → 25 — cumulative migrations (Phases 51–61) brought the
+  raw-measurable method count to exactly 30, which still proves the
+  probe detects raw methods; the threshold now leaves headroom for
+  the remaining migrations without going silent.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api 84 passed · desktopRawSqlGate
+  8 passed · typedRpcSurfaceGate + channelWiringGate 11 passed. Tool
+  count unchanged: 295. Version `0.74.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

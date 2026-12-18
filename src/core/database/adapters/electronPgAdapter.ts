@@ -50,6 +50,8 @@ export interface ElectronDB extends PreloadDB {
     updateReceiptVoucher(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updatePaymentVoucher(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteTransaction(payload: { id: string; reason: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    voucherById(payload: { id: string; type: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    invoiceForVoucherApplication(payload: { id: string; kind: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Posting pre-flight reads (Phase 0 tranche 8a). Read-only, and the only
     // part of postingService that moves before the compensation gap is settled.
     getSalesInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

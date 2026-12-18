@@ -802,7 +802,6 @@ describe('accountingApi.postVoucher — raw pg date normalization (v0.4.5 regres
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
     const res = await accountingApi.postVoucher('rv-1', 'c1', 'receipt', '');
-
     expect(res.success).toBe(true);
     const je = captured.find((q) => q.sql.includes('INSERT INTO transactions'));
     expect(je).toBeTruthy();
@@ -1402,6 +1401,45 @@ describe('accountingApi.postVoucher — linked-invoice application (Phase 0)', (
     expect(res.success).toBe(false);
     expect(res.error).toMatch(/exceeds the invoice outstanding/i);
     expect(captured.some(q => q.sql.includes('UPDATE sales_invoices'))).toBe(false);
+  });
+
+  it('Phase-61: desktop path reads voucher + linked invoice through typed RPCs', async () => {
+    const RV = '11111111-1111-4111-8111-111111111111';
+    const INV = '22222222-2222-4222-8222-222222222222';
+    const voucherRow = { ...draftVoucher, id: RV, invoice_id: INV, customer_id: '33333333-3333-4333-8333-333333333333' };
+    const captured: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = voucherAdapter(voucherRow, { total_amount: 1000, paid_amount: 200, status: 'posted' }, captured);
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const voucherById = vi.fn(async () => ({ success: true, rows: [voucherRow] }));
+    const invoiceForVoucherApplication = vi.fn(async () => ({
+      success: true,
+      rows: [{ total_amount: 1000, paid_amount: 200, status: 'posted', exchange_rate: 0, base_currency_amount: 0 }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: {
+        accounting: { voucherById, invoiceForVoucherApplication },
+        // Posting-account resolution takes the RPC branch in this mode.
+        core: {
+          getDefaultAccountId: vi.fn(async () => ({ success: true, rows: [{ account_id: 'acc-default' }] })),
+          findAccountByCode: vi.fn(async () => ({ success: true, rows: [{ id: 'acc-default' }] })),
+        },
+      },
+    });
+    try {
+      const res = await accountingApi.postVoucher(RV, 'c1', 'receipt', '');
+      expect(res.success, res.success ? '' : (res as { error?: string }).error).toBe(true);
+      expect(voucherById).toHaveBeenCalledWith({ id: RV, type: 'receipt' });
+      expect(invoiceForVoucherApplication).toHaveBeenCalledWith({ id: INV, kind: 'sales' });
+      const readCalls = vi.mocked(adapter.query).mock.calls.map((c) => String(c[0]));
+      expect(readCalls.some((sql) => sql.includes('FROM receipt_vouchers'))).toBe(false);
+      expect(readCalls.some((sql) => sql.includes('FROM sales_invoices'))).toBe(false);
+      expect(captured.some((q) => q.sql.includes('UPDATE sales_invoices'))).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 
