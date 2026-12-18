@@ -1944,6 +1944,205 @@ could not see. Each fix below is pinned by a test that failed before it.
   desktopRawSqlGate 10 passed. Tool count unchanged: 295. Version
   `0.67.0`.
 
+## 5bc. Phase-55 RPC paramCount sweep — 26 registrations corrected, sweep pinned as a test (2026-12-17)
+
+- **Continuation of the Phase-54 audit, same latent class.** The typed-RPC
+  wrapper rejects any fixed-`paramCount` registration whose composed
+  params array differs in length — so a wrong declaration breaks the
+  channel on ElectronPG/relay while PGlite (which never crosses the
+  wrapper) keeps working. A static sweep of all 253 registrations in
+  `electron/dbHandler.js` (declared count vs literal params arrays,
+  top-level-comma aware) found **26 mismatches, every one exactly one
+  short**: whole tranches declared the count WITHOUT the session
+  companyId the compose always prepends (reference reads declared 0
+  for `[companyId]`; by-id reads and deletes declared 1 for
+  `[id, companyId]`; `core.findAccountByCode` 2→3; `hr.createEmployee`
+  16→17). Each was verified against its compose body before correction;
+  the one apparent extra hit (`pos.getProducts`, two return branches
+  under `paramCount: null`) is correct as-is. All 26 declarations now
+  equal their literal params lengths; the wrapper itself is unchanged
+  (the majority convention already includes the company parameter).
+- **Pinned forever:** `sqlGuardCoverage.test.ts` now sweeps every
+  fixed-paramCount registration in dbHandler statically and fails on
+  any future mismatch — the same style as the existing packaging and
+  raw-SQL ratchet gates.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check electron/dbHandler.js` OK · `vite build` OK ·
+  `vitest --pool=forks`: sqlGuardCoverage 5 passed (incl. the sweep).
+  Tool count unchanged: 295. Version `0.68.0`.
+
+## 5bd. Phase-56 JE header layout repair + yearEnd mutations migrated to typed RPCs (2026-12-17)
+
+- **yearEnd mutations migrated (the tracked follow-up, done):** the last
+  six desktop-reachable raw statements in `yearEnd.ts` (open/generate
+  upserts, close/reopen current-row reads and status flips) now run
+  through four new typed RPCs — `accounting.periodUpsert`,
+  `accounting.periodById`, `accounting.setPeriodStatus`,
+  `accounting.reopenPeriodStatus` (session company, allow-listed
+  period types/statuses, uuid/date validation; preload, adapter types
+  and e2e implementations added) — behind the existing
+  `periodsRpcReady` pattern with identical PGlite fallbacks. The
+  desktopRawSqlGate ceiling drops 394 → 388 and yearEnd leaves the
+  baseline entirely; the CLS journal itself stays on the guarded
+  transaction channel by design.
+- **Root cause (found via the failing yearEnd tests):** the Dec-15 journal
+  source-link commit added `sourceType`/`sourceId` to
+  `buildJournalEntryStatement`'s header (6 → 8 params, legs now start
+  at index 8). Production consumer `reversal.ts:mirrorJeStatement`
+  still assumed the 6-param header: its `(len-6)%4` guard now rejects
+  EVERY real JE statement, so JE reversal mirroring has been throwing
+  "Cannot mirror a non-JE statement" since that commit. Fixed to the
+  8-param layout (reference stays at index 2; legs stride from 8).
+- **Test drift repaired across 10 suites** that parsed JE params at
+  offset 6 (`flat[6 + i*4]`, `(flat.length - 6) / 4`, `.slice(6)`, a
+  `6 + 3*4` length assertion, and one exact VALUES-clause string):
+  accounting api/assets/reversal/yearEnd, sales, purchases, pos, hr,
+  tax engine, and journalEntryGenerator tests now parse at the true
+  8-param header. These suites had been silently failing since Dec-15
+  wherever they were not in the routinely-run set (yearEnd's three CLS
+  tests finally surfaced it). The two builder families were verified
+  separately: tx.ts (8) vs journalEntryGenerator-delegated statements
+  (also 8 via the shared builder) — no 6-header production parser
+  remains besides the unrelated audit-log params index.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: yearEnd+reversal 40 passed ·
+  assets+journalEntryGenerator+tax 89 passed · sales+purchases+pos+hr+
+  accounting api 313 passed · sqlGuardCoverage+desktopRawSqlGate 13
+  passed. Tool count unchanged: 295. Version `0.69.0`.
+
+## 5be. Phase-57 assets mutations migrated — assets leaves the raw-SQL baseline (2026-12-17)
+
+- **Last three desktop-reachable statements in `assets.ts` migrated:**
+  `updateFixedAsset`'s dynamic UPDATE, `deleteFixedAsset`'s current-row
+  read and single-delete, and `disposeFixedAsset`'s current-row read
+  (its byId branch lacked the early return the ratchet scanner
+  requires, so it counted reachable despite having an RPC path).
+  Two new typed RPCs — `assets.updateFixedAsset` (dynamic SET over the
+  same field allow-list as the renderer, `updated_by` stamped from the
+  session, `paramCount: null`) and `assets.deleteFixedAsset` — join the
+  existing `assets.byId` read; preload channels, adapter payload types
+  and e2e implementations added. The delete-with-capitalization-reversal
+  path still runs JE + DELETE through the guarded transaction channel
+  (unchanged semantics, same as the CLS journal).
+- **Ratchet:** desktopRawSqlGate ceiling 388 → 385; `assets.ts` leaves
+  BASELINE entirely (yearEnd left it in Phase-56). Next-largest files
+  by reachable count are accounting/api.ts (39), hr/api.ts (38) and
+  manufacturing/api.ts (34) — the standing follow-up list.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest --pool=forks`: assets 31 passed (incl. RPC
+  update/delete desktop-path tests) · desktopRawSqlGate +
+  typedRpcSurfaceGate + channelWiringGate 11+ passed. Tool count
+  unchanged: 295. Version `0.70.0`.
+
+## 5bf. Phase-58 account update/delete migrated to typed RPCs (2026-12-17)
+
+- **Slice of the accounting/api.ts ratchet (39 → 35):** `updateAccount`'s
+  dynamic UPDATE and `deleteAccount`'s three statements (children
+  count, journal-entries count, DELETE) now run through typed RPCs on
+  desktop — `accounting.updateAccount` (dynamic SET over the same
+  field allow-list, `updated_by` stamped from the session,
+  `paramCount: null`) and `accounting.deleteAccount`, which folds the
+  guards and the delete into ONE statement (CTE counts + guarded
+  DELETE … RETURNING) and returns the counts so the renderer produces
+  the identical Arabic refusal errors. Fallbacks are byte-identical
+  for PGlite/e2e; preload channels, adapter payload types and e2e
+  implementations added. Ceiling 385 → 381.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate 88 passed
+  (incl. RPC update/delete desktop-path tests) · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.71.0`.
+
+## 5bg. Phase-59 voucher updates migrated to typed RPCs (2026-12-17)
+
+- **Slice of accounting/api.ts (35 → 31):** `updateReceiptVoucher` and
+  `updatePaymentVoucher` — the last two functions whose every statement
+  crossed the desktop raw channel — now run through four new typed
+  RPCs on desktop: `accounting.receiptVoucherCurrent` /
+  `accounting.paymentVoucherCurrent` (status/applied/invoice probe)
+  and `accounting.updateReceiptVoucher` / `accounting.updatePaymentVoucher`
+  (dynamic SET over the same field allow-lists as the renderer,
+  `updated_by` stamped from the session in the main process). All
+  renderer-side business guards (reversed-terminal, reversed-status
+  refusal, posted-voucher financial immutability) are unchanged and
+  still decide before either path; date/check fields are normalized
+  with the same `toDateString` rule on the RPC payload. Fallbacks are
+  byte-identical for PGlite/e2e; preload channels, adapter payload
+  types and e2e implementations added. Ceiling 381 → 377.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: accounting/api 82 passed (incl. RPC current+update and the
+  posted-guard-via-RPC cases) · desktopRawSqlGate 8 passed ·
+  typedRpcSurfaceGate + channelWiringGate + sqlGuardCoverage 16 passed.
+  Tool count unchanged: 295. Version `0.72.0`.
+
+## 5bh. Phase-60 guarded transaction delete migrated — one atomic RPC statement (2026-12-17)
+
+- **Slice of accounting/api.ts (31 → 29):** `deleteTransaction` ran
+  three sequential statements on the desktop raw channel (current-row
+  read, draft-status guard in JS interleaved with the write — a
+  check-then-act race). It now runs through the typed RPC
+  `accounting.deleteTransaction` on desktop: ONE statement whose CTE
+  counts the row/status/deleted state and soft-deletes only when the
+  row exists, is undeleted and still draft — the guards and the flip
+  cannot interleave. The renderer maps the returned counts to the
+  identical Arabic refusals (not found / already deleted / posted →
+  reversal-only), and the fallback keeps the original three statements
+  for PGlite/e2e. Preload channel, adapter payload type and e2e
+  implementation added; ceiling 377 → 375.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate +
+  sqlGuardCoverage 96 passed · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.73.0`.
+
+## 5bi. Phase-61 postVoucher pre-reads migrated to typed RPCs (2026-12-17)
+
+- **Slice of accounting/api.ts (29 → 27):** `postVoucher`'s two
+  desktop-reachable reads — the voucher row and the linked-invoice row
+  inside `pushInvoiceApplication` — now run through typed RPCs on
+  desktop: `accounting.voucherById` (table chosen main-side from the
+  allow-listed receipt/payment kind) and
+  `accounting.invoiceForVoucherApplication` (sales/purchase by kind),
+  both session-company scoped with uuid validation. All business
+  guards (draft-only, tax/fiscal period gates, outstanding/FX checks)
+  and statement composition are unchanged; the fallbacks are
+  byte-identical for PGlite/e2e. Preload channels, adapter payload
+  types and e2e implementations added; ceiling 375 → 373.
+- **Gate upkeep:** `channelWiringGate`'s probe sanity threshold
+  lowered 30 → 25 — cumulative migrations (Phases 51–61) brought the
+  raw-measurable method count to exactly 30, which still proves the
+  probe detects raw methods; the threshold now leaves headroom for
+  the remaining migrations without going silent.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api 84 passed · desktopRawSqlGate
+  8 passed · typedRpcSurfaceGate + channelWiringGate 11 passed. Tool
+  count unchanged: 295. Version `0.74.0`.
+
+## 5bj. Phase-62 draft creation + revaluation reads migrated (2026-12-17)
+
+- **Slice of accounting/api.ts (27 → 24):** `createTransaction`'s draft
+  insert now goes through the existing typed RPC
+  `accounting.createTransaction` on desktop (the adapter channel
+  already delegated there — the renderer now calls the surface
+  directly with the identical DTO and maps `transaction_id` back);
+  `revalueForeignBalances`' two pre-reads (active currencies and open
+  foreign invoices per side) run through new
+  `accounting.revalCurrencies` / `accounting.revalOpenInvoices` RPCs
+  (kind allow-listed main-side, base currency as parameter). All
+  period gates, anchor/delta math and statement composition are
+  unchanged; fallbacks byte-identical for PGlite/e2e. Ceiling
+  373 → 370.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest --pool=forks`: accounting/api + desktopRawSqlGate 93 passed
+  (incl. RPC draft-creation test) · typedRpcSurfaceGate +
+  channelWiringGate 11 passed. Tool count unchanged: 295. Version
+  `0.75.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

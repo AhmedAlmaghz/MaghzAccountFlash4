@@ -175,7 +175,25 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
  * follow-up; this records the engine honestly, it does not bless new
  * ad-hoc raw SQL elsewhere.
  */
-const CEILING = 394;
+// Lowered 394 -> 388 (Phase-56): yearEnd's last six desktop-reachable
+// statements (open/generate upserts, close/reopen flips) migrated to
+// typed RPCs (accounting.periodUpsert/periodById/setPeriodStatus/
+// reopenPeriodStatus) — yearEnd leaves the baseline entirely.
+// Lowered 388 -> 385 (Phase-57): assets.ts mutations migrated
+// (assets.updateFixedAsset/deleteFixedAsset RPCs + byId reads in
+// delete/dispose) — assets leaves the baseline entirely.
+// Lowered 385 -> 381 (Phase-58): account update/delete migrated to
+// typed RPCs (accounting.updateAccount/deleteAccount).
+// Lowered 381 -> 377 (Phase-59): voucher updates migrated
+// (accounting.receiptVoucherCurrent/paymentVoucherCurrent +
+// updateReceiptVoucher/updatePaymentVoucher RPCs).
+// Lowered 377 -> 375 (Phase-60): deleteTransaction migrated to the
+// guarded accounting.deleteTransaction RPC.
+// Lowered 375 -> 373 (Phase-61): postVoucher pre-reads migrated
+// (accounting.voucherById + invoiceForVoucherApplication RPCs).
+// Lowered 373 -> 370 (Phase-62): createTransaction draft creation +
+// revalueForeignBalances reads migrated to typed RPCs.
+const CEILING = 370;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -199,15 +217,13 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/accounting/api.ts': 39,
+  'src/modules/accounting/api.ts': 24,
   'src/modules/hr/api.ts': 38,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
-  'src/modules/accounting/yearEnd.ts': 6,
   'src/modules/sales/api.ts': 13,
-  'src/modules/accounting/assets.ts': 3,
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,

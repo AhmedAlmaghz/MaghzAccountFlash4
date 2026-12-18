@@ -32,6 +32,8 @@ export interface ElectronDB extends PreloadDB {
     getTransactions(payload: { companyId: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     postTransaction(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getAccountById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateAccount(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteAccount(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getTransactionById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReceiptVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPaymentVouchers(payload: { ownedByUserId?: string; includeDeleted?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -43,6 +45,15 @@ export interface ElectronDB extends PreloadDB {
     // else, so the caller cannot talk the guard into deleting a posted voucher.
     deleteReceiptVoucher(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deletePaymentVoucher(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    receiptVoucherCurrent(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    paymentVoucherCurrent(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateReceiptVoucher(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updatePaymentVoucher(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteTransaction(payload: { id: string; reason: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    voucherById(payload: { id: string; type: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    invoiceForVoucherApplication(payload: { id: string; kind: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    revalCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    revalOpenInvoices(payload: { kind: string; baseCode: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Posting pre-flight reads (Phase 0 tranche 8a). Read-only, and the only
     // part of postingService that moves before the compensation gap is settled.
     getSalesInvoiceForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -66,6 +77,10 @@ export interface ElectronDB extends PreloadDB {
     closedAnnualPeriodId(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     periodGuard(payload: { kind: 'laterClosed' | 'earlierOpen' | 'openSubperiod'; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     periodGuardByEnd(payload: { kind: 'earlierOpenByEnd' | 'laterClosedByEnd'; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodUpsert(payload: { year: number; periodType: string; startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    periodById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    setPeriodStatus(payload: { id: string; status: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    reopenPeriodStatus(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   inventory?: {
     getWarehouses(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -312,6 +327,8 @@ export interface ElectronDB extends PreloadDB {
     // Pre-write journal probes (session company in the main process).
     txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     txLegs(payload: { transactionId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateFixedAsset(payload: { id: string; data: Record<string, unknown> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteFixedAsset(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

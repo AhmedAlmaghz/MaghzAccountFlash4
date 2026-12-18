@@ -948,11 +948,18 @@ export const fixedAssetsApi = {
       fields.push(`updated_at = NOW()`);
       fields.push(`updated_by = $${idx++}::uuid`); values.push(safeUserId(userId));
       values.push(id, companyId);
-      const res = await adapter.query(
-        `UPDATE fixed_assets SET ${fields.join(', ')} WHERE id = $${idx++}::uuid AND company_id = $${idx++}::uuid`,
-        values
-      );
-      if (!res.success) return { success: false, error: res.error };
+      // Phase-57: typed-RPC update on desktop (dynamic SET allow-list
+      // lives in the main process; fallback below for PGlite/e2e).
+      if (isElectronPg() && assetsRpc()?.updateFixedAsset) {
+        const rpcRes = (await assetsRpc()!.updateFixedAsset!({ id, data: v.data as Record<string, unknown> })) as RpcEnvelope;
+        if (!rpcRes.success) return { success: false, error: rpcRes.error };
+      } else {
+        const res = await adapter.query(
+          `UPDATE fixed_assets SET ${fields.join(', ')} WHERE id = $${idx++}::uuid AND company_id = $${idx++}::uuid`,
+          values
+        );
+        if (!res.success) return { success: false, error: res.error };
+      }
       const reestimated =
         v.data.salvageValue !== undefined || v.data.usefulLifeMonths !== undefined || v.data.method !== undefined;
       if (reestimated && (Number(row.accumulated_depreciation) || 0) > 0) {
@@ -981,12 +988,19 @@ export const fixedAssetsApi = {
       const idv = validateInput(idCompanySchema, { id, companyId });
       if (!idv.success) return { success: false, error: idv.error };
       const adapter = await getDbAdapter();
-      const cur = await adapter.query(
-        `SELECT status, accumulated_depreciation, code FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
-      const row = cur.rows?.[0] as Record<string, unknown> | undefined;
+      let row: Record<string, unknown> | undefined;
+      if (isElectronPg() && assetsRpc()?.byId) {
+        const byIdRes = (await assetsRpc()!.byId!({ id })) as RpcEnvelope;
+        if (!byIdRes.success) return { success: false, error: byIdRes.error };
+        row = byIdRes.rows?.[0] as Record<string, unknown> | undefined;
+      } else {
+        const cur = await adapter.query(
+          `SELECT status, accumulated_depreciation, code FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [id, companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        row = cur.rows?.[0] as Record<string, unknown> | undefined;
+      }
       if (!row) return { success: false, error: 'Fixed asset not found' };
       if (String(row.status) !== 'active' || (Number(row.accumulated_depreciation) || 0) > 0) {
         return { success: false, error: 'Only never-depreciated active assets can be deleted — dispose the rest' };
@@ -1035,8 +1049,13 @@ export const fixedAssetsApi = {
         params: [id, companyId],
       });
       if (statements.length === 1) {
-        const res = await adapter.query(statements[0].sql, statements[0].params);
-        if (!res.success) return { success: false, error: res.error };
+        if (isElectronPg() && assetsRpc()?.deleteFixedAsset) {
+          const rpcRes = (await assetsRpc()!.deleteFixedAsset!({ id })) as RpcEnvelope;
+          if (!rpcRes.success) return { success: false, error: rpcRes.error };
+        } else {
+          const res = await adapter.query(statements[0].sql, statements[0].params);
+          if (!res.success) return { success: false, error: res.error };
+        }
       } else {
         const result = await runTransaction(statements);
         if (!result.success) return { success: false, error: result.error };
@@ -1147,19 +1166,19 @@ export const fixedAssetsApi = {
         return { success: false, error: 'Cash box is required when disposal has proceeds' };
       }
       const adapter = await getDbAdapter();
-      let cur: { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+      let row: Record<string, unknown> | undefined;
       if (isElectronPg() && assetsRpc()?.byId) {
         const res = (await assetsRpc()!.byId!({ id })) as RpcEnvelope;
-        cur = { success: res.success, rows: res.rows || [], error: res.error };
+        if (!res.success) return { success: false, error: res.error };
+        row = res.rows?.[0] as Record<string, unknown> | undefined;
       } else {
         const res = await adapter.query(
           `SELECT * FROM fixed_assets WHERE id = $1::uuid AND company_id = $2::uuid`,
           [id, companyId]
         );
-        cur = { success: res.success, rows: (res.rows || []) as Record<string, unknown>[], error: res.error };
+        if (!res.success) return { success: false, error: res.error };
+        row = res.rows?.[0] as Record<string, unknown> | undefined;
       }
-      if (!cur.success) return { success: false, error: cur.error };
-      const row = cur.rows?.[0] as Record<string, unknown> | undefined;
       if (!row) return { success: false, error: 'Fixed asset not found' };
       const asset = mapAssetRow(row);
       if (asset.status !== 'active') return { success: false, error: 'Asset already disposed' };

@@ -38,21 +38,23 @@ function todayStr(): string {
 
 /**
  * Mirror a parameterized JE CTE statement (the buildJournalEntryStatement
- * shape: 6 header params + 4 per leg). Swaps every leg's debit/credit and
+ * shape: 8 header params — company, date, reference, description, total,
+ * company, sourceType, sourceId (added by the Dec-15 journal source-link
+ * commit) — + 4 per leg). Swaps every leg's debit/credit and
  * re-points the reference param. Refuses anything else honestly instead of
  * guessing param positions.
  */
 function mirrorJeStatement(stmt: TxStatement, newReference: string): TxStatement {
   const flat = [...(stmt.params || [])];
-  if (!stmt.sql.includes('WITH new_tx') || flat.length < 10 || (flat.length - 6) % 4 !== 0) {
+  if (!stmt.sql.includes('WITH new_tx') || flat.length < 12 || (flat.length - 8) % 4 !== 0) {
     throw new Error('Cannot mirror a non-JE statement');
   }
   flat[2] = newReference;
-  const n = (flat.length - 6) / 4;
+  const n = (flat.length - 8) / 4;
   for (let i = 0; i < n; i++) {
-    const dr = flat[6 + i * 4 + 1];
-    flat[6 + i * 4 + 1] = flat[6 + i * 4 + 2];
-    flat[6 + i * 4 + 2] = dr;
+    const dr = flat[8 + i * 4 + 1];
+    flat[8 + i * 4 + 1] = flat[8 + i * 4 + 2];
+    flat[8 + i * 4 + 2] = dr;
   }
   return { sql: stmt.sql, params: flat };
 }

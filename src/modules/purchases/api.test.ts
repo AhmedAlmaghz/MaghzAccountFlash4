@@ -575,7 +575,7 @@ describe('purchasesApi.postInvoice explicit discount leg', () => {
     expect(res.success, 'postInvoice failed: ' + (res.error || '')).toBe(true);
     const jeInsert = txQueries.find(q => q.sql.includes('INSERT INTO journal_entries'));
     expect(jeInsert).toBeDefined();
-    const flat = (jeInsert!.params || []).slice(6);
+    const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];
     for (let i = 0; i < flat.length; i += 4) {
       legs.push({ account: flat[i], debit: Number(flat[i + 1]), credit: Number(flat[i + 2]) });
@@ -814,11 +814,11 @@ describe('purchasesApi.postInvoice perpetual valuation (Phase 1)', () => {
     expect(res.success, 'postReturn failed: ' + (res.error || '')).toBe(true);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // cost basis 10×90 = 900 vs price 1000 → Cr PPV 100; VAT reverses on its own leg
     expect(legs.find((l) => l.acc === 'acc-default_creditors')).toMatchObject({ debit: 1150 });
@@ -842,11 +842,11 @@ describe('purchasesApi.postInvoice perpetual valuation (Phase 1)', () => {
     expect(res.success, 'postInvoice failed: ' + (res.error || '')).toBe(true);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // inventory at 10×90 = 900; header subtotal 1000 → PPV Dr 100; creditors Cr total 1150
     expect(legs.find((l) => l.acc === 'acc-default_inventory')).toMatchObject({ debit: 900 });

@@ -97,11 +97,11 @@ describe('reverseTransaction', () => {
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     expect(je).toBeDefined();
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Swapped vs the original.
     expect(legs.find((l) => l.acc === 'a-cash')).toMatchObject({ debit: 0, credit: 1000 });
@@ -298,9 +298,9 @@ describe('reverseVoucher', () => {
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Swapped vs the original legs.
     expect(legs.find((l) => l.acc === 'a-box')).toMatchObject({ debit: 0, credit: 20000 });

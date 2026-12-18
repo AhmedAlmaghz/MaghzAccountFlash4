@@ -594,9 +594,9 @@ describe('posApi.openShift / closeShift', () => {
     expect(diffJe).toBeDefined();
     const flat = diffJe.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_inventory_shortage')).toMatchObject({ debit: 300, credit: 0 });
     expect(legs.find((l) => l.acc === CASH_ACCOUNT_ID)).toMatchObject({ debit: 0, credit: 300 });

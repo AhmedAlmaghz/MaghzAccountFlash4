@@ -1636,7 +1636,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // The company comes from the session: the earlier version took companyId
   // from the payload, which is a tenant hole wearing an allow-list.
   registerRpc('accounting.getAccounts', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (p.ownedByUserId && !UUID_RE.test(String(p.ownedByUserId))) throw new Error('ownedByUserId must be a uuid');
     },
@@ -1901,6 +1901,209 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         }
       }
       return rows;
+    },
+  });
+
+  // Phase-59: voucher update path (current-row read + dynamic SET flips)
+  // — mirrors the renderer fallbacks' field allow-lists exactly.
+  registerRpc('accounting.receiptVoucherCurrent', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.paymentVoucherCurrent', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.updateReceiptVoucher', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date ? String(data.date).slice(0, 10) : null); }
+      pushField(data.customerId !== undefined, 'customer_id', data.customerId);
+      pushField(data.invoiceId !== undefined, 'invoice_id', data.invoiceId || null);
+      pushField(data.amount !== undefined, 'amount', data.amount);
+      pushField(data.amountApplied !== undefined, 'amount_applied', data.amountApplied);
+      pushField(data.currencyCode !== undefined, 'currency_code', data.currencyCode);
+      pushField(data.exchangeRate !== undefined, 'exchange_rate', data.exchangeRate);
+      pushField(data.baseCurrencyAmount !== undefined, 'base_currency_amount', data.baseCurrencyAmount);
+      pushField(data.baseCurrencyApplied !== undefined, 'base_currency_applied', data.baseCurrencyApplied);
+      pushField(data.paymentMethod !== undefined, 'payment_method', data.paymentMethod);
+      pushField(data.cashBoxId !== undefined, 'cash_box_id', data.cashBoxId || null);
+      pushField(data.checkNumber !== undefined, 'check_number', data.checkNumber || null);
+      if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}::date`); values.push(data.checkDate ? String(data.checkDate).slice(0, 10) : null); }
+      pushField(data.reference !== undefined, 'reference', data.reference || null);
+      pushField(data.notes !== undefined, 'notes', data.notes);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE receipt_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.updatePaymentVoucher', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date ? String(data.date).slice(0, 10) : null); }
+      pushField(data.supplierId !== undefined, 'supplier_id', data.supplierId || null);
+      pushField(data.invoiceId !== undefined, 'invoice_id', data.invoiceId || null);
+      pushField(data.expenseAccountId !== undefined, 'expense_account_id', data.expenseAccountId || null);
+      pushField(data.amount !== undefined, 'amount', data.amount);
+      pushField(data.amountApplied !== undefined, 'amount_applied', data.amountApplied);
+      pushField(data.currencyCode !== undefined, 'currency_code', data.currencyCode);
+      pushField(data.exchangeRate !== undefined, 'exchange_rate', data.exchangeRate);
+      pushField(data.baseCurrencyAmount !== undefined, 'base_currency_amount', data.baseCurrencyAmount);
+      pushField(data.baseCurrencyApplied !== undefined, 'base_currency_applied', data.baseCurrencyApplied);
+      pushField(data.paymentMethod !== undefined, 'payment_method', data.paymentMethod);
+      pushField(data.cashBoxId !== undefined, 'cash_box_id', data.cashBoxId || null);
+      pushField(data.checkNumber !== undefined, 'check_number', data.checkNumber || null);
+      if (data.checkDate !== undefined) { fields.push(`check_date = $${idx++}::date`); values.push(data.checkDate ? String(data.checkDate).slice(0, 10) : null); }
+      pushField(data.reference !== undefined, 'reference', data.reference || null);
+      pushField(data.notes !== undefined, 'notes', data.notes);
+      pushField(data.status !== undefined, 'status', data.status);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE payment_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  // Phase-60: guarded soft-delete of a DRAFT transaction in ONE
+  // statement (counts returned so the renderer keeps its exact Arabic
+  // refusals; the status/deleted guards cannot interleave with the flip).
+  registerRpc('accounting.deleteTransaction', {
+    paramCount: 4,
+    compose: (p, session) => ({
+      sql: `WITH cur AS (
+              SELECT status, deleted_at FROM transactions
+               WHERE id = $2::uuid AND company_id = $1::uuid
+            ), upd AS (
+              UPDATE transactions t
+                 SET deleted_at = NOW(), deleted_by = $4::uuid, deleted_reason = $3,
+                     updated_by = $4::uuid, updated_at = NOW()
+               WHERE t.id = $2::uuid AND t.company_id = $1::uuid
+                 AND t.deleted_at IS NULL AND t.status = 'draft'
+                 AND EXISTS (SELECT 1 FROM cur)
+              RETURNING t.id
+            )
+            SELECT (SELECT count(*) FROM cur)::int AS found,
+                   COALESCE((SELECT status FROM cur), '') AS status,
+                   COALESCE((SELECT deleted_at::text FROM cur), '') AS deleted_at,
+                   (SELECT count(*) FROM upd)::int AS deleted`,
+      params: [session.user.companyId, String(p.id), String(p.reason).trim(), session.user.id],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || String(p.reason).trim().length < 3) throw new Error('Deletion reason is required');
+    },
+  });
+
+  // Phase-61: postVoucher pre-reads (voucher row + linked invoice row) —
+  // table chosen main-side from the allow-listed kind.
+  registerRpc('accounting.voucherById', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.type || '') === 'payment' ? 'payment_vouchers' : 'receipt_vouchers';
+      return {
+        sql: `SELECT * FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
+        params: [session.user.companyId, String(p.id)],
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!['receipt', 'payment'].includes(String(p.type || ''))) throw new Error('type must be receipt|payment');
+    },
+  });
+
+  registerRpc('accounting.invoiceForVoucherApplication', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
+      return {
+        sql: `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                     COALESCE(exchange_rate, 0) AS exchange_rate,
+                     COALESCE(base_currency_amount, 0) AS base_currency_amount
+                FROM ${table} WHERE id = $2::uuid AND company_id = $1::uuid`,
+        params: [session.user.companyId, String(p.id)],
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!['sales', 'purchase'].includes(String(p.kind || ''))) throw new Error('kind must be sales|purchase');
+    },
+  });
+
+  // Phase-62: revaluation pre-reads (currencies + open foreign invoices).
+  registerRpc('accounting.revalCurrencies', {
+    paramCount: 1,
+    compose: (p, session) => ({
+      sql: `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
+              FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.revalOpenInvoices', {
+    paramCount: 2,
+    compose: (p, session) => {
+      const table = String(p.kind || '') === 'purchase' ? 'purchase_invoices' : 'sales_invoices';
+      return {
+        sql: `SELECT id, invoice_number, currency_code,
+                     total_amount,
+                     (total_amount - COALESCE(paid_amount, 0)) AS out,
+                     COALESCE(exchange_rate, 0) AS exchange_rate,
+                     COALESCE(base_currency_amount, 0) AS base_currency_amount,
+                     last_reval_rate
+                FROM ${table}
+               WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
+                 AND currency_code <> $2
+                 AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
+        params: [session.user.companyId, String(p.baseCode || '')],
+      };
+    },
+    validate: (p) => {
+      if (!['sales', 'purchase'].includes(String(p.kind || ''))) throw new Error('kind must be sales|purchase');
     },
   });
 
@@ -2477,7 +2680,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // cleared rather than set to an empty value. Same session-derived scoping.
   registerRpc('core.deleteSetting', {
     permission: 'settings.edit',
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!p.key) throw new Error('key required');
     },
@@ -2539,7 +2742,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   const KNOWN_DOC_TYPES = new Set(Object.keys(DOC_TYPE_TO_TABLE));
 
   registerRpc('core.getDocumentSequences', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: `SELECT * FROM document_sequences WHERE company_id = $1::uuid ORDER BY document_type`,
       params: [session.user.companyId],
@@ -2581,7 +2784,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   // peek — read-only, no increment. Used by the UI to preview a number.
   registerRpc('core.peekNextDocumentNumber', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!KNOWN_DOC_TYPES.has(String(p.documentType || ''))) throw new Error('unknown documentType');
     },
@@ -2629,7 +2832,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // erasing the names from the source and silently switching that check off.
   // Verbose source, verified wiring.
   registerRpc('core.getProductTypes', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM product_types WHERE company_id = $1::uuid ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2637,7 +2840,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getUnits', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM units WHERE company_id = $1::uuid AND is_active = true ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2645,7 +2848,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getCashBoxes', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM cash_boxes WHERE company_id = $1::uuid AND is_active = true ORDER BY name',
       params: [session.user.companyId],
@@ -2653,7 +2856,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getCostCenters', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM cost_centers WHERE company_id = $1::uuid AND is_active = true ORDER BY name_ar',
       params: [session.user.companyId],
@@ -2661,7 +2864,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getPayrollComponents', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM payroll_components WHERE company_id = $1::uuid AND is_active = true ORDER BY type, name_ar',
       params: [session.user.companyId],
@@ -2669,7 +2872,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('core.getDefaultAccounts', {
-    paramCount: 0,
+    paramCount: 1,
     compose: (_p, session) => ({
       sql: 'SELECT * FROM default_accounts WHERE company_id = $1::uuid ORDER BY function_key',
       params: [session.user.companyId],
@@ -2908,7 +3111,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // of postingService with no accounting effect, so it moves on its own; the
   // transactions stay put until the compensation gap below is settled.
   registerRpc('accounting.getSalesInvoiceForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2920,7 +3123,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getSalesReturnForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2933,7 +3136,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getPurchaseInvoiceForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2945,7 +3148,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   });
 
   registerRpc('accounting.getPurchaseReturnForPosting', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2975,7 +3178,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // channel would be a third shape rather than a translation. Existence of a
   // channel is not evidence of a completed migration.
   registerRpc('accounting.getAccountById', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -2991,7 +3194,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // mapping into `entries[].account` stays in the renderer, so the two paths
   // cannot disagree about the object the UI receives.
   registerRpc('accounting.getTransactionById', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3011,6 +3214,66 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                    (SELECT rows FROM legs) AS entries`,
       params: [String(p.id), session.user.companyId],
     }),
+  });
+
+  // Phase-58: account update/delete mutations. updateFixedAsset-style
+  // dynamic SET over an allow-list (balance is never writable here);
+  // delete folds the children/JE guards into one statement so the
+  // renderer branches on returned counts instead of pre-querying.
+  registerRpc('accounting.updateAccount', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      pushField(data.nameAr !== undefined, 'name_ar', data.nameAr);
+      pushField(data.nameEn !== undefined, 'name_en', data.nameEn);
+      pushField(data.code !== undefined, 'code', data.code);
+      if (data.parentId !== undefined) { fields.push(`parent_id = $${idx++}::uuid`); values.push(data.parentId || null); }
+      pushField(data.type !== undefined, 'type', data.type);
+      pushField(data.nature !== undefined, 'nature', data.nature);
+      pushField(data.isGroup !== undefined, 'is_group', data.isGroup);
+      pushField(data.isActive !== undefined, 'is_active', data.isActive);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE accounts SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.deleteAccount', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `WITH g AS (
+              SELECT
+                (SELECT COUNT(*)::int FROM accounts WHERE parent_id = $2::uuid AND company_id = $1::uuid) AS child_count,
+                (SELECT COUNT(*)::int FROM journal_entries WHERE account_id = $2 AND company_id = $1) AS je_count,
+                EXISTS(SELECT 1 FROM accounts WHERE id = $2::uuid AND company_id = $1::uuid) AS exists_flag
+            ),
+            del AS (
+              DELETE FROM accounts a USING g
+               WHERE a.id = $2::uuid AND a.company_id = $1::uuid
+                 AND g.child_count = 0 AND g.je_count = 0
+              RETURNING a.id
+            )
+            SELECT g.child_count, g.je_count, g.exists_flag,
+                   (SELECT COUNT(*)::int FROM del) AS deleted_count FROM g`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
   });
 
   // ── Flat voucher lists (Phase 0 tranche 8e) ───────────────────────────────
@@ -3489,7 +3752,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // the same snapshot. The SQL and the message text are lifted from the
   // renderer, not retyped, so the user-visible wording is unchanged.
   registerRpc('inventory.deleteWarehouse', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3532,7 +3795,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // statement, so they cannot interleave and both read the same snapshot.
   // SQL and message text are lifted from the renderer, not retyped.
   registerRpc('inventory.deleteProduct', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3573,7 +3836,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // statement, with the line delete reading the parent RETURNING output, so the
   // order is guaranteed and the orphan window does not exist.
   registerRpc('inventory.deleteStockTransfer', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3598,7 +3861,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteInventoryTransaction: a single DELETE with no guard - the lifted statement,
   // scoped by the session company rather than a payload one.
   registerRpc('inventory.deleteInventoryTransaction', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3611,7 +3874,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteStockAdjustment: a single DELETE with no guard - the lifted statement,
   // scoped by the session company rather than a payload one.
   registerRpc('inventory.deleteStockAdjustment', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3742,7 +4005,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // deleteProductCategory: one DELETE FROM, no guard, statement lifted from the
   // renderer and scoped by the session company instead of a payload one.
   registerRpc('inventory.deleteProductCategory', {
-    paramCount: 1,
+    paramCount: 2,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
     },
@@ -3768,7 +4031,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // (single source of truth stays in tax/engine.ts) but are constrained to the
   // tax namespace, so the channel can never be used as a generic settings read.
   registerRpc('tax.getContext', {
-    paramCount: 1,
+    paramCount: 2,
     compose: (p, session) => {
       const keys = (Array.isArray(p.keys) ? p.keys : []).map((k) => String(k));
       return {
@@ -4039,6 +4302,55 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-57: asset update/delete mutations (dynamic SET allow-list
+  // mirrors the renderer's field list; updated_by from the session).
+  registerRpc('assets.updateFixedAsset', {
+    paramCount: null,
+    compose: (p, session) => {
+      const data = (p && typeof p.data === 'object' && p.data) ? p.data : {};
+      const values = [session.user.companyId];
+      const fields = [];
+      let idx = 2;
+      const pushField = (present, sql, val) => {
+        if (present) { fields.push(`${sql} = $${idx++}`); values.push(val); }
+      };
+      pushField(data.nameAr !== undefined, 'name_ar', data.nameAr);
+      pushField(data.nameEn !== undefined, 'name_en', data.nameEn || null);
+      pushField(data.category !== undefined, 'category', data.category || null);
+      if (data.purchaseDate !== undefined) { fields.push(`purchase_date = $${idx++}::date`); values.push(data.purchaseDate); }
+      if (data.salvageValue !== undefined) { fields.push(`salvage_value = $${idx++}::numeric`); values.push(data.salvageValue); }
+      pushField(data.usefulLifeMonths !== undefined, 'useful_life_months', data.usefulLifeMonths);
+      pushField(data.method !== undefined, 'method', data.method);
+      pushField(data.location !== undefined, 'location', data.location || null);
+      pushField(data.custodian !== undefined, 'custodian', data.custodian || null);
+      pushField(data.serialNumber !== undefined, 'serial_number', data.serialNumber || null);
+      if (data.warrantyExpiry !== undefined) { fields.push(`warranty_expiry = $${idx++}::date`); values.push(data.warrantyExpiry || null); }
+      pushField(data.notes !== undefined, 'notes', data.notes || null);
+      fields.push('updated_at = NOW()');
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(session.user.id);
+      values.push(String(p.id));
+      return {
+        sql: `UPDATE fixed_assets SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $1::uuid`,
+        params: values,
+      };
+    },
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('assets.deleteFixedAsset', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `DELETE FROM fixed_assets WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // assets.previewRows — active assets purchased on/before the run date.
   registerRpc('assets.previewRows', {
     paramCount: 2,
@@ -4286,6 +4598,65 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-56: period mutations (open/generate upsert + close/reopen flips)
+  // — completes the yearEnd migration; the renderer fallback statements
+  // stay for PGlite/e2e only.
+  registerRpc('accounting.periodUpsert', {
+    paramCount: 5,
+    compose: (p, session) => ({
+      sql: `INSERT INTO accounting_periods (company_id, year, period_type, start_date, end_date, status)
+             VALUES ($1::uuid, $2, $3, $4::date, $5::date, 'open')
+             ON CONFLICT (company_id, start_date, end_date) DO UPDATE SET updated_at = NOW()
+             RETURNING id, company_id, year, period_type, start_date, end_date, status, closed_at`,
+      params: [session.user.companyId, Number(p.year), String(p.periodType), String(p.startDate), String(p.endDate)],
+    }),
+    validate: (p) => {
+      if (!Number.isInteger(Number(p.year)) || Number(p.year) < 2000 || Number(p.year) > 2100) throw new Error('year must be an integer in 2000-2100');
+      if (!['annual', 'monthly', 'quarterly', 'half'].includes(String(p.periodType || ''))) throw new Error('periodType must be annual|monthly|quarterly|half');
+      for (const f of ['startDate', 'endDate']) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+    },
+  });
+
+  registerRpc('accounting.periodById', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT id, year, period_type, start_date, end_date, status
+              FROM accounting_periods WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.setPeriodStatus', {
+    paramCount: 3,
+    compose: (p, session) => ({
+      sql: `UPDATE accounting_periods SET status = $2, closed_at = NOW(), updated_at = NOW()
+             WHERE id = $3::uuid AND company_id = $1::uuid
+               AND (status = 'open' OR (status = 'soft_closed' AND $2 = 'closed'))`,
+      params: [session.user.companyId, String(p.status), String(p.id)],
+    }),
+    validate: (p) => {
+      if (!['soft_closed', 'closed'].includes(String(p.status || ''))) throw new Error('status must be soft_closed|closed');
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
+  registerRpc('accounting.reopenPeriodStatus', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `UPDATE accounting_periods SET status = 'open', closed_at = NULL, updated_at = NOW()
+             WHERE id = $2::uuid AND company_id = $1::uuid AND status <> 'open'`,
+      params: [session.user.companyId, String(p.id)],
+    }),
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
+  });
+
   // ── Pre-write reads for close/dispose/delete (Phase 8 RPC tranche) ───────
   // Session-derived company; these are read-only probes that gate the
   // guarded transaction channel (CLS journal, disposal, delete reversal).
@@ -4385,7 +4756,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // single raw SELECT here was the whole dependency for every posting path.
   // Read-only, and default_accounts is readAny, so no explicit permission.
   registerRpc('core.getDefaultAccountId', {
-    paramCount: 1,
+    paramCount: 2,
     compose: (p, session) => ({
       sql: `SELECT account_id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2`,
       params: [session.user.companyId, String(p.functionKey || '')],
@@ -4400,7 +4771,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // (journalEntryGenerator owns that map) so there is no second copy to drift;
   // main only executes. An exact code match outranks a name match.
   registerRpc('core.findAccountByCode', {
-    paramCount: 2,
+    paramCount: 3,
     compose: (p, session) => ({
       sql: `SELECT id FROM accounts
              WHERE company_id = $1::uuid
@@ -5921,7 +6292,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // The renderer still resolves `employeeNumber` upfront via the guarded
   // document_sequences flow, so it is required here.
   registerRpc('hr.createEmployee', {
-    paramCount: 16,
+    paramCount: 17,
     validate: async (p, session) => {
       if (!p.employeeNumber || !p.fullName) throw new Error('employeeNumber and fullName required');
       if (!p.hireDate) throw new Error('hireDate required');

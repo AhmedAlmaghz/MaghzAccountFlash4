@@ -66,6 +66,48 @@ describe('SQL guard coverage (Phase-54)', () => {
     for (const t of names) expect(all).toContain(t);
   });
 
+  it('Phase-55: every fixed-paramCount RPC declares its literal params length', () => {
+    // Split a params-array body on top-level commas (strings/brackets aware).
+    const splitTopLevel = (text: string): string[] => {
+      const parts: string[] = [];
+      let depth = 0;
+      let cur = '';
+      let inStr: string | null = null;
+      let esc = false;
+      for (const ch of text) {
+        if (inStr) {
+          cur += ch;
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === inStr) inStr = null;
+          continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') { inStr = ch; cur += ch; continue; }
+        if (ch === '(' || ch === '[' || ch === '{') depth++;
+        if (ch === ')' || ch === ']' || ch === '}') depth--;
+        if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+        cur += ch;
+      }
+      if (cur.trim()) parts.push(cur);
+      return parts.filter((p) => p.trim());
+    };
+
+    const starts = [...dbHandlerSrc.matchAll(/registerRpc\('([^']+)'/g)];
+    const mismatches: string[] = [];
+    for (let i = 0; i < starts.length; i++) {
+      const name = starts[i][1];
+      const block = dbHandlerSrc.slice(starts[i].index, i + 1 < starts.length ? starts[i + 1].index : undefined);
+      const pc = block.match(/paramCount:\s*(\d+|null)/)?.[1];
+      if (!pc || pc === 'null') continue;
+      const declared = Number(pc);
+      for (const m of block.matchAll(/params:\s*\[([\s\S]*?)\]/g)) {
+        const len = splitTopLevel(m[1]).length;
+        if (len !== declared) mismatches.push(`${name}: declared ${declared}, literal params ${len}`);
+      }
+    }
+    expect(mismatches).toEqual([]);
+  });
+
   it('dbHandler mirror carries the same registrations (static pin)', () => {
     expect(dbHandlerSrc).toMatch(/tables:\s*\[[^\]]*'stock_adjustment_lines'/);
     expect(dbHandlerSrc).toContain("'stock_adjustment_lines', { parentTable: 'stock_adjustments', foreignKey: 'adjustment_id' }");

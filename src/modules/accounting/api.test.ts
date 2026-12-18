@@ -338,6 +338,39 @@ describe('accountingApi.deleteTransaction — draft-only guard (P1 regression)',
     expect(res.success).toBe(true);
     expect(deleteCalled).toBe(true);
   });
+
+  it('Phase-60: desktop path runs the guarded RPC delete and maps its counts to the same refusals', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const deleteTransaction = vi.fn()
+      .mockResolvedValueOnce({ success: true, rows: [{ found: 1, status: 'posted', deleted_at: '', deleted: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ found: 1, status: 'draft', deleted_at: '', deleted: 1 }] });
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { deleteTransaction } },
+    });
+    try {
+      const posted = await accountingApi.deleteTransaction(
+        '00000000-0000-0000-0000-000000000001',
+        '00000000-0000-0000-0000-000000000001',
+        'سبب تجريبي',
+      );
+      expect(posted.success).toBe(false);
+      expect(String(posted.error)).toMatch(/عكسي|مرحّل/);
+      const draft = await accountingApi.deleteTransaction(
+        '00000000-0000-0000-0000-000000000001',
+        '00000000-0000-0000-0000-000000000001',
+        'سبب تجريبي',
+      );
+      expect(draft.success).toBe(true);
+      expect(deleteTransaction).toHaveBeenCalledTimes(2);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.deleteReceiptVoucher with applied payment protection', () => {
@@ -769,7 +802,6 @@ describe('accountingApi.postVoucher — raw pg date normalization (v0.4.5 regres
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
     const res = await accountingApi.postVoucher('rv-1', 'c1', 'receipt', '');
-
     expect(res.success).toBe(true);
     const je = captured.find((q) => q.sql.includes('INSERT INTO transactions'));
     expect(je).toBeTruthy();
@@ -959,6 +991,29 @@ describe('accountingApi.createTransaction — draft/posted routing (Phase 0)', (
     expect(res.id).toBe('draft-1');
     expect(createTransaction).toHaveBeenCalledTimes(1);
     expect((createTransaction.mock.calls as unknown[][])[0]?.[0] as Record<string, unknown>).toMatchObject({ status: 'draft', companyId: 'comp-1' });
+  });
+
+  it('Phase-62: creates the draft through the typed RPC on desktop (adapter untouched)', async () => {
+    const adapterCreate = vi.fn(async () => ({ success: true, id: 'adapter-id' }));
+    vi.mocked(getDbAdapter).mockResolvedValue({ query: vi.fn(), transaction: vi.fn(), createTransaction: adapterCreate } as never);
+    const rpcCreate = vi.fn(async () => ({ success: true, rows: [{ transaction_id: 'tx-rpc-1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { createTransaction: rpcCreate } },
+    });
+    try {
+      const res = await accountingApi.createTransaction({ ...baseData, status: 'draft' } as never, 'user-1');
+      expect(res.success).toBe(true);
+      expect(res.id).toBe('tx-rpc-1');
+      expect(rpcCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ status: 'draft', companyId: 'comp-1', reference: 'JV-1' }),
+      });
+      expect(adapterCreate).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 
   it('REFUSES status: posted on the generic create path (Phase 2 #5)', async () => {
@@ -1198,6 +1253,51 @@ describe('accountingApi.postTransaction — draft-only + balance gate (Phase 0)'
     }
   });
 
+  it('Phase-58: updateAccount writes through the typed RPC on desktop', async () => {
+    const updateAccount = vi.fn().mockResolvedValue({ success: true, rows: [] });
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { updateAccount } },
+    });
+    try {
+      const res = await accountingApi.updateAccount(TX, CO, 'user-1', { isActive: false });
+      expect(res.success).toBe(true);
+      expect(updateAccount).toHaveBeenCalledWith({ id: TX, data: { isActive: false } });
+      expect(getDbAdapter).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-58: deleteAccount surfaces child/JE guards from the single-statement RPC', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const deleteAccount = vi.fn()
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 2, je_count: 0, exists_flag: true, deleted_count: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 0, je_count: 3, exists_flag: true, deleted_count: 0 }] })
+      .mockResolvedValueOnce({ success: true, rows: [{ child_count: 0, je_count: 0, exists_flag: true, deleted_count: 1 }] });
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { deleteAccount } },
+    });
+    try {
+      const blockedChildren = await accountingApi.deleteAccount(TX, CO);
+      expect(blockedChildren.success).toBe(false);
+      expect(blockedChildren.error).toContain('حساب فرعي');
+      const blockedJe = await accountingApi.deleteAccount(TX, CO);
+      expect(blockedJe.success).toBe(false);
+      expect(blockedJe.error).toContain('قيود يومية');
+      const ok = await accountingApi.deleteAccount(TX, CO);
+      expect(ok.success).toBe(true);
+      expect(deleteAccount).toHaveBeenCalledTimes(3);
+      expect(getDbAdapter).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('rejects posting an already-POSTED transaction (no silent re-post)', async () => {
     const queries: string[] = [];
     const adapter = makeMockAdapter(async (sql) => {
@@ -1325,6 +1425,45 @@ describe('accountingApi.postVoucher — linked-invoice application (Phase 0)', (
     expect(res.error).toMatch(/exceeds the invoice outstanding/i);
     expect(captured.some(q => q.sql.includes('UPDATE sales_invoices'))).toBe(false);
   });
+
+  it('Phase-61: desktop path reads voucher + linked invoice through typed RPCs', async () => {
+    const RV = '11111111-1111-4111-8111-111111111111';
+    const INV = '22222222-2222-4222-8222-222222222222';
+    const voucherRow = { ...draftVoucher, id: RV, invoice_id: INV, customer_id: '33333333-3333-4333-8333-333333333333' };
+    const captured: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = voucherAdapter(voucherRow, { total_amount: 1000, paid_amount: 200, status: 'posted' }, captured);
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const voucherById = vi.fn(async () => ({ success: true, rows: [voucherRow] }));
+    const invoiceForVoucherApplication = vi.fn(async () => ({
+      success: true,
+      rows: [{ total_amount: 1000, paid_amount: 200, status: 'posted', exchange_rate: 0, base_currency_amount: 0 }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: {
+        accounting: { voucherById, invoiceForVoucherApplication },
+        // Posting-account resolution takes the RPC branch in this mode.
+        core: {
+          getDefaultAccountId: vi.fn(async () => ({ success: true, rows: [{ account_id: 'acc-default' }] })),
+          findAccountByCode: vi.fn(async () => ({ success: true, rows: [{ id: 'acc-default' }] })),
+        },
+      },
+    });
+    try {
+      const res = await accountingApi.postVoucher(RV, 'c1', 'receipt', '');
+      expect(res.success, res.success ? '' : (res as { error?: string }).error).toBe(true);
+      expect(voucherById).toHaveBeenCalledWith({ id: RV, type: 'receipt' });
+      expect(invoiceForVoucherApplication).toHaveBeenCalledWith({ id: INV, kind: 'sales' });
+      const readCalls = vi.mocked(adapter.query).mock.calls.map((c) => String(c[0]));
+      expect(readCalls.some((sql) => sql.includes('FROM receipt_vouchers'))).toBe(false);
+      expect(readCalls.some((sql) => sql.includes('FROM sales_invoices'))).toBe(false);
+      expect(captured.some((q) => q.sql.includes('UPDATE sales_invoices'))).toBe(true);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('accountingApi.updatePaymentVoucher — posted guard + date placeholder (Phase 0)', () => {
@@ -1363,6 +1502,55 @@ describe('accountingApi.updatePaymentVoucher — posted guard + date placeholder
     const upd = queries.find(q => q.startsWith('UPDATE payment_vouchers'))!;
     expect(upd).toMatch(/date = \$\d+::date/);
     expect(upd).not.toMatch(/date = \d+::date/);
+  });
+
+  it('Phase-59: routes current+update through typed RPCs on desktop (no adapter query)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const paymentVoucherCurrent = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'draft', amount_applied: 0, base_currency_applied: 0, invoice_id: null }],
+    }));
+    const updatePaymentVoucher = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { paymentVoucherCurrent, updatePaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.updatePaymentVoucher(PV, CO, 'user-1', { notes: 'تصحيح' } as never);
+      expect(res.success).toBe(true);
+      expect(paymentVoucherCurrent).toHaveBeenCalledWith({ id: PV });
+      expect(updatePaymentVoucher).toHaveBeenCalledWith({ id: PV, data: { notes: 'تصحيح' } });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-59: posted guard still fires from the RPC current row (update RPC untouched)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const paymentVoucherCurrent = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'posted', amount_applied: 0, base_currency_applied: 0, invoice_id: null }],
+    }));
+    const updatePaymentVoucher = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { paymentVoucherCurrent, updatePaymentVoucher } },
+    });
+    try {
+      const res = await accountingApi.updatePaymentVoucher(PV, CO, 'user-1', { amount: 999 } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/posted voucher/i);
+      expect(updatePaymentVoucher).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 
@@ -1429,9 +1617,9 @@ describe('Phase 2 (IAS 21) — base-currency posting + realized FX', () => {
     // FX windfall on a receipt: Dr debtors 50,000 / Cr FX 50,000
     const fxFlat = jes[1].params || [];
     const fxLegs = [0, 1].map((i) => ({
-      acc: String(fxFlat[6 + i * 4]),
-      debit: Number(fxFlat[6 + i * 4 + 1]),
-      credit: Number(fxFlat[6 + i * 4 + 2]),
+      acc: String(fxFlat[8 + i * 4]),
+      debit: Number(fxFlat[8 + i * 4 + 1]),
+      credit: Number(fxFlat[8 + i * 4 + 2]),
     }));
     expect(fxLegs[0]).toMatchObject({ acc: 'acc-default_debtors', debit: 50000, credit: 0 });
     expect(fxLegs[1]).toMatchObject({ acc: 'acc-default_exchange_difference', debit: 0, credit: 50000 });
@@ -1528,9 +1716,9 @@ describe('Phase 2 (IAS 21) — base-currency posting + realized FX', () => {
     expect(jes).toHaveLength(2);
     const fxFlat = jes[1].params || [];
     const fxLegs = [0, 1].map((i) => ({
-      acc: String(fxFlat[6 + i * 4]),
-      debit: Number(fxFlat[6 + i * 4 + 1]),
-      credit: Number(fxFlat[6 + i * 4 + 2]),
+      acc: String(fxFlat[8 + i * 4]),
+      debit: Number(fxFlat[8 + i * 4 + 1]),
+      credit: Number(fxFlat[8 + i * 4 + 2]),
     }));
     expect(fxLegs[0]).toMatchObject({ acc: 'acc-default_exchange_difference', debit: 50000, credit: 0 });
     expect(fxLegs[1]).toMatchObject({ acc: 'acc-default_creditors', debit: 0, credit: 50000 });
@@ -1638,10 +1826,10 @@ describe('Phase 2 (IAS 21) — period-end revaluation', () => {
     expect(res.data?.loss).toBe(25000);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     const dr = legs.reduce((s, l) => s + l.debit, 0);
     const cr = legs.reduce((s, l) => s + l.credit, 0);

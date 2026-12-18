@@ -188,9 +188,9 @@ describe('fixedAssetsApi CRUD guards', () => {
     expect(je.params?.[2]).toBe('FA-0007');
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_fixed_assets')).toMatchObject({ debit: 60000, credit: 0 });
     expect(legs.find((l) => l.acc === 'acc-box')).toMatchObject({ debit: 0, credit: 60000 });
@@ -258,9 +258,9 @@ describe('fixedAssetsApi CRUD guards', () => {
     expect(je.params?.[2]).toBe('REV-FA-0001');
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Mirror of capitalization: Cr fixed assets 60000 / Dr funding 60000.
     expect(legs.find((l) => l.acc === 'acc-fixed')).toMatchObject({ debit: 0, credit: 60000 });
@@ -333,6 +333,52 @@ describe('fixedAssetsApi CRUD guards', () => {
       expect(res.data?.items[0]?.code).toBe('FA-1');
       expect(paginatedCount).toHaveBeenCalledWith({ status: 'active', search: 'SN' });
       expect(paginatedRows).toHaveBeenCalledWith({ status: 'active', search: 'SN', page: 1, pageSize: 25 });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
+  it('Phase-57: updateFixedAsset writes through the typed RPC on desktop (no raw UPDATE)', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const byId = vi.fn(async () => ({
+      success: true,
+      rows: [{
+        id: ASSET_ID, company_id: COMPANY_ID, code: 'FA-1', name_ar: 'أصل', purchase_date: '2026-01-01',
+        cost: 1000, salvage_value: 100, useful_life_months: 12, method: 'straight_line',
+        accumulated_depreciation: 0, status: 'active',
+      }],
+    }));
+    const updateFixedAsset = vi.fn(async () => ({ success: true, rows: [] }));
+    (window as unknown as Record<string, unknown>).electronDB = { assets: { byId, updateFixedAsset } };
+    try {
+      const res = await fixedAssetsApi.updateFixedAsset(ASSET_ID, COMPANY_ID, { nameAr: 'اسم جديد' }, USER_ID);
+      expect(res.success).toBe(true);
+      expect(updateFixedAsset).toHaveBeenCalledWith({
+        id: ASSET_ID,
+        data: expect.objectContaining({ nameAr: 'اسم جديد' }),
+      });
+    } finally {
+      vi.mocked(isElectronPg).mockReturnValue(false);
+      delete (window as unknown as Record<string, unknown>).electronDB;
+    }
+  });
+
+  it('Phase-57: deleteFixedAsset reads via byId RPC and deletes via RPC when no capitalization JE exists', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const byId = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: ASSET_ID, status: 'active', accumulated_depreciation: 0, code: 'FA-1' }],
+    }));
+    const txByReference = vi.fn(async () => ({ success: true, rows: [] }));
+    const deleteFixedAsset = vi.fn(async () => ({ success: true, rows: [] }));
+    (window as unknown as Record<string, unknown>).electronDB = {
+      assets: { byId, txByReference, deleteFixedAsset },
+    };
+    try {
+      const res = await fixedAssetsApi.deleteFixedAsset(ASSET_ID, COMPANY_ID, USER_ID);
+      expect(res.success, res.success ? '' : (res as { error?: string }).error).toBe(true);
+      expect(deleteFixedAsset).toHaveBeenCalledWith({ id: ASSET_ID });
     } finally {
       vi.mocked(isElectronPg).mockReturnValue(false);
       delete (window as unknown as Record<string, unknown>).electronDB;
@@ -458,9 +504,9 @@ describe('fixedAssetsApi.runDepreciation', () => {
     const flat = je.params || [];
     expect(flat[2]).toBe('DEP-2026-04-FA-0001');
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs[0]).toMatchObject({ debit: 1000, credit: 0 });
     expect(legs[1]).toMatchObject({ debit: 0, credit: 1000 });
@@ -544,11 +590,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     expect(res.data?.loss).toBe(0);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Dr catch-up expense 4000 + Dr accumulated cleared 7000 + Dr cash 7000
     // = Cr accumulated catch-up 4000 + Cr cost 12000 + Cr gain 2000.
@@ -588,11 +634,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     expect(res.data?.gain).toBe(5000);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_asset_disposal_gain')).toMatchObject({ credit: 5000 });
   });
@@ -619,11 +665,11 @@ describe('fixedAssetsApi.disposeFixedAsset', () => {
     if (!res.success) return;
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 6) / 4;
+    const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     expect(legs.find((l) => l.acc === 'acc-default_inventory_surplus')).toMatchObject({ credit: 5000 });
   });

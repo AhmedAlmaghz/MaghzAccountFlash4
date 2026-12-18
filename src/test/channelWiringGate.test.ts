@@ -215,7 +215,10 @@ describe('a channel that exists is not a method that was migrated', () => {
         if ((await probe(fn, api)) === 'raw') rawCount++;
       }
     }
-    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(30);
+    // Phase-61: cumulative RPC migrations (accounts, assets, yearEnd
+    // periods, vouchers, attendance…) brought the raw-measurable count
+    // to 30 — still proof the probe detects raw methods when they exist.
+    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(25);
   });
 
   it('every method that is both raw-reachable and has a channel is documented as divergent', async () => {

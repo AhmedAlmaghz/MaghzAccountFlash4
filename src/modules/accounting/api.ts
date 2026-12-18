@@ -302,6 +302,17 @@ export const accountingApi = {
     try {
       const cidValidation = validateInput(idCompanySchema, { id, companyId });
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-58: typed-RPC update on desktop (dynamic SET allow-list in
+      // the main process; updated_by stamped from the session there).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.updateAccount) return { success: false, error: 'RPC unavailable' };
+        const hasAny = ['nameAr', 'nameEn', 'code', 'parentId', 'type', 'nature', 'isGroup', 'isActive']
+          .some((k) => (data as Record<string, unknown>)[k] !== undefined);
+        if (!hasAny) return { success: false, error: 'لا توجد حقول للتعديل' };
+        const res = (await surface.updateAccount({ id, data })) as AccountingRpcEnvelope;
+        return res.success ? { success: true } : { success: false, error: res.error };
+      }
       const adapter = await getDbAdapter();
       const userIdOrNull = userId && /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(userId) ? userId : null;
       // P1 fix: dynamic-SET. The old full-column UPDATE wrote every omitted
@@ -343,6 +354,23 @@ export const accountingApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-58: typed-RPC delete on desktop — guards + delete in ONE
+      // statement (counts come back for the same Arabic errors below).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.deleteAccount) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.deleteAccount({ id })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        const childCount = Number(row.child_count) || 0;
+        if (childCount > 0) {
+          return { success: false, error: `لا يمكن حذف الحساب لوجود ${childCount} حساب فرعي مرتبط به. انقلها أولاً.` };
+        }
+        if (Number(row.je_count) > 0) {
+          return { success: false, error: 'لا يمكن حذف حساب له قيود يومية' };
+        }
+        return { success: true };
+      }
       const adapter = await getDbAdapter();
       // Child accounts first: accounts.parent_id has no foreign key, so deleting a
       // parent left the subtree pointing at a row that no longer exists, and the
@@ -566,6 +594,26 @@ export const accountingApi = {
       }));
       const date = toDateString(data.date) || (toDateString(new Date()) ?? '');
 
+      // Phase-62: typed-RPC draft creation on desktop (same DTO the
+      // adapter channel sends; company from the session in main).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.createTransaction) return { success: false, error: 'RPC unavailable' };
+        const rpcRes = (await surface.createTransaction({
+          data: {
+            companyId: data.companyId,
+            date,
+            reference: data.reference,
+            description: data.description || '',
+            totalAmount: data.totalAmount,
+            status: 'draft',
+            entries: entries as unknown as Array<{ accountId: string; debit: number; credit: number; memo?: string }>,
+          },
+        })) as AccountingRpcEnvelope;
+        const newId = rpcRes.success ? rpcRes.rows?.[0]?.transaction_id : undefined;
+        if (!rpcRes.success || !newId) return { success: false, error: rpcRes.error || 'Failed to create transaction' };
+        return { success: true, id: String(newId) };
+      }
       const adapter = await getDbAdapter();
       const draft = await adapter.createTransaction({
         companyId: data.companyId,
@@ -761,6 +809,22 @@ export const accountingApi = {
       // Soft delete (0018): a reason is mandatory — it is persisted on the row.
       const reasonError = validateDeleteReason(reason);
       if (reasonError) return { success: false, error: reasonError };
+      // Phase-60: typed-RPC guarded soft-delete on desktop (counts come
+      // back so the refusals below keep their exact wording).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.deleteTransaction) return { success: false, error: 'RPC unavailable' };
+        const res = (await surface.deleteTransaction({ id, reason: String(reason).trim() })) as AccountingRpcEnvelope;
+        if (!res.success) return { success: false, error: res.error };
+        const row = res.rows?.[0] || {};
+        if (Number(row.found) === 0) return { success: false, error: 'القيد غير موجود' };
+        if (row.deleted_at) return { success: false, error: 'هذا القيد محذوف مسبقاً' };
+        if (String(row.status || '') !== 'draft') {
+          return { success: false, error: 'لا يمكن حذف قيد مرحّل — أنشئ قيداً عكسياً بدلاً من الحذف' };
+        }
+        if (Number(row.deleted) === 0) return { success: false, error: 'القيد غير موجود' };
+        return { success: true };
+      }
       const adapter = await getDbAdapter();
       // P1 fix: draft-only guard at the API layer. Deleting a POSTED
       // transaction cascades its journal_entries (FK CASCADE) and
@@ -1120,13 +1184,21 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
       const table = type === 'receipt' ? 'receipt_vouchers' : 'payment_vouchers';
-      const row = await adapter.query(
-        `SELECT * FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [id, companyId]
-      );
-      if (!row.success || !row.rows?.[0]) return { success: false, error: 'Voucher not found' };
-      const v = row.rows[0] as Record<string, unknown>;
+      let v: Record<string, unknown>;
+      if (isElectronPg() && surface?.voucherById) {
+        const res = (await surface.voucherById({ id, type })) as AccountingRpcEnvelope;
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Voucher not found' };
+        v = res.rows[0];
+      } else {
+        const row = await adapter.query(
+          `SELECT * FROM ${table} WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [id, companyId]
+        );
+        if (!row.success || !row.rows?.[0]) return { success: false, error: 'Voucher not found' };
+        v = row.rows[0] as Record<string, unknown>;
+      }
       if (String(v.status) !== 'draft') return { success: false, error: 'Voucher is not in draft status' };
       // Phase 3: posting into a closed/filing tax period is rejected.
       const { assertPeriodOpen: assertVoucherPeriod } = await import('@/modules/tax/engine');
@@ -1168,15 +1240,25 @@ export const accountingApi = {
       const linkedBaseApplied = Number(v.base_currency_applied) || 0;
       const pushInvoiceApplication = async (invoiceTable: 'sales_invoices' | 'purchase_invoices'): Promise<{ success: boolean; error?: string }> => {
         if (!linkedInvoiceId || linkedApplied <= 0) return { success: true };
-        const inv = await adapter.query(
-          `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
-                  COALESCE(exchange_rate, 0) AS exchange_rate,
-                  COALESCE(base_currency_amount, 0) AS base_currency_amount
-             FROM ${invoiceTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
-          [linkedInvoiceId, companyId]
-        );
-        if (!inv.success) return { success: false, error: inv.error };
-        const irow = inv.rows?.[0] as Record<string, unknown> | undefined;
+        let irow: Record<string, unknown> | undefined;
+        if (isElectronPg() && surface?.invoiceForVoucherApplication) {
+          const invRes = (await surface.invoiceForVoucherApplication({
+            id: linkedInvoiceId,
+            kind: type === 'receipt' ? 'sales' : 'purchase',
+          })) as AccountingRpcEnvelope;
+          if (!invRes.success) return { success: false, error: invRes.error };
+          irow = invRes.rows?.[0] as Record<string, unknown> | undefined;
+        } else {
+          const inv = await adapter.query(
+            `SELECT total_amount, COALESCE(paid_amount, 0) AS paid_amount, status,
+                    COALESCE(exchange_rate, 0) AS exchange_rate,
+                    COALESCE(base_currency_amount, 0) AS base_currency_amount
+               FROM ${invoiceTable} WHERE id = $1::uuid AND company_id = $2::uuid`,
+            [linkedInvoiceId, companyId]
+          );
+          if (!inv.success) return { success: false, error: inv.error };
+          irow = inv.rows?.[0] as Record<string, unknown> | undefined;
+        }
         if (!irow) return { success: false, error: 'Linked invoice not found' };
         if (String(irow.status) === 'cancelled') {
           return { success: false, error: 'Cannot post a voucher linked to a cancelled invoice' };
@@ -1304,14 +1386,24 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const current = await adapter.query(
-        'SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
-      );
-      if (!current.success || !current.rows?.[0]) {
-        return { success: false, error: 'Voucher not found' };
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let cv: Record<string, unknown>;
+      if (isElectronPg() && surface?.receiptVoucherCurrent) {
+        const curRes = (await surface.receiptVoucherCurrent({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success || !curRes.rows?.[0]) {
+          return { success: false, error: curRes.error || 'Voucher not found' };
+        }
+        cv = curRes.rows[0];
+      } else {
+        const current = await adapter.query(
+          'SELECT status, amount_applied, base_currency_applied, invoice_id FROM receipt_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        if (!current.success || !current.rows?.[0]) {
+          return { success: false, error: 'Voucher not found' };
+        }
+        cv = current.rows[0] as Record<string, unknown>;
       }
-      const cv = current.rows[0] as Record<string, unknown>;
       const currentStatus = String(cv.status);
       // Phase 5: reversed vouchers are terminal — the mirror JE already
       // netted every effect. Only reverseVoucher may set this status.
@@ -1359,6 +1451,18 @@ export const accountingApi = {
       fields.push(`updated_by = $${idx++}`); values.push(safeUserId(userId));
       values.push(id);
       values.push(companyId);
+      // Phase-59: typed-RPC update on desktop (dynamic SET allow-list in
+      // the main process; date fields normalized like the fallback).
+      if (isElectronPg() && surface?.updateReceiptVoucher) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.checkDate !== undefined) {
+          const cd = toDateString(data.checkDate);
+          if (cd) rpcData.checkDate = cd;
+        }
+        const updRes = (await surface.updateReceiptVoucher({ id, data: rpcData })) as AccountingRpcEnvelope;
+        return updRes.success ? { success: true } : { success: false, error: updRes.error };
+      }
       return await adapter.query(
         `UPDATE receipt_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`,
         values
@@ -1748,14 +1852,24 @@ export const accountingApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const current = await adapter.query(
-        'SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
-      );
-      if (!current.success || !current.rows?.[0]) {
-        return { success: false, error: 'Voucher not found' };
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let cv: Record<string, unknown>;
+      if (isElectronPg() && surface?.paymentVoucherCurrent) {
+        const curRes = (await surface.paymentVoucherCurrent({ id })) as AccountingRpcEnvelope;
+        if (!curRes.success || !curRes.rows?.[0]) {
+          return { success: false, error: curRes.error || 'Voucher not found' };
+        }
+        cv = curRes.rows[0];
+      } else {
+        const current = await adapter.query(
+          'SELECT status, amount_applied, base_currency_applied, invoice_id FROM payment_vouchers WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        if (!current.success || !current.rows?.[0]) {
+          return { success: false, error: 'Voucher not found' };
+        }
+        cv = current.rows[0] as Record<string, unknown>;
       }
-      const cv = current.rows[0] as Record<string, unknown>;
       const currentStatus = String(cv.status);
       // Phase 5: reversed vouchers are terminal (see updateReceiptVoucher).
       if (currentStatus === 'reversed') {
@@ -1803,6 +1917,17 @@ export const accountingApi = {
       fields.push(`updated_by = $${idx++}`); values.push(safeUserId(userId));
       values.push(id);
       values.push(companyId);
+      // Phase-59: typed-RPC update on desktop (see updateReceiptVoucher).
+      if (isElectronPg() && surface?.updatePaymentVoucher) {
+        const rpcData: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+        if (data.date !== undefined) rpcData.date = toDateString(data.date);
+        if (data.checkDate !== undefined) {
+          const cd = toDateString(data.checkDate);
+          if (cd) rpcData.checkDate = cd;
+        }
+        const updRes = (await surface.updatePaymentVoucher({ id, data: rpcData })) as AccountingRpcEnvelope;
+        return updRes.success ? { success: true } : { success: false, error: updRes.error };
+      }
       return await adapter.query(
         `UPDATE payment_vouchers SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`,
         values
@@ -1910,13 +2035,22 @@ export const accountingApi = {
       }
 
       // Current rates + base currency resolution.
-      const curRes = await adapter.query<{ code: string; exchange_rate: number; is_default: boolean }>(
-        `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
-           FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
-        [companyId]
-      );
-      if (!curRes.success) return { success: false, error: curRes.error };
-      const currencies = (curRes.rows || []) as { code: string; exchange_rate: number; is_default: boolean }[];
+      // Phase-62: typed-RPC reads on desktop (fallbacks below).
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      let currencies: { code: string; exchange_rate: number; is_default: boolean }[];
+      if (isElectronPg() && surface?.revalCurrencies) {
+        const curRes = (await surface.revalCurrencies({})) as AccountingRpcEnvelope;
+        if (!curRes.success) return { success: false, error: curRes.error };
+        currencies = (curRes.rows || []) as unknown as { code: string; exchange_rate: number; is_default: boolean }[];
+      } else {
+        const curRes = await adapter.query<{ code: string; exchange_rate: number; is_default: boolean }>(
+          `SELECT code, COALESCE(exchange_rate, 0) AS exchange_rate, COALESCE(is_default, false) AS is_default
+             FROM currencies WHERE company_id = $1 AND COALESCE(is_active, true) = true`,
+          [companyId]
+        );
+        if (!curRes.success) return { success: false, error: curRes.error };
+        currencies = (curRes.rows || []) as { code: string; exchange_rate: number; is_default: boolean }[];
+      }
       const baseRow = currencies.find((c) => c.is_default) || currencies.find((c) => String(c.code).toUpperCase() === YER_CODE);
       const baseCode = baseRow ? String(baseRow.code) : YER_CODE;
       const rates = new Map<string, number>();
@@ -1946,21 +2080,32 @@ export const accountingApi = {
       ];
       const open: Array<OpenInv & { side: 'sales' | 'purchase' }> = [];
       for (const s of sides) {
-        const r = await adapter.query(
-          `SELECT id, ${s.numberColumn} AS invoice_number, currency_code,
-                  total_amount,
-                  (total_amount - COALESCE(paid_amount, 0)) AS out,
-                  COALESCE(exchange_rate, 0) AS exchange_rate,
-                  COALESCE(base_currency_amount, 0) AS base_currency_amount,
-                  last_reval_rate
-             FROM ${s.table}
-            WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
-              AND currency_code <> $2
-              AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
-          [companyId, baseCode]
-        );
-        if (!r.success) return { success: false, error: r.error };
-        for (const row of (r.rows || []) as Record<string, unknown>[]) {
+        let sideRows: Record<string, unknown>[];
+        if (isElectronPg() && surface?.revalOpenInvoices) {
+          const invRes = (await surface.revalOpenInvoices({
+            kind: s.party === 'customer' ? 'sales' : 'purchase',
+            baseCode,
+          })) as AccountingRpcEnvelope;
+          if (!invRes.success) return { success: false, error: invRes.error };
+          sideRows = (invRes.rows || []) as Record<string, unknown>[];
+        } else {
+          const r = await adapter.query(
+            `SELECT id, ${s.numberColumn} AS invoice_number, currency_code,
+                    total_amount,
+                    (total_amount - COALESCE(paid_amount, 0)) AS out,
+                    COALESCE(exchange_rate, 0) AS exchange_rate,
+                    COALESCE(base_currency_amount, 0) AS base_currency_amount,
+                    last_reval_rate
+               FROM ${s.table}
+              WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL
+                AND currency_code <> $2
+                AND (total_amount - COALESCE(paid_amount, 0)) > 0`,
+            [companyId, baseCode]
+          );
+          if (!r.success) return { success: false, error: r.error };
+          sideRows = (r.rows || []) as Record<string, unknown>[];
+        }
+        for (const row of sideRows) {
           open.push({
             id: String(row.id),
             invoice_number: String(row.invoice_number || ''),

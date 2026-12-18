@@ -520,9 +520,9 @@ describe('VAT settlement posting + filing', () => {
     expect(je.params?.[2]).toBe('VATSET-2026-09-01-2026-09-30');
     const flat = je.params || [];
     const legs = [0, 1].map((i) => ({
-      acc: String(flat[6 + i * 4]),
-      debit: Number(flat[6 + i * 4 + 1]),
-      credit: Number(flat[6 + i * 4 + 2]),
+      acc: String(flat[8 + i * 4]),
+      debit: Number(flat[8 + i * 4 + 1]),
+      credit: Number(flat[8 + i * 4 + 2]),
     }));
     // Offset = min(1350, 400) = 400 → leaves 950 Cr payable on the output account.
     expect(legs.find((l) => l.acc === 'ACC-OUT')).toMatchObject({ debit: 400, credit: 0 });
