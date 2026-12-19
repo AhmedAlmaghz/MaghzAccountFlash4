@@ -401,6 +401,15 @@ export interface RestoreOptions {
    * row is SKIPPED so the target company's profile is never overwritten.
    */
   remapCompanyId?: string;
+  /**
+   * Live column names per table in the TARGET database (from
+   * information_schema). A backup may come from a newer app version and carry
+   * columns the target table does not have yet — inserting them blindly made
+   * restore die with 42703 ("database is old — column missing"). When
+   * supplied, unknown columns are skipped with a warning instead of failing
+   * the whole restore; missing columns fall back to their DB defaults.
+   */
+  targetColumns?: Record<string, ReadonlySet<string>>;
 }
 
 function resolveUserRef(value: unknown, options: RestoreOptions): unknown {
@@ -454,11 +463,29 @@ export function composeRestoreBatch(
       continue;
     }
 
-    const columns = Array.from(
+    let columns = Array.from(
       new Set(rows.flatMap((r) => Object.keys(r)).filter((c) => isSafeIdentifier(c))),
     );
-    // A remap needs the column present even when the backup's rows omit it.
-    if (options.remapCompanyId && !columns.includes('company_id')) columns.push('company_id');
+    // A remap needs the column present even when the backup's rows omit it —
+    // ONLY company-scoped tables own a company_id column. Child tables
+    // (lines, product_product_categories) are scoped through their parent FK
+    // and have no company_id; injecting it there produced 42703 ("column
+    // company_id does not exist") on every cross-company restore.
+    if (options.remapCompanyId && plan.scope.type === 'company' && !columns.includes('company_id')) {
+      columns.push('company_id');
+    }
+    // Schema-drift guard: keep only columns the target table actually has.
+    // A backup from a newer version restores cleanly into an older schema
+    // (unknown columns reported as warnings, defaults fill the rest) instead
+    // of aborting with UNDEFINED_COLUMN.
+    const allowed = options.targetColumns?.[plan.table];
+    if (allowed) {
+      const dropped = columns.filter((c) => !allowed.has(c));
+      if (dropped.length > 0) {
+        warnings.push(`${plan.table}: skipped columns missing in target schema: ${dropped.join(', ')}`);
+      }
+      columns = columns.filter((c) => allowed.has(c));
+    }
     if (columns.length === 0) {
       warnings.push(`${plan.table}: no safe columns, skipped`);
       continue;

@@ -10,6 +10,13 @@
 export interface DbAdapter {
   // Connection
   ping(): Promise<{ success: boolean; message?: string; db?: string; }>;
+  /**
+   * Ensure the target schema is current before a destructive operation
+   * (restore from backup). Optional: adapters that migrate lazily on every
+   * query (PGlite) or through the main-process IPC handler (Electron) can
+   * omit it — backupService calls it only when present.
+   */
+  ensureSchema?(): Promise<{ success: boolean; error?: string }>;
 
   // Generic CRUD
   // `errorCode` is the stable classification of a database failure (see

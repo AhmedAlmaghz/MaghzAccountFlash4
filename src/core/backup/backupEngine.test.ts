@@ -273,6 +273,59 @@ describe('SQL composers (whitelisted identifiers, parameterized values)', () => 
     expect(insert!.params).toContain('coB');
   });
 
+  it('remapCompanyId never injects company_id into child tables (they have no such column)', () => {
+    // Regression: injecting company_id into every table under remap made
+    // cross-company restores die with 42703 on the first detail table
+    // (product_product_categories / *_lines), shown as "database is old —
+    // column missing". Child rows are scoped through their parent FK.
+    const tables = {
+      sales_invoices: [{ id: 'inv1', company_id: 'coA', invoice_number: 'INV-1' }],
+      sales_invoice_lines: [{ id: 'l1', invoice_id: 'inv1', product_id: 'p1', quantity: '1' }],
+    };
+    const { statements } = composeRestoreBatch('coB', tables, { remapCompanyId: 'coB' });
+    const lineInsert = statements.find((s) => /INSERT INTO sales_invoice_lines\b/.test(s.sql));
+    expect(lineInsert).toBeDefined();
+    expect(lineInsert!.sql).not.toContain('company_id');
+    // The parent row is still remapped to the target company.
+    const invInsert = statements.find((s) => /INSERT INTO sales_invoices\b/.test(s.sql));
+    expect(invInsert).toBeDefined();
+    expect(invInsert!.params).toContain('coB');
+  });
+
+  it('skips backup columns the target schema does not have (newer backup → older DB)', () => {
+    // A backup taken by a newer app version carries columns the target table
+    // does not have yet. Restore must drop them with a warning instead of
+    // failing the whole transaction with 42703.
+    const tables = {
+      customers: [{ id: 'c1', company_id: 'co1', name: 'عميل', future_column: 'x' }],
+    };
+    const targetColumns = {
+      customers: new Set(['id', 'company_id', 'name']),
+    };
+    const { statements, warnings } = composeRestoreBatch('co1', tables, { targetColumns });
+    const insert = statements.find((s) => /INSERT INTO customers\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.sql).not.toContain('future_column');
+    expect(insert!.sql).toContain('name');
+    expect(warnings).toContain('customers: skipped columns missing in target schema: future_column');
+  });
+
+  it('re-attributes saved_analytics_queries.owner_user_id like every other user reference', () => {
+    const tables = {
+      saved_analytics_queries: [
+        { id: 'q1', company_id: 'co1', owner_user_id: 'ghost-from-backup', name: 'تقرير', view_name: 'v_sales', spec: {} },
+      ],
+    };
+    const { statements } = composeRestoreBatch('co1', tables, {
+      knownUserIds: new Set(['known-user']),
+      fallbackUserId: 'restorer',
+    });
+    const insert = statements.find((s) => /INSERT INTO saved_analytics_queries\b/.test(s.sql));
+    expect(insert).toBeDefined();
+    expect(insert!.params).toContain('restorer');
+    expect(insert!.params).not.toContain('ghost-from-backup');
+  });
+
   it('without remapCompanyId, rows keep their original company ids (same-company restore unchanged)', () => {
     const tables = { customers: [{ id: 'c1', company_id: 'co1', name: 'عميل' }] };
     const { statements } = composeRestoreBatch('co1', tables);

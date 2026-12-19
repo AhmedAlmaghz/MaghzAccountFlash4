@@ -215,7 +215,13 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 346 -> 342 (Phase-69): updateLeaveStatus + deleteLeave leave
 // pre-reads migrated to the hr.getLeaveById RPC (their writes already
 // used typed RPCs; the pre-reads were the remaining raw reach).
-const CEILING = 342;
+// Raised 342 -> 343 (backup restore hardening, 2026-12-19): one
+// information_schema.columns read in backupService.applyRestore so restore
+// skips columns the target table lacks (backup from a newer version / older
+// target schema) instead of failing with 42703 "database is old — column
+// missing". It is a read-only, parameterized, company-independent catalog
+// query; a typed RPC for restore introspection remains the follow-up.
+const CEILING = 343;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -255,7 +261,7 @@ const BASELINE: Record<string, number> = {
   'src/core/utils/useSettings.ts': 7,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
-  'src/core/backup/backupService.ts': 5,
+  'src/core/backup/backupService.ts': 6,
   'src/core/analytics/queryEngine.ts': 4,
   'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,

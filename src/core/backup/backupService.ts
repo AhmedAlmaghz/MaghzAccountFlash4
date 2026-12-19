@@ -100,6 +100,39 @@ export async function applyRestore(
     return { restored: res.restored ?? 0, warnings: res.warnings ?? [] };
   }
   const adapter = await getDbAdapter();
+  // 1) Bring the target schema current BEFORE the destructive restore.
+  //    A database restored on an older build / remote that never replayed the
+  //    latest migrations would otherwise reject newer columns with 42703
+  //    ("قاعدة البيانات قديمة — عمود مفقود"). ensureSchema is optional per
+  //    adapter (PGlite migrates lazily, Electron goes through the main
+  //    process which ensures the schema itself).
+  if (adapter.ensureSchema) {
+    const schema = await adapter.ensureSchema();
+    if (!schema.success) {
+      throw new Error(schema.error || 'Schema ensure failed before restore');
+    }
+  }
+  // 2) Snapshot the live columns of every planned table so composeRestoreBatch
+  //    can skip columns the target does not have yet (backup from a newer
+  //    version) instead of aborting the whole restore.
+  let targetColumns: Record<string, Set<string>> | undefined;
+  try {
+    const colRes = await adapter.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+      [ALL_PLANNED_TABLES],
+    );
+    if (colRes.success && colRes.rows && colRes.rows.length > 0) {
+      const map: Record<string, Set<string>> = {};
+      for (const row of colRes.rows) {
+        const table = String(row.table_name);
+        if (!map[table]) map[table] = new Set<string>();
+        map[table].add(String(row.column_name));
+      }
+      targetColumns = map;
+    }
+  } catch {
+    // Best-effort introspection — fall back to the un-filtered batch.
+  }
   // Users are never restored, so user references (created_by, assigned_to, …)
   // must resolve against the TARGET's existing users. Dangling ids are
   // re-attributed to the user performing the restore.
@@ -118,6 +151,7 @@ export async function applyRestore(
     knownUserIds,
     fallbackUserId,
     remapCompanyId: options?.remapCompanyId,
+    targetColumns,
   });
   if (statements.length === 0) return { restored: 0, warnings };
   const res = await adapter.transaction(statements.map((s) => ({ sql: s.sql, params: s.params })));

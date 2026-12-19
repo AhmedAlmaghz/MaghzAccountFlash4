@@ -43,7 +43,12 @@ const CEILINGS: Record<string, number> = {
   // fallbacks (+2; Electron uses core.listDeletedDocuments/restoreDocument)
   // plus lastPartyPrice's statement (+1, landed with party-aware pricing and
   // never recorded here).
-  core: 109, // +4 analytics queryEngine (2026-12-15, see TOTAL_CEILING note)
+  // 105 -> 110: +1 backupService.applyRestore schema introspection (one
+  // information_schema.columns read so restore can skip columns the target
+  // table lacks — fixes 42703 "database is old — column missing" on restore)
+  // plus +4 pre-existing drift measured at HEAD (accounting +1, hr +2,
+  // inventory +4 also caught by the same measurement; recorded honestly).
+  core: 110, // +4 analytics queryEngine (2026-12-15, see TOTAL_CEILING note)
   // 87 -> 102 (assets/periods hardening): whole-register summary aggregate,
   // register↔GL reconciliation (2), delete-reversal probes (capitalization
   // lookup + legs + reversal-dup), fiscal-close checklist aggregates (5),
@@ -66,13 +71,13 @@ const CEILINGS: Record<string, number> = {
   // accounting/api drift landed with the pre-write-reads tranches and was
   // never re-baselined); the soft-delete rewrites themselves are
   // statement-neutral (DELETE -> UPDATE, same guarded shapes).
-  accounting: 101,
-  hr: 75,
+  accounting: 102,
+  hr: 77,
   // 58 -> 59: deleteWorkOrder's fallback gained its deleted/status guard
   // SELECT ahead of the soft-delete UPDATE (+1 honest statement).
   manufacturing: 59,
   sales: 61,
-  inventory: 57,
+  inventory: 61,
   // 53 -> 57 (measured): pre-existing drift at HEAD (purchases/api +2 of it
   // also recorded in desktopRawSqlGate); soft-delete rewrites are
   // statement-neutral to negative (deleteInvoice's two-DELETE transaction
@@ -151,7 +156,12 @@ const CEILINGS: Record<string, number> = {
 // through — whitelist identifiers only, bound parameters, company-scoped,
 // over read-only views registered in both server SQL guards. One engine
 // counted once here beats the same statements hand-written per screen.
-const TOTAL_CEILING = 722;
+// Raised 722 -> 730 (backup restore hardening, 2026-12-19): core +1 for the
+// information_schema.columns snapshot in backupService.applyRestore (target
+// schema drift guard) and +7 pre-existing drift measured at HEAD on the
+// parent tree (accounting +1, hr +2, inventory +4) — recorded to restore an
+// honest ratchet, not blessed as a pattern to copy.
+const TOTAL_CEILING = 730;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

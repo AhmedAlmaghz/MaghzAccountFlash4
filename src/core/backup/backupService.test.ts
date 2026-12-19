@@ -92,6 +92,53 @@ describe('applyRestore (adapter fallback)', () => {
     );
     await expect(applyRestore('co1', { customers: [{ id: 'c1' }] })).rejects.toThrow(/FK violation/);
   });
+
+  it('ensures the target schema before restoring and skips columns the target lacks', async () => {
+    const ensureSchema = vi.fn(async () => ({ success: true }));
+    const { query, transaction } = mockAdapter(
+      async (sql) => {
+        if (sql.includes('information_schema.columns')) {
+          return {
+            success: true,
+            rows: [
+              { table_name: 'customers', column_name: 'id' },
+              { table_name: 'customers', column_name: 'company_id' },
+              { table_name: 'customers', column_name: 'name' },
+            ],
+          };
+        }
+        return { success: true, rows: [] };
+      },
+      async () => ({ success: true }),
+    );
+    vi.mocked(getDbAdapter).mockResolvedValue({
+      query,
+      transaction,
+      ensureSchema,
+    } as unknown as Awaited<ReturnType<typeof getDbAdapter>>);
+    const res = await applyRestore('co1', {
+      customers: [{ id: 'c1', company_id: 'co1', name: 'x', future_col: 'drop-me' }],
+    });
+    expect(ensureSchema).toHaveBeenCalledTimes(1);
+    expect(ensureSchema.mock.invocationCallOrder[0]).toBeLessThan(transaction.mock.invocationCallOrder[0]);
+    expect(res.warnings).toContain('customers: skipped columns missing in target schema: future_col');
+    const [batch] = transaction.mock.calls[0] as { sql: string; params?: unknown[] }[][];
+    const insert = batch.find((s) => s.sql.startsWith('INSERT INTO customers'));
+    expect(insert).toBeDefined();
+    expect(insert!.sql).not.toContain('future_col');
+  });
+
+  it('fails clearly when schema ensure fails before restore', async () => {
+    const ensureSchema = vi.fn(async () => ({ success: false, error: 'migration boom' }));
+    const { transaction } = mockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue({
+      query: vi.fn(async () => ({ success: true, rows: [] })),
+      transaction,
+      ensureSchema,
+    } as unknown as Awaited<ReturnType<typeof getDbAdapter>>);
+    await expect(applyRestore('co1', { customers: [{ id: 'c1' }] })).rejects.toThrow(/migration boom/);
+    expect(transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe('backup settings', () => {

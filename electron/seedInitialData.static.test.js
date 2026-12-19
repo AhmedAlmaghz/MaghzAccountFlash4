@@ -124,3 +124,25 @@ describe('demo seeders skip duplicate lines (Phase-25)', () => {
     expect(demoSrc).toMatch(/const qId = insRes\.rows\[0\]\?\.id;[\s\S]*?if \(qId\) \{[\s\S]*?INSERT INTO quotation_lines/);
   });
 });
+
+describe('seedInitialData role seeding type-inference guard (2026-12-19)', () => {
+  const body = seedInitialDataBody();
+  // Root cause proven live against local PostgreSQL: the operational-roles
+  // loop used INSERT ... SELECT $1, $2, $3, $4, TRUE WHERE NOT EXISTS
+  // (SELECT 1 FROM roles WHERE company_id = $1 AND name = $2). PostgreSQL
+  // deduced conflicting types for $2 (varchar target column vs. the
+  // subquery comparison) and threw "inconsistent types deduced for
+  // parameter $2". The whole transaction rolled back while the migrations
+  // had already created the tables — onboarding showed "tables created but
+  // nothing seeded". VALUES ... ON CONFLICT DO NOTHING (explicit casts on
+  // the admin row) removes the parameter reuse and stays idempotent under
+  // the uq_roles_company_name expression index.
+  it('seeds the admin role with VALUES + ON CONFLICT (no INSERT ... SELECT reuse)', () => {
+    expect(body).toMatch(/INSERT INTO roles \(company_id, name, description, permissions, is_system\)\s+VALUES \(\$1::uuid, 'مدير النظام'[\s\S]{0,160}?ON CONFLICT DO NOTHING/);
+    expect(body).not.toMatch(/INSERT INTO roles[\s\S]{0,200}?WHERE NOT EXISTS/);
+  });
+
+  it('seeds operational roles with VALUES + explicit casts + ON CONFLICT DO NOTHING', () => {
+    expect(body).toMatch(/INSERT INTO roles \(company_id, name, description, permissions, is_system\)\s+VALUES \(\$1::uuid, \$2::varchar, \$3::varchar, \$4::text, TRUE\)\s+ON CONFLICT DO NOTHING/);
+  });
+});

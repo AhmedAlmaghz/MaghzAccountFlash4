@@ -38,6 +38,15 @@ function relayFailure(err: unknown): { success: false; error: string; errorCode?
 }
 
 export const relayHttpAdapter: DbAdapter = {
+  async ensureSchema() {
+    // The relay's migrate action replays every pending drizzle/*.sql
+    // idempotently over the same contract as the Neon path.
+    const u = await activeUrl();
+    if (!u.ok) return { success: false, error: u.error };
+    const r = await relayCall('migrate', { databaseUrl: u.url });
+    return r.success ? { success: true } : { success: false, error: r.error };
+  },
+
   async ping() {
     const u = await activeUrl();
     if (!u.ok) return { success: false, message: u.error };
