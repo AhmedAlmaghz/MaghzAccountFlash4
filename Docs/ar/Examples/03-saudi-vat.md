@@ -6,7 +6,7 @@ slug: "ar/Examples/03-saudi-vat"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.52.1"
+version: "0.82.3"
 author: "Ahmed Almaghz"
 ---
 

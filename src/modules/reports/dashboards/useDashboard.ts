@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getDbAdapter } from '@/core/database/adapters';
 import { cachedPromise, invalidateQueryCache } from '@/core/utils/queryCache';
+import { localDateString, parseLocalDate } from '@/core/utils/date';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { aggregateCustomerAging, parseOutstandingRows, type CustomerAging } from '@/core/utils/aging';
 import { crmApi } from '@/modules/crm/api';
@@ -68,7 +69,12 @@ function getPeriodDates(period: PeriodFilter, customRange?: DateRange): { from: 
       break;
     case 'custom':
       if (customRange?.from && customRange?.to) {
-        return { from: new Date(customRange.from), to: new Date(customRange.to) };
+        const parsedFrom = parseLocalDate(customRange.from);
+        const parsedTo = parseLocalDate(customRange.to);
+        return {
+          from: isNaN(parsedFrom.getTime()) ? new Date(customRange.from) : parsedFrom,
+          to: isNaN(parsedTo.getTime()) ? new Date(customRange.to) : parsedTo,
+        };
       }
       from.setMonth(to.getMonth() - 1);
       break;
@@ -86,7 +92,7 @@ function getPreviousPeriodDates(period: PeriodFilter, customRange?: DateRange): 
 }
 
 function formatDate(d: Date): string {
-  return d.toISOString().split('T')[0];
+  return localDateString(d);
 }
 
 function toNum(v: unknown): number {

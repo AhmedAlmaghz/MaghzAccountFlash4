@@ -1,8 +1,7 @@
 import { BaseService } from '@/core/services/BaseService';
-import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 
 /** LOCAL calendar day — a UTC date is yesterday for GMT+3 between 00:00–03:00. */
-const localToday = (): string => toDateString(new Date()) ?? new Date().toISOString().split('T')[0];
 
 /**
  * Accounting Service — read-side financial reporting.

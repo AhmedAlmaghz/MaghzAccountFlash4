@@ -6,6 +6,7 @@ import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { getDbAdapter } from '@/core/database/adapters';
 import { logAudit } from '@/core/utils/auditLogger';
+import { localToday } from '@/core/utils/date';
 import { TaxJurisdictionCard } from '@/modules/tax/components/TaxJurisdictionCard';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { PageLoader } from '@/core/ui/components/PageLoader';
@@ -298,7 +299,7 @@ export const CompanySetupPage: React.FC = () => {
       // first FIFO sale prices real costs instead of failing.
       if (valuation === 'fifo') {
         const adapter = await getDbAdapter();
-        const layers = await ensureFifoOpeningLayers(companyId, new Date().toISOString().split('T')[0], adapter);
+        const layers = await ensureFifoOpeningLayers(companyId, localToday(), adapter);
         if (layers.success && layers.created > 0) {
           addToast('success', t('settings.inventory.openingLayersCreated'));
         }

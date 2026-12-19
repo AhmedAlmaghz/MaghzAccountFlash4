@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { safeUserId, resolveExistingUserId } from '@/core/utils/userIdValidator';
 import { validateDeleteReason } from '@/core/utils/softDelete';
@@ -1240,7 +1241,7 @@ export const salesApi = {
       const cashSubstitute = paymentType === 'cash' ? (await getCashBoxGLAccountId(companyId, cashBoxId)) : undefined;
       const postingStmts = buildSalesInvoicePostingStatements(companyId, {
         invoiceNumber: String(inv.invoice_number || ''),
-        date: String(inv.date || new Date().toISOString().split('T')[0]),
+        date: String(inv.date || localToday()),
         subtotal,
         vatAmount: Number(inv.vat_amount) || 0,
         totalAmount,
@@ -2126,7 +2127,7 @@ export const salesApi = {
       const fifoRestores: Array<{ sql: string; params: unknown[] }> = [];
       // toDateString (never String()): raw pg DATE values are Date objects
       // whose locale format PG rejects as ::date (Phase 45 trap).
-      const retDate = toDateString(ret.date) || new Date().toISOString().split('T')[0];
+      const retDate = toDateString(ret.date) || localToday();
       for (const it of retItems) {
         const unit = srcCosts.get(it.productId) ?? fallbackCosts.get(it.productId) ?? 0;
         returnCostTotal = roundMoney(returnCostTotal + it.baseQty * unit);

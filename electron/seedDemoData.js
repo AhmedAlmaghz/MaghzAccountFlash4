@@ -1154,7 +1154,8 @@ export async function seedComprehensiveDemoData(client, companyId, adminPassword
   const whRes = await client.query(`SELECT id FROM warehouses WHERE company_id = $1::uuid ORDER BY created_at ASC LIMIT 1`, [companyId]);
   const warehouseId = whRes.rows[0]?.id;
   if (prodInfos.length > 0 && warehouseId) {
-    const today = new Date().toISOString().split('T')[0];
+    const _now = new Date();
+    const today = `${_now.getFullYear()}-${String(_now.getMonth() + 1).padStart(2, '0')}-${String(_now.getDate()).padStart(2, '0')}`;
     await client.query(
       `INSERT INTO stock_adjustments (company_id, date, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason, status, created_by, updated_by)
        SELECT $1::uuid, $2::date, $3::uuid, $4::uuid, $5::numeric, $6::numeric, $7::numeric, 0, $8::text, $9::text, $10::uuid, $10::uuid

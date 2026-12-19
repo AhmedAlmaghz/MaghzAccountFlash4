@@ -13,6 +13,7 @@ import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useReturnsPaginated } from '../hooks/useSales';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
+import { localToday } from '@/core/utils/date';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { roundMoney } from '@/core/utils/locale';
@@ -96,7 +97,7 @@ export const SalesReturnsPage: React.FC = () => {
   const [docDuplicateNear, setDocDuplicateNear] = useState<Array<{ name: string; code?: string; score: number }>>([]);
   const docDuplicateConfirmedRef = useRef(false);
 
-  const [header] = useState({ invoiceId: '', customerId: '', date: new Date().toISOString().split('T')[0], paymentType: 'credit', cashBoxId: '', reason: '', notes: '' });
+  const [header] = useState({ invoiceId: '', customerId: '', date: localToday(), paymentType: 'credit', cashBoxId: '', reason: '', notes: '' });
   const [lines] = useState<ReturnLineForm[]>([{ productId: '', productName: '', quantity: 1, unitId: undefined, unitFactor: 1, baseQuantity: 1, unitName: undefined, unitPrice: 0 }]);
   const [invoiceDiscount] = useState(0);
   const [invoiceDiscountType] = useState<'amount' | 'percent'>('amount');
@@ -355,7 +356,7 @@ export const SalesReturnsPage: React.FC = () => {
       { key: 'totalAmount', header: t('sales.total') },
       { key: 'status', header: t('sales.status.label') },
     ];
-    exportToExcel(returns.map(r => ({ returnNumber: r.returnNumber, invoiceNumber: r.invoice?.invoiceNumber || r.invoiceId, customerName: r.customer?.name || r.customerId, date: r.date, totalAmount: r.totalAmount, status: r.status })), cols, `sales_returns_${new Date().toISOString().split('T')[0]}`);
+    exportToExcel(returns.map(r => ({ returnNumber: r.returnNumber, invoiceNumber: r.invoice?.invoiceNumber || r.invoiceId, customerName: r.customer?.name || r.customerId, date: r.date, totalAmount: r.totalAmount, status: r.status })), cols, `sales_returns_${localToday()}`);
   };
 
   const handleExportPdf = () => {
@@ -366,7 +367,7 @@ export const SalesReturnsPage: React.FC = () => {
       { key: 'totalAmount', header: t('sales.total') },
       { key: 'status', header: t('sales.status.label') },
     ];
-    exportToPDF(filteredReturns.map(r => ({ returnNumber: r.returnNumber, customerName: r.customer?.name || r.customerId, date: r.date, totalAmount: formatCurrency(r.totalAmount), status: r.status })), exportColumns, `sales_returns_${new Date().toISOString().split('T')[0]}`, {
+    exportToPDF(filteredReturns.map(r => ({ returnNumber: r.returnNumber, customerName: r.customer?.name || r.customerId, date: r.date, totalAmount: formatCurrency(r.totalAmount), status: r.status })), exportColumns, `sales_returns_${localToday()}`, {
       title: t('sales.returns'),
       rtl: true,
     });

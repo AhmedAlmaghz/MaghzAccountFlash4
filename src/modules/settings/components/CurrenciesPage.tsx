@@ -6,6 +6,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { useAuthStore } from '@/modules/auth/store';
 import { getDbAdapter } from '@/core/database/adapters';
 import { logAudit } from '@/core/utils/auditLogger';
+import { localToday } from '@/core/utils/date';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 
@@ -32,7 +33,7 @@ export const CurrenciesPage: React.FC = () => {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
   const [formData, setFormData] = useState<Partial<Currency>>({ code: '', name: '', symbol: '', exchangeRate: 1, isActive: true });
   // Phase 2 (IAS 21): period-end revaluation of open foreign balances.
-  const [revalDate, setRevalDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [revalDate, setRevalDate] = useState<string>(() => localToday());
   const [isRevaluing, setIsRevaluing] = useState(false);
 
   const handleRevalue = async () => {

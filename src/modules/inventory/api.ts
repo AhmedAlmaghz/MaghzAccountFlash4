@@ -1,6 +1,7 @@
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { mapRows, toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { z } from 'zod';
 import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createProductSchema, createProductUnitSchema, updateProductUnitSchema, createWarehouseSchema, createStockTransferSchema, createStockAdjustmentSchema, createInventoryTransactionSchema, createInventoryTransactionsSchema, createProductCategorySchema } from '@/core/utils/validation';
@@ -1611,7 +1612,7 @@ export const inventoryApi = {
       // `lines` is non-empty (header fallback always produces one line).
       // toDateString (never String()): raw pg DATE values are Date objects
       // whose locale format PG rejects as ::date (Phase 45 trap).
-      const adjDate = toDateString(adj.date) || new Date().toISOString().split('T')[0];
+      const adjDate = toDateString(adj.date) || localToday();
       // Phase 5: an adjustment books a JE (Dr/Cr inventory vs variance), so it
       // is a posting path too — closed fiscal year / filed tax period must
       // reject it before any write. Previously it had NO period gate at all.

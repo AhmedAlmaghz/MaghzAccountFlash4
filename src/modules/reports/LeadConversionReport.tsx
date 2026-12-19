@@ -11,6 +11,7 @@ import { getDbAdapter } from '@/core/database/adapters';
 import { exportReportExcel, exportReportPdf, exportReportHtml, useReportBranding, type ReportColumnDef, type ReportSpec } from '@/core/reports';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { formatCurrency } from '@/core/utils';
+import { localDateString, localToday } from '@/core/utils/date';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
 
 interface LeadSourceRow {
@@ -37,13 +38,13 @@ interface ConversionSummary {
 function daysAgo(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() - days);
-  return d.toISOString().split('T')[0];
+  return localDateString(d);
 }
 
 function yearStart(): string {
   const d = new Date();
   d.setMonth(0, 1);
-  return d.toISOString().split('T')[0];
+  return localDateString(d);
 }
 
 export const LeadConversionReport: React.FC = () => {
@@ -69,7 +70,7 @@ export const LeadConversionReport: React.FC = () => {
       setToDate('');
       return;
     }
-    setToDate(new Date().toISOString().split('T')[0]);
+    setToDate(localToday());
     if (preset === '30') setFromDate(daysAgo(30));
     else if (preset === '90') setFromDate(daysAgo(90));
     else if (preset === 'year') setFromDate(yearStart());
@@ -237,7 +238,7 @@ export const LeadConversionReport: React.FC = () => {
         direction,
       },
       branding,
-      filename: `Lead_Conversion_${new Date().toISOString().split('T')[0]}`,
+      filename: `Lead_Conversion_${localToday()}`,
     };
   };
 

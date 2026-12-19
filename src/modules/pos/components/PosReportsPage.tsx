@@ -13,6 +13,7 @@ import { useCurrencies } from '@/core/utils/useCurrencyDisplay';
 import { buildCurrencyBreakdown, type CurrencyBreakdownResult } from '@/core/utils/currencyBreakdown';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localDateString } from '@/core/utils/date';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
 
 interface PosSaleRow {
@@ -74,15 +75,15 @@ export const PosReportsPage: React.FC = () => {
   const applyPreset = useCallback((preset: 'today' | 'week' | 'month' | 'year' | 'all') => {
     if (preset === 'all') { setFromDate(''); setToDate(''); return; }
     const now = new Date();
-    setToDate(now.toISOString().split('T')[0]);
+    setToDate(localDateString(now));
     if (preset === 'today') {
-      setFromDate(now.toISOString().split('T')[0]);
+      setFromDate(localDateString(now));
     } else if (preset === 'week') {
-      const d = new Date(now); d.setDate(d.getDate() - 7); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now); d.setDate(d.getDate() - 7); setFromDate(localDateString(d));
     } else if (preset === 'month') {
-      const d = new Date(now); d.setDate(d.getDate() - 30); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now); d.setDate(d.getDate() - 30); setFromDate(localDateString(d));
     } else if (preset === 'year') {
-      const d = new Date(now.getFullYear(), 0, 1); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now.getFullYear(), 0, 1); setFromDate(localDateString(d));
     }
   }, []);
 

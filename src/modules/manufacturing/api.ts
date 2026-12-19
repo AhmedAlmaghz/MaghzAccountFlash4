@@ -7,6 +7,7 @@ import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/cor
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { validateDeleteReason } from '@/core/utils/softDelete';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import type { BOM, BOMLine, WorkOrder, WorkOrderLine, ProductionCost } from './types';
 
 const workOrderStatusSchema = z.enum(['planned', 'in_progress', 'completed', 'cancelled']);
@@ -930,7 +931,7 @@ export const manufacturingApi = {
       // Phase 5: starting issues materials + posts the WIP JE dated today —
       // a closed fiscal year locks it like every other posting path.
       const { assertAccountingPeriodOpen: assertFiscalStart } = await import('@/modules/accounting/yearEnd');
-      const fiscalStartGate = await assertFiscalStart(companyId, new Date().toISOString().slice(0, 10), adapter);
+      const fiscalStartGate = await assertFiscalStart(companyId, localToday(), adapter);
       if (!fiscalStartGate.open) {
         return { success: false, error: `السنة المالية ${fiscalStartGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
@@ -1062,7 +1063,7 @@ export const manufacturingApi = {
         statements.push(buildJournalEntryStatement(companyId, {
           reference: orderNumber || String(id),
           description: `صرف خامات أمر التشغيل ${orderNumber}`.trim(),
-          date: new Date().toISOString().split('T')[0],
+          date: localToday(),
           totalAmount: issuedCostTotal,
           entries,
         }));
@@ -1110,7 +1111,7 @@ export const manufacturingApi = {
       // Phase 5: completion posts FG + variance JEs dated today — a closed
       // fiscal year locks it like every other posting path.
       const { assertAccountingPeriodOpen: assertFiscalComplete } = await import('@/modules/accounting/yearEnd');
-      const fiscalCompleteGate = await assertFiscalComplete(companyId, new Date().toISOString().slice(0, 10), adapter);
+      const fiscalCompleteGate = await assertFiscalComplete(companyId, localToday(), adapter);
       if (!fiscalCompleteGate.open) {
         return { success: false, error: `السنة المالية ${fiscalCompleteGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
@@ -1261,7 +1262,7 @@ export const manufacturingApi = {
               warehouseId: whId,
               qty: -delta,
               unitCost,
-              receivedDate: new Date().toISOString().split('T')[0],
+              receivedDate: localToday(),
               sourceRef: orderNumber,
             });
             if (stmt) statements.push({ sql: stmt.sql, params: (stmt.params ?? []) as unknown[] });
@@ -1335,7 +1336,7 @@ export const manufacturingApi = {
           warehouseId: outputWh,
           qty: producedQty,
           unitCost: unitCostNew,
-          receivedDate: new Date().toISOString().split('T')[0],
+          receivedDate: localToday(),
           sourceRef: orderNumber,
         });
         if (fgLayer) statements.push({ sql: fgLayer.sql, params: (fgLayer.params ?? []) as unknown[] });
@@ -1418,7 +1419,7 @@ export const manufacturingApi = {
           statements.push(buildJournalEntryStatement(companyId, {
             reference: String(wo.order_number ?? id),
             description: `تكاليف إنتاج أمر التشغيل ${String(wo.order_number ?? '')} — إنتاج ${producedQty} وحدة`,
-            date: new Date().toISOString().split('T')[0],
+            date: localToday(),
             totalAmount: balancedTotal,
             entries,
           }));
@@ -1477,7 +1478,7 @@ export const manufacturingApi = {
       // Phase 5: cancellation posts a WIP-reversal JE dated today — a closed
       // fiscal year locks it like every other posting path.
       const { assertAccountingPeriodOpen: assertFiscalCancel } = await import('@/modules/accounting/yearEnd');
-      const fiscalCancelGate = await assertFiscalCancel(companyId, new Date().toISOString().slice(0, 10), adapter);
+      const fiscalCancelGate = await assertFiscalCancel(companyId, localToday(), adapter);
       if (!fiscalCancelGate.open) {
         return { success: false, error: `السنة المالية ${fiscalCancelGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
@@ -1569,7 +1570,7 @@ export const manufacturingApi = {
         statements.push(buildJournalEntryStatement(companyId, {
           reference: orderNumber || String(id),
           description: `إلغاء أمر التشغيل ${orderNumber} — تسوية بضاعة تحت التشغيل`.trim(),
-          date: new Date().toISOString().split('T')[0],
+          date: localToday(),
           totalAmount: wipPosted,
           entries,
         }));

@@ -14,6 +14,7 @@ import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useFormatters } from '@/core/utils/useFormatters';
+import { localToday } from '@/core/utils/date';
 import { roundMoney } from '@/core/utils/locale';
 import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
 import { useDefaultPaymentAccounts } from '@/core/hooks/useDefaultPaymentAccounts';
@@ -101,7 +102,7 @@ export const QuotationsPage: React.FC = () => {
   const [docDuplicateNear, setDocDuplicateNear] = useState<Array<{ name: string; code?: string; score: number }>>([]);
   const docDuplicateConfirmedRef = useRef(false);
 
-  const [header, setHeader] = useState({ customerId: '', date: new Date().toISOString().split('T')[0], expiryDate: '', paymentType: 'credit', cashBoxId: '', notes: '' });
+  const [header, setHeader] = useState({ customerId: '', date: localToday(), expiryDate: '', paymentType: 'credit', cashBoxId: '', notes: '' });
   const [lines, setLines] = useState<QuotationLineForm[]>([{ productId: '', productName: '', quantity: 1, unitId: undefined, unitFactor: 1, baseQuantity: 1, unitName: undefined, unitPrice: 0, discountPercent: 0 }]);
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
   const [invoiceDiscountType, setInvoiceDiscountType] = useState<'amount' | 'percent'>('amount');
@@ -119,7 +120,7 @@ export const QuotationsPage: React.FC = () => {
   const defaultLine = (): QuotationLineForm => ({ productId: '', productName: '', quantity: 1, unitId: undefined, unitFactor: 1, baseQuantity: 1, unitName: undefined, unitPrice: 0, discountPercent: 0 });
 
   void ((): void => {
-    setHeader({ customerId: '', date: new Date().toISOString().split('T')[0], expiryDate: '', paymentType: 'credit', cashBoxId: defaultCashBoxId || '', notes: '' });
+    setHeader({ customerId: '', date: localToday(), expiryDate: '', paymentType: 'credit', cashBoxId: defaultCashBoxId || '', notes: '' });
     setLines([defaultLine()]);
     setInvoiceDiscount(0);
     setInvoiceDiscountType('amount');
@@ -330,8 +331,8 @@ export const QuotationsPage: React.FC = () => {
           companyId: activeCompany.id,
           invoiceNumber,
           customerId: fullQuotation.customerId,
-          date: new Date().toISOString().split('T')[0],
-          dueDate: new Date().toISOString().split('T')[0],
+          date: localToday(),
+          dueDate: localToday(),
           subtotal: fullQuotation.totalAmount,
           discountAmount: 0,
           vatAmount: 0,
@@ -420,7 +421,7 @@ export const QuotationsPage: React.FC = () => {
       { key: 'totalAmount', header: t('sales.total') },
       { key: 'status', header: t('sales.status.label') },
     ];
-    exportToExcel(quotations.map(q => ({ quotationNumber: q.quotationNumber, customerName: q.customer?.name || q.customerId, date: q.date, expiryDate: q.expiryDate || '-', totalAmount: q.totalAmount, status: STATUS_FLOW[q.status] || q.status })), cols, `quotations_${new Date().toISOString().split('T')[0]}`);
+    exportToExcel(quotations.map(q => ({ quotationNumber: q.quotationNumber, customerName: q.customer?.name || q.customerId, date: q.date, expiryDate: q.expiryDate || '-', totalAmount: q.totalAmount, status: STATUS_FLOW[q.status] || q.status })), cols, `quotations_${localToday()}`);
   };
 
   const handleExportPdf = () => {
@@ -432,7 +433,7 @@ export const QuotationsPage: React.FC = () => {
       { key: 'totalAmount', header: t('sales.total') },
       { key: 'status', header: t('sales.status.label') },
     ];
-    exportToPDF(filteredQuotations.map(q => ({ quotationNumber: q.quotationNumber, customerName: q.customer?.name || q.customerId, date: q.date, expiryDate: q.expiryDate || '-', totalAmount: formatCurrency(q.totalAmount), status: STATUS_FLOW[q.status] || q.status })), exportColumns, `quotations_${new Date().toISOString().split('T')[0]}`, {
+    exportToPDF(filteredQuotations.map(q => ({ quotationNumber: q.quotationNumber, customerName: q.customer?.name || q.customerId, date: q.date, expiryDate: q.expiryDate || '-', totalAmount: formatCurrency(q.totalAmount), status: STATUS_FLOW[q.status] || q.status })), exportColumns, `quotations_${localToday()}`, {
       title: t('sales.quotations'),
       rtl: true,
     });

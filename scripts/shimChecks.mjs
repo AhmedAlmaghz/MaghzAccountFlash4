@@ -158,7 +158,16 @@ export function checkStaticParamCounts(body) {
 
     const sqlExpr = args[0].trim();
     const paramsExpr = args[1].trim();
-    if (isConcatenated(sqlExpr) || isConcatenated(paramsExpr)) { skipped++; continue; }
+    // Only STATIC SQL literals can be checked here. A variable reference
+    // (e.g. `post(insSql, [...])` or `post(sql, params)`) is a dynamic
+    // statement built earlier in the function — its placeholder count is not
+    // visible at the call site, and treating the identifier as SQL text
+    // reported 0 placeholders vs N params as a false positive.
+    const isStaticSqlLiteral =
+      (sqlExpr.startsWith("'") && sqlExpr.endsWith("'"))
+      || (sqlExpr.startsWith('"') && sqlExpr.endsWith('"'))
+      || (sqlExpr.startsWith('`') && sqlExpr.endsWith('`') && !sqlExpr.includes('${'));
+    if (!isStaticSqlLiteral || isConcatenated(sqlExpr) || isConcatenated(paramsExpr)) { skipped++; continue; }
 
     const sql = sqlExpr.replace(/^["'`]|["'`]$/g, '');
     const paramCount = countArrayElements(paramsExpr);

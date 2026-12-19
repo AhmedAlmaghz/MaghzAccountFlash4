@@ -8,6 +8,7 @@ import { runTransaction, buildJournalEntryStatement, type TxStatement } from '@/
 import { getDefaultAccountId } from '@/core/utils/journalEntryGenerator';
 import { logAudit } from '@/core/utils/auditLogger';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import {
   buildPolicy, computeLeaveDays, computeLeaveDaysInYear, computePayableDaysInPeriod, daysInMonth,
   leavesOverlap, computeLeaveBalance, computePayroll,
@@ -1140,7 +1141,7 @@ export const hrApi = {
       // September. Dating it today shifted a whole month of salary expense
       // into the posting month. (The hr.postPayrollRun RPC validator in
       // the main process already asserts the period-end date.)
-      const todayLabel = new Date().toISOString().slice(0, 10);
+      const todayLabel = localToday();
       const runMonth = Number(run.month);
       const runYear = Number(run.year);
       const monthLabel = runMonth >= 1 && runMonth <= 12 && runYear > 0
@@ -1718,7 +1719,7 @@ export const hrApi = {
       if (status === 'approved') {
         // The accrual JE is dated today — a closed fiscal year / tax period
         // must refuse it, exactly like the payroll posting path.
-        const approvalDate = new Date().toISOString().slice(0, 10);
+        const approvalDate = localToday();
         const { assertAccountingPeriodOpen: assertFiscalEosApprove } = await import('@/modules/accounting/yearEnd');
         const fiscalGate = await assertFiscalEosApprove(companyId, approvalDate, adapter);
         if (!fiscalGate.open) {
@@ -1743,7 +1744,7 @@ export const hrApi = {
           buildJournalEntryStatement(companyId, {
             reference: `EOS-${id.slice(0, 8)}`,
             description: `استحقاق نهاية خدمة موظف — ${amount}`,
-            date: new Date().toISOString().slice(0, 10),
+            date: localToday(),
             totalAmount: amount,
             entries: [
               { accountId: eosExpenseAcc, debit: amount, credit: 0, memo: 'مصروف نهاية الخدمة' },
@@ -1817,7 +1818,7 @@ export const hrApi = {
       // locks it like every other posting path. The tax-period gate is
       // checked too (payroll posting checks both; EOS used to check only
       // the fiscal year).
-      const settlementDate = new Date().toISOString().slice(0, 10);
+      const settlementDate = localToday();
       const { assertAccountingPeriodOpen: assertFiscalEos } = await import('@/modules/accounting/yearEnd');
       const fiscalEosGate = await assertFiscalEos(companyId, settlementDate, adapter);
       if (!fiscalEosGate.open) {
@@ -1833,7 +1834,7 @@ export const hrApi = {
         buildJournalEntryStatement(companyId, {
           reference: `EOS-PAY-${id.slice(0, 8)}`,
           description: `دفع مستحقات نهاية الخدمة — ${amount}`,
-          date: new Date().toISOString().slice(0, 10),
+          date: localToday(),
           totalAmount: amount,
           entries: [
             { accountId: eosPayableAcc, debit: amount, credit: 0, memo: 'تسوية مستحقات نهاية الخدمة' },

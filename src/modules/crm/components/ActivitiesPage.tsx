@@ -13,6 +13,7 @@ import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { exportToExcel } from '@/core/utils/exportEngine';
+import { localToday } from '@/core/utils/date';
 import { crmApi } from '../api';
 import { UserSelect } from '@/core/ui/components/smart/fields/UserSelect';
 import { LeadSelect } from '@/core/ui/components/smart/fields/LeadSelect';
@@ -64,7 +65,7 @@ export const ActivitiesPage: React.FC = () => {
     type: 'call' as ActivityType['type'],
     subject: '',
     description: '',
-    activityDate: new Date().toISOString().split('T')[0],
+    activityDate: localToday(),
     durationMinutes: '',
     assignedTo: '',
     leadId: '',
@@ -79,14 +80,14 @@ export const ActivitiesPage: React.FC = () => {
   const duplicateConfirmedRef = useRef(false);
 
   const resetForm = () => {
-    setFormData({ type: 'call', subject: '', description: '', activityDate: new Date().toISOString().split('T')[0], durationMinutes: '', assignedTo: '', leadId: '', opportunityId: '', customerId: '' });
+    setFormData({ type: 'call', subject: '', description: '', activityDate: localToday(), durationMinutes: '', assignedTo: '', leadId: '', opportunityId: '', customerId: '' });
     setEditing(null);
   };
 
   const openCreate = () => { resetForm(); setIsModalOpen(true); };
   const openEdit = (act: ActivityType) => {
     setEditing(act);
-    const dt = act.activityDate ? act.activityDate.split('T')[0] : new Date().toISOString().split('T')[0];
+    const dt = act.activityDate ? act.activityDate.split('T')[0] : localToday();
     setFormData({
       type: act.type,
       subject: act.subject,
@@ -196,7 +197,7 @@ export const ActivitiesPage: React.FC = () => {
       durationMinutes: act.durationMinutes || 0,
       assignedName: act.assignedName || act.assignedTo || '-',
     }));
-    void exportToExcel(data, cols, `activities_${new Date().toISOString().split('T')[0]}`);
+    void exportToExcel(data, cols, `activities_${localToday()}`);
   };
 
   const columns = [

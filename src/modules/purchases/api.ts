@@ -8,6 +8,7 @@ import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/cor
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { snapshotLineUnit } from '@/core/utils/unitConversion';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import { getNextDocumentNumber } from '@/core/api';
 import { resolvePostingAccounts, getDefaultAccountId, buildPurchaseInvoicePostingStatements, buildPurchaseReturnPostingStatements, getCashBoxAccountId as getCashBoxGLAccountId } from '@/core/utils/journalEntryGenerator';
 import type {
@@ -1207,7 +1208,7 @@ export const purchasesApi = {
       let standardBooking: { inventoryAmount: number; varianceAmount: number; varianceAccount: string } | undefined;
       // toDateString (never String()): node-postgres returns DATE columns as
       // JS Date objects whose locale format PG rejects (Phase 45 trap).
-      const invDate = toDateString(inv.date) || new Date().toISOString().split('T')[0];
+      const invDate = toDateString(inv.date) || localToday();
       if (method === 'moving_average' && purchItems.length > 0) {
         const avg = await computePurchaseAverages(companyId, purchItems, adapter);
         if (!avg.success) return { success: false, error: avg.error };
@@ -1634,7 +1635,7 @@ export const purchasesApi = {
         return { success: false, error: `تعذّر حجز أمر الشراء ${order.data.orderNumber} — قد يكون محوّلاً بالفعل أو معدّلاً بالتزامن` };
       }
 
-      const today = new Date().toISOString().split('T')[0];
+      const today = localToday();
       const seq = await getNextDocumentNumber(companyId, 'purchase_invoice');
       if (!seq.success || !seq.number) {
         return { success: false, error: seq.error || 'Failed to generate invoice number' };
@@ -2077,7 +2078,7 @@ export const purchasesApi = {
       const posting = await buildPurchaseReturnPostingStatements(companyId, {
         id: id,
         returnNumber: String(ret.return_number || ''),
-        date: String(ret.date || new Date().toISOString().split('T')[0]),
+        date: String(ret.date || localToday()),
         supplier: String(ret.supplier_name || ''),
         amount: totalAmount,
         discountAmount: 0,

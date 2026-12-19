@@ -1,5 +1,6 @@
 import { getDbAdapter } from '@/core/database/adapters';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import type { JournalEntryLine } from '@/core/utils/journalEntryGenerator';
 
 /**
@@ -50,7 +51,7 @@ export interface JournalEntryInput {
  * hit `invalid input syntax for type timestamp with time zone`.
  */
 export function buildJournalEntryStatement(companyId: string, entry: JournalEntryInput): TxStatement {
-  const date = toDateString(entry.date) ?? new Date().toISOString().split('T')[0];
+  const date = toDateString(entry.date) ?? localToday();
   const valueRows = entry.entries.map((_, idx) => {
     const base = 9 + idx * 4;
     return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
