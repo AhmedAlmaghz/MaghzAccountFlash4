@@ -13,6 +13,7 @@ import { EmployeeSelect } from '@/core/ui/components/smart/fields/EmployeeSelect
 import { WarehouseSelect } from '@/core/ui/components/smart';
 import { ProductUnitSelect } from '@/core/ui/components/smart';
 import { toBaseQty } from '@/core/utils/unitConversion';
+import { localToday } from '@/core/utils/date';
 import { useToastStore } from '@/core/store/toastStore';
 import { useAppStore } from '@/core/store';
 import { useWorkOrdersPaginated, useWorkOrderVariance } from '../hooks/useManufacturing';
@@ -143,7 +144,7 @@ const [completionLines, setCompletionLines] = useState<{ id: string; materialNam
     [batches, bomOutputQuantity]
   );
 
-  const today = useMemo(() => new Date().toISOString().split('T')[0], []);
+  const today = useMemo(() => localToday(), []);
 
   const resetForm = () => {
     setFormData({ orderNumber: '', productId: '', bomId: '', quantity: '1', plannedStartDate: today, plannedEndDate: today, notes: '', batchNumber: '', supervisorId: '' });

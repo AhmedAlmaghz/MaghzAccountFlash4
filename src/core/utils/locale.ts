@@ -6,6 +6,7 @@
  * Kept for backward compatibility with non-React contexts (Electron, scripts).
  */
 import { useAppStore } from '@/core/store';
+import { parseDateValue } from './date';
 
 export const DEFAULT_LOCALE = 'ar-YE';
 
@@ -100,7 +101,7 @@ export function formatCurrencyValue(value: number | string, currency?: string, l
 }
 
 export function formatDateValue(date: Date | string): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  const d = typeof date === 'string' ? parseDateValue(date) : date;
   if (isNaN(d.getTime())) return '-';
   const { calendar, dateFormat } = getSettings();
   const normalizedFormat = normalizeDateFormat(dateFormat);
@@ -123,7 +124,7 @@ export function formatDateValue(date: Date | string): string {
 }
 
 export function formatDateTime(date: Date | string): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
+  const d = typeof date === 'string' ? parseDateValue(date) : date;
   if (isNaN(d.getTime())) return '-';
   const { calendar, dateFormat } = getSettings();
   const normalizedFormat = normalizeDateFormat(dateFormat);

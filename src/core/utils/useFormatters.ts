@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { useSettings } from './useSettings';
 import { useAppStore } from '@/core/store';
 import { formatHumanNumber } from '@/core/reports/formatters';
+import { parseDateValue } from './date';
 
 const DEFAULT_DECIMAL_PLACES = 2;
 const DEFAULT_DATE_FORMAT = 'yyyy-MM-dd';
@@ -120,7 +121,7 @@ export function useFormatters(companyId?: string): Formatters {
     // Guard: null/undefined/empty inputs crash new Date()/getTime — return
     // '-' instead (rows without a date column must not explode the table).
     if (date === null || date === undefined || date === '') return '-';
-    const d = typeof date === 'string' ? new Date(date) : date;
+    const d = typeof date === 'string' ? parseDateValue(date) : date;
     if (isNaN(d.getTime())) return '-';
     try {
       const parts = formatParts(d, false);
@@ -133,7 +134,7 @@ export function useFormatters(companyId?: string): Formatters {
 
   const formatDateTime = useCallback((date: Date | string) => {
     if (date === null || date === undefined || date === '') return '-';
-    const d = typeof date === 'string' ? new Date(date) : date;
+    const d = typeof date === 'string' ? parseDateValue(date) : date;
     if (isNaN(d.getTime())) return '-';
     try {
       const parts = formatParts(d, true);

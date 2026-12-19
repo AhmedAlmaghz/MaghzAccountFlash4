@@ -68,7 +68,23 @@ function readPersisted(tableKey?: string): PersistedState {
   try {
     const raw = localStorage.getItem(STORAGE_PREFIX + tableKey);
     if (!raw) return {};
-    return JSON.parse(raw) as PersistedState;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const p = parsed as Record<string, unknown>;
+    // Sanitize every field: a corrupted/legacy payload must never crash the
+    // table (e.g. `hidden` being a string makes `.filter` throw on render).
+    const hidden = Array.isArray(p.hidden)
+      ? p.hidden.filter((v): v is string => typeof v === 'string')
+      : [];
+    const sortKey = typeof p.sortKey === 'string' ? p.sortKey : null;
+    const sortDir = p.sortDir === 'desc' ? 'desc' : 'asc';
+    const filters: Record<string, string> = {};
+    if (p.filters && typeof p.filters === 'object' && !Array.isArray(p.filters)) {
+      for (const [k, v] of Object.entries(p.filters as Record<string, unknown>)) {
+        if (typeof v === 'string') filters[k] = v;
+      }
+    }
+    return { hidden, sortKey, sortDir, filters };
   } catch {
     return {};
   }

@@ -1,6 +1,7 @@
 import { getDbAdapter } from '@/core/database/adapters';
 import { runTransaction, buildJournalEntryStatement } from '@/core/database/tx';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 
 /**
  * Opening balance accounting (QuickBooks / Odoo style).
@@ -69,7 +70,7 @@ export async function postCustomerOpening(
 ): Promise<EntityOpeningResult> {
   const amount = Math.round(Number(opts.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) return { success: true }; // nothing to post
-  const openingDate = toDateString(opts.openingDate ?? new Date()) || new Date().toISOString().split('T')[0];
+  const openingDate = toDateString(opts.openingDate ?? new Date()) || localToday();
 
   const ar = await findAccountIdByCode(companyId, AR_CODE);
   const obe = await ensureOpeningBalanceEquityAccount(companyId);
@@ -103,7 +104,7 @@ export async function postSupplierOpening(
 ): Promise<EntityOpeningResult> {
   const amount = Math.round(Number(opts.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) return { success: true };
-  const openingDate = toDateString(opts.openingDate ?? new Date()) || new Date().toISOString().split('T')[0];
+  const openingDate = toDateString(opts.openingDate ?? new Date()) || localToday();
 
   const ap = await findAccountIdByCode(companyId, AP_CODE);
   const obe = await ensureOpeningBalanceEquityAccount(companyId);
@@ -137,7 +138,7 @@ export async function postEmployeeOpening(
 ): Promise<EntityOpeningResult> {
   const amount = Math.round(Number(opts.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0) return { success: true };
-  const openingDate = toDateString(opts.openingDate ?? new Date()) || new Date().toISOString().split('T')[0];
+  const openingDate = toDateString(opts.openingDate ?? new Date()) || localToday();
 
   const obe = await ensureOpeningBalanceEquityAccount(companyId);
   if (!obe) return { success: false, error: 'تعذر تجهيز حساب الأرصدة الافتتاحية' };
@@ -189,7 +190,7 @@ export async function postProductStockOpening(
   // toDateString uses LOCAL components (never the UTC-midnight trap).
   const openingDate = toDateString(opts.openingDate ?? new Date())
     || toDateString(new Date())
-    || new Date().toISOString().split('T')[0];
+    || localToday();
 
   const valueAmount = Math.round(Number(opts.costPrice || 0) * qty * 100) / 100;
   if (valueAmount <= 0) return { success: false, error: 'قيمة مخزون أول المدة يجب أن تكون أكبر من صفر (تأكد من سعر التكلفة)' };
@@ -271,7 +272,7 @@ export async function postAccountOpeningBalance(
   if (!Number.isFinite(amount) || amount <= 0) {
     return { success: false, error: 'الرصيد الافتتاحي يجب أن يكون رقماً موجباً' };
   }
-  const openingDate = toDateString(opts.openingDate ?? new Date()) || new Date().toISOString().split('T')[0];
+  const openingDate = toDateString(opts.openingDate ?? new Date()) || localToday();
   const obe = await ensureOpeningBalanceEquityAccount(companyId);
   if (!obe) return { success: false, error: 'تعذر تجهيز حساب الأرصدة الافتتاحية' };
 

@@ -171,8 +171,10 @@ async function measure(api: Record<string, unknown>) {
 function staticCountFor(file: string): number {
   const text = readFileSync(join(process.cwd(), 'src', 'test', 'desktopRawSqlGate.test.ts'), 'utf8');
   const m = new RegExp("'" + file.replace(/[/.]/g, (c) => '\\' + c) + "':\\s*(\\d+)").exec(text);
-  if (!m) throw new Error(file + ' is missing from the static baseline');
-  return Number(m[1]);
+  // A surface that left BASELINE entirely (e.g. accounting/api.ts after
+  // Phase-68) has a static count of 0 — absence means fully migrated, not
+  // "missing". Surfacing 0 here keeps the runtime-vs-static comparison honest.
+  return m ? Number(m[1]) : 0;
 }
 
 describe('the static gate cannot under-report what the runtime observes', () => {
@@ -223,14 +225,9 @@ describe('the static gate cannot under-report what the runtime observes', () => 
     for (const [name, api] of SURFACES) measured[name] = (await measure(api)).raw;
 
     expect(measured).toEqual({
-      accounting: [
-        'deleteAccount',
-        'getTransactions',
-        'updateTransaction', 'deleteTransaction',
-        'postVoucher',
-        'updateReceiptVoucher', 'updatePaymentVoucher',
-        'applyPaymentToInvoice',
-      ],
+      // Phase-58..68 migrations: accounting/api.ts now has ZERO raw methods
+      // (all reads/writes route through typed accounting.* RPCs).
+      accounting: [],
       inventory: [
         'getProductsForSelect', 'updateProduct',
         'completeStockTransfer',
@@ -241,9 +238,10 @@ describe('the static gate cannot under-report what the runtime observes', () => 
       // the probe's malformed arg sets fail fast without touching the
       // adapter. Valid calls still reach raw SQL via loadHrPolicy — counted
       // in desktopRawSqlGate's per-file baseline for hr/api.ts.
+      // 'deleteLeave' removed with Phase-69 (hr.getLeaveById RPC pre-read).
       hr: [
         'deleteEmployee', 'previewPayrollRun', 'deletePayrollRun',
-        'postPayrollRun', 'getLeaveBalances', 'deleteLeave', 'previewEndOfService',
+        'postPayrollRun', 'getLeaveBalances', 'previewEndOfService',
         'payEndOfService', 'deleteEndOfService',
       ],
       manufacturing: [

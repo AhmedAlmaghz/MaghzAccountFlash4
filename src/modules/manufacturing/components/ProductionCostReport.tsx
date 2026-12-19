@@ -6,6 +6,7 @@ import { getDbAdapter } from '@/core/database/adapters';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useFormatters } from '@/core/utils/useFormatters';
+import { localDateString, localToday } from '@/core/utils/date';
 import { exportReportExcel, exportReportPdf, exportReportHtml, useReportBranding, type ReportColumnDef, type ReportSpec } from '@/core/reports';
 
 interface WorkOrderCostRow {
@@ -53,14 +54,14 @@ const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6'];
 
 function getDateRange(preset: string): { start: string; end: string } {
   const now = new Date();
-  const end = now.toISOString().slice(0, 10);
+  const end = localDateString(now);
   if (preset === '30d') {
     const s = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    return { start: s.toISOString().slice(0, 10), end };
+    return { start: localDateString(s), end };
   }
   if (preset === '90d') {
     const s = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-    return { start: s.toISOString().slice(0, 10), end };
+    return { start: localDateString(s), end };
   }
   return { start: '', end: '' };
 }
@@ -335,7 +336,7 @@ export const ProductionCostReport: React.FC = () => {
       rows: rows as unknown as Record<string, unknown>[],
       meta: { title: t('manufacturing.productionCostReport'), direction },
       branding,
-      filename: `production-cost-${new Date().toISOString().slice(0, 10)}`,
+      filename: `production-cost-${localToday()}`,
     };
   };
 

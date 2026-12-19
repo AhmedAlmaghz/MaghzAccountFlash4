@@ -16,6 +16,21 @@ config({ path: path.join(__dirname, '../.env.local') });
 
 let mainWindow;
 
+// Single-instance lock: two copies of the app would run migrations and write
+// local backup/PGlite state concurrently (and fight over safeStorage vaults).
+// A second launch focuses the existing window instead of opening a new one.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+}
+
 // Silent-download bookkeeping for app:downloadUpdate: electron-updater
 // rejects overlapping downloadUpdate() calls, so the main process — not the
 // renderer — owns the in-flight flag plus which version already landed.
@@ -50,11 +65,24 @@ function createWindow() {
 
   // The application never opens untrusted content in its privileged renderer.
   // Block popups and navigation attempts so an external URL cannot inherit this
-  // BrowserWindow's preload bridge.
+  // BrowserWindow's preload bridge. Production allows ONLY the bundled
+  // dist/index.html (any other file: URL is blocked), dev only the Vite origin.
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const prodIndexPath = path.resolve(__dirname, '../dist/index.html');
+  const normPath = (p) => p.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+  const allowedTarget = normPath(prodIndexPath);
+  const isAllowedNavigation = (url) => {
+    try {
+      const parsed = new URL(url);
+      if (isDev) return parsed.origin === 'http://localhost:5173';
+      if (parsed.protocol !== 'file:') return false;
+      return normPath(decodeURIComponent(parsed.pathname)) === allowedTarget;
+    } catch {
+      return false;
+    }
+  };
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    const expected = isDev ? 'http://localhost:5173' : 'file:';
-    if (!url.startsWith(expected)) event.preventDefault();
+    if (!isAllowedNavigation(url)) event.preventDefault();
   });
 
   mainWindow.once('ready-to-show', () => {
@@ -99,6 +127,7 @@ process.on('unhandledRejection', (reason) => {
 });
 
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   // Register PostgreSQL IPC handlers (Drizzle ORM bridge)
   registerDatabaseHandlers();
   registerAuthHandlers();

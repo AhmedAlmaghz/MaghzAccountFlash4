@@ -13,6 +13,7 @@ import { useCurrencies } from '@/core/utils/useCurrencyDisplay';
 import { buildCurrencyBreakdown, type CurrencyBreakdownResult } from '@/core/utils/currencyBreakdown';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { usePermission } from '@/modules/auth/hooks/usePermission';
+import { localDateString } from '@/core/utils/date';
 
 interface SalesLine {
   month: string;
@@ -67,13 +68,13 @@ export const SalesAnalysisReport: React.FC = () => {
       return;
     }
     const now = new Date();
-    setToDate(now.toISOString().split('T')[0]);
+    setToDate(localDateString(now));
     if (preset === '30') {
-      const d = new Date(now); d.setDate(d.getDate() - 30); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now); d.setDate(d.getDate() - 30); setFromDate(localDateString(d));
     } else if (preset === '90') {
-      const d = new Date(now); d.setDate(d.getDate() - 90); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now); d.setDate(d.getDate() - 90); setFromDate(localDateString(d));
     } else if (preset === 'year') {
-      const d = new Date(now.getFullYear(), 0, 1); setFromDate(d.toISOString().split('T')[0]);
+      const d = new Date(now.getFullYear(), 0, 1); setFromDate(localDateString(d));
     }
   }, []);
 

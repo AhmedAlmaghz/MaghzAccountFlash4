@@ -1,5 +1,6 @@
 import type { ToolDefinition } from '../types';
 import { localToday, localMonthStart, localDateParts } from '../engine/dateUtils';
+import { localDateString } from '@/core/utils/date';
 import { guardSqlQuery } from '../security/sqlGuard';
 import { getDbAdapter } from '@/core/database/adapters';
 import { salesApi } from '@/modules/sales/api';
@@ -356,7 +357,7 @@ export const readTools: ToolDefinition[] = [
         prevTo.setDate(prevTo.getDate() - 1);
         const prevFrom = new Date(prevTo);
         prevFrom.setDate(prevFrom.getDate() - daysDiff);
-        const fmt = (d: Date) => d.toISOString().slice(0, 10);
+        const fmt = (d: Date) => localDateString(d);
         const prev = await accountingApi.getProfitLoss(ctx.companyId, fmt(prevFrom), fmt(prevTo));
         if (prev.success && prev.data) {
           const prevRevenue = prev.data.filter((a) => a.type === 'revenue').reduce((s, a) => s + num(a.balance), 0);

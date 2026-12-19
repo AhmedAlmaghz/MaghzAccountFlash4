@@ -12,6 +12,7 @@ import { Can } from '@/core/ui/components/PermissionGate';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { exportToExcel } from '@/core/utils/exportEngine';
+import { localToday } from '@/core/utils/date';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { crmApi } from '../api';
 import { UserSelect } from '@/core/ui/components/smart/fields/UserSelect';
@@ -46,7 +47,7 @@ export const TasksPage: React.FC = () => {
   const [formData, setFormData] = useState({
     title: '',
     description: '',
-    dueDate: new Date().toISOString().split('T')[0],
+    dueDate: localToday(),
     priority: 'medium' as Task['priority'],
     status: 'pending' as Task['status'],
     assignedTo: '',
@@ -62,7 +63,7 @@ export const TasksPage: React.FC = () => {
   const duplicateConfirmedRef = useRef(false);
 
   const resetForm = () => {
-    setFormData({ title: '', description: '', dueDate: new Date().toISOString().split('T')[0], priority: 'medium', status: 'pending', assignedTo: '', leadId: '', opportunityId: '', customerId: '' });
+    setFormData({ title: '', description: '', dueDate: localToday(), priority: 'medium', status: 'pending', assignedTo: '', leadId: '', opportunityId: '', customerId: '' });
     setEditing(null);
   };
 
@@ -181,7 +182,7 @@ export const TasksPage: React.FC = () => {
       dueDate: tk.dueDate || '',
       assignedName: tk.assignedName || tk.assignedTo || '-',
     }));
-    void exportToExcel(data, cols, `tasks_${new Date().toISOString().split('T')[0]}`);
+    void exportToExcel(data, cols, `tasks_${localToday()}`);
   };
 
   const columns = [

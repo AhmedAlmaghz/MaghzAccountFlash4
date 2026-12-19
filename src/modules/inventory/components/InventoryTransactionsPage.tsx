@@ -12,6 +12,7 @@ import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useFormatters } from '@/core/utils/useFormatters';
+import { localToday } from '@/core/utils/date';
 import type { InventoryTransaction } from '../types';
 
 const TYPE_CONFIG: Record<string, { label: string; color: string; icon: typeof TrendingUp }> = {
@@ -33,7 +34,7 @@ export const InventoryTransactionsPage: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<Partial<InventoryTransaction>>({
-    date: new Date().toISOString().split('T')[0],
+    date: localToday(),
     type: 'in',
   });
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -61,7 +62,7 @@ export const InventoryTransactionsPage: React.FC = () => {
   const hasFilters = !!(search || typeFilter);
 
   const resetForm = useCallback(() => {
-    setForm({ date: new Date().toISOString().split('T')[0], type: 'in' });
+    setForm({ date: localToday(), type: 'in' });
   }, []);
 
   const closeModal = useCallback(() => {
@@ -82,7 +83,7 @@ export const InventoryTransactionsPage: React.FC = () => {
     try {
       const result = await create({
         companyId: activeCompany.id,
-        date: form.date || new Date().toISOString().split('T')[0],
+        date: form.date || localToday(),
         type: form.type || 'in',
         productId: form.productId,
         warehouseId: form.warehouseId,
@@ -119,7 +120,7 @@ export const InventoryTransactionsPage: React.FC = () => {
         { key: 'quantity', header: t('inventory.quantity'), width: 10 },
         { key: 'reference', header: t('inventory.reference'), width: 16 },
       ],
-      `inventory-transactions-${new Date().toISOString().split('T')[0]}`,
+      `inventory-transactions-${localToday()}`,
     );
   };
 
@@ -134,7 +135,7 @@ export const InventoryTransactionsPage: React.FC = () => {
         { key: 'quantity', header: t('inventory.quantity') },
         { key: 'reference', header: t('inventory.reference') },
       ],
-      `inventory-transactions-${new Date().toISOString().split('T')[0]}`,
+      `inventory-transactions-${localToday()}`,
       { title: t('inventory.transactions.title'), subtitle: activeCompany?.name, rtl: true },
     );
   };

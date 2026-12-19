@@ -16,6 +16,7 @@ import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useFormatters } from '@/core/utils/useFormatters';
+import { localToday } from '@/core/utils/date';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import type { StockItem, StockTransfer } from '../types';
 
@@ -46,7 +47,7 @@ export const StockPage: React.FC = () => {
     quantity: '',
     transferUnitId: '',
     transferUnitFactor: 1,
-    date: new Date().toISOString().split('T')[0],
+    date: localToday(),
     transferNumber: '',
     reference: '',
     notes: '',
@@ -125,7 +126,7 @@ export const StockPage: React.FC = () => {
       quantity: '',
       transferUnitId: '',
       transferUnitFactor: 1,
-      date: new Date().toISOString().split('T')[0],
+      date: localToday(),
       transferNumber: '',
       reference: '',
       notes: '',
@@ -208,7 +209,7 @@ export const StockPage: React.FC = () => {
         { key: 'minStockAlert', header: t('inventory.minStock'), width: 12 },
         { key: 'costPrice', header: t('inventory.costPrice'), width: 12 },
       ],
-      `stock_${new Date().toISOString().split('T')[0]}`,
+      `stock_${localToday()}`,
     );
   };
 
@@ -226,7 +227,7 @@ export const StockPage: React.FC = () => {
         { key: 'warehouseName', header: t('inventory.warehouse.label') },
         { key: 'quantity', header: t('inventory.quantity') },
       ],
-      `stock_${new Date().toISOString().split('T')[0]}`,
+      `stock_${localToday()}`,
       { title: t('inventory.stock.title'), rtl: true, companyName: activeCompany?.name },
     );
   };

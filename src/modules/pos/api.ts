@@ -1,6 +1,7 @@
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { mapRows } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { resolveExistingUserId, safeUserId } from '@/core/utils/userIdValidator';
 import { validateInput, companyIdSchema, posCheckoutSchema, openPosShiftSchema, closePosShiftSchema } from '@/core/utils/validation';
@@ -471,7 +472,7 @@ export const posApi = {
       const validation = validateInput(closePosShiftSchema, { id: shiftId, companyId, countedAmount });
       if (!validation.success) return { success: false, error: validation.error };
       const adapter = await getDbAdapter();
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localToday();
       // Phase 5: closing posts into today — a closed fiscal year locks the
       // whole close (a stranded open shift is an operational error the
       // message names, not a silent report-only close).
@@ -758,13 +759,13 @@ export const posApi = {
 
       // Phase 3: POS posts dated today — closed tax periods reject it.
       const { assertPeriodOpen: assertPosPeriod } = await import('@/modules/tax/engine');
-      const posGate = await assertPosPeriod(input.companyId, new Date().toISOString().split('T')[0], adapter);
+      const posGate = await assertPosPeriod(input.companyId, localToday(), adapter);
       if (!posGate.open) {
         return { success: false, error: `الفترة الضريبية مغلقة (${posGate.period.startDate} – ${posGate.period.endDate}) — لا يمكن الترحيل بتاريخ داخلها` };
       }
       // Phase 5: a closed fiscal year locks its dates for every posting path.
       const { assertAccountingPeriodOpen: assertFiscalPos } = await import('@/modules/accounting/yearEnd');
-      const fiscalPosGate = await assertFiscalPos(input.companyId, new Date().toISOString().split('T')[0], adapter);
+      const fiscalPosGate = await assertFiscalPos(input.companyId, localToday(), adapter);
       if (!fiscalPosGate.open) {
         return { success: false, error: `السنة المالية ${fiscalPosGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
@@ -809,7 +810,7 @@ export const posApi = {
 
       const safeUser = await resolveExistingUserId(adapter, userId, input.companyId);
       const invoiceId = crypto.randomUUID();
-      const date = new Date().toISOString().split('T')[0];
+      const date = localToday();
       const currencyCode = input.currencyCode || YER_CODE;
       // payment_type drives existing lists/badges: full cash = 'cash' (fully
       // paid at post — salesApi semantics), any credit part = 'credit'.

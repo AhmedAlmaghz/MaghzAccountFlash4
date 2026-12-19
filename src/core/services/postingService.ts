@@ -11,6 +11,7 @@
 
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { resolveExistingUserId } from '@/core/utils/userIdValidator';
+import { localToday } from '@/core/utils/date';
 import { postSalesInvoice, postSalesReturn, postPurchaseInvoice, postPurchaseReturn } from '@/core/utils/journalEntryGenerator';
 import { logAudit } from '@/core/utils/auditLogger';
 import { ok, fail, type ServiceResult } from './errors';
@@ -135,7 +136,7 @@ export async function postSalesInvoiceAtomic(
   try {
     const jeResult = await postSalesInvoice(ctx.companyId, {
       invoiceNumber: String(inv.invoice_number || ''),
-      date: String(inv.date || new Date().toISOString().split('T')[0]),
+      date: String(inv.date || localToday()),
       customerId,
       subtotal: Number(inv.subtotal) || 0,
       vatAmount: Number(inv.vat_amount) || 0,
@@ -262,7 +263,7 @@ export async function postSalesReturnAtomic(
     const jeResult = await postSalesReturn(ctx.companyId, {
       id: input.id,
       returnNumber: String(ret.return_number || ''),
-      date: String(ret.date || new Date().toISOString().split('T')[0]),
+      date: String(ret.date || localToday()),
       customer: String(ret.customer_name || ''),
       amount: totalAmount,
     });
@@ -385,7 +386,7 @@ export async function postPurchaseInvoiceAtomic(
   try {
     const jeResult = await postPurchaseInvoice(ctx.companyId, {
       invoiceNumber: String(inv.invoice_number || ''),
-      date: String(inv.date || new Date().toISOString().split('T')[0]),
+      date: String(inv.date || localToday()),
       supplierId,
       subtotal: Number(inv.subtotal) || 0,
       vatAmount: Number(inv.vat_amount) || 0,
@@ -508,7 +509,7 @@ export async function postPurchaseReturnAtomic(
     const jeResult = await postPurchaseReturn(ctx.companyId, {
       id: input.id,
       returnNumber: String(ret.return_number || ''),
-      date: String(ret.date || new Date().toISOString().split('T')[0]),
+      date: String(ret.date || localToday()),
       supplier: String(ret.supplier_name || ''),
       amount: totalAmount,
     });

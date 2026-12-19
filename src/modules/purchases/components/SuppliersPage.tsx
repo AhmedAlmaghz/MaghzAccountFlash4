@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, FileText, Phone, Mail, MapPin, Hash, Info, Clock, Wallet, Truck, UserCheck, Receipt, AlertCircle } from 'lucide-react';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { logAudit } from '@/core/utils/auditLogger';
+import { localToday } from '@/core/utils/date';
 import { Card, Button, Modal, Input, Pagination, DynamicTable, Badge, PageHeader, FilterBar } from '@/core/ui/components';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { DuplicateWarningDialog } from '@/core/ui/components/DuplicateWarningDialog';
@@ -244,7 +245,7 @@ export const SuppliersPage: React.FC = () => {
         printDocument({
           type: 'statement',
           docNumber: s.code || s.id.slice(0, 8),
-          date: new Date().toISOString().split('T')[0],
+          date: localToday(),
           partyName: s.name,
           partyLabel: t('purchases.supplier.name'),
           partyTaxNumber: s.taxNumber,

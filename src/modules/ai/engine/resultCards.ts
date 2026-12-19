@@ -336,10 +336,9 @@ export function compactToolResultForLlm(result: unknown): string {
     for (const [key, rows] of overflow) {
       const compact = compactRowList(rows);
       if (!compact) continue;
-      // Reserve room by estimating the rest of the payload with this array empty.
+      // Estimate the rest of the payload with this array empty.
       const probe = { ...compactedBase, [key]: [] };
       const probeJson = stringifyForBudget(probe) ?? '';
-      const room = TOOL_RESULT_MAX_CHARS - probeJson.length - key.length - 120;
       let fitted = compact.value;
       if (compact.meta) {
         const metaJson = stringifyForBudget({ ...compact.meta, [key]: [] }) ?? '';

@@ -28,6 +28,7 @@ import { Badge } from '@/core/ui/components/Badge';
 import { useCustomersPaginated, useCustomerStatement, useCustomerArAging } from '../hooks/useSales';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
+import { localToday } from '@/core/utils/date';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { printDocument } from '@/core/utils/printDocument';
@@ -277,7 +278,7 @@ export const CustomersPage: React.FC = () => {
       printDocument({
         type: 'statement',
         docNumber: c.code || c.id.slice(0, 8),
-        date: new Date().toISOString().split('T')[0],
+        date: localToday(),
         partyName: c.name,
         partyLabel: t('sales.customer.title'),
         partyTaxNumber: c.taxNumber,
@@ -320,7 +321,7 @@ export const CustomersPage: React.FC = () => {
         isActive: c.isActive ? t('settings.common.active') : t('settings.common.inactive'),
       })),
       cols,
-      `customers_${new Date().toISOString().split('T')[0]}`,
+      `customers_${localToday()}`,
     );
   }, [customers, t]);
 
@@ -339,7 +340,7 @@ export const CustomersPage: React.FC = () => {
         isActive: c.isActive ? t('settings.common.active') : t('settings.common.inactive'),
       })),
       cols,
-      `customers_${new Date().toISOString().split('T')[0]}`,
+      `customers_${localToday()}`,
       { title: t('sales.customers'), rtl: true, companyName: activeCompany?.name },
     );
   }, [customers, t, formatCurrency, activeCompany?.name]);

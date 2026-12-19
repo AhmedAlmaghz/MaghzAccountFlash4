@@ -15,6 +15,7 @@ import { Can } from '@/core/ui/components/PermissionGate';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useFormatters } from '@/core/utils/useFormatters';
+import { localToday } from '@/core/utils/date';
 import { crmApi } from '../api';
 import { exportToExcel } from '@/core/utils/exportEngine';
 import { UserSelect } from '@/core/ui/components/smart/fields/UserSelect';
@@ -61,7 +62,7 @@ export const LeadsPage: React.FC = () => {
     type: 'call' as Activity['type'],
     subject: '',
     description: '',
-    activityDate: new Date().toISOString().split('T')[0],
+    activityDate: localToday(),
   });
   const [convertForm, setConvertForm] = useState({
     address: '',
@@ -223,7 +224,7 @@ export const LeadsPage: React.FC = () => {
     if (res?.success) {
       setIsActivityOpen(false);
       setSelectedLead(null);
-      setActivityForm({ type: 'call', subject: '', description: '', activityDate: new Date().toISOString().split('T')[0] });
+      setActivityForm({ type: 'call', subject: '', description: '', activityDate: localToday() });
       addToast('success', t('crm.activity.created'));
     } else {
       addToast('error', res?.error || t('error'));
@@ -291,7 +292,7 @@ export const LeadsPage: React.FC = () => {
       status: t(`crm.status.${l.status}`),
       estimatedValue: l.estimatedValue || 0,
     }));
-    void exportToExcel(data, cols, `leads_${new Date().toISOString().split('T')[0]}`);
+    void exportToExcel(data, cols, `leads_${localToday()}`);
   };
 
   const ratingColor = (rating: Lead['rating']) => {

@@ -1,5 +1,6 @@
 import type { DbAdapter } from '@/core/database/adapters/types';
 import { toDateString } from '@/core/utils/mapPgRow';
+import { localToday } from '@/core/utils/date';
 
 export interface AgingBucket {
   label: string;
@@ -255,7 +256,7 @@ export function aggregateSupplierAging(
  * (same policy as `localToday()` in AccountingService).
  */
 export function todayIso(): string {
-  return toDateString(new Date()) ?? new Date().toISOString().split('T')[0];
+  return toDateString(new Date()) ?? localToday();
 }
 
 export function parseOutstandingRows(result: { rows?: unknown[] } | Awaited<ReturnType<DbAdapter['query']>>): OutstandingRow[] {
