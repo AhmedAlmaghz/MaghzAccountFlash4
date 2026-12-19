@@ -19,6 +19,10 @@
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https://github.com/AhmedAlmaghz/MaghzAccountFlash4&project-name=maghz-erp&repository-name=maghz-erp)
 [![التوثيق](https://img.shields.io/badge/📘_دليل_المستخدم-17_قسماً-0ea5e9?style=for-the-badge)](./Docs/README.md)
 
+<br />
+
+**اللغة:** [English](./README.en.md) · **العربية**
+
 </div>
 
 ---
@@ -252,7 +256,7 @@ npm run electron:build
 | المرجع | المحتوى |
 |---|---|
 | [`Docs/`](./Docs/README.md) | دليل المستخدم الكامل — 17 قسماً + ملاحق، بالعربية والإنجليزية، مع لقطات شاشة |
-| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | سجل الإصدارات التفصيلي حتى v0.82.3 |
+| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | سجل الإصدارات التفصيلي حتى v0.82.4 |
 | [`AGENTS.md`](./AGENTS.md) | المرجع المعماري وقواعد التعديل للوكلاء والمطوّرين |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | البنية والتدفقات التقنية |
 | [`AI_OVERVIEW.md`](./AI_OVERVIEW.md) | خريطة وكيل مغزى: الأدوات، الحرّاس، الدفعات، العقود |
@@ -279,7 +283,7 @@ npm run electron:build
 
 <br />
 
-**MaghzERP v0.82.3** — صُنع بعناية للمحاسب العربي · MaghzAI © 2026 · جميع الحقوق محفوظة
+**MaghzERP v0.82.4** — صُنع بعناية للمحاسب العربي · MaghzAI © 2026 · جميع الحقوق محفوظة
 
 <sub>هذا المشروع خاص. الكود والوثائق مملوكة لصاحب المشروع ولا يجوز إعادة توزيعها دون إذن.</sub>
 

@@ -233,8 +233,9 @@ for (const file of files) {
 // explicit prose claims are stamped here:
 //   - the footer "**MaghzERP vX.Y.Z**"
 //   - the CHANGELOG index line "... حتى vX.Y.Z"
-const readmeFile = path.join(ROOT, 'README.md');
-if (fs.existsSync(readmeFile)) {
+for (const readmeName of ['README.md', 'README.en.md']) {
+  const readmeFile = path.join(ROOT, readmeName);
+  if (!fs.existsSync(readmeFile)) continue;
   const original = fs.readFileSync(readmeFile, 'utf8');
   const lines = original.split('\n');
   let changed = false;
@@ -252,7 +253,7 @@ if (fs.existsSync(readmeFile)) {
     }
   }
   if (changed) {
-    touched.push('README.md');
+    touched.push(readmeName);
     if (!DRY) fs.writeFileSync(readmeFile, lines.join('\n'), 'utf8');
   }
 }

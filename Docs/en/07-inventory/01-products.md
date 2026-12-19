@@ -6,7 +6,7 @@ slug: "en/07-inventory/01-products"
 group: "Inventory"
 language: "en"
 created: 2026-09-12
-version: "0.82.3"
+version: "0.82.4"
 author: "Ahmed Almaghz"
 ---
 
