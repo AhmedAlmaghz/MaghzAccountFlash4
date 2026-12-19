@@ -43,6 +43,13 @@ const ALWAYS_ON_TOOLS: readonly string[] = [
   'ai.classify_document',
   'ai.enqueue_batch',
   'ai.preview_batch',
+  // Long-list draft protocol (rule 46): these three MUST be advertised every
+  // cycle. They were registered + allowlisted but missing from ALWAYS_ON, so
+  // the model never saw their schemas: long lists fell back to one oversized
+  // enqueue (truncated args) or multiple split batches/leftover drafts.
+  'ai.plan_batch',
+  'ai.append_batch',
+  'ai.commit_batch',
   'ai.resume_batch',
   'ai.clear_queue',
   // Pinned facts: referenced by prompt rules 50 and previously never
@@ -236,6 +243,16 @@ const DOMAIN_GROUPS: readonly DomainGroup[] = [
       'أرباح', 'خسائر', 'تدفق نقدي', 'تدفقات', 'سند', 'سندات', 'قبض', 'صرف',
       'مصروف', 'مصروفات', 'رصيد', 'أرصدة', 'ضريبة', 'ضريبة القيمة المضافة', 'vat',
       'مراكز', 'تحليل مالي', 'كشف حساب', 'صافي',
+      // Fixed-asset / year-end intent (audit 2026-12-19): depreciation and
+      // fiscal-year close are accounting.* tools, but these keywords lived
+      // ONLY in the tax group (prefixes ['tax.']) — "شغّل إهلاك الأصول ثم
+      // الإقفال السنوي" routed tax.* and left accounting.run_depreciation /
+      // close_fiscal_year invisible. Adding the vocabulary here routes the
+      // accounting family too (separate round-robin bucket; the key tools
+      // are additionally pinned via FIXED_ASSET_PINNED_TOOLS below).
+      'إهلاك', 'الإهلاك', 'إقفال', 'الإقفال', 'سنة مالية', 'أصل ثابت', 'أصول ثابتة',
+      'استبعاد', 'إعادة تقييم', 'depreciation', 'depreciate', 'year-end', 'fiscal',
+      'revalue',
     ],
   },
   {
@@ -357,6 +374,23 @@ const MOVEMENT_PINNED_TOOLS: readonly string[] = [
 ];
 const MOVEMENT_PIN_RE = /حركه|حركات|كشف/;
 
+/**
+ * Fixed-asset / year-end tools are registered deep inside the accounting
+ * family (writeTools/accounting.ts) and the fixed-asset family is registered
+ * late, so the 48-cap slice dropped them whenever tax + accounting + always-on
+ * overflowed. Pin the tools the intent explicitly needs to tier 1.
+ */
+const FIXED_ASSET_PINNED_TOOLS: readonly string[] = [
+  'accounting.run_depreciation',
+  'accounting.preview_depreciation',
+  'accounting.close_fiscal_year',
+  'accounting.list_fixed_assets',
+  'accounting.fixed_assets_summary',
+  'accounting.create_fixed_asset',
+  'accounting.dispose_fixed_asset',
+];
+const FIXED_ASSET_PIN_RE = /اهلاك|اقفال|سنه ماليه|depreciation|depreciate|year-end|fiscal|اصل ثابت|اصول ثابته|استبعاد|اعاده تقييم/;
+
 /** Compute the routed tool set for a cycle. */
 export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: ReadonlySet<string> = new Set()): RoutedTools {
   const visible = getVisibleTools();
@@ -417,8 +451,14 @@ export function routeToolsForCycle(messages: LlmMessage[], extraToolNames: Reado
   // tools sat in the lowest tier and the 48-cap dropped the very tool the
   // model had just asked for — the loop behind the 2026-12-15 transcript.
   const adaptiveSet = new Set<string>([...extraToolNames, ...recentCalled]);
-  if (MOVEMENT_PIN_RE.test(normalizeArabic(intentText))) {
+  const normalizedIntent = normalizeArabic(intentText);
+  if (MOVEMENT_PIN_RE.test(normalizedIntent)) {
     for (const pin of MOVEMENT_PINNED_TOOLS) {
+      if (visibleByName.has(pin)) { selected.add(pin); adaptiveSet.add(pin); }
+    }
+  }
+  if (FIXED_ASSET_PIN_RE.test(normalizedIntent)) {
+    for (const pin of FIXED_ASSET_PINNED_TOOLS) {
       if (visibleByName.has(pin)) { selected.add(pin); adaptiveSet.add(pin); }
     }
   }

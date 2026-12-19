@@ -115,14 +115,16 @@ export async function runBatchToCompletion(
     );
     // Named failures in the message itself — composition in batchQueue.
     const finalContent = composeBatchFinalContent(final, line);
-    deps.addMessage({
-      role: 'assistant',
-      kind: final.status === 'done' ? 'text' : 'error',
-      content: finalContent,
-    });
-    // Harness memory: mirror the UI message into the LLM history so the
-    // next "استمر" builds on the true completion state.
-    deps.pushHistoryAssistant(finalContent);
+    // No duplicate bubble: the approval card already shows the progress/result
+    // and the model receives the full batchOutcome tool result next. Adding a
+    // separate assistant message here printed the same summary twice (card +
+    // bubble + model reply) and injected an assistant turn BEFORE the pending
+    // tool result, breaking the wire order. Resumed runs (no card) update the
+    // existing progress message in place instead of appending a second one.
+    if (!deps.hasCard(messageId)) {
+      deps.updateMessageContent(messageId, finalContent);
+      deps.pushHistoryAssistant(finalContent);
+    }
     // Task ledger: finished batches enter memory with executed entities
     // and idempotency keys (same item verbatim never re-runs later).
     try {

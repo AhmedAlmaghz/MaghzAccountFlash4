@@ -54,13 +54,14 @@ describe('ToolCallCard (Stage-3 component gate)', () => {
     expect(screen.getByText(/cust-1/)).toBeInTheDocument();
   });
 
-  it('renders result summary for finished calls', () => {
+  it('renders result summary for finished calls without expanding (results are never hidden)', () => {
     render(
       <ToolCallCard
         toolCall={makeCall({ status: 'success', resultSummary: 'تم إنشاء الفاتورة INV-0001' })}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /التفاصيل|عرض|إظهار/i }));
     expect(screen.getByText(/INV-0001/)).toBeInTheDocument();
+    // The raw args stay behind the details toggle.
+    expect(screen.queryByText('sales.create_invoice')).not.toBeInTheDocument();
   });
 });

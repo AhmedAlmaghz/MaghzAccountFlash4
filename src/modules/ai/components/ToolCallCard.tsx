@@ -159,6 +159,21 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall, onConfirm }: 
         </div>
       )}
 
+      {/* Result — ALWAYS visible once available. Previously the result lived
+          only inside the collapsed "details" panel: the model repeated the
+          data in chat while the actual tool result stayed hidden behind an
+          expand click. Scroll-capped so large tables never flood the chat. */}
+      {formattedResult && !isPending && !isExecuting && (
+        <div className="px-3 py-2 border-t border-black/5 dark:border-white/10">
+          <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
+            {t('ai.card.result')}
+          </div>
+          <div className="text-[11px] leading-relaxed text-zinc-800 dark:text-zinc-200 max-h-64 overflow-y-auto">
+            {formattedResult}
+          </div>
+        </div>
+      )}
+
       {/* Expanded details */}
       {expanded && (
         <div className="px-3 pb-2 border-t border-black/10 dark:border-white/10">
@@ -173,14 +188,6 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall, onConfirm }: 
                 <pre className="mt-1 p-2 rounded-lg bg-zinc-950/5 dark:bg-white/10 text-[11px] font-mono overflow-x-auto text-zinc-800 dark:text-zinc-200">
                   {JSON.stringify(toolCall.args, null, 2)}
                 </pre>
-              </div>
-            )}
-            {toolCall.resultSummary && (
-              <div>
-                <span className="font-medium text-zinc-600 dark:text-zinc-400">{t('ai.card.result')} </span>
-                <div className="mt-1 text-zinc-800 dark:text-zinc-200 text-[11px] leading-relaxed">
-                  {formattedResult}
-                </div>
               </div>
             )}
           </div>

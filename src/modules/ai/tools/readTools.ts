@@ -116,16 +116,24 @@ export const readTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'], description: 'تصفية حسب الحالة (اختياري)' },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 50)' },
+        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 200) — ارفعه لرؤية كل النتائج' },
+        page: { type: 'number', description: 'رقم الصفحة (افتراضي 1) — استخدمه مع limit لاستكمال ما بعد الحد الأقصى' },
       },
     },
     execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 50); // Phase-6: register twins merged (cap was 50 there)
+      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 200);
+      const page = Math.max(1, Math.floor(num(args.page) || 1));
       const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await salesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
+      const res = await salesApi.getInvoicesPaginated(ctx.companyId, page, limit, { status });
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
+      const total = Number(res.data.total) || res.data.items.length;
+      const shown = res.data.items.length;
       return {
-        total: res.data.total,
+        total,
+        returned: shown,
+        page,
+        hasMore: page * limit < total,
+        ...(page * limit < total ? { nextPage: page + 1 } : {}),
         invoices: res.data.items.map((i) => ({
           id: i.id,
           number: i.invoiceNumber,
@@ -232,16 +240,23 @@ export const readTools: ToolDefinition[] = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['draft', 'posted', 'paid', 'partially_paid', 'cancelled'] },
-        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 50)' },
+        limit: { type: 'number', description: 'عدد النتائج (افتراضي 10، أقصى 200) — ارفعه لرؤية كل النتائج' },
+        page: { type: 'number', description: 'رقم الصفحة (افتراضي 1)' },
       },
     },
     execute: async (args, ctx) => {
-      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 50); // Phase-6: register twins merged (cap was 50 there)
+      const limit = Math.min(Math.max(num(args.limit) || 10, 1), 200);
+      const page = Math.max(1, Math.floor(num(args.page) || 1));
       const status = typeof args.status === 'string' && args.status ? args.status : undefined;
-      const res = await purchasesApi.getInvoicesPaginated(ctx.companyId, 1, limit, { status });
+      const res = await purchasesApi.getInvoicesPaginated(ctx.companyId, page, limit, { status });
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الفواتير' };
+      const total = Number(res.data.total) || res.data.items.length;
       return {
-        total: res.data.total,
+        total,
+        returned: res.data.items.length,
+        page,
+        hasMore: page * limit < total,
+        ...(page * limit < total ? { nextPage: page + 1 } : {}),
         invoices: res.data.items.map((i) => ({
           id: i.id,
           number: i.invoiceNumber,

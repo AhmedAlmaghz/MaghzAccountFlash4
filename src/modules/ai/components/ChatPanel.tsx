@@ -203,7 +203,9 @@ export function ChatPanel() {
   const [resumable, setResumable] = useState<JobBatchSummary[]>([]);
   const [resumeDismissed, setResumeDismissed] = useState(false);
   useEffect(() => {
-    if (!companyId) return;
+    // Re-evaluate when a run finishes: a completed batch must disappear from
+    // the resumable banner (and a genuinely resumable one appears promptly).
+    if (!companyId || isProcessing) return;
     let cancelled = false;
     void findResumableBatches().then((list) => {
       // Hide batches this renderer already drives — resuming those would
@@ -213,7 +215,7 @@ export function ChatPanel() {
     return () => {
       cancelled = true;
     };
-  }, [companyId]);
+  }, [companyId, isProcessing]);
   const handleResumeBatch = useCallback(async (batchId: string) => {
     setResumable((prev) => prev.filter((b) => b.id !== batchId));
     await engine.resumeBatchById(batchId);

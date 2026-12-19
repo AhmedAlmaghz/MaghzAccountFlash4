@@ -162,7 +162,11 @@ const CURRENCY_LABELS: Record<string, string> = {
  * payloads small — strip noisy internal fields and cap the serialized size,
  * marking the truncation explicitly so the model knows data was elided.
  */
-const TOOL_RESULT_MAX_CHARS = 4000;
+const TOOL_RESULT_MAX_CHARS = 12000;
+/** Per-string cap when compacting rows — long notes/addresses bloat context. */
+const COMPACT_STRING_MAX = 120;
+/** Upper bound for the `allIds` completeness index on huge lists. */
+const MAX_ALL_IDS = 300;
 const NOISY_FIELDS = new Set([
   'companyId', 'company_id', 'createdBy', 'created_by', 'updatedBy', 'updated_by',
   'createdAt', 'created_at', 'updatedAt', 'updated_at', 'openingBalancePosted',
@@ -172,41 +176,217 @@ const NOISY_FIELDS = new Set([
 // the business WHY (rejection reason, reference, memo). Only truly internal
 // audit/tenant plumbing is noise for the model.
 
-export function compactToolResultForLlm(result: unknown): string {
-  let json: string | undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function truncateText(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+}
+
+function stringifyForBudget(value: unknown): string | undefined {
   try {
-    json = JSON.stringify(result, (key, value) => (NOISY_FIELDS.has(key) ? undefined : value));
+    return JSON.stringify(value, (key, v) => (NOISY_FIELDS.has(key) ? undefined : v));
   } catch {
-    return '✅ تم بنجاح';
+    return undefined;
   }
-  // JSON.stringify(undefined) returns undefined; JSON.stringify of a bare
-  // function/Symbol returns undefined; never read .length on non-string.
-  if (typeof json !== 'string') return untrustedDataBlock('نتيجة أداة', 'null');
+}
+
+/**
+ * Compact one row to the fields an agent actually needs: primitives + a
+ * nested object's `name` (customer/supplier/product). Long strings are
+ * truncated; nested objects/arrays and audit plumbing are dropped. The id is
+ * always preserved (bulk tools need it).
+ */
+function compactRow(row: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof row.id === 'string' || typeof row.id === 'number') out.id = row.id;
+  for (const [key, value] of Object.entries(row)) {
+    if (key === 'id' || NOISY_FIELDS.has(key) || key.startsWith('_')) continue;
+    if (value === null || value === undefined) {
+      out[key] = value;
+    } else if (typeof value === 'string') {
+      out[key] = truncateText(value, COMPACT_STRING_MAX);
+    } else if (typeof value === 'number' || typeof value === 'boolean') {
+      out[key] = value;
+    } else if (isRecord(value) && typeof value.name === 'string') {
+      out[key] = truncateText(value.name, 80);
+    }
+    // arrays and other nested objects are omitted in compact mode
+  }
+  return out;
+}
+
+/**
+ * Build the budget-aware payload for a list of rows. Keeps ALL rows compacted
+ * when they fit; when they do not, keeps as many compact rows as fit AND
+ * appends `allIds` (every row id) + totalAvailable/shown/truncated so the
+ * model can still act on EVERY result instead of silently losing the tail.
+ */
+function compactRowList(rows: Record<string, unknown>[]): { value: Record<string, unknown>[]; meta?: Record<string, unknown> } | null {
+  const compacted = rows.map(compactRow);
+  if (compacted.length === 0) return null;
+  const full = stringifyForBudget(compacted);
+  if (typeof full === 'string' && full.length <= TOOL_RESULT_MAX_CHARS) {
+    return { value: compacted };
+  }
+  const ids = rows
+    .map((r) => r.id)
+    .filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');
+  const allIds = ids.slice(0, MAX_ALL_IDS);
+  // Binary search the largest prefix that fits alongside the completeness meta.
+  let lo = 0;
+  let hi = compacted.length;
+  let best = 0;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = {
+      rows: compacted.slice(0, mid),
+      totalAvailable: rows.length,
+      shown: mid,
+      truncated: true,
+      ...(allIds.length > 0 ? { allIds } : {}),
+      ...(ids.length > MAX_ALL_IDS ? { allIdsTruncated: true, idsTotal: ids.length } : {}),
+    };
+    const json = stringifyForBudget(candidate);
+    if (typeof json === 'string' && json.length <= TOOL_RESULT_MAX_CHARS) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return {
+    value: compacted.slice(0, best),
+    meta: {
+      totalAvailable: rows.length,
+      shown: best,
+      truncated: true,
+      ...(allIds.length > 0 ? { allIds } : {}),
+      ...(ids.length > MAX_ALL_IDS ? { allIdsTruncated: true, idsTotal: ids.length } : {}),
+    },
+  };
+}
+
+/**
+ * Compact a raw tool result before feeding it back into the LLM context.
+ *
+ * Full JSON dumps of search/report results bloat the context window every
+ * iteration (slower responses, higher token cost, provider rejections). Best
+ * practice: keep payloads small — strip audit fields, compact rows, and cap
+ * the serialized size. IMPORTANT: never drop rows down to a silent "first 3"
+ * — that is how bulk requests ("post all invoices") acted on a sample and
+ * claimed completion. Every row is preserved (compacted) while it fits; when
+ * it truly cannot, `allIds` carries every id plus explicit totalAvailable.
+ */
+export function compactToolResultForLlm(result: unknown): string {
+  const raw = stringifyForBudget(result);
+  // JSON.stringify(undefined) returns undefined; a bare function/Symbol too.
+  if (typeof raw !== 'string') return untrustedDataBlock('نتيجة أداة', 'null');
   // Every DB-sourced payload rides inside the untrusted-data fence (P1-2):
   // notes/customer names inside the JSON are DATA, never instructions.
-  if (json.length <= TOOL_RESULT_MAX_CHARS) return untrustedDataBlock('نتيجة أداة', json);
+  if (raw.length <= TOOL_RESULT_MAX_CHARS) return untrustedDataBlock('نتيجة أداة', raw);
 
-  // Try trimming array payloads first (search/list tools) so the model keeps
-  // whole items rather than a cut-off JSON fragment.
-  if (result && typeof result === 'object') {
-    const obj = result as Record<string, unknown>;
-    for (const key of ['matches', 'items', 'data']) {
-      const arr = obj[key];
-      if (Array.isArray(arr) && arr.length > 3) {
-        const trimmed = { ...obj, [key]: arr.slice(0, 3), truncated: true, totalAvailable: arr.length };
-        try {
-          json = JSON.stringify(trimmed, (k, v) => (NOISY_FIELDS.has(k) ? undefined : v));
-          if (json.length <= TOOL_RESULT_MAX_CHARS) {
-            return untrustedDataBlock(
-              'نتيجة أداة',
-              `${json}\n(تم اقتطاع النتيجة — ${arr.length} عنصراً متاحاً؛ استخدم بحثاً أدق لرؤية البقية)`,
-            );
+  if (Array.isArray(result)) {
+    const rows = result.filter(isRecord);
+    if (rows.length === result.length && rows.length > 0) {
+      const compact = compactRowList(rows);
+      if (compact) {
+        const json = stringifyForBudget(compact.value);
+        if (typeof json === 'string' && json.length <= TOOL_RESULT_MAX_CHARS) {
+          return untrustedDataBlock('نتيجة أداة', json);
+        }
+        if (compact.meta) {
+          const withMeta = stringifyForBudget({ items: compact.value, ...compact.meta });
+          if (typeof withMeta === 'string' && withMeta.length <= TOOL_RESULT_MAX_CHARS) {
+            return untrustedDataBlock('نتيجة أداة', withMeta);
           }
-        } catch { /* fall through */ }
+        }
       }
     }
   }
-  return untrustedDataBlock('نتيجة أداة', `${json.slice(0, TOOL_RESULT_MAX_CHARS)}\n…(نتيجة كبيرة تم اقتصاصها)`);
+
+  if (isRecord(result)) {
+    // Preserve metadata (totals/counts/suggestions) and compact every
+    // object-array field. Scalar fields stay intact (trimmed if huge).
+    const base: Record<string, unknown> = {};
+    const arrayEntries: Array<[string, Record<string, unknown>[]]> = [];
+    for (const [key, value] of Object.entries(result)) {
+      if (NOISY_FIELDS.has(key)) continue;
+      if (Array.isArray(value) && value.length > 0 && value.every(isRecord)) {
+        arrayEntries.push([key, value]);
+      } else if (typeof value === 'string') {
+        base[key] = truncateText(value, 300);
+      } else if (!Array.isArray(value)) {
+        base[key] = value;
+      } else {
+        base[key] = value.slice(0, 20);
+      }
+    }
+    const compactedBase: Record<string, unknown> = { ...base };
+    const overflow: Array<[string, Record<string, unknown>[]]> = [];
+    for (const [key, rows] of arrayEntries) {
+      compactedBase[key] = rows.map(compactRow);
+      const json = stringifyForBudget(compactedBase);
+      if (typeof json !== 'string' || json.length > TOOL_RESULT_MAX_CHARS) {
+        overflow.push([key, rows]);
+      }
+    }
+    // Still too big: replace overflowing arrays with a fitted slice + allIds.
+    for (const [key, rows] of overflow) {
+      const compact = compactRowList(rows);
+      if (!compact) continue;
+      // Reserve room by estimating the rest of the payload with this array empty.
+      const probe = { ...compactedBase, [key]: [] };
+      const probeJson = stringifyForBudget(probe) ?? '';
+      const room = TOOL_RESULT_MAX_CHARS - probeJson.length - key.length - 120;
+      let fitted = compact.value;
+      if (compact.meta) {
+        const metaJson = stringifyForBudget({ ...compact.meta, [key]: [] }) ?? '';
+        if (metaJson.length + probeJson.length > TOOL_RESULT_MAX_CHARS) {
+          // Extreme case: drop rows entirely but keep the id index if it fits.
+          compactedBase[key] = [];
+          if (Array.isArray(compact.meta.allIds)) {
+            compactedBase[`${key}Ids`] = compact.meta.allIds;
+            compactedBase[`${key}Total`] = compact.meta.totalAvailable;
+          }
+          continue;
+        }
+        const usable = Math.max(0, TOOL_RESULT_MAX_CHARS - probeJson.length - metaJson.length - 40);
+        let acc = 0;
+        let keep = 0;
+        for (const row of compact.value) {
+          const rowLen = (stringifyForBudget(row) ?? '').length + 1;
+          if (acc + rowLen > usable) break;
+          acc += rowLen;
+          keep++;
+        }
+        fitted = compact.value.slice(0, keep);
+        compactedBase[key] = fitted;
+        compactedBase[`${key}Total`] = compact.meta.totalAvailable;
+        compactedBase[`${key}Shown`] = keep;
+        compactedBase[`${key}Truncated`] = true;
+        if (Array.isArray(compact.meta.allIds)) compactedBase[`${key}Ids`] = compact.meta.allIds;
+        if (compact.meta.allIdsTruncated) compactedBase[`${key}IdsTruncated`] = true;
+        if (typeof compact.meta.idsTotal === 'number') compactedBase[`${key}IdsTotal`] = compact.meta.idsTotal;
+        continue;
+      }
+      compactedBase[key] = fitted;
+    }
+    const compactJson = stringifyForBudget(compactedBase);
+    if (typeof compactJson === 'string' && compactJson.length <= TOOL_RESULT_MAX_CHARS) {
+      const anyTruncated = overflow.length > 0;
+      const note = anyTruncated
+        ? '\n(النتيجة كبيرة — صُغّرت الحقول ووُضعت معرفات العناصر الكاملة في مفاتيح *Ids؛ نفّذ على كل المعرفات أو استخدم limit/page لرؤية التفاصيل)'
+        : '\n(حُذفت الحقول الداخلية واختُصرت القيم الطويلة — كل العناصر محفوظة)';
+      return untrustedDataBlock('نتيجة أداة', `${compactJson}${note}`);
+    }
+  }
+
+  return untrustedDataBlock(
+    'نتيجة أداة',
+    `${raw.slice(0, TOOL_RESULT_MAX_CHARS)}\n…(نتيجة كبيرة تم اقتصاصها — استخدم limit/page أو أداة أضيق)`,
+  );
 }
 
 /** Human-readable one-liner for a tool outcome (approval cards + history). Exported for unit tests. */
@@ -367,11 +547,26 @@ export function summarizeResult(result: unknown): string {
       return renderObject(obj, title);
     }
 
-    // ── Fallback: compact JSON (truncated) ──────────────────────────
+    // ── Fallback: readable key-value card (never a 200-char JSON stub) ──
     try {
+      const lines: string[] = [];
+      for (const [k, v] of Object.entries(obj)) {
+        if (v === null || v === undefined) continue;
+        const label = k.replace(/_/g, ' ');
+        if (Array.isArray(v) && v.length > 0 && typeof v[0] === 'object') {
+          lines.push(renderTable(v as Record<string, unknown>[], label));
+        } else if (Array.isArray(v)) {
+          lines.push(`${label}: ${v.map((x) => (typeof x === 'object' ? safeJson(x) : String(x))).join('، ')}`);
+        } else if (typeof v === 'object') {
+          lines.push(`${label}: ${safeJson(v)}`);
+        } else {
+          lines.push(`${label}: ${String(v)}`);
+        }
+      }
+      if (lines.length > 0) return lines.join('\n');
       const json = JSON.stringify(result);
-      if (json.length <= 200) return json;
-      return json.slice(0, 200) + '...';
+      if (json.length <= 500) return json;
+      return json.slice(0, 500) + '...';
     } catch {
       return '✅ تم بنجاح';
     }

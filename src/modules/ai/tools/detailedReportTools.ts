@@ -57,8 +57,10 @@ export const detailedReportTools: ToolDefinition[] = [
         createdBy: r.created_by_name || '',
       }));
       const a = (agg.rows?.[0] || {}) as Record<string, unknown>;
+      const totalCount = num(a.c);
       return {
-        period: { from, to }, count: rows.length,
+        period: { from, to }, count: rows.length, totalCount,
+        ...(totalCount > rows.length ? { truncated: true, hasMore: true } : {}),
         totals: { total: Math.round(num(a.t) * 100) / 100, paid: Math.round(num(a.pd) * 100) / 100, outstanding: Math.round(num(a.o) * 100) / 100 },
         breakdown: { cash: num(a.cc), credit: num(a.cr), partial: num(a.pp) },
         invoices: rows,
@@ -335,8 +337,10 @@ export const detailedReportTools: ToolDefinition[] = [
         createdBy: r.created_by_name || '',
       }));
       const a = (agg.rows?.[0] || {}) as Record<string, unknown>;
+      const totalCount = num(a.c);
       return {
-        period: { from, to }, count: rows.length,
+        period: { from, to }, count: rows.length, totalCount,
+        ...(totalCount > rows.length ? { truncated: true, hasMore: true } : {}),
         totals: { total: Math.round(num(a.t) * 100) / 100, paid: Math.round(num(a.pd) * 100) / 100, outstanding: Math.round((num(a.t) - num(a.pd)) * 100) / 100 },
         breakdown: { cash: num(a.cc), credit: num(a.cr) },
         invoices: rows,

@@ -229,14 +229,44 @@ describe('getBatch / listBatches / findResumableBatches', () => {
   });
 
   it('findResumableBatches merges running + paused without dupes', async () => {
-    const running = { id: 'b1', status: 'running' };
-    const paused = { id: 'b1', status: 'running' };
-    const paused2 = { id: 'b2', status: 'paused' };
+    const running = { id: 'b1', status: 'running', totalCount: 2, doneCount: 1, failedCount: 0, skippedCount: 0 };
+    const paused = { id: 'b1', status: 'running', totalCount: 2, doneCount: 1, failedCount: 0, skippedCount: 0 };
+    const paused2 = { id: 'b2', status: 'paused', totalCount: 2, doneCount: 1, failedCount: 0, skippedCount: 0 };
     mockedApi.batchList.mockImplementation(async (_c, _u, status) => ({
       success: true,
       data: (status === 'running' ? [running] : [paused, paused2]) as never,
     }));
+    mockedApi.batchGet.mockImplementation(async (_c, _u, id) => ({
+      success: true,
+      data: {
+        id,
+        status: id === 'b2' ? 'paused' : 'running',
+        totalCount: 2,
+        items: [{ seq: 1, toolName: 'sales.create_invoice', status: 'queued' }],
+      } as never,
+    }));
     const res = await findResumableBatches();
     expect(res.map((b) => b.id).sort()).toEqual(['b1', 'b2']);
+  });
+
+  it('findResumableBatches excludes drafts and batches with nothing left to resume', async () => {
+    const draft = { id: 'draft1', status: 'draft', totalCount: 3, doneCount: 0, failedCount: 0, skippedCount: 0, updatedAt: new Date().toISOString() };
+    const doneRunning = { id: 'stuck', status: 'running', totalCount: 1, doneCount: 1, failedCount: 0, skippedCount: 0 };
+    const partialPermanent = { id: 'perm', status: 'partial', totalCount: 1, doneCount: 0, failedCount: 1, skippedCount: 0, updatedAt: new Date().toISOString() };
+    mockedApi.batchList.mockImplementation(async (_c, _u, status) => ({
+      success: true,
+      data: (status === 'draft' ? [draft] : status === 'running' ? [doneRunning] : status === 'partial' ? [partialPermanent] : []) as never,
+    }));
+    mockedApi.batchGet.mockImplementation(async (_c, _u, id) => ({
+      success: true,
+      data: id === 'perm'
+        ? {
+            id, status: 'partial', totalCount: 1, failedCount: 1,
+            items: [{ seq: 0, toolName: 'sales.create_invoice', status: 'failed', lastError: 'bad', errorCode: 'UNRESOLVED_REF' }],
+          }
+        : { id, status: 'running', totalCount: 1, doneCount: 1, items: [{ seq: 0, toolName: 'sales.create_invoice', status: 'done' }] },
+    }));
+    const res = await findResumableBatches();
+    expect(res).toEqual([]);
   });
 });
