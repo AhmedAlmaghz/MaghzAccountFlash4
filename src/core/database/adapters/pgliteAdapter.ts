@@ -1212,6 +1212,11 @@ async function seedLeads(this: DbAdapter, companyId: string, adminId: string): P
 }
 
 export const pgliteAdapter: DbAdapter = {
+  async ensureSchema() {
+    // PGlite replays pending migrations idempotently (cached once current).
+    return runPgliteMigrations();
+  },
+
   async ping() {
     try {
       const res = await activeTransport().queryRaw('SELECT version() AS version');

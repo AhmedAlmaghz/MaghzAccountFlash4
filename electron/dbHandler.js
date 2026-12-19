@@ -10238,6 +10238,7 @@ export function registerAuthHandlers() {
   // restore (e.g. currencies_created_by_users_fk).
   const RESTORE_USER_REF_COLUMNS = {
     sessions: ['user_id'],
+    saved_analytics_queries: ['owner_user_id'],
     accounts: ['created_by', 'updated_by'],
     activities: ['assigned_to', 'created_by', 'updated_by'],
     ai_chat_sessions: ['user_id'],
@@ -10403,7 +10404,35 @@ export function registerAuthHandlers() {
       if (plannedTables.length === 0) {
         return { success: false, error: 'Backup payload contains no restorable tables' };
       }
+      // Bring the local schema current BEFORE the destructive restore. A
+      // database created on an older build would reject newer columns with
+      // 42703 ("database is old — column missing"); the migration runner is
+      // idempotent and cheap when already current.
+      try {
+        const { runDrizzleMigrations } = await import('./migrationRunner.js');
+        await runDrizzleMigrations(activeDbConfig ? { ...activeDbConfig } : undefined);
+      } catch (err) {
+        return { success: false, error: `Schema setup failed: ${err.message}` };
+      }
       client = await pool.connect();
+      // Snapshot live columns so columns present in a NEWER backup but absent
+      // from this database are skipped (with a warning) instead of failing the
+      // whole restore on UNDEFINED_COLUMN.
+      let targetColumns = null;
+      try {
+        const colRes = await client.query(
+          `SELECT table_name, column_name FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = ANY($1::text[])`,
+          [BACKUP_PLAN.map((e) => e.table)],
+        );
+        targetColumns = new Map();
+        for (const r of colRes.rows || []) {
+          if (!targetColumns.has(r.table_name)) targetColumns.set(r.table_name, new Set());
+          targetColumns.get(r.table_name).add(r.column_name);
+        }
+      } catch {
+        // Introspection is best-effort — fall back to the unfiltered restore.
+      }
       await validateBackupRows(tables, companyId, client, remapOpts);
       // Users are never restored — references resolve against the target's
       // existing users; dangling ids are re-attributed to the restorer.
@@ -10461,11 +10490,24 @@ export function registerAuthHandlers() {
             continue;
           }
           const sensitive = SENSITIVE_BACKUP_COLUMNS[entry.table] || [];
-          const columns = Array.from(
+          let columns = Array.from(
             new Set(rows.flatMap((r) => Object.keys(r || {})).filter((c) => SAFE_IDENT.test(c) && !sensitive.includes(c)))
           );
-          // A remap needs the column present even when rows omit it.
-          if (remap && !columns.includes('company_id')) columns.push('company_id');
+          // A remap needs the column present even when rows omit it — but
+          // ONLY company-scoped tables carry company_id. Child tables
+          // (lines / product_product_categories) have no company_id column;
+          // adding it there made every cross-company restore die with
+          // 42703 ("column company_id does not exist"), which the renderer
+          // surfaced as "قاعدة البيانات قديمة — عمود مفقود".
+          if (remap && entry.scope.type === 'company' && !columns.includes('company_id')) columns.push('company_id');
+          const allowedCols = targetColumns?.get(entry.table);
+          if (allowedCols) {
+            const dropped = columns.filter((c) => !allowedCols.has(c));
+            if (dropped.length > 0) {
+              warnings.push(`${entry.table}: skipped columns missing in target schema: ${dropped.join(', ')}`);
+            }
+            columns = columns.filter((c) => allowedCols.has(c));
+          }
           if (columns.length === 0) {
             warnings.push(`${entry.table}: no safe columns, skipped`);
             continue;
@@ -10787,11 +10829,13 @@ export async function seedInitialData(adminPassword, company) {
     const adminId = userResult.rows[0].id;
     writeSecurityAudit({ action: 'seed:admin-created', companyId, username: 'admin' });
 
-    // 2a. Seed default admin role
+    // 2a. Seed default admin role (VALUES + ON CONFLICT: reusing the same
+    // parameter in INSERT ... SELECT target list and WHERE subquery makes
+    // PostgreSQL deduce conflicting types — see Phase-26 note below).
     await client.query(`
       INSERT INTO roles (company_id, name, description, permissions, is_system)
-      SELECT $1, 'مدير النظام', 'مدير النظام - صلاحيات كاملة', '["all"]', TRUE
-      WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.is_system = TRUE);
+      VALUES ($1::uuid, 'مدير النظام', 'مدير النظام - صلاحيات كاملة', '["all"]', TRUE)
+      ON CONFLICT DO NOTHING;
     `, [companyId]);
 
     // 2b. Seed the canonical operational roles (English names = users.role
@@ -10807,10 +10851,17 @@ export async function seedInitialData(adminPassword, company) {
       ['viewer', 'مطلع', ['core.view', 'accounting.view', 'inventory.view', 'sales.view', 'purchases.view', 'manufacturing.view', 'pos.view', 'reports.view']],
     ];
     for (const [roleName, roleAr, rolePerms] of SEED_SYSTEM_ROLES) {
+      // VALUES ... ON CONFLICT instead of INSERT ... SELECT ... WHERE NOT
+      // EXISTS: PostgreSQL deduced two different types for $2 (varchar target
+      // column vs. the subquery comparison), which threw "inconsistent types
+      // deduced for parameter $2" and rolled back the WHOLE fresh seed — the
+      // wizard created tables and then failed with an empty database.
+      // uq_roles_company_name is a unique expression index, so DO NOTHING
+      // (without a conflict target) covers it idempotently.
       await client.query(
         `INSERT INTO roles (company_id, name, description, permissions, is_system)
-         SELECT $1, $2, $3, $4, TRUE
-         WHERE NOT EXISTS (SELECT 1 FROM roles WHERE roles.company_id = $1 AND roles.name = $2)`,
+         VALUES ($1::uuid, $2::varchar, $3::varchar, $4::text, TRUE)
+         ON CONFLICT DO NOTHING`,
         [companyId, roleName, roleAr, JSON.stringify(rolePerms)],
       );
     }

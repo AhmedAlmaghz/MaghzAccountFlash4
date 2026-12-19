@@ -174,6 +174,12 @@ async function guardedCall<T>(fn: () => Promise<T>, label: string): Promise<T> {
 }
 
 export const neonHttpAdapter: DbAdapter = {
+  async ensureSchema() {
+    applyMigrateTimeout();
+    const schema = await ensureRemoteSchema(this);
+    return schema.success ? { success: true } : { success: false, error: schema.error };
+  },
+
   async ping() {
     const s = requireSql();
     if (!s.ok) return { success: false, message: s.error };

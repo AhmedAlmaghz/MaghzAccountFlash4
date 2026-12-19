@@ -202,4 +202,15 @@ describe('restore contract parity (electron/dbHandler.js)', () => {
     expect(restoreBlock![0]).toContain('RESTORE_UPSERT_TABLES.includes(entry.table)');
     expect(restoreBlock![0]).toContain('ON CONFLICT (id) DO UPDATE SET');
   });
+
+  it('remap only injects company_id into company-scoped tables (never child tables)', () => {
+    // Regression: adding company_id to every table under cross-company remap
+    // broke restores with 42703 on the first detail table (no company_id
+    // column exists there). Child rows are scoped through their parent FK.
+    const handler = readHandler();
+    const restoreBlock = handler.match(/ipcMain\.handle\('db:restore-company'[\s\S]*?\n {2}\}\);/);
+    expect(restoreBlock).not.toBeNull();
+    expect(restoreBlock![0]).toContain("entry.scope.type === 'company' && !columns.includes('company_id')");
+    expect(restoreBlock![0]).not.toMatch(/if \(remap && !columns\.includes\('company_id'\)\)/);
+  });
 });

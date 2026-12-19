@@ -271,6 +271,8 @@ export const RESTORE_UPSERT_TABLES: readonly string[] = ['companies'];
  */
 export const USER_REF_COLUMNS: Record<string, string[]> = {
   sessions: ['user_id'],
+  // 0020 saved explorer specs — owner_user_id is a NOT NULL FK to users.
+  saved_analytics_queries: ['owner_user_id'],
   accounts: ['created_by', 'updated_by'],
   activities: ['assigned_to', 'created_by', 'updated_by'],
   ai_chat_sessions: ['user_id'],
