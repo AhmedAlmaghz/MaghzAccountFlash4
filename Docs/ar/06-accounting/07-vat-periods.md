@@ -6,7 +6,7 @@ slug: "ar/06-accounting/07-vat-periods"
 group: "المحاسبة"
 language: "ar"
 created: 2026-09-20
-version: "0.82.3"
+version: "0.82.4"
 author: "Ahmed Almaghz"
 ---
 

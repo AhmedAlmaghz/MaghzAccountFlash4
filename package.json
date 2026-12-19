@@ -1,7 +1,7 @@
 {
   "name": "MaghzERP",
   "private": true,
-  "version": "0.82.3",
+  "version": "0.82.4",
   "author": "Ahmed Almaghz",
   "publisher": "MaghzAI",
   "keywords": [
@@ -64,6 +64,7 @@
     "check:editors": "node scripts/check-editor-payloads.mjs",
     "check:gates": "npm run check:encoding && npm run check:shim && npm run check:editors",
     "docs:stamp": "node scripts/docs-stamp-version.mjs",
+    "version": "node scripts/docs-stamp-version.mjs",
     "docs:check": "node scripts/docs-check-all.mjs",
     "docs:shots": "node scripts/docs-capture.mjs",
     "docs:verify:onboarding": "node scripts/docs-onboarding-verify.mjs",

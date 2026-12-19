@@ -226,6 +226,38 @@ for (const file of files) {
   }
 }
 
+// ── root README.md ───────────────────────────────────────────────────────
+// The README is the first thing visitors see, so its version markers must
+// move with every release too. The version badge itself is a dynamic
+// shields.io `github/v/tag` badge (always the latest pushed tag), so only
+// explicit prose claims are stamped here:
+//   - the footer "**MaghzERP vX.Y.Z**"
+//   - the CHANGELOG index line "... حتى vX.Y.Z"
+for (const readmeName of ['README.md', 'README.en.md']) {
+  const readmeFile = path.join(ROOT, readmeName);
+  if (!fs.existsSync(readmeFile)) continue;
+  const original = fs.readFileSync(readmeFile, 'utf8');
+  const lines = original.split('\n');
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const isCurrentClaim =
+      /^\*\*MaghzERP v\d+\.\d+\.\d+\*\*/.test(line) ||
+      (/CHANGELOG\.md/.test(line) && /(?:حتى|through|up to)\s+v?\d+\.\d+\.\d+/.test(line));
+    if (!isCurrentClaim) continue;
+    const next = line.replace(/(\d+\.\d+\.\d+)/g, () => VERSION);
+    if (next !== line) {
+      lines[i] = next;
+      lineChanges++;
+      changed = true;
+    }
+  }
+  if (changed) {
+    touched.push(readmeName);
+    if (!DRY) fs.writeFileSync(readmeFile, lines.join('\n'), 'utf8');
+  }
+}
+
 console.log(
   `${DRY ? '[dry] ' : ''}target ${VERSION} · frontmatter=${fmChanges} lines=${lineChanges} files=${touched.length}`
 );

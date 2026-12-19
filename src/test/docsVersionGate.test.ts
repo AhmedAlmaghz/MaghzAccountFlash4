@@ -55,4 +55,23 @@ describe('documentation carries the current release stamp', () => {
     const readme = readFileSync(join(ROOT, 'Docs', 'README.md'), 'utf8');
     expect(readme).toMatch(new RegExp('^version:\\s*"' + PKG.version.replace(/^v/, '') + '"', 'm'));
   });
+
+  it('root README files track the current release with a dynamic badge', () => {
+    const rel = PKG.version.replace(/^v/, '');
+    const esc = rel.replace(/\./g, '\\.');
+    for (const name of ['README.md', 'README.en.md']) {
+      const readme = readFileSync(join(ROOT, name), 'utf8');
+      // Prose claims are stamped by scripts/docs-stamp-version.mjs on every
+      // version bump (and enforced here so drift fails CI).
+      expect(readme, `${name} footer version`).toContain(`**MaghzERP v${rel}**`);
+      expect(readme, `${name} changelog version`).toMatch(new RegExp(`CHANGELOG\\.md\\)[^\\n]*v${esc}`));
+      // The badge itself is dynamic (shields.io latest GitHub tag) — a
+      // hard-coded badge version is exactly the drift this guards against.
+      expect(readme, `${name} dynamic badge`).toMatch(/img\.shields\.io\/github\/v\/tag\/AhmedAlmaghz\/MaghzAccountFlash4/);
+      expect(readme, `${name} has no hard-coded badge version`).not.toMatch(/badge\/version-\d+\.\d+\.\d+/);
+    }
+    // Cross-links between the Arabic and English pages.
+    expect(readFileSync(join(ROOT, 'README.md'), 'utf8')).toContain('./README.en.md');
+    expect(readFileSync(join(ROOT, 'README.en.md'), 'utf8')).toContain('./README.md');
+  });
 });
