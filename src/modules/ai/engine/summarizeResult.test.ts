@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { summarizeResult } from './resultCards';
+import { summarizeResult, compactToolResultForLlm } from './resultCards';
 
 describe('summarizeResult — empty-search fallback visibility', () => {
   // Real session 2026-09-10: search.accounts found nothing for "إنترنت"
@@ -98,5 +98,63 @@ describe('summarizeResult — empty-search fallback visibility', () => {
     expect(s).toContain('2 أداة متاحة');
     expect(s).toContain('sales (1)');
     expect(s).toContain('query');
+  });
+});
+
+describe('compactToolResultForLlm — complete results, never a silent first-3 sample', () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `id-${String(i).padStart(3, '0')}`);
+
+  it('keeps ALL rows of a large list (compacted), not just the first 3', () => {
+    const invoices = ids(60).map((id, i) => ({
+      id,
+      invoiceNumber: `INV-${String(i + 1).padStart(4, '0')}`,
+      customerName: 'عميل طويل الاسم '.repeat(4),
+      status: 'draft',
+      totalAmount: 1000 + i,
+      notes: 'ملاحظة طويلة جداً '.repeat(20),
+      company_id: 'co1',
+      created_at: '2026-01-01',
+    }));
+    const text = compactToolResultForLlm({ total: 60, invoices });
+    for (const id of ids(60)) expect(text).toContain(id);
+    // audit plumbing stays stripped
+    expect(text).not.toContain('company_id');
+  });
+
+  it('on a truly huge list keeps a fitted prefix AND every id in *Ids with explicit totals', () => {
+    const rows = ids(400).map((id, i) => ({
+      id,
+      invoiceNumber: `INV-${String(i + 1).padStart(5, '0')}`,
+      customerName: 'شركة تجارية طويلة الاسم '.repeat(5),
+      status: 'draft',
+      totalAmount: 123456 + i,
+      notes: 'وصف تفصيلي '.repeat(40),
+    }));
+    const text = compactToolResultForLlm({ total: 400, invoices: rows });
+    expect(text).toContain('invoicesTotal');
+    expect(text).toContain('invoicesIds');
+    expect(text).toContain('id-000');
+    expect(text).toContain('id-299');
+    expect(text.length).toBeLessThan(14000);
+  });
+
+  it('keeps small payloads untouched inside the untrusted-data fence', () => {
+    const text = compactToolResultForLlm({ matches: [{ id: 'a1', name: 'عميل' }], totalMatches: 1 });
+    expect(text).toContain('BEGIN_UNTRUSTED_DATA');
+    expect(text).toContain('"id":"a1"');
+  });
+
+  it('renders unknown object shapes readably instead of a 200-char JSON stub', () => {
+    const s = summarizeResult({
+      period: '2026-12',
+      summaryNote: 'ملاحظة',
+      rows: [
+        { code: 'A', amount: 10 },
+        { code: 'B', amount: 20 },
+      ],
+    });
+    expect(s).toContain('A');
+    expect(s).toContain('B');
+    expect(s).toContain('ملاحظة');
   });
 });

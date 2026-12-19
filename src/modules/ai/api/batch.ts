@@ -2,7 +2,7 @@ import { aiApi } from './index';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useAiStore } from '../store';
-import { resolveBatchItems, resolveAppendItems, type BatchItemInput } from '../engine/batchQueue';
+import { resolveBatchItems, resolveAppendItems, partitionFailedItems, type BatchItemInput } from '../engine/batchQueue';
 import { isPostingTool } from '../engine/postGate';
 import { getTool } from '../tools/registry';
 import { canExecute } from '../engine/toolExecutor';
@@ -294,27 +294,73 @@ export async function recoverBatch(
   return { success: true, data: res.data };
 }
 
+export interface BatchResumePreflight {
+  resumable: boolean;
+  status?: string;
+  reason?: string;
+  pendingItems?: number;
+  retryableFailed?: number;
+}
+
 /**
- * Batches that can be resumed after a restart (running or paused) — plus
- * RECENT partial batches with failures (worker gone, items retryable via
- * the same resume flow). Old partials are history, not work: only those
- * updated in the last 7 days are offered, so the banner never nags about
- * batches the user long abandoned.
- *
- * Phase-23 additions: 'pending' batches (approved but never claimed — e.g.
- * the enqueue committed while its tool call timed out, or the app closed
- * between approval and the first claim) are ALWAYS offered — they were
- * previously invisible and forgotten forever. 'draft' batches with staged
- * items (plan created, commit never reached) are offered within the 7-day
- * window so an interrupted plan→append sequence can be finished instead
- * of silently lost; empty drafts are clutter and stay hidden.
+ * Is there ACTUALLY something to resume in this batch? Shared by the chat
+ * preflight (before minting a resume confirmation card) and the resumable
+ * banner. A batch that is done/cancelled/draft, or terminal with nothing
+ * queued and no retryable failures, is NOT resumable — offering "resume"
+ * for it produced phantom resume cards/lists with nothing behind them.
+ */
+export async function preflightResumeBatch(
+  batchId: string,
+  override?: BatchContextOverride,
+): Promise<BatchResumePreflight> {
+  const ctx = resolveContext(override);
+  if (!ctx) return { resumable: false, reason: 'لا توجد شركة نشطة أو مستخدم مسجل' };
+  if (!batchId) return { resumable: false, reason: 'batchId مطلوب — استخدم ai.batch_status لعرض الدفعات' };
+  let res: Awaited<ReturnType<typeof aiApi.batchGet>> | null = null;
+  try {
+    res = (await aiApi.batchGet(ctx.companyId, ctx.userId, batchId)) ?? null;
+  } catch {
+    res = null;
+  }
+  if (!res || !res.success || !res.data) {
+    return { resumable: false, reason: res?.error || 'الدفعة غير موجودة — لا يوجد ما يُستأنف' };
+  }
+  const d = res.data;
+  if (d.status === 'done') return { resumable: false, status: d.status, reason: 'الدفعة مكتملة أصلاً — لا شيء لاستئنافه' };
+  if (d.status === 'cancelled') return { resumable: false, status: d.status, reason: 'الدفعة ملغاة — أنشئ دفعة جديدة بدلاً من ذلك' };
+  if (d.status === 'draft') {
+    return { resumable: false, status: d.status, reason: 'الدفعة مسودة لم تُعتمد بعد — أكمل الإلحاق بـ ai.append_batch ثم اعتمدها بـ ai.commit_batch (ليست قابلة للاستئناف)' };
+  }
+  const items = d.items ?? [];
+  const pendingItems = items.filter((i) => i.status === 'queued' || i.status === 'running').length;
+  const failed = items.filter((i) => i.status === 'failed');
+  const { retryable } = partitionFailedItems(failed);
+  if (d.status === 'pending') {
+    if ((d.totalCount ?? items.length) === 0) return { resumable: false, status: d.status, reason: 'الدفعة فارغة — لا شيء لتشغيله' };
+    return { resumable: true, status: d.status, pendingItems: Math.max(pendingItems, d.totalCount ?? items.length), retryableFailed: retryable.length };
+  }
+  if (pendingItems === 0 && retryable.length === 0) {
+    const why = failed.length > 0
+      ? 'لا جديد للاستئناف — الفاشل بأخطاء دائمة تحتاج تصحيحاً أولاً'
+      : 'لا جديد للاستئناف — لا عناصر معلقة ولا فشل قابل لإعادة المحاولة';
+    return { resumable: false, status: d.status, reason: why };
+  }
+  return { resumable: true, status: d.status, pendingItems, retryableFailed: retryable.length };
+}
+
+/**
+ * Batches that can ACTUALLY be resumed after a restart: running/paused/pending
+ * with pending work, or a RECENT partial batch with retryable failures.
+ * Drafts are deliberately excluded — a draft was never approved and cannot be
+ * "resumed" (resumeBatch refuses it and points at append→commit); listing
+ * them as resumable produced a resume banner/buttons with nothing to resume.
+ * Old partials (>7 days) are history, not work.
  */
 export async function findResumableBatches(): Promise<JobBatchSummary[]> {
   const running = await listBatches('running');
   const paused = await listBatches('paused');
   const pending = await listBatches('pending');
   const partial = await listBatches('partial');
-  const draft = await listBatches('draft');
   const weekAgo = Date.now() - 7 * 24 * 3600_000;
   const seen = new Map<string, JobBatchSummary>();
   for (const list of [running.data ?? [], paused.data ?? [], pending.data ?? []]) {
@@ -327,12 +373,18 @@ export async function findResumableBatches(): Promise<JobBatchSummary[]> {
     const updated = new Date(b.updatedAt).getTime();
     if (Number.isFinite(updated) && updated >= weekAgo) seen.set(b.id, b);
   }
-  for (const b of draft.data ?? []) {
-    if (b.totalCount <= 0 || seen.has(b.id)) continue;
-    const updated = new Date(b.updatedAt).getTime();
-    if (Number.isFinite(updated) && updated >= weekAgo) seen.set(b.id, b);
+  const out: JobBatchSummary[] = [];
+  for (const b of seen.values()) {
+    if (b.status === 'pending' && (b.totalCount ?? 0) > 0) {
+      out.push(b);
+      continue;
+    }
+    // Verify real resumability (pending work / retryable failures) so the
+    // banner never offers resume for a terminal or permanently-failed batch.
+    const pre = await preflightResumeBatch(b.id);
+    if (pre.resumable) out.push(b);
   }
-  return [...seen.values()];
+  return out;
 }
 
 export function getBatchContext() {

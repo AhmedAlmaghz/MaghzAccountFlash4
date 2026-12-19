@@ -305,3 +305,36 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     expect(advertised).not.toContain('ghost.tool');
   });
 });
+
+describe('runToolCallsStage — limit escalation & resume preflight', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.resolveTool.mockImplementation((name: string) =>
+      name === 'read.balance' ? READ_DEF : undefined);
+    mocks.executeToolCall.mockResolvedValue({ ok: true, result: { matches: [{ id: 'x' }], hasMore: true } });
+  });
+
+  it('a truncated cached read re-executes when the model raises limit (instead of replaying the small sample)', async () => {
+    const { deps, state } = fakeDeps({
+      getReadCacheEntry: vi.fn(() => ({
+        sinceWrite: 0,
+        resultText: '{"hasMore":true,"items":[{"id":"a"}]}',
+        dupCount: 0,
+      })),
+      writeCounter: vi.fn(() => 0),
+    });
+    const cont = await runToolCallsStage(deps, [tc({ arguments: { limit: 100 } })], 7);
+    expect(cont).toBe(true);
+    expect(mocks.executeToolCall).toHaveBeenCalledWith('read.balance', { limit: 100 }, expect.anything());
+    expect(String(state.history[0]?.content)).not.toContain('كررت نفس الاستدعاء');
+  });
+
+  it('a non-truncated cached read still replays (no extra DB hit)', async () => {
+    const { deps } = fakeDeps({
+      getReadCacheEntry: vi.fn(() => ({ sinceWrite: 0, resultText: '{"items":[{"id":"a"}]}', dupCount: 0 })),
+      writeCounter: vi.fn(() => 0),
+    });
+    await runToolCallsStage(deps, [tc({ arguments: { limit: 100 } })], 7);
+    expect(mocks.executeToolCall).not.toHaveBeenCalled();
+  });
+});

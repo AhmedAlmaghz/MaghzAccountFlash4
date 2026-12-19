@@ -29,6 +29,7 @@ import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
 import { resolveArgsForCard, resolveBatchPlanForCard } from './cardResolvers';
 import { buildIdempotencyKey } from './batchQueue';
+import { preflightResumeBatch } from '../api/batch';
 import { isPostingToolName, isPostingTool, POST_BLOCKED_MESSAGE } from './postGate';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
@@ -143,16 +144,32 @@ export async function runToolCallsStage(
     const key = readAttemptKey(tc.name, tc.arguments);
     const entry = deps.getReadCacheEntry(key);
     if (entry && entry.sinceWrite === deps.writeCounter()) {
-      // REPLAY, don't error (live 2026-12-15): returning an error for a
-      // duplicate read taught weak models to retry the same call forever
-      // (75-step log). Replaying the stored result as success gives the
-      // model its data AND a directive to move to the next step; dupCount
-      // escalates the directive when it repeats anyway.
-      const dup = (entry.dupCount ?? 0) + 1;
-      const cachedText = entry.resultText
-        ?? '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.';
-      deps.setReadCacheEntry(key, entry.sinceWrite, entry.resultText, dup);
-      dedupedReads.push({ tc, cachedText, dup });
+      // Limit escalation: when the cached result was itself truncated
+      // (hasMore/truncated) and the model now asks for a larger limit, it is
+      // legitimately fetching the REST of the results — replaying the small
+      // sample told it "you already have the data" and bulk actions acted on
+      // a subset. Bounded to 2 escalations so alternating limits cannot loop.
+      const wantsMore =
+        typeof tc.arguments?.limit === 'number'
+        && !!entry.resultText
+        && /"(?:hasMore|truncated)":true/.test(entry.resultText)
+        && (entry.dupCount ?? 0) < 2;
+      if (!wantsMore) {
+        // REPLAY, don't error (live 2026-12-15): returning an error for a
+        // duplicate read taught weak models to retry the same call forever
+        // (75-step log). Replaying the stored result as success gives the
+        // model its data AND a directive to move to the next step; dupCount
+        // escalates the directive when it repeats anyway.
+        const dup = (entry.dupCount ?? 0) + 1;
+        const cachedText = entry.resultText
+          ?? '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.';
+        deps.setReadCacheEntry(key, entry.sinceWrite, entry.resultText, dup);
+        dedupedReads.push({ tc, cachedText, dup });
+        continue;
+      }
+      const escalatedDup = (entry.dupCount ?? 0) + 1;
+      deps.setReadCacheEntry(key, deps.writeCounter(), entry.resultText, escalatedDup);
+      dedupedReads.push({ tc, dup: escalatedDup });
       continue;
     }
     deps.setReadCacheEntry(key, deps.writeCounter());
@@ -183,7 +200,7 @@ export async function runToolCallsStage(
         readAttemptKey(entry.tc.name, entry.tc.arguments),
         deps.writeCounter(),
         compactToolResultForLlm(entry.outcome.result),
-        0,
+        entry.dup ?? 0,
       );
     }
   }
@@ -340,6 +357,35 @@ export async function runToolCallsStage(
     if (fresh.length === 0) return false;
     confirmable.length = 0;
     confirmable.push(...fresh);
+
+    // Resume preflight: a confirmation card for ai.resume_batch must only
+    // exist when the batch is ACTUALLY resumable. Previously the model could
+    // mint phantom "resume" cards (or resume lists) for a missing/done/draft
+    // batch — the user saw resume cards with nothing to resume. Refusals are
+    // returned as a plain tool error so the model answers honestly instead.
+    const resumableWrites: typeof confirmable = [];
+    for (const tc of confirmable) {
+      if (tc.name === 'ai.resume_batch') {
+        const pre = await preflightResumeBatch(String(tc.arguments?.batchId ?? ''), {
+          companyId: deps.companyId,
+          userId: deps.ctx.userId,
+        });
+        if (!pre.resumable) {
+          const msg = pre.reason || 'لا توجد دفعة قابلة للاستئناف — لا شيء لاستئنافه';
+          deps.pushToolResultAfterPartner(tc.id, `خطأ: ${msg}`);
+          deps.addMessage({ role: 'assistant', kind: 'error', content: msg });
+          continue;
+        }
+      }
+      resumableWrites.push(tc);
+    }
+    if (resumableWrites.length === 0) {
+      // Every write was an invalid resume — keep the loop alive so the model
+      // sees the honest refusal and replies, without any confirmation card.
+      return true;
+    }
+    confirmable.length = 0;
+    confirmable.push(...resumableWrites);
 
     const postingChecks = new Map<string, Awaited<ReturnType<typeof checkJevPostingTool>>>();
     await Promise.all(confirmable.map(async (tc) => {

@@ -70,6 +70,8 @@ const ALWAYS_ON = [
   'app.find_tools',
   'core.get_company_info',
   'ai.batch_status', 'ai.classify_document', 'ai.enqueue_batch', 'ai.preview_batch',
+  // Long-list draft protocol — mirrors toolRouter.ts ALWAYS_ON_TOOLS.
+  'ai.plan_batch', 'ai.append_batch', 'ai.commit_batch',
   'ai.resume_batch', 'ai.clear_queue',
   'ai.remember_fact', 'ai.recall_facts', 'ai.forget_fact',
   // Utility lookups the write rules depend on (never entity discovery).

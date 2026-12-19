@@ -49,7 +49,7 @@ describe('runBatchToCompletion (Phase-10 extraction)', () => {
     vi.clearAllMocks();
   });
 
-  it('done: pins card, reports progress, mirrors final message + ledger', async () => {
+  it('done: pins card, reports final status on the card, no duplicate bubble, ledger absorbed', async () => {
     const final = {
       batchId: 'b1', status: 'done', title: 'دفعة اختبار', totalCount: 1, doneCount: 1,
       failedCount: 0, skippedCount: 0, items: [],
@@ -63,12 +63,28 @@ describe('runBatchToCompletion (Phase-10 extraction)', () => {
     expect(result).toBe(final);
     expect(deps.pinBatch).toHaveBeenCalledWith('msg-1', 'b1');
     expect(deps.updateCard).toHaveBeenCalledWith('msg-1', { status: 'executing', resultSummary: 'line:running' });
-    expect(deps.addMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'text' }));
-    const finalMsg = (deps.addMessage.mock.calls[0][0] as { content: string }).content;
-    expect(finalMsg).toContain('اكتملت الدفعة');
-    expect(deps.pushHistoryAssistant).toHaveBeenCalledWith(finalMsg);
+    expect(deps.updateCard).toHaveBeenCalledWith('msg-1', { status: 'success', resultSummary: 'line:done' });
+    // The card IS the result surface: no second bubble, no stray assistant
+    // history turn before the tool result (it duplicated the summary and
+    // broke the tool_call → tool_result wire order).
+    expect(deps.addMessage).not.toHaveBeenCalled();
+    expect(deps.pushHistoryAssistant).not.toHaveBeenCalled();
     expect(deps.ledger.recordFromBatchDetail).toHaveBeenCalledWith(final);
     expect(deps.ledger.registerCompletedKeys).toHaveBeenCalledOnce();
+  });
+
+  it('resumed run without a card updates the existing message in place (no duplicate)', async () => {
+    const final = {
+      batchId: 'b1', status: 'partial', title: 'دفعة', totalCount: 2, doneCount: 1,
+      failedCount: 1, skippedCount: 0,
+      items: [{ seq: 1, toolName: 'sales.create_invoice', label: 'فاتورة', status: 'failed', lastError: 'boom' }],
+    };
+    mocks.runBatch.mockResolvedValue(final);
+    const deps = fakeDeps({ hasCard: () => false });
+    await runBatchToCompletion(deps, 'b1', 'msg-1');
+    expect(deps.addMessage).not.toHaveBeenCalled();
+    expect(deps.updateMessageContent).toHaveBeenCalledWith('msg-1', expect.stringContaining('اكتملت الدفعة جزئياً'));
+    expect(deps.pushHistoryAssistant).toHaveBeenCalledWith(expect.stringContaining('اكتملت الدفعة جزئياً'));
   });
 
   it('null final: error card, no message, no ledger', async () => {

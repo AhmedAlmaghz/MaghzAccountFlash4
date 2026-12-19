@@ -1,6 +1,6 @@
 import type { ToolDefinition, ToolLedgerView } from '../types';
 import { aiApi } from '../api/index';
-import { enqueueBatch, getBatch, listBatches, clearQueue, planBatch, appendBatch, commitBatch } from '../api/batch';
+import { enqueueBatch, getBatch, listBatches, clearQueue, planBatch, appendBatch, commitBatch, preflightResumeBatch } from '../api/batch';
 import { planBatchResume, resolveBatchItems, summarizeBatchProgress, summarizeMission, summarizeBatchPlan, buildIdempotencyKey, batchToolLayer, type BatchItemInput } from '../engine/batchQueue';
 import { isBatchActive } from '../engine/batchRunner';
 import { getTool } from './registry';
@@ -612,7 +612,7 @@ export const batchTools: ToolDefinition[] = [
     name: 'ai.plan_batch',
     labelAr: 'فتح مسودة دفعة',
     descriptionAr:
-      'الخطوة 1 من بروتوكول القوائم الطويلة: يُنشئ مسودة دفعة فارغة (لا تُنفَّذ فيها أي عملية بعد) ويعيد batchId. مرّر expectedCount = العدد الدقيق لعناصر قائمة المستخدم الأصلية — يُقارَن عند الاعتماد بما أُلحق فعلاً فلا تختفي عناصر بصمت. ثم ألحق العناصر عبر ai.append_batch دفعات صغيرة (≤40 عنصراً في الاستدعاء)، وأنهِ بـ ai.commit_batch. استخدمه متى زاد الطلب عن ~40 عملية أو عندما كانت القائمة أطول من أن تُكتب في استدعاء أداة واحد بأمان.',
+      'الخطوة 1 من بروتوكول القوائم الطويلة (فقط عندما تكون لديك قائمة عمليات فعلية >40 عملية كتابية من طلب المستخدم — لا تفتح مسودة فارغة أو لطلب قصير): يُنشئ مسودة دفعة فارغة (لا تُنفَّذ فيها أي عملية بعد) ويعيد batchId. مرّر expectedCount = العدد الدقيق لعناصر قائمة المستخدم الأصلية — يُقارَن عند الاعتماد بما أُلحق فعلاً فلا تختفي عناصر بصمت. ثم ألحق العناصر عبر ai.append_batch دفعات صغيرة (≤40 عنصراً في الاستدعاء)، وأنهِ بـ ai.commit_batch. استخدمه متى زاد الطلب عن ~40 عملية أو عندما كانت القائمة أطول من أن تُكتب في استدعاء أداة واحد بأمان.',
     permission: 'ai.use',
     dangerLevel: 'read',
     parameters: {
@@ -762,7 +762,7 @@ export const batchTools: ToolDefinition[] = [
     name: 'ai.resume_batch',
     labelAr: 'استئناف دفعة متوقفة',
     descriptionAr:
-      'يستأنف دفعة متوقفة مؤقتاً أو متعثرة جزئياً (بعد إعادة فتح التطبيق أو إيقاف مؤقت) — يعيد العناصر الفاشلة للطابور ويكمل التنفيذ. استخدم ai.batch_status أولاً لمعرفة الدفعات المتوقفة.',
+      'يستأنف دفعة متوقفة مؤقتاً أو متعثرة جزئياً (بعد إعادة فتح التطبيق أو إيقاف مؤقت) — يعيد العناصر الفاشلة للطابور ويكمل التنفيذ. إلزامي: استدعِ ai.batch_status أولاً وتأكد أن الدفعة ضمن resumableBatchIds (resumable=true) — لا تستدعِ الاستئناف أبداً إن كان resumableCount=0 أو الدفعة مكتملة/ملغاة/مسودة؛ الاستدعاء الخاطئ ينشئ بطاقة استئناف بلا شيء لاستئنافه.',
     permission: 'ai.use',
     dangerLevel: 'write',
     parameters: {
@@ -857,15 +857,38 @@ export const batchTools: ToolDefinition[] = [
       if (!batchId) {
         const list = await listBatches(undefined, { companyId: ctx.companyId, userId: ctx.userId });
         if (!list.success || !list.data) return { error: list.error || 'فشل جلب الدفعات' };
-        if (list.data.length === 0) return { message: 'لا توجد دفعات بعد' };
+        if (list.data.length === 0) {
+          return {
+            message: 'لا توجد دفعات بعد',
+            resumableCount: 0,
+            resumableBatchIds: [],
+            guidance: 'لا توجد دفعات قابلة للاستئناف — لا تستدعِ ai.resume_batch ولا تنشئ قائمة استئناف.',
+          };
+        }
+        const resumableBatchIds: string[] = [];
+        for (const b of list.data) {
+          if (b.status === 'done' || b.status === 'cancelled' || b.status === 'draft') continue;
+          if (b.status === 'pending' && (b.totalCount ?? 0) > 0) {
+            resumableBatchIds.push(b.id);
+            continue;
+          }
+          const pre = await preflightResumeBatch(b.id, { companyId: ctx.companyId, userId: ctx.userId });
+          if (pre.resumable) resumableBatchIds.push(b.id);
+        }
         return {
           // ملخص المهمة أولاً: سطر واحد يجيب "ما أُنجز وما تبقى" عبر كل
           // الدفعات — النموذج يعرضه نصاً بدل تجميع البطاقات يدوياً.
           mission: summarizeMission(list.data),
+          resumableCount: resumableBatchIds.length,
+          resumableBatchIds,
+          guidance: resumableBatchIds.length === 0
+            ? 'لا توجد دفعات قابلة للاستئناف — لا تستدعِ ai.resume_batch أبداً ولا تذكر للمستخدم وجود قوائم استئناف.'
+            : 'استدعِ ai.resume_batch فقط لمعرف موجود في resumableBatchIds؛ ولا تستدعِه لأي دفعة أخرى.',
           batches: list.data.map((b) => ({
             batchId: b.id,
             title: b.title,
             status: b.status,
+            resumable: resumableBatchIds.includes(b.id),
             progress: summarizeBatchProgress(b.doneCount, b.failedCount, b.skippedCount, b.totalCount),
           })),
         };

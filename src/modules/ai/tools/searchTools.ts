@@ -87,6 +87,20 @@ function appendServerHits<T extends { id: string }>(
  * listing the head is data the model can act on. Rendered as a 💡 hint via
  * the standard `suggestion` field so both card and model see it.
  */
+const SEARCH_DEFAULT_LIMIT = 8;
+const SEARCH_MAX_LIMIT = 100;
+
+/**
+ * Row cap for search tools. Defaults to 8 (fast interactive lookups) but
+ * callers can raise it up to 100 — bulk requests ("post ALL invoices")
+ * must be able to see the full result set instead of a silent sample.
+ */
+function searchLimit(args: Record<string, unknown>): number {
+  const raw = Number(args?.limit);
+  if (!Number.isFinite(raw) || raw <= 0) return SEARCH_DEFAULT_LIMIT;
+  return Math.min(Math.max(Math.floor(raw), 1), SEARCH_MAX_LIMIT);
+}
+
 function browseHint(label: string): string {
   return `عرض أول النتائج لأن البحث كان فارغاً — مرّر اسماً أدق في query للتضييق على ${label}`;
 }
@@ -103,7 +117,7 @@ function searchParam(description: string): Record<string, unknown> {
   // to always pass a name.
   return {
     type: 'object',
-    properties: { query: { type: 'string', description } },
+    properties: { query: { type: 'string', description }, limit: { type: 'number', description: 'أقصى عدد نتائج (افتراضي 8، أقصى 100) — ارفعه عند الحاجة لمعالجة كل النتائج' } },
   };
 }
 
@@ -140,7 +154,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((c) => ({ id: c.id, name: c.name, phone: c.phone, balance: c.balance })),
           totalMatches: head.length,
@@ -151,9 +165,9 @@ export const searchTools: ToolDefinition[] = [
       // ("شوكلاتة صغير") almost never appear verbatim inside entity names —
       // per-token scoring finds them while exact hits still rank highest.
       const matches = appendServerHits(
-        fuzzySearch(query, res.data.items, (c) => `${c.name} ${c.phone ?? ''} ${c.code ?? ''}`).slice(0, 8),
+        fuzzySearch(query, res.data.items, (c) => `${c.name} ${c.phone ?? ''} ${c.code ?? ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -182,7 +196,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((s) => ({ id: s.id, name: s.name, phone: s.phone, balance: s.balance })),
           totalMatches: head.length,
@@ -190,9 +204,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        fuzzySearch(query, res.data.items, (s) => `${s.name} ${s.phone ?? ''} ${s.code ?? ''}`).slice(0, 8),
+        fuzzySearch(query, res.data.items, (s) => `${s.name} ${s.phone ?? ''} ${s.code ?? ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -221,7 +235,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((p) => ({
             id: p.id,
@@ -243,9 +257,9 @@ export const searchTools: ToolDefinition[] = [
         }
       } catch {}
       const matches = appendServerHits(
-        fuzzySearch(query, res.data.items, (p) => `${p.nameAr ?? ''} ${p.nameEn ?? ''} ${p.code ?? ''} ${p.barcode ?? ''} ${p.sku ?? ''}`).slice(0, 8),
+        fuzzySearch(query, res.data.items, (p) => `${p.nameAr ?? ''} ${p.nameEn ?? ''} ${p.code ?? ''} ${p.barcode ?? ''} ${p.sku ?? ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       // U7: surface each product's default sale/purchase unit so the model
       // knows how a unit-less quantity will be interpreted (a carton default
       // means "3" debits 36 base units) and which price matches that unit.
@@ -346,13 +360,12 @@ export const searchTools: ToolDefinition[] = [
       let matches = fuzzySearch(
         query,
         flat,
-        (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`,
-      );
+        (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`, searchLimit(args));
       if (matches.length === 0) {
         const full = await accountingApi.getAccounts(ctx.companyId);
         if (full.success && full.data) {
           flat = flattenAccounts(full.data);
-          matches = fuzzySearch(query, flat, (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`);
+          matches = fuzzySearch(query, flat, (a) => `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`, searchLimit(args));
         }
       }
 
@@ -410,7 +423,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((l) => ({ id: l.id, name: l.name, phone: l.phone, status: l.status })),
           totalMatches: head.length,
@@ -418,9 +431,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        findAllFuzzyMatches(query, res.data.items, (l) => `${l.name} ${l.phone ?? ''} ${l.email ?? ''}`, 0.35).slice(0, 8),
+        findAllFuzzyMatches(query, res.data.items, (l) => `${l.name} ${l.phone ?? ''} ${l.email ?? ''}`, 0.35).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -450,7 +463,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((m) => ({
             id: m.id,
@@ -463,9 +476,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        findAllFuzzyMatches(query, res.data.items, (o) => o.name, 0.35).slice(0, 8),
+        findAllFuzzyMatches(query, res.data.items, (o) => o.name, 0.35).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -495,7 +508,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((e) => ({ id: e.id, name: e.fullName, employeeNumber: e.employeeNumber })),
           totalMatches: head.length,
@@ -503,9 +516,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        findAllFuzzyMatches(query, res.data.items, (e) => `${e.fullName ?? ''} ${e.employeeNumber ?? ''} ${e.email ?? ''}`, 0.35).slice(0, 8),
+        findAllFuzzyMatches(query, res.data.items, (e) => `${e.fullName ?? ''} ${e.employeeNumber ?? ''} ${e.email ?? ''}`, 0.35).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -542,7 +555,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       if (!query) {
-        const head = fuzzyRes.data.items.slice(0, 8);
+        const head = fuzzyRes.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((q) => ({
             id: q.id,
@@ -573,10 +586,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         fuzzyRes.data.items,
-        (q) => `${q.quotationNumber || ''} ${q.customer?.name || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (q) => `${q.quotationNumber || ''} ${q.customer?.name || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const q of numberItems) push(q);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((q) => ({
           id: q.id,
@@ -585,7 +597,7 @@ export const searchTools: ToolDefinition[] = [
           totalAmount: q.totalAmount,
           status: q.status,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -601,7 +613,7 @@ export const searchTools: ToolDefinition[] = [
       const res = await inventoryApi.getWarehouses(ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.slice(0, 8);
+        const head = res.data.slice(0, searchLimit(args));
         return {
           matches: head.map((w) => ({ id: w.id, name: w.name, isActive: w.isActive })),
           totalMatches: head.length,
@@ -609,7 +621,7 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       // Unified fuzzy (Phase 1): token-aware instead of pure includes().
-      const matches = fuzzySearch(query, res.data, (w) => w.name).slice(0, 8).map((m) => m.item);
+      const matches = fuzzySearch(query, res.data, (w) => w.name, searchLimit(args)).slice(0, searchLimit(args)).map((m) => m.item);
       return {
         matches: matches.map((w) => ({ id: w.id, name: w.name, isActive: w.isActive })),
         totalMatches: matches.length,
@@ -643,7 +655,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       if (!query) {
-        const head = fuzzyRes.data.items.slice(0, 8);
+        const head = fuzzyRes.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((inv) => ({
             id: inv.id,
@@ -671,10 +683,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         fuzzyRes.data.items,
-        (inv) => `${inv.invoiceNumber || ''} ${inv.customer?.name || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (inv) => `${inv.invoiceNumber || ''} ${inv.customer?.name || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const inv of numberItems) push(inv);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((inv) => ({
           id: inv.id,
@@ -683,7 +694,7 @@ export const searchTools: ToolDefinition[] = [
           status: inv.status,
           totalAmount: inv.totalAmount,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -709,7 +720,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       if (!query) {
-        const head = fuzzyRes.data.items.slice(0, 8);
+        const head = fuzzyRes.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((inv) => ({
             id: inv.id,
@@ -736,10 +747,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         fuzzyRes.data.items,
-        (inv) => `${inv.invoiceNumber || ''} ${inv.supplier?.name || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (inv) => `${inv.invoiceNumber || ''} ${inv.supplier?.name || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const inv of numberItems) push(inv);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((inv) => ({
           id: inv.id,
@@ -748,7 +758,7 @@ export const searchTools: ToolDefinition[] = [
           status: inv.status,
           totalAmount: inv.totalAmount,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -773,7 +783,7 @@ export const searchTools: ToolDefinition[] = [
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       const poItems = fuzzyRes.data.items || [];
       if (!query) {
-        const head = poItems.slice(0, 8);
+        const head = poItems.slice(0, searchLimit(args));
         return {
           matches: head.map((o) => ({
             id: o.id,
@@ -798,9 +808,9 @@ export const searchTools: ToolDefinition[] = [
       const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
       const lowerQuery = query.toLowerCase();
       for (const o of numberItems) if ((o.orderNumber || '').toLowerCase() === lowerQuery) push(o);
-      for (const m of fuzzySearch(query, poItems, (o) => `${o.orderNumber || ''} ${o.supplier?.name || ''}`).slice(0, 8)) push(m.item);
+      for (const m of fuzzySearch(query, poItems, (o) => `${o.orderNumber || ''} ${o.supplier?.name || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const o of numberItems) push(o);
-      const matches = merged.slice(0, 8);
+      const matches = merged.slice(0, searchLimit(args));
       return {
         matches: matches.map((o) => ({
           id: o.id,
@@ -833,7 +843,7 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       const bomItems = res.data.items || [];
       if (!query) {
-        const head = bomItems.slice(0, 8);
+        const head = bomItems.slice(0, searchLimit(args));
         return {
           matches: head.map((b) => ({
             id: b.id,
@@ -849,9 +859,9 @@ export const searchTools: ToolDefinition[] = [
       // P3 fix: the match key no longer includes the row UUID — hex-ish
       // queries could score against it (noise), and it never helps recall.
       const matches = appendServerHits(
-        fuzzySearch(query, bomItems, (b) => `${b.productName || ''} ${b.version}`).slice(0, 8),
+        fuzzySearch(query, bomItems, (b) => `${b.productName || ''} ${b.version}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, searchLimit(args)).map((m) => m.item);
       return {
         matches: matches.map((b) => ({
           id: b.id,
@@ -885,7 +895,7 @@ export const searchTools: ToolDefinition[] = [
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       const woItems = fuzzyRes.data.items || [];
       if (!query) {
-        const head = woItems.slice(0, 8);
+        const head = woItems.slice(0, searchLimit(args));
         return {
           matches: head.map((w) => ({
             id: w.id,
@@ -908,9 +918,9 @@ export const searchTools: ToolDefinition[] = [
       const numberItems = numberRes.success && numberRes.data ? numberRes.data.items || [] : [];
       const lowerQuery = query.toLowerCase();
       for (const w of numberItems) if ((w.orderNumber || '').toLowerCase() === lowerQuery) push(w);
-      for (const m of fuzzySearch(query, woItems, (w) => `${w.orderNumber} ${w.productName || ''}`).slice(0, 8)) push(m.item);
+      for (const m of fuzzySearch(query, woItems, (w) => `${w.orderNumber} ${w.productName || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const w of numberItems) push(w);
-      const matches = merged.slice(0, 8);
+      const matches = merged.slice(0, searchLimit(args));
       return {
         matches: matches.map((w) => ({
           id: w.id,
@@ -981,7 +991,7 @@ export const searchTools: ToolDefinition[] = [
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       const items = fuzzyRes.data.items || [];
       if (!query) {
-        const head = items.slice(0, 8);
+        const head = items.slice(0, searchLimit(args));
         return {
           matches: head.map((v) => ({
             id: v.id,
@@ -1008,10 +1018,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         items,
-        (v) => `${v.voucherNumber || ''} ${v.customerName || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (v) => `${v.voucherNumber || ''} ${v.customerName || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const v of numberItems) push(v);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((v) => ({
           id: v.id,
@@ -1020,7 +1029,7 @@ export const searchTools: ToolDefinition[] = [
           amount: v.amount,
           status: v.status,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -1045,7 +1054,7 @@ export const searchTools: ToolDefinition[] = [
       if (!fuzzyRes.success || !fuzzyRes.data) return { error: fuzzyRes.error || 'فشل البحث' };
       const items = fuzzyRes.data.items || [];
       if (!query) {
-        const head = items.slice(0, 8);
+        const head = items.slice(0, searchLimit(args));
         return {
           matches: head.map((v) => ({
             id: v.id,
@@ -1072,10 +1081,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         items,
-        (v) => `${v.voucherNumber || ''} ${v.supplierName || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (v) => `${v.voucherNumber || ''} ${v.supplierName || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const v of numberItems) push(v);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((v) => ({
           id: v.id,
@@ -1084,7 +1092,7 @@ export const searchTools: ToolDefinition[] = [
           amount: v.amount,
           status: v.status,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -1105,7 +1113,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((m) => ({
             id: m.id,
@@ -1118,9 +1126,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        findAllFuzzyMatches(query, res.data.items, (t) => `${t.title} ${t.assignedName ?? ''}`, 0.35).slice(0, 8),
+        findAllFuzzyMatches(query, res.data.items, (t) => `${t.title} ${t.assignedName ?? ''}`, 0.35).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1151,7 +1159,7 @@ export const searchTools: ToolDefinition[] = [
       ]);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       if (!query) {
-        const head = res.data.items.slice(0, 8);
+        const head = res.data.items.slice(0, searchLimit(args));
         return {
           matches: head.map((m) => ({
             id: m.id,
@@ -1164,9 +1172,9 @@ export const searchTools: ToolDefinition[] = [
         };
       }
       const matches = appendServerHits(
-        findAllFuzzyMatches(query, res.data.items, (a) => `${a.subject} ${a.type} ${a.assignedName ?? ''}`, 0.35).slice(0, 8),
+        findAllFuzzyMatches(query, res.data.items, (a) => `${a.subject} ${a.type} ${a.assignedName ?? ''}`, 0.35).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1210,7 +1218,7 @@ export const searchTools: ToolDefinition[] = [
         return { id: r.id, returnNumber: r.returnNumber || '', entityName: cName, status: r.status, totalAmount: r.totalAmount };
       };
       if (!query) {
-        const head = retItems.slice(0, 8).map(toRow);
+        const head = retItems.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('مردودات المبيعات') };
       }
       // Unified fuzzy (Phase 1) — keeps the [object Object]-safe name extraction.
@@ -1230,10 +1238,9 @@ export const searchTools: ToolDefinition[] = [
         (r) => {
           const cName = r.customer && typeof r.customer === 'object' ? String((r.customer as { name?: string }).name ?? '') : String(r.customer ?? '');
           return `${r.returnNumber || ''} ${cName}`;
-        },
-      ).slice(0, 8)) push(m.item);
+        }, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const r of numberItems) push(r);
-      const combined = merged.slice(0, 8).map(toRow);
+      const combined = merged.slice(0, searchLimit(args)).map(toRow);
       return { matches: combined, totalMatches: combined.length };
     },
   },
@@ -1262,7 +1269,7 @@ export const searchTools: ToolDefinition[] = [
         return { id: r.id, returnNumber: r.returnNumber || '', entityName: sName, status: r.status, totalAmount: r.totalAmount };
       };
       if (!query) {
-        const head = retItems.slice(0, 8).map(toRow);
+        const head = retItems.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('مردودات المشتريات') };
       }
       // Unified fuzzy (Phase 1).
@@ -1282,10 +1289,9 @@ export const searchTools: ToolDefinition[] = [
         (r) => {
           const sName = r.supplier && typeof r.supplier === 'object' ? String((r.supplier as { name?: string }).name ?? '') : String(r.supplier ?? '');
           return `${r.returnNumber || ''} ${sName}`;
-        },
-      ).slice(0, 8)) push(m.item);
+        }, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const r of numberItems) push(r);
-      const combined = merged.slice(0, 8).map(toRow);
+      const combined = merged.slice(0, searchLimit(args)).map(toRow);
       return { matches: combined, totalMatches: combined.length };
     },
   },
@@ -1321,7 +1327,7 @@ export const searchTools: ToolDefinition[] = [
         entryCount: t.entries?.length || 0,
       });
       if (!query) {
-        const head = items.slice(0, 8).map(toRow);
+        const head = items.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('القيود اليومية') };
       }
       // Unified fuzzy (Phase 1), then server reference hits, deduped.
@@ -1338,10 +1344,9 @@ export const searchTools: ToolDefinition[] = [
       for (const m of fuzzySearch(
         query,
         items,
-        (t) => `${t.reference || ''} ${t.description || ''}`,
-      ).slice(0, 8)) push(m.item);
+        (t) => `${t.reference || ''} ${t.description || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const t of numberItems) push(t);
-      const out = matches.slice(0, 8);
+      const out = matches.slice(0, searchLimit(args));
       return {
         matches: out.map((t) => ({
           id: t.id,
@@ -1352,7 +1357,7 @@ export const searchTools: ToolDefinition[] = [
           status: t.status,
           entryCount: t.entries?.length || 0,
         })),
-        totalMatches: out.length,
+        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
       };
     },
   },
@@ -1375,9 +1380,9 @@ export const searchTools: ToolDefinition[] = [
       const items = res.data.items || [];
       // Unified fuzzy (Phase 1), then deep server hits, deduped.
       const matches = appendServerHits(
-        fuzzySearch(query, items, (m) => `${m.productName || ''} ${m.type || ''}`).slice(0, 8),
+        fuzzySearch(query, items, (m) => `${m.productName || ''} ${m.type || ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8).map((m) => m.item);
+      ).slice(0, searchLimit(args)).map((m) => m.item);
       return {
         matches: matches.map((m) => ({
           id: m.id,
@@ -1429,9 +1434,9 @@ export const searchTools: ToolDefinition[] = [
         serverItems = serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined;
       }
       const matches = appendServerHits(
-        fuzzySearch(query, items, (a) => `${a.employeeName ?? ''} ${a.date ?? ''} ${a.status ?? ''}`).slice(0, 8),
+        fuzzySearch(query, items, (a) => `${a.employeeName ?? ''} ${a.date ?? ''} ${a.status ?? ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverItems,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1463,9 +1468,9 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       const items = res.data.items || [];
       const matches = appendServerHits(
-        fuzzySearch(query, items, (l) => `${l.employeeName ?? ''} ${l.leaveType} ${l.status} ${l.startDate ?? ''} ${l.endDate ?? ''}`).slice(0, 8),
+        fuzzySearch(query, items, (l) => `${l.employeeName ?? ''} ${l.leaveType} ${l.status} ${l.startDate ?? ''} ${l.endDate ?? ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1518,8 +1523,8 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب التصنيفات' };
       // Unified fuzzy (Phase 1).
       const matches = (!query
-        ? res.data.slice(0, 8).map((item) => ({ item, score: 1 }))
-        : fuzzySearch(query, res.data, (t) => `${t.nameAr || ''} ${t.nameEn || ''}`)).slice(0, 8);
+        ? res.data.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }))
+        : fuzzySearch(query, res.data, (t) => `${t.nameAr || ''} ${t.nameEn || ''}`, searchLimit(args))).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({ id: m.item.id, nameAr: m.item.nameAr, nameEn: m.item.nameEn, code: m.item.code, isActive: m.item.isActive })),
         totalMatches: matches.length,
@@ -1540,8 +1545,8 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الوحدات' };
       // Unified fuzzy (Phase 1).
       const matches = (!query
-        ? res.data.slice(0, 8).map((item) => ({ item, score: 1 }))
-        : fuzzySearch(query, res.data, (u) => `${u.nameAr || ''} ${u.nameEn || ''}`)).slice(0, 8);
+        ? res.data.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }))
+        : fuzzySearch(query, res.data, (u) => `${u.nameAr || ''} ${u.nameEn || ''}`, searchLimit(args))).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({ id: m.item.id, nameAr: m.item.nameAr, nameEn: m.item.nameEn, code: m.item.code, conversionFactor: m.item.conversionFactor, isActive: m.item.isActive })),
         totalMatches: matches.length,
@@ -1561,8 +1566,8 @@ export const searchTools: ToolDefinition[] = [
       const res = await settingsApi.getCashBoxes(ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الخزائن' };
       const matches = query
-        ? fuzzySearch(query, res.data, (b) => `${b.name ?? ''} ${b.code ?? ''}`)
-        : res.data.slice(0, 8).map((item) => ({ item, score: 1 }));
+        ? fuzzySearch(query, res.data, (b) => `${b.name ?? ''} ${b.code ?? ''}`, searchLimit(args))
+        : res.data.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }));
       return {
         matches: matches.map((m) => ({ id: m.item.id, name: m.item.name, code: m.item.code, currentBalance: m.item.currentBalance, isActive: m.item.isActive })),
         totalMatches: matches.length,
@@ -1583,8 +1588,8 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب مراكز التكلفة' };
       // Unified fuzzy (Phase 1).
       const matches = (!query
-        ? res.data.slice(0, 8).map((item) => ({ item, score: 1 }))
-        : fuzzySearch(query, res.data, (c) => `${c.nameAr || ''} ${c.nameEn || ''}`)).slice(0, 8);
+        ? res.data.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }))
+        : fuzzySearch(query, res.data, (c) => `${c.nameAr || ''} ${c.nameEn || ''}`, searchLimit(args))).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({ id: m.item.id, nameAr: m.item.nameAr, nameEn: m.item.nameEn, code: m.item.code, type: m.item.type, isActive: m.item.isActive })),
         totalMatches: matches.length,
@@ -1628,7 +1633,7 @@ export const searchTools: ToolDefinition[] = [
         status: r.status,
       });
       if (!query) {
-        const head = items.slice(0, 8).map(toRow);
+        const head = items.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('مسيرات الرواتب') };
       }
       // Live 2026-10-02: "شهر 9" matched nothing — extract month/year
@@ -1652,7 +1657,7 @@ export const searchTools: ToolDefinition[] = [
           r.status.toLowerCase().includes(query)
         ) pushRun(r);
       }
-      const matches = merged.slice(0, 8);
+      const matches = merged.slice(0, searchLimit(args));
       return {
         matches: matches.map((r) => ({
           id: r.id,
@@ -1689,9 +1694,9 @@ export const searchTools: ToolDefinition[] = [
       const items = res.data.items || [];
       // Unified fuzzy (Phase 1), then deep server hits, deduped.
       const matches = appendServerHits(
-        fuzzySearch(query, items, (e) => `${e.employeeName || ''} ${e.status || ''}`).slice(0, 8),
+        fuzzySearch(query, items, (e) => `${e.employeeName || ''} ${e.status || ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1726,7 +1731,7 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       const adjItems = res.data.items || [];
       if (!query) {
-        const head = adjItems.slice(0, 8);
+        const head = adjItems.slice(0, searchLimit(args));
         return {
           matches: head.map((a) => ({
             id: a.id,
@@ -1743,9 +1748,9 @@ export const searchTools: ToolDefinition[] = [
       }
       // Unified fuzzy (Phase 1), then deep server hits, deduped.
       const matches = appendServerHits(
-        fuzzySearch(query, adjItems, (a) => `${a.productName || ''} ${a.warehouseName || ''} ${a.status || ''}`).slice(0, 8),
+        fuzzySearch(query, adjItems, (a) => `${a.productName || ''} ${a.warehouseName || ''} ${a.status || ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1781,7 +1786,7 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       const trItems = res.data.items || [];
       if (!query) {
-        const head = trItems.slice(0, 8);
+        const head = trItems.slice(0, searchLimit(args));
         return {
           matches: head.map((t) => ({
             id: t.id,
@@ -1797,9 +1802,9 @@ export const searchTools: ToolDefinition[] = [
       }
       // Unified fuzzy (Phase 1), then deep server hits, deduped.
       const matches = appendServerHits(
-        fuzzySearch(query, trItems, (t) => `${t.fromWarehouseName || ''} ${t.toWarehouseName || ''} ${t.status || ''} ${t.reference || ''} ${t.transferNumber || ''}`).slice(0, 8),
+        fuzzySearch(query, trItems, (t) => `${t.fromWarehouseName || ''} ${t.toWarehouseName || ''} ${t.status || ''} ${t.reference || ''} ${t.transferNumber || ''}`, searchLimit(args)).slice(0, searchLimit(args)),
         serverRes.success && serverRes.data ? serverRes.data.items || [] : undefined,
-      ).slice(0, 8);
+      ).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1827,7 +1832,7 @@ export const searchTools: ToolDefinition[] = [
       const res = await inventoryApi.getCategories(ctx.companyId);
       if (!res.success || !res.data) return { error: res.error || 'فشل البحث' };
       // Unified fuzzy (Phase 1).
-      const matches = fuzzySearch(query, res.data, (c) => c.name).slice(0, 8);
+      const matches = fuzzySearch(query, res.data, (c) => c.name, searchLimit(args)).slice(0, searchLimit(args));
       return {
         matches: matches.map((m) => ({
           id: m.item.id,
@@ -1853,8 +1858,8 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.rows) return { error: res.error || 'فشل جلب الفروع' };
       const rows = res.rows as Array<{ id: string; nameAr?: string | null; nameEn?: string | null; code?: string | null; isActive?: boolean }>;
       const matches = (!query
-        ? rows.slice(0, 8).map((item) => ({ item, score: 1 }))
-        : fuzzySearch(query, rows, (b) => `${b.nameAr || ''} ${b.nameEn || ''}`).slice(0, 8));
+        ? rows.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }))
+        : fuzzySearch(query, rows, (b) => `${b.nameAr || ''} ${b.nameEn || ''}`, searchLimit(args)).slice(0, searchLimit(args)));
       return {
         matches: matches.map((m) => ({ id: m.item.id, nameAr: m.item.nameAr, nameEn: m.item.nameEn, code: m.item.code, isActive: m.item.isActive })),
         totalMatches: matches.length,
@@ -1876,8 +1881,8 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.rows) return { error: res.error || 'فشل جلب العملات' };
       const rows = res.rows as Array<{ id: string; code?: string | null; nameAr?: string | null; nameEn?: string | null; rate?: unknown }>;
       const matches = (!query
-        ? rows.slice(0, 8).map((item) => ({ item, score: 1 }))
-        : fuzzySearch(query, rows, (c) => `${c.code || ''} ${c.nameAr || ''}`).slice(0, 8));
+        ? rows.slice(0, searchLimit(args)).map((item) => ({ item, score: 1 }))
+        : fuzzySearch(query, rows, (c) => `${c.code || ''} ${c.nameAr || ''}`, searchLimit(args)).slice(0, searchLimit(args)));
       return {
         matches: matches.map((m) => ({ id: m.item.id, code: m.item.code, nameAr: m.item.nameAr, nameEn: m.item.nameEn, rate: Number(m.item.rate ?? 1) })),
         totalMatches: matches.length,
@@ -1893,7 +1898,7 @@ export const searchTools: ToolDefinition[] = [
     dangerLevel: 'read',
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'اسم القسم أو المدير (نص حر)' } },
+      properties: { query: { type: 'string', description: 'اسم القسم أو المدير (نص حر)' }, limit: { type: 'number', description: 'أقصى عدد نتائج (افتراضي 8، أقصى 100)' } },
       required: ['query'],
     },
     execute: async (args, ctx) => {
@@ -1902,11 +1907,11 @@ export const searchTools: ToolDefinition[] = [
       if (!res.success || !res.data) return { error: res.error || 'فشل جلب الأقسام' };
       if (!query) {
         return {
-          departments: (res.data as unknown[]).slice(0, 8),
+          departments: (res.data as unknown[]).slice(0, searchLimit(args)),
           suggestion: browseHint('الأقسام'),
         };
       }
-      const matches = fuzzySearch(query, res.data, (d) => `${d.name} ${d.managerName ?? ''}`);
+      const matches = fuzzySearch(query, res.data, (d) => `${d.name} ${d.managerName ?? ''}`, searchLimit(args));
       if (matches.length === 0) {
         return { departments: [], note: 'لا توجد أقسام مطابقة — جرّب اسماً أدق أو أضف القسم عبر hr.create_department' };
       }
@@ -1924,7 +1929,7 @@ export const searchTools: ToolDefinition[] = [
     dangerLevel: 'read',
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'اسم الأصل أو رمزه (فارغ = تصفح الأحدث)' } },
+      properties: { query: { type: 'string', description: 'اسم الأصل أو رمزه (فارغ = تصفح الأحدث)' }, limit: { type: 'number', description: 'أقصى عدد نتائج (افتراضي 8، أقصى 100)' } },
     },
     execute: async (args, ctx) => {
       const query = typeof args.query === 'string' ? args.query.trim() : '';
@@ -1933,10 +1938,10 @@ export const searchTools: ToolDefinition[] = [
       const list = res.data;
       const toRow = (a: (typeof list)[number]) => ({ id: a.id, code: a.code, name: a.nameAr, category: a.category, cost: a.cost, netBookValue: a.netBookValue, status: a.status });
       if (!query) {
-        const head = list.slice(0, 8).map(toRow);
+        const head = list.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('الأصول الثابتة') };
       }
-      const matches = fuzzySearch(query, list, (a) => `${a.nameAr ?? ''} ${a.code ?? ''}`).slice(0, 8);
+      const matches = fuzzySearch(query, list, (a) => `${a.nameAr ?? ''} ${a.code ?? ''}`, searchLimit(args)).slice(0, searchLimit(args));
       return { matches: matches.map((m) => toRow(m.item)), totalMatches: matches.length };
     },
   },
