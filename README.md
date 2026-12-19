@@ -7,7 +7,7 @@
 **محاسبة مزدوجة · مخازن · مبيعات · مشتريات · تصنيع · موارد بشرية · CRM · نقاط بيع · ضرائب · وكيل ذكاء اصطناعي**
 عربي أولاً (RTL) — على سطح المكتب وعلى المتصفح، ببياناتك أنت.
 
-[![الإصدار](https://img.shields.io/badge/version-0.51.2-0ea5e9?style=for-the-badge)](./Docs/CHANGELOG.md)
+[![الإصدار](https://img.shields.io/github/v/tag/AhmedAlmaghz/MaghzAccountFlash4?style=for-the-badge&label=version&color=0ea5e9&sort=semver)](https://github.com/AhmedAlmaghz/MaghzAccountFlash4/releases)
 [![المنصات](https://img.shields.io/badge/platform-Windows%20%7C%20Web-1e293b?style=for-the-badge)](#-جرّبه-الآن)
 [![React](https://img.shields.io/badge/React-19-61dafb?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Drizzle-4169e1?style=for-the-badge&logo=postgresql&logoColor=white)](https://orm.drizzle.team)
@@ -150,7 +150,7 @@ flowchart LR
 |---|---|
 | **الواجهة** | React 19 · TypeScript 6 · Tailwind 4 · Zustand · Lucide · Recharts |
 | **الجداول** | TanStack Table 8 (فرز، تصفية، تجميع، تصدير) |
-| **قاعدة البيانات** | PostgreSQL + Drizzle ORM — طبقة واحدة، 18 هجرة مُدارة (`0000` → `0017`) |
+| **قاعدة البيانات** | PostgreSQL + Drizzle ORM — طبقة واحدة، 22 هجرة مُدارة (`0000` → `0021`) |
 | **التقارير** | محرك ReportBuilder + تصدير PDF (jsPDF) وExcel (SheetJS) وCSV — بتحميل مؤجّل |
 | **المنصات** | Electron 42 (Windows NSIS + Portable) · Web (Vercel) |
 | **الجودة** | Vitest · Playwright · ESLint · بوابات تكافؤ المخطط والأدوات والصلاحيات |
@@ -252,7 +252,7 @@ npm run electron:build
 | المرجع | المحتوى |
 |---|---|
 | [`Docs/`](./Docs/README.md) | دليل المستخدم الكامل — 17 قسماً + ملاحق، بالعربية والإنجليزية، مع لقطات شاشة |
-| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | سجل الإصدارات التفصيلي حتى v0.51.2 |
+| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | سجل الإصدارات التفصيلي حتى v0.82.3 |
 | [`AGENTS.md`](./AGENTS.md) | المرجع المعماري وقواعد التعديل للوكلاء والمطوّرين |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | البنية والتدفقات التقنية |
 | [`AI_OVERVIEW.md`](./AI_OVERVIEW.md) | خريطة وكيل مغزى: الأدوات، الحرّاس، الدفعات، العقود |
@@ -279,7 +279,7 @@ npm run electron:build
 
 <br />
 
-**MaghzERP v0.51.2** — صُنع بعناية للمحاسب العربي · MaghzAI © 2026 · جميع الحقوق محفوظة
+**MaghzERP v0.82.3** — صُنع بعناية للمحاسب العربي · MaghzAI © 2026 · جميع الحقوق محفوظة
 
 <sub>هذا المشروع خاص. الكود والوثائق مملوكة لصاحب المشروع ولا يجوز إعادة توزيعها دون إذن.</sub>
 

@@ -55,4 +55,18 @@ describe('documentation carries the current release stamp', () => {
     const readme = readFileSync(join(ROOT, 'Docs', 'README.md'), 'utf8');
     expect(readme).toMatch(new RegExp('^version:\\s*"' + PKG.version.replace(/^v/, '') + '"', 'm'));
   });
+
+  it('root README tracks the current release with a dynamic badge', () => {
+    const rel = PKG.version.replace(/^v/, '');
+    const esc = rel.replace(/\./g, '\\.');
+    const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+    // Prose claims are stamped by scripts/docs-stamp-version.mjs on every
+    // version bump (and enforced here so drift fails CI).
+    expect(readme).toContain(`**MaghzERP v${rel}**`);
+    expect(readme).toMatch(new RegExp(`CHANGELOG\\.md\\)[^\\n]*v${esc}`));
+    // The badge itself is dynamic (shields.io latest GitHub tag) — a
+    // hard-coded badge version is exactly the drift this guards against.
+    expect(readme).toMatch(/img\.shields\.io\/github\/v\/tag\/AhmedAlmaghz\/MaghzAccountFlash4/);
+    expect(readme).not.toMatch(/badge\/version-\d+\.\d+\.\d+/);
+  });
 });
