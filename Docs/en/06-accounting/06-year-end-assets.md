@@ -6,7 +6,7 @@ slug: "en/06-accounting/06-year-end-assets"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-20
-version: "0.82.4"
+version: "0.89.1"
 author: "Ahmed Almaghz"
 ---
 

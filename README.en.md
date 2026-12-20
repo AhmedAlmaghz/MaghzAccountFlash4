@@ -257,7 +257,7 @@ npm run electron:build
 | Reference | Contents |
 |---|---|
 | [`Docs/`](./Docs/README.md) | Complete user guide — 17 sections + appendices, in Arabic and English, with screenshots |
-| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | Detailed release history up to v0.82.4 |
+| [`Docs/CHANGELOG.md`](./Docs/CHANGELOG.md) | Detailed release history up to v0.89.1 |
 | [`AGENTS.md`](./AGENTS.md) | Architectural reference and modification rules for agents and developers |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Architecture and technical flows |
 | [`AI_OVERVIEW.md`](./AI_OVERVIEW.md) | Map of the Maghz agent: tools, guards, batches, and contracts |
@@ -284,7 +284,7 @@ npm run electron:build
 
 <br />
 
-**MaghzERP v0.82.4** — crafted with care for the Arab accountant · MaghzAI © 2026 · All rights reserved
+**MaghzERP v0.89.1** — crafted with care for the Arab accountant · MaghzAI © 2026 · All rights reserved
 
 <sub>This project is proprietary. Code and documentation are owned by the project owner and may not be redistributed without permission.</sub>
 

@@ -6,7 +6,7 @@ slug: "en/Examples/02-import-fx"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "0.82.4"
+version: "0.89.1"
 author: "Ahmed Almaghz"
 ---
 
