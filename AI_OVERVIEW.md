@@ -2687,6 +2687,36 @@ fixed across the deterministic layers:
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
   passed combined. Tool count unchanged: 295. Version `0.94.0`.
 
+## 5ce. Phase-82 inventory completion — inventory/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of inventory/api.ts (11 → 0):** `updateProduct` →
+  transactional handler `inventory.updateProduct` (header first with
+  abort-on-failure, then savepoint-guarded m2m replacement and
+  base-unit sync whose failures become the same warnings the
+  renderer reported — partial success preserved inside one
+  transaction); `createInventoryTransaction` →
+  `inventory.createInventoryTransaction` (movement + stock delta,
+  transfer type moves no stock, as before);
+  `createInventoryTransactions` → `inventory.createInventoryTransactions`
+  (per-line movements + grouped deltas, renderer computes the
+  grouping); `createStockAdjustment` → `inventory.createStockAdjustment`
+  (header + lines in one transaction mirroring the single CTE);
+  `postStockAdjustment` reads → `inventory.getStockAdjustmentForPosting`
+  / `...LinesForPosting` (writes stay on the unified transaction path
+  with gates renderer-side, as before). **`inventory/api.ts` reaches
+  ZERO desktop-reachable raw statements** (fourth module file to
+  fully clear). `channelWiringGate` probe threshold 10 → 5 (measured
+  9). Preload/adapter/e2e parity included. Ceiling 260 → 249.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 39 passed (incl. desktop updateProduct
+  warnings mapping and signed-delta transaction cases; two fixture
+  corrections along the way — sufficiency gate ordering and the
+  schema's required date) · desktopRawSqlGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed combined · channelWiringGate 3 passed
+  after the threshold lowering. Tool count unchanged: 295.
+  Version `0.95.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

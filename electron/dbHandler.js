@@ -3100,6 +3100,290 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-82: inventory.updateProduct — header write first (failure
+  // aborts), then m2m category replacement and base-unit price sync
+  // as savepoint-guarded optional steps whose failures become the
+  // renderer's warnings (partial success reported, never silent).
+  ipcMain.handle('db:rpc:inventory.updateProduct', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      await run(
+        `UPDATE products SET name_ar = $1, name_en = $2, code = $3, barcode = $4, sku = $5, unit = $6, cost_price = $7, sale_price = $8, is_active = $9, image = $10, min_stock = $11, max_stock = $12, reorder_point = $13, category_id = $14, product_type_id = $15, standard_cost = COALESCE($16::numeric, standard_cost), updated_by = $17, updated_at = NOW() WHERE id = $18 AND company_id = $19`,
+        [hdr.nameAr ?? null, hdr.nameEn ?? null, hdr.code ?? null, hdr.barcode ?? null, hdr.sku ?? null, hdr.unit ?? null,
+          hdr.costPrice ?? null, hdr.salePrice ?? null, hdr.isActive ?? null, hdr.image ?? null, hdr.minStock ?? null,
+          hdr.maxStock ?? null, hdr.reorderPoint ?? null, hdr.categoryId ?? null, hdr.productTypeId ?? null,
+          hdr.standardCost ?? null, p.updatedBy ?? null, String(p.id), companyId],
+      );
+      const warnings = [];
+      if (Array.isArray(p.categoryIds)) {
+        try {
+          await client.query('SAVEPOINT sp_del');
+          await run(
+            'DELETE FROM product_product_categories WHERE product_id = $1 AND $2 = (SELECT company_id FROM products WHERE id = $1)',
+            [String(p.id), companyId],
+          );
+          await client.query('RELEASE SAVEPOINT sp_del');
+          if (p.categoryIds.length > 0) {
+            try {
+              await client.query('SAVEPOINT sp_ins');
+              for (const cid of p.categoryIds) {
+                if (!UUID_RE.test(String(cid || ''))) throw new Error('category id must be a uuid');
+              }
+              const catValues = p.categoryIds.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ');
+              await run(
+                `INSERT INTO product_product_categories (product_id, category_id) VALUES ${catValues} ON CONFLICT DO NOTHING`,
+                p.categoryIds.flatMap((cid) => [String(p.id), String(cid)]),
+              );
+              await client.query('RELEASE SAVEPOINT sp_ins');
+            } catch (e) {
+              await client.query('ROLLBACK TO SAVEPOINT sp_ins');
+              warnings.push(`تعذّر ربط التصنيفات: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_del');
+          warnings.push(`تعذّر تحديث التصنيفات: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (p.sync && typeof p.sync === 'object') {
+        try {
+          await client.query('SAVEPOINT sp_sync');
+          const syncFields = [];
+          const syncParams = [];
+          let sIdx = 1;
+          if (p.sync.salePrice !== undefined) { syncFields.push(`sale_price = $${sIdx++}::numeric`); syncParams.push(p.sync.salePrice); }
+          if (p.sync.costPrice !== undefined) { syncFields.push(`purchase_price = $${sIdx++}::numeric`); syncParams.push(p.sync.costPrice); }
+          syncFields.push('updated_at = NOW()');
+          syncParams.push(String(p.id));
+          syncParams.push(companyId);
+          await run(
+            `UPDATE product_units SET ${syncFields.join(', ')} WHERE product_id = $${sIdx++}::uuid AND company_id = $${sIdx}::uuid AND is_base`,
+            syncParams,
+          );
+          await client.query('RELEASE SAVEPOINT sp_sync');
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_sync');
+          warnings.push(`تعذّر مزامنة أسعار الوحدة الأساسية: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ warnings }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createInventoryTransaction — single movement
+  // (+ stock delta unless transfer) in one transaction.
+  ipcMain.handle('db:rpc:inventory.createInventoryTransaction', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!p.type || typeof p.type !== 'string' || p.type.length > 30) throw new Error('type required');
+      if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid');
+      if (!UUID_RE.test(String(p.warehouseId || ''))) throw new Error('warehouseId must be a uuid');
+      if (!Number.isFinite(Number(p.quantity)) || !Number.isFinite(Number(p.delta))) throw new Error('quantity/delta must be finite numbers');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO stock_movements (company_id, type, product_id, warehouse_id, quantity, reference, notes, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [companyId, p.type, String(p.productId), String(p.warehouseId), Number(p.quantity), p.reference ?? null, p.notes ?? null, p.userId ?? null, p.userId ?? null],
+      );
+      const movementId = ins.rows?.[0]?.id;
+      if (p.type !== 'transfer') {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(p.productId), String(p.warehouseId)],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(p.delta) || 0, companyId, String(p.productId), String(p.warehouseId)],
+        );
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: movementId ?? null }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createInventoryTransactions — multi-line
+  // document (movements per line + grouped stock deltas) in one
+  // transaction; transfer documents move no stock here, as before.
+  ipcMain.handle('db:rpc:inventory.createInventoryTransactions', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!p.type || typeof p.type !== 'string' || p.type.length > 30) throw new Error('type required');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      const grouped = Array.isArray(p.grouped) ? p.grouped : [];
+      if (lines.length === 0 || lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!UUID_RE.test(String(l?.warehouseId || ''))) throw new Error('line warehouseId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity))) throw new Error('line quantity must be a finite number');
+      }
+      for (const g of grouped) {
+        if (!UUID_RE.test(String(g?.productId || ''))) throw new Error('grouped productId must be a uuid');
+        if (!UUID_RE.test(String(g?.warehouseId || ''))) throw new Error('grouped warehouseId must be a uuid');
+        if (!Number.isFinite(Number(g.delta))) throw new Error('grouped delta must be a finite number');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      for (const l of lines) {
+        await run(
+          `INSERT INTO stock_movements (company_id, type, product_id, warehouse_id, quantity, reference, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::uuid)`,
+          [companyId, p.type, String(l.productId), String(l.warehouseId), Number(l.quantity), p.reference ?? null, l.notes ?? p.docNotes ?? null, p.userId ?? null, p.userId ?? null],
+        );
+      }
+      if (p.type !== 'transfer') {
+        const seen = new Set();
+        for (const g of grouped) {
+          const key = `${g.productId}|${g.warehouseId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          await run(
+            `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+            [companyId, String(g.productId), String(g.warehouseId)],
+          );
+        }
+        for (const g of grouped) {
+          await run(
+            `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+            [Number(g.delta) || 0, companyId, String(g.productId), String(g.warehouseId)],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [], rowCount: lines.length };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createStockAdjustment — header + child lines
+  // in one transaction (mirrors the renderer's single CTE statement).
+  ipcMain.handle('db:rpc:inventory.createStockAdjustment', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!hdr.date || typeof hdr.date !== 'string') throw new Error('date required');
+      if (hdr.productId && !UUID_RE.test(String(hdr.productId))) throw new Error('productId must be a uuid');
+      if (hdr.warehouseId && !UUID_RE.test(String(hdr.warehouseId))) throw new Error('warehouseId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      const finOrNull = (v) => (v === null || v === undefined ? null : Number(v));
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (l.warehouseId && !UUID_RE.test(String(l.warehouseId))) throw new Error('line warehouseId must be a uuid');
+        for (const f of ['systemQty', 'actualQty', 'difference', 'unitCost']) {
+          if (l[f] !== null && l[f] !== undefined && !Number.isFinite(Number(l[f]))) throw new Error(`line ${f} must be a finite number`);
+        }
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO stock_adjustments (company_id, date, adjustment_number, product_id, warehouse_id, system_qty, actual_qty, difference, reason, status, unit_cost, created_by, updated_by) VALUES ($1::uuid, $2::date, $3, $4::uuid, $5::uuid, $6::numeric, $7::numeric, $8::numeric, $9, $10, $11::numeric, $12::uuid, $13::uuid) RETURNING id`,
+        [companyId, hdr.date, hdr.adjustmentNumber ?? null, hdr.productId ?? null, hdr.warehouseId ?? null,
+          Number(hdr.systemQty) || 0, Number(hdr.actualQty) || 0, Number(hdr.difference) || 0,
+          hdr.reason ?? null, hdr.status ?? 'draft', finOrNull(hdr.unitCost), p.userId ?? null, p.userId ?? null],
+      );
+      const adjId = ins.rows?.[0]?.id;
+      if (!adjId) throw new Error('Failed to create stock adjustment');
+      if (lines.length > 0) {
+        const off = 3;
+        const valueRows = lines.map((_, i) => {
+          const b = off + i * 7;
+          return `($${b + 1}::uuid, $${b + 2}::uuid, $${b + 3}::numeric, $${b + 4}::numeric, $${b + 5}::numeric, $${b + 6}::numeric, $${b + 7})`;
+        }).join(', ');
+        await run(
+          `INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)
+           SELECT $1::uuid, $2::uuid, v.product_id, v.warehouse_id, v.system_qty, v.actual_qty, v.difference, v.unit_cost, v.reason
+             FROM (VALUES ${valueRows}) v(product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)`,
+          [String(adjId), companyId, ...lines.flatMap((l) => [String(l.productId), l.warehouseId ?? null, Number(l.systemQty) || 0, Number(l.actualQty) || 0, Number(l.difference) || 0, finOrNull(l.unitCost), l.reason ?? null])],
+        );
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(adjId) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -8741,6 +9025,30 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                AND EXISTS (SELECT 1 FROM warehouse_transfers wt WHERE wt.id = wl.transfer_id AND wt.company_id = $2)
              ORDER BY p.name_ar`,
       params: [String(p.transferId), session.user.companyId],
+    }),
+  });
+
+  // Phase-82: stock-adjustment posting reads (header snapshot + lines).
+  registerRpc('inventory.getStockAdjustmentForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sa.product_id, sa.warehouse_id, sa.system_qty, sa.actual_qty, sa.difference, sa.reason, sa.date, sa.unit_cost, p.name_ar AS product_name, p.cost_price
+              FROM stock_adjustments sa LEFT JOIN products p ON p.id = sa.product_id
+             WHERE sa.id = $1 AND sa.company_id = $2 AND sa.status IN ('draft','approved')`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('inventory.getStockAdjustmentLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sal.product_id, sal.warehouse_id, sal.system_qty, sal.actual_qty, sal.difference, sal.unit_cost, sal.reason, p.name_ar AS product_name, p.cost_price
+              FROM stock_adjustment_lines sal LEFT JOIN products p ON p.id = sal.product_id
+             WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
+             ORDER BY sal.created_at`,
+      params: [String(p.id), session.user.companyId],
     }),
   });
 

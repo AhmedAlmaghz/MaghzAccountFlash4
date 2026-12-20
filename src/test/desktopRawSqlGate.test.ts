@@ -260,7 +260,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // stock read migrated to typed RPCs.
 // Lowered 265 -> 260 (Phase-81): stock transfers (create/lines/
 // complete) migrated to typed RPCs + atomic handlers.
-const CEILING = 260;
+// Lowered 260 -> 249 (Phase-82): updateProduct, single/multi inventory
+// transactions, stock-adjustment creation and posting reads migrated
+// to typed RPCs/handlers — inventory/api.ts reaches ZERO.
+const CEILING = 249;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -284,7 +287,6 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/inventory/api.ts': 11,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
   'src/modules/sales/api.ts': 13,

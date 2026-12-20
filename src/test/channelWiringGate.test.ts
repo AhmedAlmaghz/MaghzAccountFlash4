@@ -219,7 +219,9 @@ describe('a channel that exists is not a method that was migrated', () => {
     // lowered to 15 for the same reason.
     // Phase-77: manufacturing lifecycle migrations brought it to 15;
     // threshold lowered to 10.
-    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(10);
+    // Phase-82: inventory completion brought it to 9; threshold
+    // lowered to 5 (the probe still proving itself on the remainder).
+    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(5);
   });
 
   it('every method that is both raw-reachable and has a channel is documented as divergent', async () => {
