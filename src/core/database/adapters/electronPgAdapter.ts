@@ -165,6 +165,9 @@ export interface ElectronDB extends PreloadDB {
   // take their payload wrapped as { data }.
   manufacturing?: {
     getBoms(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAccountByCode(payload: { code: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveAccount(payload: { functionKey: string; fallbackCode: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getProductTypeInventoryAccount(payload: { productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomsPaginated(payload: { page: number; pageSize: number; search?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createBom(payload: { productId: string; version: string; isActive?: boolean; totalCost?: number | null; notes?: string | null; lines?: { materialId: string; quantity: number; unitCost?: number | null }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -205,6 +208,24 @@ export interface ElectronDB extends PreloadDB {
     updateLeaveStatus(payload: { id: string; status: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteLeave(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getLeaveById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getHrPolicySettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getActivePayrollComponents(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getUsedLeaveDays(payload: { employeeId: string; leaveType: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPeriodUnpaidDays(payload: { employeeIds: string[]; start: string; end: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPeriodOvertime(payload: { employeeIds: string[]; month: number; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveHrAccount(payload: { functionKey: string; fallbackCode: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getEmployeeHistoryRel(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPayrollRunById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getEndOfServiceById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPayrollRunByPeriod(payload: { month: number; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getEmployeesByIds(payload: { employeeIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getActiveEmployeesForPayroll(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOverlappingLeave(payload: { employeeId: string; start: string; end: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLiveEndOfService(payload: { employeeId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getCashBoxAccount(payload: { cashBoxId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getActiveEmployeeSalaries(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLeaveProvisionBalance(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPayrollRunTotals(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServices(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServicesPaginated(payload: { page: number; pageSize: number; status?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createEndOfService(payload: { employeeId: string; terminationDate: string; serviceYears?: number; lastSalary?: number; eosAmount?: number; reason?: string; status?: string; notes?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

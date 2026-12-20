@@ -430,6 +430,50 @@ describe('hrApi.deleteEmployee — history guard', () => {
     expect(res.success).toBe(true);
     expect(deleted).toBe(true);
   });
+
+  it('Phase-71: desktop history probe via getEmployeeHistoryRel RPC refuses before any delete', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEmployeeHistoryRel = vi.fn(async () => ({ success: true, rows: [{ rel: 'leaves' }] }));
+    const deleteEmployee = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEmployeeHistoryRel, deleteEmployee } },
+    });
+    try {
+      const res = await hrApi.deleteEmployee(EMP_ID, COMPANY_ID);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('إجازات');
+      expect(getEmployeeHistoryRel).toHaveBeenCalledWith({ id: EMP_ID });
+      expect(deleteEmployee).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-71: desktop no-history employee deletes via RPC only', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEmployeeHistoryRel = vi.fn(async () => ({ success: true, rows: [] }));
+    const deleteEmployee = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEmployeeHistoryRel, deleteEmployee } },
+    });
+    try {
+      const res = await hrApi.deleteEmployee(EMP_ID, COMPANY_ID);
+      expect(res.success).toBe(true);
+      expect(deleteEmployee).toHaveBeenCalledWith({ id: EMP_ID });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('hrApi.createLeave — server-side computation + overlap guard', () => {
@@ -483,6 +527,41 @@ describe('hrApi.createLeave — server-side computation + overlap guard', () => 
     expect(res2.days).toBe(3);
     expect(insertParams).toContain(3);
     expect(insertSql).toContain('INSERT INTO leaves');
+  });
+});
+
+describe('hrApi.createLeave — desktop probes (Phase-72)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('desktop: existence via getEmployeeById + overlap via getOverlappingLeave RPCs refuses overlap', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEmployeeById = vi.fn(async () => ({ success: true, rows: [{ id: EMP_ID }] }));
+    const getOverlappingLeave = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: 'l0', start_date: '2026-08-05', end_date: '2026-08-08' }],
+    }));
+    const createLeave = vi.fn(async () => ({ success: true, rows: [{ id: 'l1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEmployeeById, getOverlappingLeave, createLeave } },
+    });
+    try {
+      const res = await hrApi.createLeave({
+        companyId: COMPANY_ID, employeeId: EMP_ID, leaveType: 'annual',
+        startDate: '2026-08-07', endDate: '2026-08-12', days: 999, status: 'pending', reason: 'x',
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('متداخل');
+      expect(getEmployeeById).toHaveBeenCalledWith({ id: EMP_ID });
+      expect(getOverlappingLeave).toHaveBeenCalledWith({ employeeId: EMP_ID, start: '2026-08-07', end: '2026-08-12' });
+      expect(createLeave).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 
@@ -606,6 +685,35 @@ describe('hrApi.updateLeaveStatus — state machine + strict balance', () => {
       expect(res.success).toBe(false);
       expect(res.error).toContain('لا يمكن الانتقال');
       expect(updateLeaveStatus).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-70: desktop balance check reads used-days + policy via typed RPCs (26 used → 5 remaining refuses 10)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({
+      success: true,
+      rows: [{ employee_id: EMP_ID, type: 'annual', start_date: '2026-08-01', end_date: '2026-08-10', status: 'pending' }],
+    }));
+    const getHrPolicySettings = vi.fn(async () => ({ success: true, rows: [] }));
+    const getUsedLeaveDays = vi.fn(async () => ({ success: true, rows: [{ total: '26' }] }));
+    const updateLeaveStatus = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, getHrPolicySettings, getUsedLeaveDays, updateLeaveStatus } },
+    });
+    try {
+      const res = await hrApi.updateLeaveStatus('l1', COMPANY_ID, 'approved');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('المتبقي 5');
+      expect(getHrPolicySettings).toHaveBeenCalled();
+      expect(getUsedLeaveDays).toHaveBeenCalledWith({ employeeId: EMP_ID, leaveType: 'annual', year: 2026 });
+      expect(updateLeaveStatus).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
     } finally {
       Reflect.deleteProperty(window, 'electronDB');
       vi.mocked(isElectronPg).mockReturnValue(false);
@@ -785,6 +893,53 @@ describe('hrApi.createPayrollRun — server-side recomputation + period guard', 
     expect(res.success).toBe(false);
     expect(res.error).toContain('بدون موظفين');
   });
+
+  it('Phase-72: desktop period-dupe probe via getPayrollRunByPeriod RPC refuses before any write', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getPayrollRunByPeriod = vi.fn(async () => ({ success: true, rows: [{ id: 'r0' }] }));
+    const createPayrollRun = vi.fn(async () => ({ success: true, rows: [{ id: 'r1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getPayrollRunByPeriod, createPayrollRun } },
+    });
+    try {
+      const res = await hrApi.createPayrollRun({
+        companyId: COMPANY_ID, month: 8, year: 2026, totalAmount: 0, status: 'draft',
+        lines: [{ employeeId: 'e1', employeeName: 'Ahmed', baseSalary: 1, allowances: 0, deductions: 0, overtime: 0, netSalary: 1 }],
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('يوجد مسير رواتب للفترة 8/2026');
+      expect(getPayrollRunByPeriod).toHaveBeenCalledWith({ month: 8, year: 2026 });
+      expect(createPayrollRun).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-72: desktop preview reads the active list via getActiveEmployeesForPayroll RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getActiveEmployeesForPayroll = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getActiveEmployeesForPayroll } },
+    });
+    try {
+      const res = await hrApi.previewPayrollRun(COMPANY_ID, 8, 2026);
+      expect(res.success).toBe(true);
+      expect(res.data?.lines).toHaveLength(0);
+      expect(getActiveEmployeesForPayroll).toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('hrApi.postPayrollRun — atomic gross-up journal entry', () => {
@@ -819,6 +974,48 @@ describe('hrApi.postPayrollRun — atomic gross-up journal entry', () => {
       txStatements,
     };
   }
+
+  it('Phase-74: desktop posting reads totals + books JE/flip via typed RPCs with the gross-up spec', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const ACC: Record<string, string> = {
+      default_salaries: 'acc-salaries', default_salaries_payable: 'acc-payable', default_payroll_deductions: 'acc-ded',
+    };
+    const resolveHrAccount = vi.fn(async (p: { functionKey: string }) => ({
+      success: true, rows: [{ id: ACC[p.functionKey] }],
+    }));
+    const getPayrollRunTotals = vi.fn(async () => ({
+      success: true,
+      rows: [{ run_number: 'PR-0001', status: 'draft', month: 8, year: 2026, gross: 507500, deductions: 27000, net: 480500 }],
+    }));
+    const postPayrollRun = vi.fn(async () => ({ success: true, rows: [{ id: 'run1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { resolveHrAccount, getPayrollRunTotals, postPayrollRun } },
+    });
+    try {
+      const res = await hrApi.postPayrollRun('run1', COMPANY_ID, 'user1');
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.runNumber).toBe('PR-0001');
+      expect(getPayrollRunTotals).toHaveBeenCalledWith({ id: 'run1' });
+      expect(postPayrollRun).toHaveBeenCalledTimes(1);
+      const sent = (postPayrollRun.mock.calls[0][0] as { id: string; je: { reference: string; date: string; totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number }> } });
+      expect(sent.id).toBe('run1');
+      expect(sent.je.reference).toBe('PR-0001');
+      expect(sent.je.date).toBe('2026-08-31');
+      expect(sent.je.totalAmount).toBe(507500);
+      expect(sent.je.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-salaries', debit: 507500, credit: 0 }));
+      expect(sent.je.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-payable', debit: 0, credit: 480500 }));
+      expect(sent.je.entries[2]).toEqual(expect.objectContaining({ accountId: 'acc-ded', debit: 0, credit: 27000 }));
+      // The totals read must not hit the raw adapter (period gates may).
+      const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+      expect(rawCalls.some((s) => s.includes('FROM payroll_runs pr'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 
   it('books the gross-up JE and flips status in ONE transaction', async () => {
     const { adapter, txStatements } = postAdapter({ run_number: 'PR-0001', status: 'draft', gross: 507500, deductions: 27000, net: 480500 });
@@ -901,6 +1098,159 @@ describe('hrApi.deletePayrollRun — draft-only', () => {
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
     const res = await hrApi.deletePayrollRun('r1', COMPANY_ID);
     expect(res.success).toBe(true);
+  });
+
+  it('Phase-71: desktop status via getPayrollRunById RPC refuses posted runs without the delete RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getPayrollRunById = vi.fn(async () => ({ success: true, rows: [{ status: 'posted' }] }));
+    const deletePayrollRun = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getPayrollRunById, deletePayrollRun } },
+    });
+    try {
+      const res = await hrApi.deletePayrollRun('r1', COMPANY_ID);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('مرحَّل');
+      expect(getPayrollRunById).toHaveBeenCalledWith({ id: 'r1' });
+      expect(deletePayrollRun).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});
+
+describe('hrApi.deleteEndOfService — approved/paid protection', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('Phase-71: desktop status via getEndOfServiceById RPC refuses approved records; draft deletes via RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEndOfServiceById = vi.fn(async () => ({ success: true, rows: [{ status: 'approved' }] }));
+    const deleteEndOfService = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEndOfServiceById, deleteEndOfService } },
+    });
+    try {
+      const refused = await hrApi.deleteEndOfService('eos1', COMPANY_ID);
+      expect(refused.success).toBe(false);
+      expect(refused.error).toContain('معتمد');
+      expect(deleteEndOfService).not.toHaveBeenCalled();
+      getEndOfServiceById.mockResolvedValue({ success: true, rows: [{ status: 'draft' }] } as never);
+      const ok = await hrApi.deleteEndOfService('eos1', COMPANY_ID);
+      expect(ok.success).toBe(true);
+      expect(deleteEndOfService).toHaveBeenCalledWith({ id: 'eos1' });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});
+
+describe('hrApi EOS + leave-provision desktop probes (Phase-73)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('createEndOfService: live-EOS probe via RPC refuses a second active record', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEmployeeById = vi.fn(async () => ({
+      success: true,
+      rows: [{ hire_date: '2021-08-01', base_salary: 100000, full_name: 'Ahmed' }],
+    }));
+    const getLiveEndOfService = vi.fn(async () => ({ success: true, rows: [{ status: 'approved' }] }));
+    const createEndOfService = vi.fn(async () => ({ success: true, rows: [{ id: 'eos1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEmployeeById, getLiveEndOfService, createEndOfService } },
+    });
+    try {
+      const res = await hrApi.createEndOfService({
+        companyId: COMPANY_ID, employeeId: EMP_ID, terminationDate: '2026-08-01', reason: 'resignation',
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('قيد الاستحقاق محجوز');
+      expect(getLiveEndOfService).toHaveBeenCalledWith({ employeeId: EMP_ID });
+      expect(createEndOfService).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('updateEndOfServiceStatus: desktop cancel writes via the status RPC after the RPC read', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEndOfServiceById = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'approved', eos_amount: 100, employee_id: EMP_ID, termination_date: '2026-08-01' }],
+    }));
+    const updateEndOfServiceStatus = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEndOfServiceById, updateEndOfServiceStatus } },
+    });
+    try {
+      const res = await hrApi.updateEndOfServiceStatus('eos1', COMPANY_ID, 'cancelled');
+      expect(res.success).toBe(true);
+      expect(updateEndOfServiceStatus).toHaveBeenCalledWith({ id: 'eos1', status: 'cancelled' });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('payEndOfService: desktop draft record is refused from the RPC snapshot', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEndOfServiceById = vi.fn(async () => ({
+      success: true,
+      rows: [{ status: 'draft', eos_amount: 100 }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEndOfServiceById } },
+    });
+    try {
+      const res = await hrApi.payEndOfService('eos1', COMPANY_ID, 'box1');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('لا يمكن الدفع قبل اعتماد الاستحقاق');
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('postLeaveProvision: duplicate reference probe via accounting.txByReference refuses the rerun', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const txByReference = vi.fn(async () => ({ success: true, rows: [{ id: 'tx1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { txByReference } },
+    });
+    try {
+      const res = await hrApi.postLeaveProvision(COMPANY_ID, 2025);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('already posted');
+      expect(txByReference).toHaveBeenCalledWith({ reference: 'LEAVE-2025' });
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 

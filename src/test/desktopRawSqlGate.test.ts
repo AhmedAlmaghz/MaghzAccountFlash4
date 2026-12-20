@@ -221,7 +221,29 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // target schema) instead of failing with 42703 "database is old — column
 // missing". It is a read-only, parameterized, company-independent catalog
 // query; a typed RPC for restore introspection remains the follow-up.
-const CEILING = 343;
+// Lowered 343 -> 335 (Phase-70): HR module helpers (policy, components,
+// used-leave days, period unpaid/overtime, account resolution) migrated
+// to typed RPCs behind the shared invokeHrRpc bridge.
+// Lowered 335 -> 329 (Phase-71): HR delete-guard pre-reads
+// (deleteEmployee history probe, deletePayrollRun/EOS status reads)
+// migrated to hr.getEmployeeHistoryRel / hr.getPayrollRunById /
+// hr.getEndOfServiceById RPCs.
+// Lowered 329 -> 322 (Phase-72): createLeave probes (existence via
+// hr.getEmployeeById, overlap via hr.getOverlappingLeave) and
+// create/previewPayrollRun reads (period dupe, employees-by-ids,
+// active list) migrated to typed RPCs.
+// Lowered 322 -> 310 (Phase-73): EOS flows (create/preview/update/pay
+// pre-reads, cancelled status write) and postLeaveProvision reads
+// migrated to typed RPCs — hr/api.ts down to the single postPayrollRun
+// totals read.
+// Lowered 310 -> 309 (Phase-74): postPayrollRun totals read migrated
+// to hr.getPayrollRunTotals and its JE+flip booking to the structured
+// hr.postPayrollRun handler (replacing the retired flip-only channel)
+// — hr/api.ts reaches ZERO and leaves the baseline.
+// Lowered 309 -> 300 (Phase-75): manufacturing account-resolver
+// helpers (by-code, inventory/WIP/production-cost/loss/finished-goods
+// chains) migrated to manufacturing.resolveAccount et al.
+const CEILING = 300;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -245,8 +267,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 34,
-  'src/modules/manufacturing/api.ts': 34,
+  'src/modules/manufacturing/api.ts': 25,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,

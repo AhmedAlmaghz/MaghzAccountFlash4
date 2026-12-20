@@ -93,6 +93,14 @@ function parseJsonLines(value: unknown): Record<string, unknown>[] {
 // ─── Policy & component loaders (work on BOTH environments via adapter.query) ──
 
 async function loadHrPolicy(companyId: string): Promise<HrPolicy> {
+  // Phase-70: typed read on desktop. A failed lookup degrades to the
+  // default policy exactly like the raw path (rows absent → defaults).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getHrPolicySettings');
+    const rows: Record<string, unknown> = {};
+    for (const r of res.success ? (res.rows || []) : []) rows[String(r.key)] = r.value;
+    return buildPolicy(rows);
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ key: string; value: string }>(
     `SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'`,
@@ -104,6 +112,17 @@ async function loadHrPolicy(companyId: string): Promise<HrPolicy> {
 }
 
 async function loadPayrollComponents(companyId: string): Promise<PayrollComponentRule[]> {
+  // Phase-70: typed read on desktop.
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getActivePayrollComponents');
+    return (res.success ? (res.rows || []) : []).map((r: Record<string, unknown>) => ({
+      code: String(r.code),
+      nameAr: String(r.name_ar || r.code),
+      type: String(r.type) as PayrollComponentRule['type'],
+      calculationMethod: String(r.calculation_method) as PayrollComponentRule['calculationMethod'],
+      defaultAmount: Number(r.default_amount) || 0,
+    }));
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query(
     `SELECT code, name_ar, type, calculation_method, default_amount
@@ -144,6 +163,11 @@ function periodRange(year: number, month: number): { start: string; end: string;
  * SUM(days) grouped by start year charged the whole leave to year one.
  */
 async function getUsedLeaveDays(companyId: string, employeeId: string, leaveType: string, year: number): Promise<number> {
+  // Phase-70: typed read on desktop.
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getUsedLeaveDays', { employeeId, leaveType, year });
+    return Number(res.rows?.[0]?.total || 0);
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ total: string | number }>(
     `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
@@ -177,14 +201,21 @@ async function loadPeriodUnpaidDays(
 ): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (!policy.deductUnpaidAndAbsent || empIds.length === 0) return result;
-  const adapter = await getDbAdapter();
   const { start, end } = periodRange(year, month);
-  const add = (rows: Array<Record<string, unknown>> | undefined) => {
-    for (const r of rows || []) {
-      const id = String(r.employee_id);
-      result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+  // Phase-70: one combined typed read on desktop (unpaid-leave days +
+  // absent count unioned and re-grouped — the same sums the two raw
+  // queries below added together).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getPeriodUnpaidDays', { employeeIds: empIds, start, end });
+    if (res.success) {
+      for (const r of res.rows || []) {
+        const id = String(r.employee_id);
+        result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+      }
     }
-  };
+    return result;
+  }
+  const adapter = await getDbAdapter();
   const unpaid = await adapter.query<Record<string, unknown>>(
     `SELECT employee_id, COALESCE(SUM(LEAST(end_date, $4::date) - GREATEST(start_date, $3::date) + 1), 0) AS total
        FROM leaves
@@ -193,7 +224,6 @@ async function loadPeriodUnpaidDays(
       GROUP BY 1`,
     [companyId, empIds, start, end],
   );
-  add(unpaid.rows as Array<Record<string, unknown>> | undefined);
   const absent = await adapter.query<Record<string, unknown>>(
     `SELECT employee_id, COUNT(*)::int AS total FROM attendance
       WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND status = 'absent'
@@ -201,7 +231,10 @@ async function loadPeriodUnpaidDays(
       GROUP BY 1`,
     [companyId, empIds, start, end],
   );
-  add(absent.rows as Array<Record<string, unknown>> | undefined);
+  for (const r of [...(unpaid.rows || []), ...(absent.rows || [])] as Array<Record<string, unknown>>) {
+    const id = String(r.employee_id);
+    result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+  }
   return result;
 }
 
@@ -220,6 +253,32 @@ async function buildPayrollInputs(
   const adapter = await getDbAdapter();
   const empIds = employees.map((e) => String(e.id));
   const { days: periodDays } = periodRange(year, month);
+  // Phase-70: desktop overtime via one typed read; the tail (unpaid
+  // days + employee mapping) is identical to the fallback's.
+  if (isElectronPg()) {
+    const otByEmp = new Map<string, number>();
+    if (empIds.length > 0) {
+      const r = await invokeHrRpc('getPeriodOvertime', { employeeIds: empIds, month, year });
+      if (r.success) {
+        for (const row of r.rows || []) otByEmp.set(String(row.employee_id), Number(row.total) || 0);
+      }
+    }
+    const unpaidByEmp = await loadPeriodUnpaidDays(companyId, empIds, month, year, policy);
+    return employees.map((e) => {
+      const hireDate = e.hire_date !== undefined && e.hire_date !== null ? dateOnly(e.hire_date) : undefined;
+      const terminationDate = e.termination_date ? dateOnly(e.termination_date) : undefined;
+      const payableDays = computePayableDaysInPeriod(hireDate || null, terminationDate || null, year, month);
+      return {
+        employeeId: String(e.id),
+        employeeName: e.full_name ? String(e.full_name) : undefined,
+        baseSalary: Number(e.base_salary) || 0,
+        overtimeHours: otByEmp.get(String(e.id)) ?? 0,
+        payableDays,
+        periodDays,
+        unpaidDays: Math.min(payableDays, unpaidByEmp.get(String(e.id)) || 0),
+      };
+    });
+  }
   const otRes = empIds.length > 0
     ? await adapter.query<{ employee_id: string; total: string | number }>(
         `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
@@ -249,17 +308,25 @@ async function buildPayrollInputs(
 
 /** Resolve a default-account id by function key (default_accounts → code fallback). */
 async function resolveHrAccountId(companyId: string, functionKey: string, fallbackCode: string): Promise<string | null> {
+  // Phase-70: one typed UNION read on desktop (default_accounts first,
+  // then the chart-of-accounts code fallback — same precedence).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('resolveHrAccount', { functionKey, fallbackCode });
+    if (!res.success) return null;
+    return (res.rows?.[0]?.id as string | undefined) || null;
+  }
   const adapter = await getDbAdapter();
   const da = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2`,
     [companyId, functionKey],
   );
-  if (da.rows?.[0]?.account_id) return da.rows[0].account_id;
-  const acc = await adapter.query<{ id: string }>(
-    `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
-    [companyId, fallbackCode],
-  );
-  return acc.rows?.[0]?.id || null;
+  const acc = da.rows?.[0]?.account_id
+    ? null
+    : await adapter.query<{ id: string }>(
+        `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
+        [companyId, fallbackCode],
+      );
+  return da.rows?.[0]?.account_id || acc?.rows?.[0]?.id || null;
 }
 
 export const hrApi = {
@@ -528,18 +595,27 @@ export const hrApi = {
       // Guard: an employee with any payroll/leave/attendance/EOS history must
       // be deactivated, never hard-deleted (FK CASCADE would silently destroy
       // financial history).
-      const hist = await adapter.query<{ rel: string }>(
-        `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         LIMIT 1`,
-        [id, companyId],
-      );
-      if (hist.rows?.[0]?.rel) {
+      // Phase-71: history probe via typed RPC on desktop.
+      let histRel: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getEmployeeHistoryRel', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        histRel = readRes.rows?.[0]?.rel as string | undefined;
+      } else {
+        const hist = await adapter.query<{ rel: string }>(
+          `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           LIMIT 1`,
+          [id, companyId],
+        );
+        histRel = hist.rows?.[0]?.rel;
+      }
+      if (histRel) {
         return {
           success: false,
-          error: `لا يمكن حذف الموظف لوجود سجلات مرتبطة (${hist.rows[0].rel === 'payroll_lines' ? 'مسيرات رواتب' : hist.rows[0].rel === 'leaves' ? 'إجازات' : hist.rows[0].rel === 'attendance' ? 'حضور' : 'نهاية خدمة'}). استخدم "تعطيل الموظف" بدلاً من الحذف.`,
+          error: `لا يمكن حذف الموظف لوجود سجلات مرتبطة (${histRel === 'payroll_lines' ? 'مسيرات رواتب' : histRel === 'leaves' ? 'إجازات' : histRel === 'attendance' ? 'حضور' : 'نهاية خدمة'}). استخدم "تعطيل الموظف" بدلاً من الحذف.`,
         };
       }
       if (isElectronPg()) {
@@ -897,11 +973,20 @@ export const hrApi = {
 
       // Guard: one active run per period (uq_payroll_runs_period backs this
       // at the DB level too — the pre-check gives a friendly Arabic error).
-      const dupe = await adapter.query<{ id: string }>(
-        `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
-        [data.companyId, data.month, data.year],
-      );
-      if (dupe.rows?.[0]?.id) {
+      // Phase-72: duplicate probe via typed RPC on desktop.
+      let dupeId: string | undefined;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getPayrollRunByPeriod', { month: data.month, year: data.year });
+        if (!r.success) return { success: false, error: r.error };
+        dupeId = r.rows?.[0]?.id as string | undefined;
+      } else {
+        const dupe = await adapter.query<{ id: string }>(
+          `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
+          [data.companyId, data.month, data.year],
+        );
+        dupeId = dupe.rows?.[0]?.id;
+      }
+      if (dupeId) {
         return { success: false, error: `يوجد مسير رواتب للفترة ${data.month}/${data.year} بالفعل. لا يمكن إنشاء مسيرين لنفس الشهر.` };
       }
 
@@ -921,11 +1006,19 @@ export const hrApi = {
       // cards, recompute every line through the payroll engine (proration +
       // unpaid/absent days included). Client-supplied derived values are
       // merged only as signed adjustments the engine re-validates.
-      const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
-        [data.companyId, empIds],
-      );
-      const empRows = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      // Phase-72: employee cards via typed RPC on desktop.
+      let empRows: PayrollEmployeeSourceRow[];
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getEmployeesByIds', { employeeIds: empIds });
+        if (!r.success) return { success: false, error: r.error };
+        empRows = (r.rows || []) as unknown as PayrollEmployeeSourceRow[];
+      } else {
+        const empsRes = await adapter.query(
+          `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
+          [data.companyId, empIds],
+        );
+        empRows = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      }
       const emps = new Map(empRows.map((r) => [String(r.id), r]));
       if (empIds.some((id) => !emps.has(id))) {
         return { success: false, error: 'بعض الموظفين في المسير غير موجودين في الشركة — راجع قائمة الموظفين.' };
@@ -1037,11 +1130,19 @@ export const hrApi = {
       if (month < 1 || month > 12 || year < 2000 || year > 2100) return { success: false, error: 'شهر أو سنة غير صالحة.' };
       const adapter = await getDbAdapter();
 
-      const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
-        [companyId],
-      );
-      const employees = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      // Phase-72: active-employee list via typed RPC on desktop.
+      let employees: PayrollEmployeeSourceRow[];
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getActiveEmployeesForPayroll');
+        if (!r.success) return { success: false, error: r.error };
+        employees = (r.rows || []) as unknown as PayrollEmployeeSourceRow[];
+      } else {
+        const empsRes = await adapter.query(
+          `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
+          [companyId],
+        );
+        employees = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      }
       if (employees.length === 0) return { success: true, data: { lines: [], totalGross: 0, totalDeductions: 0, totalNet: 0, totalOvertimeHours: 0 } };
 
       const policy = await loadHrPolicy(companyId);
@@ -1063,11 +1164,19 @@ export const hrApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       // Draft-only: posted runs already booked the GL entry.
-      const statusRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const status = statusRes.rows?.[0]?.status;
+      // Phase-71: status pre-read via typed RPC on desktop.
+      let status: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getPayrollRunById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        status = readRes.rows?.[0]?.status as string | undefined;
+      } else {
+        const statusRes = await adapter.query<{ status: string }>(
+          `SELECT status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        status = statusRes.rows?.[0]?.status;
+      }
       if (!status) return { success: false, error: 'المسير غير موجود.' };
       if (status !== 'draft') return { success: false, error: 'لا يمكن حذف مسير مرحَّل. المسيرات المرحّلة محفوظة للسلامة المالية.' };
       if (isElectronPg()) {
@@ -1115,18 +1224,27 @@ export const hrApi = {
       const statements: TxStatement[] = [];
 
       // 1) Locked read of run + lines totals (single CTE for validation done below via adapter)
-      const runRes = await adapter.query(
-        `SELECT pr.run_number, pr.status, pr.month, pr.year,
-                COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
-                COALESCE(SUM(pl.deductions), 0) AS deductions,
-                COALESCE(SUM(pl.net_salary), 0) AS net
-           FROM payroll_runs pr
-           JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
-          WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
-          GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
-        [id, companyId],
-      );
-      const run = runRes.rows?.[0] as { run_number?: string; status: string; month?: string | number; year?: string | number; gross: string | number; deductions: string | number; net: string | number } | undefined;
+      // Phase-74: totals read via typed RPC on desktop.
+      type PayrollRunTotals = { run_number?: string; status: string; month?: string | number; year?: string | number; gross: string | number; deductions: string | number; net: string | number };
+      let run: PayrollRunTotals | undefined;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getPayrollRunTotals', { id });
+        if (!r.success) return { success: false, error: r.error };
+        run = r.rows?.[0] as PayrollRunTotals | undefined;
+      } else {
+        const runRes = await adapter.query(
+          `SELECT pr.run_number, pr.status, pr.month, pr.year,
+                  COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
+                  COALESCE(SUM(pl.deductions), 0) AS deductions,
+                  COALESCE(SUM(pl.net_salary), 0) AS net
+             FROM payroll_runs pr
+             JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
+            WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
+            GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
+          [id, companyId],
+        );
+        run = runRes.rows?.[0] as PayrollRunTotals | undefined;
+      }
       if (!run) return { success: false, error: 'المسير غير موجود أو لا يحتوي سطوراً.' };
       if (run.status !== 'draft') return { success: false, error: 'لا يمكن ترحيل مسير غير مسودة (أو مرحَّل مسبقاً).' };
 
@@ -1166,6 +1284,24 @@ export const hrApi = {
           ? [{ accountId: deductionsAcc, debit: 0, credit: deductions, memo: `استقطاعات مستحقة — مسير ${runNumber}` }]
           : []),
       ];
+
+      // Phase-74: structured JE + draft-guarded flip in ONE main-process
+      // transaction on desktop (the retired flip-only channel now books
+      // the journal; a lost flip race rolls the JE back with it).
+      if (isElectronPg()) {
+        const res = await invokeHrRpc('postPayrollRun', {
+          id,
+          je: {
+            reference: runNumber || `PR-${id.slice(0, 8)}`,
+            description: `ترحيل مسير رواتب ${runNumber} — إجمالي ${gross} / صافي ${net} / استقطاعات ${deductions}`,
+            date: monthLabel,
+            totalAmount: gross,
+            entries,
+          },
+        });
+        if (!res.success) return { success: false, error: res.error || 'فشل ترحيل المسير' };
+        return { success: true, runNumber };
+      }
 
       statements.push(buildJournalEntryStatement(companyId, {
         reference: runNumber || `PR-${id.slice(0, 8)}`,
@@ -1300,25 +1436,42 @@ export const hrApi = {
       const adapter = await getDbAdapter();
       // The employee must exist in THIS company (friendly error instead of
       // a raw FK failure deep inside the INSERT).
-      const empRes = await adapter.query<{ id: string }>(
-        `SELECT id FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [data.employeeId, data.companyId],
-      );
-      if (!empRes.rows?.[0]) return { success: false, error: 'الموظف غير موجود في الشركة.' };
-
       // Overlap guard: reject a new request intersecting a pending/approved
       // leave. Bounds are INCLUSIVE ('[]'): the default '[)' range excludes
       // the end date, which made single-day leaves (empty ranges) invisible
       // to this check entirely — duplicate same-day leaves slipped through.
-      const overlap = await adapter.query<{ id: string; start_date: string; end_date: string }>(
-        `SELECT id, start_date, end_date FROM leaves
-          WHERE company_id = $1::uuid AND employee_id = $2::uuid
-            AND status IN ('pending', 'approved')
-            AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
-          LIMIT 1`,
-        [data.companyId, data.employeeId, startDate, endDate],
-      );
-      const ov = overlap.rows?.[0];
+      // Phase-72: both probes via typed RPCs on desktop (existence reuses
+      // hr.getEmployeeById); guards/messages shared.
+      let empExists = false;
+      let ov: { id: string; start_date: unknown; end_date: unknown } | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: data.employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        empExists = Boolean(empRes.rows?.[0]);
+        if (empExists) {
+          const overlapRes = await invokeHrRpc('getOverlappingLeave', { employeeId: data.employeeId, start: startDate, end: endDate });
+          if (!overlapRes.success) return { success: false, error: overlapRes.error };
+          ov = overlapRes.rows?.[0] as { id: string; start_date: unknown; end_date: unknown } | undefined;
+        }
+      } else {
+        const empRes = await adapter.query<{ id: string }>(
+          `SELECT id FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [data.employeeId, data.companyId],
+        );
+        empExists = Boolean(empRes.rows?.[0]);
+        if (empExists) {
+          const overlap = await adapter.query<{ id: string; start_date: string; end_date: string }>(
+            `SELECT id, start_date, end_date FROM leaves
+              WHERE company_id = $1::uuid AND employee_id = $2::uuid
+                AND status IN ('pending', 'approved')
+                AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
+              LIMIT 1`,
+            [data.companyId, data.employeeId, startDate, endDate],
+          );
+          ov = overlap.rows?.[0];
+        }
+      }
+      if (!empExists) return { success: false, error: 'الموظف غير موجود في الشركة.' };
       if (ov && leavesOverlap(startDate, endDate, dateOnly(ov.start_date), dateOnly(ov.end_date))) {
         return { success: false, error: `يوجد طلب إجازة متداخل للفترة ${dateOnly(ov.start_date)} إلى ${dateOnly(ov.end_date)}.` };
       }
@@ -1596,23 +1749,41 @@ export const hrApi = {
       if (!data.employeeId) return { success: false, error: 'الموظف مطلوب.' };
 
       const adapter = await getDbAdapter();
-      const empRes = await adapter.query(
-        `SELECT hire_date, base_salary, full_name FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [data.employeeId, data.companyId],
-      );
-      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number; full_name: string } | undefined;
+      // Phase-73: employee card + live-EOS probes via typed RPCs on desktop.
+      type EosEmpRow = { hire_date: unknown; base_salary: string | number; full_name: string };
+      let emp: EosEmpRow | undefined;
+      let dupStatus: string | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: data.employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        emp = empRes.rows?.[0] as EosEmpRow | undefined;
+        if (emp) {
+          const dupRes = await invokeHrRpc('getLiveEndOfService', { employeeId: data.employeeId });
+          if (!dupRes.success) return { success: false, error: dupRes.error };
+          dupStatus = dupRes.rows?.[0]?.status as string | undefined;
+        }
+      } else {
+        const empRes = await adapter.query(
+          `SELECT hire_date, base_salary, full_name FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [data.employeeId, data.companyId],
+        );
+        emp = empRes.rows?.[0] as EosEmpRow | undefined;
+        if (emp) {
+          const dupRes = await adapter.query<{ status: string }>(
+            `SELECT status FROM end_of_service
+              WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
+              LIMIT 1`,
+            [data.companyId, data.employeeId],
+          );
+          dupStatus = dupRes.rows?.[0]?.status;
+        }
+      }
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
 
       // One live EOS per employee: a second draft/approved/paid record would
       // book a second accrual and pay the same gratuity twice.
-      const dupRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM end_of_service
-          WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
-          LIMIT 1`,
-        [data.companyId, data.employeeId],
-      );
-      if (dupRes.rows?.[0]) {
-        const st = String(dupRes.rows[0].status);
+      if (dupStatus) {
+        const st = String(dupStatus);
         const stLabel = st === 'draft' ? 'مسودة' : st === 'approved' ? 'معتمد (قيد الاستحقاق محجوز)' : 'مدفوع';
         return { success: false, error: `يوجد سجل نهاية خدمة قائم لهذا الموظف (${stLabel}). لا يمكن إنشاء أكثر من سجل نشط واحد لكل موظف.` };
       }
@@ -1663,11 +1834,19 @@ export const hrApi = {
       const idValidation = validateInput(idCompanySchema, { id: employeeId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const empRes = await adapter.query(
-        `SELECT hire_date, base_salary FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [employeeId, companyId],
-      );
-      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      // Phase-73: employee card via typed RPC on desktop.
+      let emp: { hire_date: unknown; base_salary: string | number } | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      } else {
+        const empRes = await adapter.query(
+          `SELECT hire_date, base_salary FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [employeeId, companyId],
+        );
+        emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      }
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
       const policy = await loadHrPolicy(companyId);
       const computed = computeEos(dateOnly(emp.hire_date), dateOnly(terminationDate), Number(emp.base_salary) || 0, reason, policy);
@@ -1692,11 +1871,19 @@ export const hrApi = {
         return { success: false, error: 'حالة غير صالحة.' };
       }
       const adapter = await getDbAdapter();
-      const eosRes = await adapter.query(
-        `SELECT status, eos_amount, employee_id, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      // Phase-73: EOS pre-read via typed RPC on desktop.
+      let eos: { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      if (isElectronPg()) {
+        const eosRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!eosRes.success) return { success: false, error: eosRes.error };
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      } else {
+        const eosRes = await adapter.query(
+          `SELECT status, eos_amount, employee_id, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      }
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       const from = String(eos.status);
       if (from === status) return { success: true };
@@ -1773,6 +1960,11 @@ export const hrApi = {
 
       // cancelled (from draft or approved — approved cancellation does NOT
       // auto-reverse the accrual JE; accountants post a manual reversal JE)
+      // Phase-73: typed status RPC on desktop (session-stamped).
+      if (isElectronPg()) {
+        const result = await invokeHrRpc('updateEndOfServiceStatus', { id, status });
+        return { success: result.success, error: result.error };
+      }
       const result = await adapter.query(
         `UPDATE end_of_service SET status = 'cancelled', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
         [id, companyId, safeUserId(_userId)],
@@ -1794,24 +1986,44 @@ export const hrApi = {
       if (!cashBoxId) return { success: false, error: 'الخزنة مطلوبة لتسوية الدفع.' };
       const adapter = await getDbAdapter();
 
-      const eosRes = await adapter.query(
-        `SELECT status, eos_amount FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      // Phase-73: EOS snapshot + cash-box account via typed RPCs on desktop.
+      let eos: { status: string; eos_amount: string | number } | undefined;
+      if (isElectronPg()) {
+        const eosRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!eosRes.success) return { success: false, error: eosRes.error };
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      } else {
+        const eosRes = await adapter.query(
+          `SELECT status, eos_amount FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      }
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       if (String(eos.status) !== 'approved') return { success: false, error: 'لا يمكن الدفع قبل اعتماد الاستحقاق.' };
       const amount = Number(eos.eos_amount) || 0;
       if (amount <= 0) return { success: false, error: 'المبلغ صفر.' };
 
-      const [eosPayableAcc, cashBoxRes] = await Promise.all([
-        resolveHrAccountId(companyId, 'default_eos_payable', '21503'),
-        adapter.query<{ account_id: string }>(
-          `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-          [cashBoxId, companyId],
-        ),
-      ]);
-      const cashAcc = cashBoxRes.rows?.[0]?.account_id || null;
+      let eosPayableAcc: string | null;
+      let cashAcc: string | null;
+      if (isElectronPg()) {
+        const [payableRes, boxRes] = await Promise.all([
+          invokeHrRpc('resolveHrAccount', { functionKey: 'default_eos_payable', fallbackCode: '21503' }),
+          invokeHrRpc('getCashBoxAccount', { cashBoxId }),
+        ]);
+        eosPayableAcc = payableRes.success ? ((payableRes.rows?.[0]?.id as string | undefined) || null) : null;
+        cashAcc = boxRes.success ? ((boxRes.rows?.[0]?.account_id as string | undefined) || null) : null;
+      } else {
+        const [payableAcc, cashBoxRes] = await Promise.all([
+          resolveHrAccountId(companyId, 'default_eos_payable', '21503'),
+          adapter.query<{ account_id: string }>(
+            `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+            [cashBoxId, companyId],
+          ),
+        ]);
+        eosPayableAcc = payableAcc;
+        cashAcc = cashBoxRes.rows?.[0]?.account_id || null;
+      }
       if (!eosPayableAcc) return { success: false, error: 'حساب مستحقات نهاية الخدمة غير مهيأ (21503).' };
       if (!cashAcc) return { success: false, error: 'الخزنة المختارة غير مرتبطة بحساب محاسبي — راجع شاشة النقدية والخزائن.' };
       // Phase 5: the settlement JE is dated today — a closed fiscal year
@@ -1879,21 +2091,42 @@ export const hrApi = {
         return { success: false, error: `السنة المالية ${gate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
       const reference = `LEAVE-${year}`;
-      const dup = await adapter.query(
-        `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-        [companyId, reference]
-      );
-      if (!dup.success) return { success: false, error: dup.error };
-      if (dup.rows?.length) return { success: false, error: 'Provision for this year is already posted — reverse it to correct' };
+      // Phase-73: duplicate probe + active salaries + 21504 balance via
+      // typed RPCs on desktop (accounting.txByReference mirrors the raw
+      // probe exactly); computation and JE booking are shared.
+      let dupExists = false;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.txByReference) return { success: false, error: 'RPC unavailable' };
+        const dupRes = (await surface.txByReference({ reference })) as RpcEnvelope;
+        if (!dupRes.success) return { success: false, error: dupRes.error };
+        dupExists = Boolean(dupRes.rows?.length);
+      } else {
+        const dup = await adapter.query(
+          `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+          [companyId, reference]
+        );
+        if (!dup.success) return { success: false, error: dup.error };
+        dupExists = Boolean(dup.rows?.length);
+      }
+      if (dupExists) return { success: false, error: 'Provision for this year is already posted — reverse it to correct' };
       const policy = await loadHrPolicy(companyId);
-      const empRes = await adapter.query(
-        `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
-        [companyId]
-      );
-      if (!empRes.success) return { success: false, error: empRes.error };
+      let empRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getActiveEmployeeSalaries');
+        if (!r.success) return { success: false, error: r.error };
+        empRows = r.rows || [];
+      } else {
+        const empRes = await adapter.query(
+          `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
+          [companyId]
+        );
+        if (!empRes.success) return { success: false, error: empRes.error };
+        empRows = (empRes.rows || []) as Record<string, unknown>[];
+      }
       let target = 0;
       let employees = 0;
-      for (const r of (empRes.rows || []) as Record<string, unknown>[]) {
+      for (const r of empRows) {
         const used = await getUsedLeaveDays(companyId, String(r.id), 'annual', year);
         const balance = computeLeaveBalance({ leaveType: 'annual', usedDays: used, policy });
         if (balance.uncapped || balance.remaining <= 0) continue;
@@ -1903,30 +2136,47 @@ export const hrApi = {
         employees++;
       }
       target = Math.round(target * 100) / 100;
-      const cur = await adapter.query(
-        `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
-           FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-           JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
-        [companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
+      let curBal: unknown;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getLeaveProvisionBalance');
+        if (!r.success) return { success: false, error: r.error };
+        curBal = r.rows?.[0]?.bal;
+      } else {
+        const cur = await adapter.query(
+          `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
+             FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             JOIN accounts a ON a.id = je.account_id
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
+          [companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        curBal = (cur.rows?.[0] as Record<string, unknown> | undefined)?.bal;
+      }
       // 21504 is credit-natured: balance>0 means over-provided... note the
       // JE sign convention here is (debit − credit), so a credit balance
       // reads NEGATIVE. Flip to liability-positive for the true-up math.
-      const current = -1 * (Number((cur.rows?.[0] as Record<string, unknown> | undefined)?.bal) || 0);
+      const current = -1 * (Number(curBal) || 0);
       const delta = Math.round((target - current) * 100) / 100;
       if (Math.abs(delta) < 0.005) {
         return { success: true, data: { reference, employees, amount: 0 } };
       }
       const salariesAcc = await getDefaultAccountId(companyId, 'default_salaries');
-      let provisionAcc = await getDefaultAccountId(companyId, 'default_leave_provision');
-      if (!provisionAcc) {
-        const byCode = await adapter.query(
-          `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = '21504' LIMIT 1`,
-          [companyId]
-        );
-        provisionAcc = byCode.success ? String((byCode.rows?.[0] as Record<string, unknown> | undefined)?.id || '') : '';
+      // Phase-73: on desktop the default→code fallback is the single
+      // hr.resolveHrAccount UNION read (same precedence as the two raw
+      // steps below).
+      let provisionAcc: string | null;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('resolveHrAccount', { functionKey: 'default_leave_provision', fallbackCode: '21504' });
+        provisionAcc = r.success ? ((r.rows?.[0]?.id as string | undefined) || null) : null;
+      } else {
+        provisionAcc = await getDefaultAccountId(companyId, 'default_leave_provision');
+        if (!provisionAcc) {
+          const byCode = await adapter.query(
+            `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = '21504' LIMIT 1`,
+            [companyId]
+          );
+          provisionAcc = byCode.success ? String((byCode.rows?.[0] as Record<string, unknown> | undefined)?.id || '') : '';
+        }
       }
       if (!salariesAcc) return { success: false, error: 'Salaries account not configured (52101)' };
       if (!provisionAcc) return { success: false, error: 'Leave-provision account not configured (21504)' };
@@ -1971,11 +2221,19 @@ export const hrApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       // Only draft/cancelled may be deleted — approved/paid records carry JEs.
-      const statusRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const st = statusRes.rows?.[0]?.status;
+      // Phase-71: status pre-read via typed RPC on desktop.
+      let st: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        st = readRes.rows?.[0]?.status as string | undefined;
+      } else {
+        const statusRes = await adapter.query<{ status: string }>(
+          `SELECT status FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        st = statusRes.rows?.[0]?.status;
+      }
       if (!st) return { success: false, error: 'السجل غير موجود.' };
       if (st === 'approved' || st === 'paid') {
         return { success: false, error: `لا يمكن حذف سجل ${st === 'paid' ? 'مدفوع' : 'معتمد'} — له قيود محاسبية مرتبطة.` };

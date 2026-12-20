@@ -2334,6 +2334,158 @@ could not see. Each fix below is pinned by a test that failed before it.
   divergent entry) · typedRpcSurfaceGate + sqlGuardCoverage 13
   passed. Tool count unchanged: 295. Version `0.82.0`.
 
+## 5br. Phase-70 HR module helpers migrated — six typed reads behind invokeHrRpc (2026-12-20)
+
+- **Slice of hr/api.ts (34 → 26):** The shared module helpers behind
+  leave/payroll/EOS flows now read via typed RPCs on desktop:
+  `loadHrPolicy` → `hr.getHrPolicySettings`,
+  `loadPayrollComponents` → `hr.getActivePayrollComponents`,
+  `getUsedLeaveDays` → `hr.getUsedLeaveDays`,
+  `loadPeriodUnpaidDays` → `hr.getPeriodUnpaidDays` (the two GROUP BY
+  reads unioned and re-grouped in one statement — same sums),
+  `buildPayrollInputs` overtime → `hr.getPeriodOvertime`, and
+  `resolveHrAccountId` → `hr.resolveHrAccount` (default_accounts ∪
+  code fallback in one UNION, same precedence). Failure degradation
+  mirrors the raw paths (policy defaults, zero days). Two scanner
+  fragmentation artifacts were fixed honestly along the way (the
+  `add(` call head in `loadPeriodUnpaidDays`, the line-start `if (`
+  head in `resolveHrAccountId`) by restructuring the fallbacks, not
+  by hiding statements. Fallbacks are byte-identical. Consequential
+  gate upkeep: `channelWiringGate` probe threshold 25 → 20 (measured
+  count now 24) and `hr.postPayrollRun` left the divergent list (the
+  behavioral probe no longer measures it raw after the helper
+  migrations; its remaining raw statement stays tracked by
+  desktopRawSqlGate). Ceiling 343 → 335 (343 includes the v0.82.3
+  backup-restore raise). Preload/adapter/e2e parity included.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 71 passed (incl. the desktop used-days/policy RPC
+  balance case) · desktopRawSqlGate 8 passed · sqlGuardCoverage +
+  channelWiringGate 8 passed (after the paramCount literal-`[]` sweep
+  fix and threshold/divergent upkeep) · typedRpcSurfaceGate passed in
+  the combined run. Tool count unchanged: 295. Version `0.83.0`
+  (minor bump from the interim 0.82.4 patch line).
+
+## 5bs. Phase-71 HR divergent deletes settled — guard pre-reads to typed RPCs (2026-12-20)
+
+- **Slice of hr/api.ts (26 → 20):** The last three
+  `channelWiringGate`-divergent HR deletes are settled the Phase-69
+  way. Each channel handler was read and found faithful
+  (`hr.deletePayrollRun` even carries its draft guard in-channel;
+  the other two are plain deletes behind renderer guards), so the
+  check-then-write orchestration is unchanged and failure behaviour
+  identical — only the guard pre-reads moved to typed RPCs:
+  `deleteEmployee`'s history UNION probe →
+  `hr.getEmployeeHistoryRel`, `deletePayrollRun`'s status read →
+  `hr.getPayrollRunById`, `deleteEndOfService`'s status read →
+  `hr.getEndOfServiceById`. All three entries left
+  `DIVERGENT_CHANNELS` (now empty, with the settlement recorded);
+  the gate caught each removal as designed across phases 69–71.
+  Fallbacks byte-identical. Preload/adapter/e2e parity included.
+  Ceiling 335 → 329.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 75 passed (incl. four new desktop delete cases) ·
+  desktopRawSqlGate 8 passed (one 5s-timeout flake under parallel
+  load, passed solo) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed. Tool count unchanged: 295.
+  Version `0.84.0`.
+
+## 5bt. Phase-72 HR leave/payroll creation probes migrated (2026-12-20)
+
+- **Slice of hr/api.ts (20 → 13):** `createLeave`'s employee-existence
+  probe reuses `hr.getEmployeeById` and its overlap probe →
+  `hr.getOverlappingLeave`; `createPayrollRun`'s period-duplicate
+  probe → `hr.getPayrollRunByPeriod` and its employee-cards fetch →
+  `hr.getEmployeesByIds`; `previewPayrollRun`'s active-employee list
+  → `hr.getActiveEmployeesForPayroll`. Guards, server-side
+  recomputation order and Arabic messages are unchanged (shared
+  tails); writes already ran typed channels. `channelWiringGate`
+  behavioral-probe threshold lowered 20 → 15 (measured count now
+  20). Fallbacks byte-identical. Preload/adapter/e2e parity included.
+  Ceiling 329 → 322.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 78 passed (incl. desktop overlap-refusal,
+  period-dupe-refusal and preview-list cases) · desktopRawSqlGate 8
+  passed (5s-timeout flake under parallel load, passed on rerun) ·
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate passed.
+  Tool count unchanged: 295. Version `0.85.0`.
+
+## 5bu. Phase-73 HR EOS + leave-provision reads migrated (2026-12-20)
+
+- **Slice of hr/api.ts (13 → 1):** `createEndOfService` (employee
+  card via existing `hr.getEmployeeById`, live-record probe →
+  `hr.getLiveEndOfService`), `previewEndOfService` (employee card),
+  `updateEndOfServiceStatus` (EOS snapshot via
+  `hr.getEndOfServiceById`; cancelled write via the existing
+  `hr.updateEndOfServiceStatus` channel — the approved accrual JE
+  stays on the documented unified runTransaction path),
+  `payEndOfService` (EOS snapshot + cash-box GL account via
+  `hr.getEndOfServiceById` / `hr.getCashBoxAccount`), and
+  `postLeaveProvision` reads (duplicate probe via
+  `accounting.txByReference`, active salaries →
+  `hr.getActiveEmployeeSalaries`, 21504 balance →
+  `hr.getLeaveProvisionBalance`, provision account →
+  `hr.resolveHrAccount` UNION). Guards, gate order and messages
+  shared/unchanged; fallbacks byte-identical. Preload/adapter/e2e
+  parity included. Ceiling 322 → 310. Only `postPayrollRun`'s totals
+  read remains in hr/api.ts.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 82 passed (incl. desktop EOS refusal/cancel/pay-refusal
+  and provision-duplicate cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.86.0`.
+
+## 5bv. Phase-74 postPayrollRun completed — hr/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of hr/api.ts (1 → 0):** The last HR statement. The run
+  totals read → new `hr.getPayrollRunTotals` RPC. Booking: the
+  retired flip-only `hr.postPayrollRun` channel (which refused every
+  call because a status flip without a journal was unsafe) is
+  REPLACED by a real posting handler under the same channel name:
+  structured gross-up JE spec + draft-guarded status flip in ONE
+  main-process transaction — if the flip matches no row (concurrent
+  post), the JE rolls back with it, closing the race the unified
+  runTransaction path left open. Period gates (tax + fiscal) stay
+  renderer-side before the call, exactly as the production path ran
+  them; the PGlite fallback keeps the unified batch. **`hr/api.ts`
+  reaches ZERO desktop-reachable raw statements and leaves the
+  baseline** (second module file to fully clear, after
+  accounting/api.ts). E2e shim mirrors the handler sequentially.
+  Ceiling 310 → 309.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 83 passed (incl. the desktop gross-up spec case;
+  fallback booking tests unchanged) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.87.0`.
+
+## 5bw. Phase-75 manufacturing account resolvers migrated (2026-12-20)
+
+- **Slice of manufacturing/api.ts (34 → 25):** The shared GL-account
+  resolver helpers now read via typed RPCs on desktop:
+  `findAccountByCodeLocal` → `manufacturing.getAccountByCode`;
+  `resolveWipAccountId` / `resolveProductionCostAccount` /
+  `resolveProductionLossAccount` → the
+  `manufacturing.resolveAccount` UNION (default_accounts → chart
+  code, same precedence; unknown production categories pass an empty
+  code and match nothing, as before); `resolveInventoryAccountId` →
+  `manufacturing.getProductTypeInventoryAccount` then the UNION;
+  `resolveFinishedGoodsAccountId` → FG UNION, product-type account,
+  inventory UNION (the full documented precedence chain). Fallbacks
+  restructured with ternary short-circuits so both queries stay in
+  the guarded fragment (scanner fragmentation, fixed honestly).
+  Preload/adapter/e2e parity included. Ceiling 309 → 300.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 46 passed (fallback resolver semantics
+  unchanged; desktop resolver cases arrive with the work-order
+  lifecycle slice) · desktopRawSqlGate + channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
+  count unchanged: 295. Version `0.88.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

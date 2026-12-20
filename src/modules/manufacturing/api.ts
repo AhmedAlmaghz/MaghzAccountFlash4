@@ -157,6 +157,13 @@ const PRODUCTION_COST_ACCOUNT_CODES: Record<ProductionCost['category'], string> 
 };
 
 async function findAccountByCodeLocal(companyId: string, code: string): Promise<string | null> {
+  // Phase-75: typed read on desktop; failure degrades to null like the raw path.
+  if (isElectronPg()) {
+    const res = await invokeMfgRpc('getAccountByCode', { code });
+    if (!res.success) return null;
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ id: string }>(
     `SELECT id FROM accounts WHERE company_id = $1 AND code = $2 LIMIT 1`,
@@ -170,6 +177,16 @@ async function findAccountByCodeLocal(companyId: string, code: string): Promise<
  * product-type default → default_accounts(default_inventory) → code 11301.
  */
 async function resolveInventoryAccountId(companyId: string, productId: string): Promise<string | null> {
+  // Phase-75: product-type account then default→code UNION, both typed on desktop.
+  if (isElectronPg()) {
+    const ptRes = await invokeMfgRpc('getProductTypeInventoryAccount', { productId });
+    const ptId = ptRes.success ? (ptRes.rows?.[0]?.default_inventory_account_id as string | null | undefined) : null;
+    if (ptId) return String(ptId);
+    const res = await invokeMfgRpc('resolveAccount', { functionKey: 'default_inventory', fallbackCode: '11301' });
+    if (!res.success) return null;
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getDbAdapter();
   const ptRes = await adapter.query<{ default_inventory_account_id: string | null }>(
     `SELECT pt.default_inventory_account_id
@@ -178,13 +195,13 @@ async function resolveInventoryAccountId(companyId: string, productId: string): 
       WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
     [productId, companyId]
   );
-  if (ptRes.rows?.[0]?.default_inventory_account_id) return String(ptRes.rows[0].default_inventory_account_id);
-  const daRes = await adapter.query<{ account_id: string }>(
-    `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_inventory'`,
-    [companyId]
-  );
-  if (daRes.rows?.[0]?.account_id) return String(daRes.rows[0].account_id);
-  return findAccountByCodeLocal(companyId, '11301');
+  const daRes = ptRes.rows?.[0]?.default_inventory_account_id
+    ? null
+    : await adapter.query<{ account_id: string }>(
+        `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_inventory'`,
+        [companyId]
+      );
+  return String(ptRes.rows?.[0]?.default_inventory_account_id || daRes?.rows?.[0]?.account_id || '') || findAccountByCodeLocal(companyId, '11301');
 }
 
 /** WIP account code — raw-material value parked here between START and COMPLETE. */
@@ -197,6 +214,13 @@ const PRODUCTION_LOSS_ACCOUNT_CODE = '53501';
  * default_accounts(default_wip) → code 11302.
  */
 async function resolveWipAccountId(companyId: string): Promise<string | null> {
+  // Phase-75: default→code UNION via typed RPC on desktop.
+  if (isElectronPg()) {
+    const res = await invokeMfgRpc('resolveAccount', { functionKey: 'default_wip', fallbackCode: WIP_ACCOUNT_CODE });
+    if (!res.success) return null;
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getDbAdapter();
   const daRes = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_wip'`,
@@ -208,6 +232,15 @@ async function resolveWipAccountId(companyId: string): Promise<string | null> {
 
 /** Resolve production-cost GL account via default_accounts, fallback to chart-of-accounts code. */
 async function resolveProductionCostAccount(companyId: string, category: string): Promise<string | null> {
+  // Phase-75: default→code UNION via typed RPC on desktop (unknown
+  // category passes an empty code, matching nothing — as before).
+  if (isElectronPg()) {
+    const code = PRODUCTION_COST_ACCOUNT_CODES[category as keyof typeof PRODUCTION_COST_ACCOUNT_CODES] ?? '';
+    const res = await invokeMfgRpc('resolveAccount', { functionKey: `default_production_${category}`, fallbackCode: code });
+    if (!res.success) return null;
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getDbAdapter();
   const daRes = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = $2::text`,
@@ -220,6 +253,13 @@ async function resolveProductionCostAccount(companyId: string, category: string)
 
 /** Resolve production-loss GL account via default_accounts, fallback to code 53501. */
 async function resolveProductionLossAccount(companyId: string): Promise<string | null> {
+  // Phase-75: default→code UNION via typed RPC on desktop.
+  if (isElectronPg()) {
+    const res = await invokeMfgRpc('resolveAccount', { functionKey: 'default_production_loss', fallbackCode: PRODUCTION_LOSS_ACCOUNT_CODE });
+    if (!res.success) return null;
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getDbAdapter();
   const daRes = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_production_loss'`,
@@ -239,28 +279,42 @@ async function resolveProductionLossAccount(companyId: string): Promise<string |
  * use per-type stock accounts.)
  */
 async function resolveFinishedGoodsAccountId(companyId: string, productId: string): Promise<string | null> {
+  // Phase-75: same precedence chain via typed RPCs on desktop
+  // (FG default→11303 UNION, product-type account, inventory UNION).
+  if (isElectronPg()) {
+    const fg = await invokeMfgRpc('resolveAccount', { functionKey: 'default_finished_goods', fallbackCode: '11303' });
+    const fgId = fg.success ? (fg.rows?.[0]?.id as string | undefined) : undefined;
+    if (fgId) return String(fgId);
+    const ptRes = await invokeMfgRpc('getProductTypeInventoryAccount', { productId });
+    const ptId = ptRes.success ? (ptRes.rows?.[0]?.default_inventory_account_id as string | null | undefined) : null;
+    if (ptId) return String(ptId);
+    const inv = await invokeMfgRpc('resolveAccount', { functionKey: 'default_inventory', fallbackCode: '11301' });
+    if (!inv.success) return null;
+    const invId = inv.rows?.[0]?.id;
+    return invId ? String(invId) : null;
+  }
   const adapter = await getDbAdapter();
   const daRes = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_finished_goods'`,
     [companyId]
   );
-  if (daRes.rows?.[0]?.account_id) return String(daRes.rows[0].account_id);
-  const fgByCode = await findAccountByCodeLocal(companyId, '11303');
-  if (fgByCode) return fgByCode;
-  const ptRes = await adapter.query<{ default_inventory_account_id: string | null }>(
-    `SELECT pt.default_inventory_account_id
-       FROM products p
-       LEFT JOIN product_types pt ON pt.id = p.product_type_id
-      WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
-    [productId, companyId]
-  );
-  if (ptRes.rows?.[0]?.default_inventory_account_id) return String(ptRes.rows[0].default_inventory_account_id);
-  const invRes = await adapter.query<{ account_id: string }>(
-    `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_inventory'`,
-    [companyId]
-  );
-  if (invRes.rows?.[0]?.account_id) return String(invRes.rows[0].account_id);
-  return findAccountByCodeLocal(companyId, '11301');
+  const fgByCode = daRes.rows?.[0]?.account_id ? null : await findAccountByCodeLocal(companyId, '11303');
+  const ptRes = (daRes.rows?.[0]?.account_id || fgByCode)
+    ? null
+    : await adapter.query<{ default_inventory_account_id: string | null }>(
+        `SELECT pt.default_inventory_account_id
+           FROM products p
+           LEFT JOIN product_types pt ON pt.id = p.product_type_id
+          WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
+        [productId, companyId]
+      );
+  const invRes = (daRes.rows?.[0]?.account_id || fgByCode || ptRes?.rows?.[0]?.default_inventory_account_id)
+    ? null
+    : await adapter.query<{ account_id: string }>(
+        `SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_inventory'`,
+        [companyId]
+      );
+  return String(daRes.rows?.[0]?.account_id || fgByCode || ptRes?.rows?.[0]?.default_inventory_account_id || invRes?.rows?.[0]?.account_id || '') || findAccountByCodeLocal(companyId, '11301');
 }
 
 export const manufacturingApi = {

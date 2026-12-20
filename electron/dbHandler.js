@@ -7171,32 +7171,90 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // hr.postPayrollRun — RETIRED as a posting path. This channel used to flip
-  // status to 'posted' with NO journal entry; the renderer posting service
-  // (hrApi.postPayrollRun) books the gross-up JE atomically and deliberately
-  // does not use this channel. Flipping here would create a posted run with
-  // no GL behind it, so the channel now refuses every call. It stays
-  // registered (preload surface + wiring-gate documentation) but can never
-  // mutate. `payroll_runs` has no updated_at column; omitted in compose.
-  registerRpc('hr.postPayrollRun', {
-    permission: 'hr.edit',
-    paramCount: 3,
-    validate: async (p, session) => {
-      if (!p.id) throw new Error('id required');
-      const run = await pool.query('SELECT month, year, status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), session.user.companyId]);
-      if (!run.rows?.[0]) throw new Error('Payroll run not found in company');
-      if (String(run.rows[0].status) !== 'draft') throw new Error('Only draft payroll runs can be posted');
-      const year = Number(run.rows[0].year);
-      const month = Number(run.rows[0].month);
-      const lastDay = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
-      await assertPostingPeriodsOpen(session, lastDay);
-      throw new Error('Payroll posting must go through the posting service (hrApi.postPayrollRun) which books the gross-up journal entry atomically — this channel cannot post without a journal');
-    },
-    compose: (p, session) => ({
-      sql: `UPDATE payroll_runs SET status = 'posted', updated_by = $1::uuid
-            WHERE id = $2::uuid AND company_id = $3::uuid RETURNING id`,
-      params: [session.user.id, String(p.id), session.user.companyId],
-    }),
+  // Phase-74: hr.postPayrollRun — the retired flip-only channel (which
+  // refused every call because a status flip without a journal would
+  // create a posted run with no GL) is REPLACED by a real posting
+  // handler: gross-up JE from the renderer's structured spec + the
+  // draft-guarded status flip in ONE main-process transaction. If the
+  // flip matches no row (run posted concurrently), the JE rolls back
+  // with it. Period gates stay renderer-side in hrApi.postPayrollRun
+  // (tax + fiscal asserts run before this call, as on the unified
+  // runTransaction path). `payroll_runs` has no updated_at column.
+  ipcMain.handle('db:rpc:hr.postPayrollRun', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!hasPermission(session, 'hr.edit')) return { success: false, error: 'Permission denied' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const spec = p.je && typeof p.je === 'object' ? p.je : null;
+      if (!spec) throw new Error('je spec required');
+      const dayReP = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayReP.test(String(spec.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+      if (!Number.isFinite(Number(spec.totalAmount))) throw new Error('je.totalAmount must be a finite number');
+      const entries = Array.isArray(spec.entries) ? spec.entries : [];
+      if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+      let dr = 0;
+      let cr = 0;
+      for (const e of entries) {
+        if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error('je entry accountId must be a uuid');
+        const d = Number(e.debit);
+        const c = Number(e.credit);
+        if (!Number.isFinite(d) || !Number.isFinite(c) || d < 0 || c < 0) throw new Error('je entry amounts must be non-negative finite numbers');
+        dr += d;
+        cr += c;
+      }
+      if (Math.abs(dr - cr) > 0.01 || dr === 0) throw new Error('je is not balanced');
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const rows = entries.map((_, idx) => {
+        const base = 9 + idx * 4;
+        return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+      }).join(', ');
+      await run(
+        `WITH new_tx AS (
+           INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+           VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+           RETURNING id
+         )
+         INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+         VALUES ${rows}`,
+        [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
+          Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
+          ...entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+      );
+      const flip = await run(
+        `UPDATE payroll_runs SET status = 'posted', updated_by = $3::uuid
+          WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'
+          RETURNING id`,
+        [String(p.id), companyId, session.user.id],
+      );
+      if (!flip.rows?.length) {
+        await client.query('ROLLBACK');
+        began = false;
+        return { success: false, error: 'لا يمكن ترحيل مسير غير مسودة (أو مرحَّل مسبقاً).' };
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
   });
 
   // hr.deletePayrollRun — draft-only delete (lines cascade via FK). Posted
@@ -7498,6 +7556,301 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // hr.getHrKpis — company-wide aggregates in one statement. Every figure is
   // over the FULL tables (pages must not derive KPIs from their current
   // 25-row page). Aliases mirror the renderer mapping in hr/api.ts.
+  // Phase-70: HR module-helper reads (policy settings, active payroll
+  // components, used-leave days, period unpaid/absent days, period
+  // overtime, default-account resolution) — the shared loaders behind
+  // leave/payroll/EOS flows. Fixed slots; company from the session.
+  registerRpc('hr.getHrPolicySettings', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getActivePayrollComponents', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT code, name_ar, type, calculation_method, default_amount
+              FROM payroll_components
+             WHERE company_id = $1::uuid AND is_active = true
+             ORDER BY type, code`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getUsedLeaveDays', {
+    paramCount: 5,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid');
+      if (!p.leaveType || typeof p.leaveType !== 'string') throw new Error('leaveType required');
+      const y = Number(p.year);
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid AND type = $3
+               AND status IN ('pending', 'approved')
+               AND start_date <= $5::date AND end_date >= $4::date`,
+      params: [session.user.companyId, String(p.employeeId), String(p.leaveType), `${Number(p.year)}-01-01`, `${Number(p.year)}-12-31`],
+    }),
+  });
+
+  registerRpc('hr.getPeriodUnpaidDays', {
+    paramCount: 4,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayRe.test(String(p.start || '')) || !dayRe.test(String(p.end || ''))) throw new Error('start/end must be YYYY-MM-DD');
+    },
+    compose: (p, session) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds.map(String) : [];
+      return {
+      sql: `SELECT employee_id, SUM(total) AS total FROM (
+              SELECT employee_id, COALESCE(SUM(LEAST(end_date, $4::date) - GREATEST(start_date, $3::date) + 1), 0) AS total
+                FROM leaves
+               WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND type = 'unpaid' AND status = 'approved'
+                 AND start_date <= $4::date AND end_date >= $3::date
+               GROUP BY 1
+              UNION ALL
+              SELECT employee_id, COUNT(*)::int AS total
+                FROM attendance
+               WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND status = 'absent'
+                 AND date >= $3::date AND date <= $4::date
+               GROUP BY 1
+            ) s GROUP BY employee_id`,
+      params: [session.user.companyId, ids, String(p.start), String(p.end)],
+      };
+    },
+  });
+
+  registerRpc('hr.getPeriodOvertime', {
+    paramCount: 4,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+      const m = Number(p.month);
+      const y = Number(p.year);
+      if (!Number.isInteger(m) || m < 1 || m > 12) throw new Error('month must be 1..12');
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds.map(String) : [];
+      return {
+      sql: `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
+             WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[])
+               AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4
+             GROUP BY employee_id`,
+      params: [session.user.companyId, ids, Number(p.month), Number(p.year)],
+      };
+    },
+  });
+
+  registerRpc('hr.resolveHrAccount', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.functionKey || typeof p.functionKey !== 'string') throw new Error('functionKey required');
+      if (!p.fallbackCode || typeof p.fallbackCode !== 'string') throw new Error('fallbackCode required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT account_id AS id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2
+            UNION ALL
+            SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $3
+            LIMIT 1`,
+      params: [session.user.companyId, String(p.functionKey), String(p.fallbackCode)],
+    }),
+  });
+
+  // Phase-71: delete-guard pre-reads for the three remaining divergent
+  // HR deletes (employee history probe, payroll-run status, EOS status)
+  // — the writes already ran typed channels; only these reads were raw.
+  registerRpc('hr.getEmployeeHistoryRel', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getPayrollRunById', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getEndOfServiceById', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  // Phase-72: payroll/leave creation pre-reads (period duplicate probe,
+  // employees-by-ids fetch, active-employee list for preview, leave
+  // overlap probe). Writes already ran typed channels in the renderer.
+  registerRpc('hr.getPayrollRunByPeriod', {
+    paramCount: 3,
+    validate: (p) => {
+      const m = Number(p.month);
+      const y = Number(p.year);
+      if (!Number.isInteger(m) || m < 1 || m > 12) throw new Error('month must be 1..12');
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
+      params: [session.user.companyId, Number(p.month), Number(p.year)],
+    }),
+  });
+
+  registerRpc('hr.getEmployeesByIds', {
+    paramCount: 2,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.employeeIds.map(String);
+      return {
+        sql: `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
+        params: [session.user.companyId, ids],
+      };
+    },
+  });
+
+  registerRpc('hr.getActiveEmployeesForPayroll', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getOverlappingLeave', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid');
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayRe.test(String(p.start || '')) || !dayRe.test(String(p.end || ''))) throw new Error('start/end must be YYYY-MM-DD');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id, start_date, end_date FROM leaves
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid
+               AND status IN ('pending', 'approved')
+               AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
+             LIMIT 1`,
+      params: [session.user.companyId, String(p.employeeId), String(p.start), String(p.end)],
+    }),
+  });
+
+  // Phase-73: EOS/provision guard reads (live-EOS probe, cash-box GL
+  // account, active-employee salaries, 21504 provision balance).
+  registerRpc('hr.getLiveEndOfService', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT status FROM end_of_service
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
+             LIMIT 1`,
+      params: [session.user.companyId, String(p.employeeId)],
+    }),
+  });
+
+  registerRpc('hr.getCashBoxAccount', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.cashBoxId || ''))) throw new Error('cashBoxId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.cashBoxId), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getActiveEmployeeSalaries', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getLeaveProvisionBalance', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+              JOIN accounts a ON a.id = je.account_id
+             WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-74: payroll-run totals read for postPayrollRun (gross-up JE
+  // inputs recomputed from stored lines, exactly as the renderer read).
+  registerRpc('hr.getPayrollRunTotals', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pr.run_number, pr.status, pr.month, pr.year,
+                   COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
+                   COALESCE(SUM(pl.deductions), 0) AS deductions,
+                   COALESCE(SUM(pl.net_salary), 0) AS net
+              FROM payroll_runs pr
+              JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
+             WHERE pr.id = $1::uuid AND company_id = $2::uuid
+             GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  // Phase-75: manufacturing account-resolver reads (by-code lookup,
+  // default_accounts→code UNION resolution, product-type inventory
+  // account) — the shared helpers behind work-order costing.
+  registerRpc('manufacturing.getAccountByCode', {
+    paramCount: 2,
+    validate: (p) => { if (!p.code || typeof p.code !== 'string') throw new Error('code required'); },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.code)],
+    }),
+  });
+
+  registerRpc('manufacturing.resolveAccount', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.functionKey || typeof p.functionKey !== 'string') throw new Error('functionKey required');
+      if (typeof p.fallbackCode !== 'string') throw new Error('fallbackCode must be a string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT account_id AS id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2
+            UNION ALL
+            SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $3
+            LIMIT 1`,
+      params: [session.user.companyId, String(p.functionKey), String(p.fallbackCode)],
+    }),
+  });
+
+  registerRpc('manufacturing.getProductTypeInventoryAccount', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pt.default_inventory_account_id
+              FROM products p
+              LEFT JOIN product_types pt ON pt.id = p.product_type_id
+             WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
+      params: [String(p.productId), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
