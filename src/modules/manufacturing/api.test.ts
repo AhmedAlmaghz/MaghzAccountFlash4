@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { manufacturingApi } from './api';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 
 vi.mock('@/core/database/adapters', () => ({
   getDbAdapter: vi.fn(),
@@ -1194,6 +1194,81 @@ describe('manufacturingApi', () => {
       expect(res.data?.activeOrders).toBe(3);
       expect(res.data?.completedOrders).toBe(5);
       expect(res.data?.totalProductionCost).toBe(100000);
+    });
+  });
+
+  describe('desktop probes (Phase-76)', () => {
+    beforeEach(() => { vi.clearAllMocks(); });
+
+    it('getBomAvailability: header + lines via typed RPCs, computation shared', async () => {
+      const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+      vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+      const getBomById = vi.fn(async () => ({ success: true, rows: [{ id: BOM_ID, output_quantity: 10 }] }));
+      const getBomAvailabilityLines = vi.fn(async () => ({
+        success: true,
+        rows: [{ material_id: 'm1', material_name: 'Mat', per_batch: 2, required: 20, available: 15 }],
+      }));
+      vi.mocked(isElectronPg).mockReturnValue(true);
+      Object.defineProperty(window, 'electronDB', {
+        configurable: true,
+        value: { manufacturing: { getBomById, getBomAvailabilityLines } },
+      });
+      try {
+        const res = await manufacturingApi.getBomAvailability(COMPANY_ID, BOM_ID, 10);
+        expect(res.success, res.error || '').toBe(true);
+        expect(res.data?.lines[0]?.sufficient).toBe(false);
+        expect(res.data?.maxBatches).toBe(7);
+        expect(res.data?.maxProducible).toBe(70);
+        expect(res.data?.fullyAvailable).toBe(false);
+        expect(getBomAvailabilityLines).toHaveBeenCalledWith({ bomId: BOM_ID, batches: 10 });
+        expect(adapter.query).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(window, 'electronDB');
+        vi.mocked(isElectronPg).mockReturnValue(false);
+      }
+    });
+
+    it('getNextBatchNumber: count + existence probes via typed RPCs', async () => {
+      const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+      vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+      const countWorkOrderBatches = vi.fn(async () => ({ success: true, rows: [{ n: 0 }] }));
+      const workOrderBatchExists = vi.fn(async () => ({ success: true, rows: [] }));
+      vi.mocked(isElectronPg).mockReturnValue(true);
+      Object.defineProperty(window, 'electronDB', {
+        configurable: true,
+        value: { manufacturing: { countWorkOrderBatches, workOrderBatchExists } },
+      });
+      try {
+        const res = await manufacturingApi.getNextBatchNumber(COMPANY_ID);
+        expect(res.success).toBe(true);
+        expect(res.number).toMatch(/^\d{8}-001$/);
+        expect(countWorkOrderBatches).toHaveBeenCalledTimes(1);
+        expect(workOrderBatchExists).toHaveBeenCalledTimes(1);
+        expect(adapter.query).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(window, 'electronDB');
+        vi.mocked(isElectronPg).mockReturnValue(false);
+      }
+    });
+
+    it('updateWorkOrderStatus reopen: typed reopenWorkOrder RPC, no raw transaction', async () => {
+      const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+      vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+      const reopenWorkOrder = vi.fn(async () => ({ success: true, rows: [{ id: WO_ID }] }));
+      vi.mocked(isElectronPg).mockReturnValue(true);
+      Object.defineProperty(window, 'electronDB', {
+        configurable: true,
+        value: { manufacturing: { reopenWorkOrder } },
+      });
+      try {
+        const res = await manufacturingApi.updateWorkOrderStatus(WO_ID, COMPANY_ID, 'planned');
+        expect(res.success, res.error || '').toBe(true);
+        expect(reopenWorkOrder).toHaveBeenCalledWith({ id: WO_ID, status: 'planned', updatedBy: null });
+        expect(adapter.transaction).not.toHaveBeenCalled();
+      } finally {
+        Reflect.deleteProperty(window, 'electronDB');
+        vi.mocked(isElectronPg).mockReturnValue(false);
+      }
     });
   });
 

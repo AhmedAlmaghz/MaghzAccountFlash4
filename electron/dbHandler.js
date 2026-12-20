@@ -2497,6 +2497,52 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // and no zombie soft-deleted voucher remains. Session-only
   // authorization (voucher-family precedent); created_by/updated_by
   // are stamped from the session.
+  // Phase-76: manufacturing.reopenWorkOrder — header reset + actuals
+  // reset in ONE main-process transaction (mirrors the renderer's
+  // reopen batch; updated_by COALESCEs the caller-supplied user or
+  // keeps the existing stamp, exactly like omitting the column did).
+  ipcMain.handle('db:rpc:manufacturing.reopenWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.status || typeof p.status !== 'string' || p.status.length > 20) throw new Error('status required');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) {
+        throw new Error('updatedBy must be a uuid');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      await run(
+        `UPDATE work_orders SET status = $1, actual_start_date = NULL, actual_end_date = NULL, wip_materials_cost = 0, updated_at = NOW(), updated_by = COALESCE($4::uuid, updated_by) WHERE id = $2::uuid AND company_id = $3::uuid AND deleted_at IS NULL`,
+        [String(p.status), String(p.id), companyId, p.updatedBy ? String(p.updatedBy) : null],
+      );
+      await run(
+        `UPDATE work_order_consumptions SET actual_quantity = 0, actual_unit_cost = 0 WHERE work_order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM work_orders WHERE id = $1)`,
+        [String(p.id), companyId],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -7848,6 +7894,71 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN product_types pt ON pt.id = p.product_type_id
              WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
       params: [String(p.productId), session.user.companyId],
+    }),
+  });
+
+  // Phase-76: manufacturing lifecycle pre-reads (BOM availability lines,
+  // work-order consumptions, cost inputs, batch-number probes).
+  registerRpc('manufacturing.getBomAvailabilityLines', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.bomId || ''))) throw new Error('bomId must be a uuid');
+      if (!Number.isFinite(Number(p.batches)) || Number(p.batches) < 0) throw new Error('batches must be a non-negative number');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT l.material_id,
+                   p.name_ar AS material_name,
+                   l.quantity AS per_batch,
+                   l.quantity * $3::numeric AS required,
+                   COALESCE(SUM(s.quantity), 0) AS available
+              FROM bom_lines l
+              LEFT JOIN products p ON p.id = l.material_id
+              LEFT JOIN stock s ON s.product_id = l.material_id AND s.company_id = $1::uuid
+             WHERE l.bom_id = $2::uuid
+             GROUP BY l.material_id, p.name_ar, l.quantity`,
+      params: [session.user.companyId, String(p.bomId), Number(p.batches)],
+    }),
+  });
+
+  registerRpc('manufacturing.getWorkOrderConsumptions', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT c.material_id, c.planned_quantity, c.unit_cost
+              FROM work_order_consumptions c
+              JOIN work_orders w ON w.id = c.work_order_id
+             WHERE c.work_order_id = $1::uuid AND w.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getWorkOrderCostInputs', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT c.material_id, c.planned_quantity, c.unit_cost, w.production_costs, w.status
+              FROM work_orders w
+              JOIN work_order_consumptions c ON c.work_order_id = w.id
+             WHERE w.id = $1::uuid AND w.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.countWorkOrderBatches', {
+    paramCount: 2,
+    validate: (p) => { if (!p.prefix || typeof p.prefix !== 'string') throw new Error('prefix required'); },
+    compose: (p, session) => ({
+      sql: `SELECT COUNT(*)::int AS n FROM work_orders WHERE company_id = $1::uuid AND batch_number LIKE $2`,
+      params: [session.user.companyId, String(p.prefix)],
+    }),
+  });
+
+  registerRpc('manufacturing.workOrderBatchExists', {
+    paramCount: 2,
+    validate: (p) => { if (!p.batchNumber || typeof p.batchNumber !== 'string') throw new Error('batchNumber required'); },
+    compose: (p, session) => ({
+      sql: `SELECT 1 FROM work_orders WHERE company_id = $1::uuid AND batch_number = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.batchNumber)],
     }),
   });
 

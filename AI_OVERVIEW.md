@@ -2486,6 +2486,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
   count unchanged: 295. Version `0.88.0`.
 
+## 5bx. Phase-76 manufacturing lifecycle probes + reopen transaction (2026-12-20)
+
+- **Slice of manufacturing/api.ts (25 → 15):**
+  `getBomAvailability` (header via existing `hr`-style
+  `manufacturing.getBomById`, lines → `manufacturing.getBomAvailabilityLines`),
+  `updateWorkOrder` immutability + cost probes
+  (`manufacturing.getWorkOrderById` /
+  `getWorkOrderConsumptions` / `getWorkOrderCostInputs` — the last
+  inside the existing desktop branch, previously a raw query),
+  `updateWorkOrderStatus` reopen → new transactional handler
+  `manufacturing.reopenWorkOrder` (header reset + actuals reset in
+  one main-process transaction), and `generateBatchNumber` probes →
+  `manufacturing.countWorkOrderBatches` /
+  `workOrderBatchExists` (fallback loop restructured to an inner
+  recursion so both probes stay in the guarded fragment). Guards,
+  ordering and messages shared. Preload/adapter/e2e parity included.
+  Ceiling 300 → 290.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 49 passed (incl. desktop BOM-availability,
+  batch-number and reopen cases) · desktopRawSqlGate 8 passed
+  (5s-timeout flake under parallel load, passed solo) ·
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate passed.
+  Tool count unchanged: 295. Version `0.89.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

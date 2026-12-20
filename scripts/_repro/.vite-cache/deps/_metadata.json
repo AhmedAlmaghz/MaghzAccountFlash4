@@ -1,0 +1,138 @@
+{
+  "hash": "9dc32a0c",
+  "configHash": "f5fff834",
+  "lockfileHash": "1e358edf",
+  "browserHash": "6c664ca0",
+  "optimized": {
+    "@electric-sql/pglite": {
+      "src": "../../../../node_modules/@electric-sql/pglite/dist/index.js",
+      "file": "@electric-sql_pglite.js",
+      "fileHash": "42b997ac",
+      "needsInterop": false
+    },
+    "@electric-sql/pglite/worker": {
+      "src": "../../../../node_modules/@electric-sql/pglite/dist/worker/index.js",
+      "file": "@electric-sql_pglite_worker.js",
+      "fileHash": "128c5d5b",
+      "needsInterop": false
+    },
+    "@neondatabase/serverless": {
+      "src": "../../../../node_modules/@neondatabase/serverless/index.mjs",
+      "file": "@neondatabase_serverless.js",
+      "fileHash": "8f5303fd",
+      "needsInterop": false
+    },
+    "@tanstack/react-table": {
+      "src": "../../../../node_modules/@tanstack/react-table/build/lib/index.mjs",
+      "file": "@tanstack_react-table.js",
+      "fileHash": "f56a021e",
+      "needsInterop": false
+    },
+    "clsx": {
+      "src": "../../../../node_modules/clsx/dist/clsx.mjs",
+      "file": "clsx.js",
+      "fileHash": "9101ec6b",
+      "needsInterop": false
+    },
+    "lucide-react": {
+      "src": "../../../../node_modules/lucide-react/dist/esm/lucide-react.mjs",
+      "file": "lucide-react.js",
+      "fileHash": "9396ac70",
+      "needsInterop": false
+    },
+    "react-dom": {
+      "src": "../../../../node_modules/react-dom/index.js",
+      "file": "react-dom.js",
+      "fileHash": "18459f4f",
+      "needsInterop": true
+    },
+    "react-dom/client": {
+      "src": "../../../../node_modules/react-dom/client.js",
+      "file": "react-dom_client.js",
+      "fileHash": "678c7a1d",
+      "needsInterop": true
+    },
+    "react-router-dom": {
+      "src": "../../../../node_modules/react-router-dom/dist/index.mjs",
+      "file": "react-router-dom.js",
+      "fileHash": "fe514d85",
+      "needsInterop": false
+    },
+    "react": {
+      "src": "../../../../node_modules/react/index.js",
+      "file": "react.js",
+      "fileHash": "b1688207",
+      "needsInterop": true
+    },
+    "react/jsx-dev-runtime": {
+      "src": "../../../../node_modules/react/jsx-dev-runtime.js",
+      "file": "react_jsx-dev-runtime.js",
+      "fileHash": "2358c33b",
+      "needsInterop": true
+    },
+    "react/jsx-runtime": {
+      "src": "../../../../node_modules/react/jsx-runtime.js",
+      "file": "react_jsx-runtime.js",
+      "fileHash": "4a3d0fca",
+      "needsInterop": true
+    },
+    "tailwind-merge": {
+      "src": "../../../../node_modules/tailwind-merge/dist/bundle-mjs.mjs",
+      "file": "tailwind-merge.js",
+      "fileHash": "f851d68b",
+      "needsInterop": false
+    },
+    "zod": {
+      "src": "../../../../node_modules/zod/index.js",
+      "file": "zod.js",
+      "fileHash": "00056375",
+      "needsInterop": false
+    },
+    "zustand": {
+      "src": "../../../../node_modules/zustand/esm/index.mjs",
+      "file": "zustand.js",
+      "fileHash": "122fe4c8",
+      "needsInterop": false
+    },
+    "zustand/middleware": {
+      "src": "../../../../node_modules/zustand/esm/middleware.mjs",
+      "file": "zustand_middleware.js",
+      "fileHash": "9634bb33",
+      "needsInterop": false
+    }
+  },
+  "chunks": {
+    "__vite-browser-external-CqKv7M3t": {
+      "file": "__vite-browser-external-CqKv7M3t.js",
+      "isDynamicEntry": true
+    },
+    "chunk-SRXPYZFS-37G-gBtL": {
+      "file": "chunk-SRXPYZFS-37G-gBtL.js",
+      "isDynamicEntry": false
+    },
+    "chunk-TDKVRJ2S-wvmb0YIC": {
+      "file": "chunk-TDKVRJ2S-wvmb0YIC.js",
+      "isDynamicEntry": false
+    },
+    "nodefs-DskBQZKs": {
+      "file": "nodefs-DskBQZKs.js",
+      "isDynamicEntry": true
+    },
+    "opfs-ahp-B9gzwjTR": {
+      "file": "opfs-ahp-B9gzwjTR.js",
+      "isDynamicEntry": true
+    },
+    "react-DAVIKtsZ": {
+      "file": "react-DAVIKtsZ.js",
+      "isDynamicEntry": false
+    },
+    "react-dom-BnELKhN0": {
+      "file": "react-dom-BnELKhN0.js",
+      "isDynamicEntry": false
+    },
+    "rolldown-runtime-nwr4M8im": {
+      "file": "rolldown-runtime-nwr4M8im.js",
+      "isDynamicEntry": false
+    }
+  }
+}
