@@ -2,6 +2,7 @@ import { getDbAdapter } from '@/core/database/adapters';
 import { toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { validateInput, updateCompanySchema } from '@/core/utils/validation';
+import { useAppStore } from '@/core/store';
 import type { CompanyConfig } from '@/core/store/onboardingStore';
 import type { Company } from '@/modules/core/types';
 
@@ -85,6 +86,44 @@ export async function getCompany(): Promise<{ success: boolean; data?: Company; 
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * Push a mapped company into the app store — the single write point for
+ * `activeCompany`. Every call site (boot, post-login refresh, onboarding,
+ * company settings) must go through this so no column is ever dropped.
+ */
+export function commitActiveCompany(company: Company): void {
+  useAppStore.getState().setActiveCompany(company.name, company.id, company.currency || 'YER', {
+    nameEn: company.nameEn,
+    taxNumber: company.taxNumber,
+    address: company.address,
+    phone: company.phone,
+    email: company.email,
+    logoUrl: company.logoUrl,
+    dateFormat: company.dateFormat,
+    decimalPlaces: company.decimalPlaces,
+    calendar: company.calendar,
+    fiscalYearStart: company.fiscalYearStart,
+  });
+}
+
+/**
+ * Load the active company from the current adapter and commit it to the
+ * store. The boot probe runs BEFORE login — on desktop PostgreSQL the
+ * session-scoped RPC answers "Authentication required" until the user
+ * signs in, so `activeCompany` stayed null after a fresh login until a
+ * manual reload. Pages that derive a companyId from the store (backup /
+ * restore, history, POS…) then silently had nothing to work with.
+ *
+ * Returns the company on success, null when unavailable (logged out,
+ * empty database, transport error) — callers retry after authentication.
+ */
+export async function refreshActiveCompany(): Promise<Company | null> {
+  const res = await getCompany();
+  if (!res.success || !res.data?.id) return null;
+  commitActiveCompany(res.data);
+  return res.data;
 }
 
 export async function updateCompany(

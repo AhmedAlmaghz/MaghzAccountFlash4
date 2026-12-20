@@ -95,8 +95,11 @@ export const BackupPage: React.FC = () => {
   const addToast = useToastStore((s) => s.addToast);
   const activeCompany = useAppStore((state) => state.activeCompany);
   const user = useAuthStore((state) => state.user);
-  const companyId = activeCompany?.id ?? '';
-  const companyName = activeCompany?.name ?? 'company';
+  // The authenticated session always knows its company (desktop login maps
+  // company_id → user.companyId). Fall back to it so backup/restore never
+  // become silent no-ops when the store's activeCompany has not hydrated yet.
+  const companyId = activeCompany?.id || user?.companyId || '';
+  const companyName = activeCompany?.name || 'company';
 
   const [busy, setBusy] = useState<Busy>('idle');
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -370,8 +373,21 @@ export const BackupPage: React.FC = () => {
   };
 
   const handleConfirmRestore = async () => {
-    if (!restoreText || !companyId) return;
-    if (restoreSummary?.encrypted && !restorePassword) {
+    // Never return silently: the confirm dialog must always close and the
+    // user must always get an explanation when a prerequisite is missing.
+    if (!restoreText || !restoreSummary) {
+      setConfirmRestore(false);
+      flash('error', t('settings.backup.invalidFile'));
+      addToast('error', t('settings.backup.invalidFile'));
+      return;
+    }
+    if (!companyId) {
+      setConfirmRestore(false);
+      flash('error', t('settings.backup.noCompany'));
+      addToast('error', t('settings.backup.noCompany'));
+      return;
+    }
+    if (restoreSummary.encrypted && !restorePassword) {
       addToast('error', t('settings.backup.passwordRequired'));
       return;
     }
@@ -684,7 +700,7 @@ export const BackupPage: React.FC = () => {
               leftIcon={<Download size={18} />}
               onClick={handleBackup}
               isLoading={busy === 'backing-up' || busy === 'drive'}
-              disabled={!activeCompany || busy !== 'idle'}
+              disabled={!companyId || busy !== 'idle'}
             >
               {busy === 'backing-up' ? t('settings.backup.creatingBackup') : t('settings.backup.create')}
             </Button>

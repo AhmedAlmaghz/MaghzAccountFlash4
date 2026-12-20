@@ -9,7 +9,7 @@ import { OnboardingWizard } from './app/onboarding';
 import { useAppStore } from './core/store';
 import { useOnboardingStore } from './core/store/onboardingStore';
 import { getDbAdapter } from './core/database/adapters';
-import { initAuth } from './modules/auth/store';
+import { initAuth, useAuthStore } from './modules/auth/store';
 import { AlertTriangle, HardDrive, RefreshCw } from 'lucide-react';
 import { Button, ErrorBoundary } from './core/ui/components';
 import { useTranslation } from './core/i18n/useTranslation';
@@ -123,11 +123,13 @@ function markStartup(phase: string): void {
 function App() {
   const { t } = useTranslation();
   const setDbStatus = useAppStore((state) => state.setDbStatus);
-  const setActiveCompany = useAppStore((state) => state.setActiveCompany);
+  const activeCompanyId = useAppStore((state) => state.activeCompany?.id ?? null);
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const completed = useOnboardingStore((state) => state.completed);
   const setCompleted = useOnboardingStore((state) => state.setCompleted);
   const [dbError, setDbError] = useState(false);
   const [dbErrorDetail, setDbErrorDetail] = useState<string | null>(null);
+  const [dbReady, setDbReady] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   // Phase-29 boot probe: `completed` is a PERSISTED local flag — it can be
   // false while the database is already populated (seeded earlier via
@@ -179,25 +181,14 @@ function App() {
         }
 
         setDbStatus('postgresql', true);
+        if (!cancelled) setDbReady(true);
 
-        const { mapCompanyRow } = await import('@/core/api/company');
+        const { commitActiveCompany, mapCompanyRow } = await import('@/core/api/company');
         const companyResult = await adapter.getCompany();
         markStartup('company-loaded');
         if (companyResult.success && companyResult.data) {
           // Single mapping point: every company column lands in the store.
-          const company = mapCompanyRow(companyResult.data as Record<string, unknown>);
-          setActiveCompany(company.name, company.id, company.currency || 'YER', {
-            nameEn: company.nameEn,
-            taxNumber: company.taxNumber,
-            address: company.address,
-            phone: company.phone,
-            email: company.email,
-            logoUrl: company.logoUrl,
-            dateFormat: company.dateFormat,
-            decimalPlaces: company.decimalPlaces,
-            calendar: company.calendar,
-            fiscalYearStart: company.fiscalYearStart,
-          });
+          commitActiveCompany(mapCompanyRow(companyResult.data as Record<string, unknown>));
           // Company loaded successfully
         } else if (isEmptyDatabaseResult(companyResult)) {
           // Reachable but EMPTY database (fresh Neon/pg with schema, no rows)
@@ -239,7 +230,28 @@ function App() {
     initDb();
 
     return () => { cancelled = true; };
-  }, [completed, retryKey, setDbStatus, setActiveCompany, t]);
+  }, [completed, retryKey, setDbStatus, t]);
+
+  // Post-login company hydration. The boot load above runs BEFORE the user
+  // signs in: on desktop PostgreSQL the session-scoped company RPC answers
+  // "Authentication required" for an anonymous boot, so `activeCompany`
+  // stayed null after a fresh login until a manual reload — and pages that
+  // derive their companyId from the store (backup/restore, history, POS…)
+  // silently had nothing to work with. Load it the moment both the database
+  // and the session are ready.
+  useEffect(() => {
+    if (!completed || !dbReady || !isAuthenticated || activeCompanyId) return;
+    let cancelled = false;
+    import('@/core/api/company')
+      .then(({ refreshActiveCompany }) => refreshActiveCompany())
+      .then((company) => {
+        if (!cancelled && company) markStartup('company-loaded');
+      })
+      .catch(() => {
+        /* transient (e.g. session still propagating) — next auth/db change retries */
+      });
+    return () => { cancelled = true; };
+  }, [completed, dbReady, isAuthenticated, activeCompanyId]);
 
   if (!completed) {
     // While the boot probe runs, show a neutral splash — flashing the
