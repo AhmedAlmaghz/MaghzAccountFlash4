@@ -4006,8 +4006,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       // different results depending on which path ran. `reference` is included
       // because the paper voucher number is what an accountant searches for
       // when reconciling a physical document.
-      const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                     FROM (SELECT COUNT(*)::int AS total_count
+      const sql = `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                     FROM (SELECT COUNT(*)::int AS total_count,
+                                  COALESCE(SUM(CASE WHEN rv.status = 'posted' AND rv.payment_method = 'cash' AND rv.deleted_at IS NULL THEN rv.amount ELSE 0 END), 0) AS agg_posted_cash_amount,
+                                  COALESCE(SUM(CASE WHEN rv.status = 'posted' AND rv.payment_method = 'bank' AND rv.deleted_at IS NULL THEN rv.amount ELSE 0 END), 0) AS agg_posted_bank_amount,
+                                  COUNT(*) FILTER (WHERE rv.status = 'draft' AND rv.deleted_at IS NULL)::int AS agg_draft_count,
+                                  COUNT(*) FILTER (WHERE rv.status = 'posted' AND rv.deleted_at IS NULL)::int AS agg_posted_count
                              FROM receipt_vouchers rv LEFT JOIN customers c2 ON rv.customer_id = c2.id
                             WHERE rv.company_id = $1::uuid
                               AND ($2::text IS NULL OR rv.status = $2)
@@ -4040,8 +4044,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       // Same predicate as the receipt side, for the same reason: the
       // placeholder promises voucher number, and `reference` is the paper
       // document an accountant reconciles against.
-      const sql = `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                     FROM (SELECT COUNT(*)::int AS total_count
+      const sql = `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                     FROM (SELECT COUNT(*)::int AS total_count,
+                                  COALESCE(SUM(CASE WHEN pv.status = 'posted' AND pv.payment_method = 'cash' AND pv.deleted_at IS NULL THEN pv.amount ELSE 0 END), 0) AS agg_posted_cash_amount,
+                                  COALESCE(SUM(CASE WHEN pv.status = 'posted' AND pv.payment_method = 'bank' AND pv.deleted_at IS NULL THEN pv.amount ELSE 0 END), 0) AS agg_posted_bank_amount,
+                                  COUNT(*) FILTER (WHERE pv.status = 'draft' AND pv.deleted_at IS NULL)::int AS agg_draft_count,
+                                  COUNT(*) FILTER (WHERE pv.status = 'posted' AND pv.deleted_at IS NULL)::int AS agg_posted_count
                              FROM payment_vouchers pv LEFT JOIN suppliers s2 ON pv.supplier_id = s2.id
                             WHERE pv.company_id = $1::uuid
                               AND ($2::text IS NULL OR pv.status = $2)
@@ -8215,12 +8223,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
-                 - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0)
-                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
-                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM customers c WHERE c.company_id = $1::uuid ORDER BY c.name ASC`,
       params: [session.user.companyId],
@@ -8238,13 +8244,27 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       const isActive = p.isActive === undefined || p.isActive === null ? null : (p.isActive === true || p.isActive === 'true');
       return {
-        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                FROM (SELECT COUNT(*)::int AS total_count
-                        FROM customers c
-                       WHERE c.company_id = $1::uuid AND ($2::boolean IS NULL OR c.is_active = $2) AND ($3::text IS NULL OR c.name ILIKE $3 OR c.phone ILIKE $3 OR c.code ILIKE $3)) c
+        sql: `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count,
+                             COUNT(*) FILTER (WHERE cb.is_active)::int AS agg_active_count,
+                             COALESCE(SUM(cb.bal), 0) AS agg_total_balance,
+                             COALESCE(SUM(GREATEST(cb.bal, 0)), 0) AS agg_receivable_total,
+                             COALESCE(SUM(ABS(LEAST(cb.bal, 0))), 0) AS agg_credit_total
+                        FROM (SELECT c.is_active, (COALESCE(c.opening_balance,0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
+                 - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
+                ) AS bal FROM customers c
+                       WHERE c.company_id = $1::uuid AND ($2::boolean IS NULL OR c.is_active = $2) AND ($3::text IS NULL OR c.name ILIKE $3 OR c.phone ILIKE $3 OR c.code ILIKE $3)) cb) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
-                    SELECT c.*, (COALESCE(c.opening_balance,0) + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0) + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0) - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0) ) AS computed_balance
+                    SELECT c.*, (COALESCE(c.opening_balance,0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
+                 - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
+                ) AS computed_balance
                       FROM customers c
                      WHERE c.company_id = $1::uuid AND ($2::boolean IS NULL OR c.is_active = $2) AND ($3::text IS NULL OR c.name ILIKE $3 OR c.phone ILIKE $3 OR c.code ILIKE $3)
                     ORDER BY c.name ASC
@@ -8264,12 +8284,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
-                 + COALESCE((SELECT SUM(total_amount) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
-                 - COALESCE((SELECT SUM(amount) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
+                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL),0)
-                 - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
-                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid LIMIT 1`,
       params: [String(p.id), session.user.companyId],
@@ -8425,8 +8443,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         // P2: server-side invoice_number search (ASCII codes — no Arabic
         // normalization trap). Mirrors the fallback API filter. `reference` is
         // included: the paper document number is what a reviewer searches for.
-        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                FROM (SELECT COUNT(*)::int AS total_count
+        sql: `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count,
+                             COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_total_amount,
+                             COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN i.paid_amount ELSE 0 END), 0) AS agg_paid_amount,
+                             COUNT(*) FILTER (WHERE i.status = 'draft' AND i.deleted_at IS NULL)::int AS agg_draft_count,
+                             COUNT(*) FILTER (WHERE i.status NOT IN ('draft', 'cancelled') AND i.deleted_at IS NULL)::int AS agg_posted_count
                         FROM sales_invoices i LEFT JOIN customers c ON i.customer_id = c.id
                        WHERE i.company_id = $1::uuid AND ($2::text IS NULL OR i.status = $2) AND ($3::uuid IS NULL OR i.customer_id = $3) AND ($4::uuid IS NULL OR i.created_by = $4 OR i.created_by IS NULL) AND ($5::text IS NULL OR i.invoice_number ILIKE '%' || $5 || '%' OR i.reference ILIKE '%' || $5 || '%') AND ($8::boolean IS TRUE OR i.deleted_at IS NULL)) c
                 LEFT JOIN LATERAL (
@@ -9202,9 +9224,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
-               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS computed_balance
              FROM suppliers s WHERE s.company_id = $1::uuid AND s.is_active = true ORDER BY s.name`,
       params: [session.user.companyId],
@@ -9221,13 +9243,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const offset = (page - 1) * pageSize;
       const isActive = p.isActive === undefined || p.isActive === null ? null : (p.isActive === true || p.isActive === 'true');
       return {
-        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                FROM (SELECT COUNT(*)::int AS total_count
-                        FROM suppliers s
-                       WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)) c
+        sql: `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count,
+                             COUNT(*) FILTER (WHERE cb.is_active)::int AS agg_active_count,
+                             COALESCE(SUM(cb.bal), 0) AS agg_total_balance,
+                             COALESCE(SUM(GREATEST(cb.bal, 0)), 0) AS agg_payable_total,
+                             COALESCE(SUM(ABS(LEAST(cb.bal, 0))), 0) AS agg_credit_total
+                        FROM (SELECT s.is_active, (COALESCE(s.opening_balance,0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+              ) AS bal FROM suppliers s
+                       WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)) cb) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
-                    SELECT s.*, (COALESCE(s.opening_balance,0) + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0) - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0) - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0) ) AS computed_balance
+                    SELECT s.*, (COALESCE(s.opening_balance,0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+              ) AS computed_balance
                       FROM suppliers s
                      WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)
                     ORDER BY s.name
@@ -9269,9 +9303,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND i.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
-               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+               - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS computed_balance
              FROM suppliers s WHERE s.id = $1::uuid AND s.company_id = $2::uuid LIMIT 1`,
       params: [String(p.id), session.user.companyId],
@@ -9428,8 +9462,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         // Document-number search stays server-side and exact (ASCII codes need
         // no Arabic normalization) — mirrors the renderer fallback. `reference`
         // is included: the paper document number is what a reviewer searches.
-        sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
-                FROM (SELECT COUNT(*)::int AS total_count
+        sql: `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
+                FROM (SELECT COUNT(*)::int AS total_count,
+                             COALESCE(SUM(CASE WHEN i.status = 'posted' AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_posted_total,
+                             COUNT(*) FILTER (WHERE i.status = 'draft' AND i.deleted_at IS NULL)::int AS agg_draft_count,
+                             COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN GREATEST(COALESCE(i.total_amount, 0) - COALESCE(i.paid_amount, 0), 0) ELSE 0 END), 0) AS agg_outstanding_amount
                         FROM purchase_invoices i
               LEFT JOIN suppliers s ON i.supplier_id = s.id
                        WHERE i.company_id = $1::uuid

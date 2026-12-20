@@ -54,6 +54,16 @@ export const NUMERIC_COLUMNS = new Set([
   'system_qty', 'actual_qty', 'difference',
 ]);
 
+// A numeric literal as PostgreSQL renders it ('0', '1250.5000', '-3', '1e-7').
+// Leading zeros are excluded on purpose: a code like '007' is text, not a number.
+const NUMERIC_LITERAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/**
+ * Column-name based coercion — only real numeric literals are converted.
+ * A text column that happens to share a numeric column's name (settings.value
+ * is TEXT, opportunities.value is numeric) must pass through unchanged, or
+ * every saved setting reads back as 0. Mirrors electronPgAdapter.normalizeRow.
+ */
 export function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   if (!row || typeof row !== 'object') return row;
   const out: Record<string, unknown> = {};
@@ -61,8 +71,14 @@ export function normalizeRow(row: Record<string, unknown>): Record<string, unkno
     if (val === null || val === undefined) {
       out[key] = val;
     } else if (NUMERIC_COLUMNS.has(key)) {
-      const n = Number(val);
-      out[key] = isNaN(n) ? 0 : n;
+      if (typeof val === 'number') {
+        out[key] = Number.isFinite(val) ? val : 0;
+      } else if (typeof val === 'string' && NUMERIC_LITERAL.test(val.trim())) {
+        const n = Number(val);
+        out[key] = Number.isFinite(n) ? n : val;
+      } else {
+        out[key] = val;
+      }
     } else {
       out[key] = val;
     }

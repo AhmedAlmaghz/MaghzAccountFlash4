@@ -6,12 +6,15 @@ vi.mock('@/core/database/adapters', () => ({
 }));
 
 import { getDbAdapter } from '@/core/database/adapters';
+import { useAppStore } from '@/core/store';
 import {
   mapCompanyRow,
   getCompany,
   updateCompany,
   createCompany,
   applyOnboardingCompany,
+  commitActiveCompany,
+  refreshActiveCompany,
 } from './company';
 
 const COMPANY_ID = '00000000-0000-0000-0000-000000000001';
@@ -124,6 +127,53 @@ describe('createCompany', () => {
     expect(sql).toMatch(/fiscal_year_start/);
     expect(params[0]).toBe('New Co');
     expect(params[2]).toBe('USD');
+  });
+});
+
+describe('active company synchronisation', () => {
+  it('commits every mapped company column into the app store', () => {
+    useAppStore.setState({ activeCompany: null });
+    commitActiveCompany(
+      mapCompanyRow({
+        id: COMPANY_ID,
+        name: 'Co',
+        name_en: 'Co EN',
+        currency: 'SAR',
+        tax_number: '3001',
+        decimal_places: '3',
+        calendar: 'hijri',
+        fiscal_year_start: '2026-01-01',
+      }),
+    );
+    const active = useAppStore.getState().activeCompany;
+    expect(active?.id).toBe(COMPANY_ID);
+    expect(active?.name).toBe('Co');
+    expect(active?.nameEn).toBe('Co EN');
+    expect(active?.currency).toBe('SAR');
+    expect(active?.taxNumber).toBe('3001');
+    expect(active?.decimalPlaces).toBe(3);
+    expect(active?.calendar).toBe('hijri');
+    expect(active?.fiscalYearStart).toBe('2026-01-01');
+  });
+
+  it('refreshActiveCompany hydrates the store from the adapter (post-login path)', async () => {
+    useAppStore.setState({ activeCompany: null });
+    const { getCompanyFn } = mockAdapter(async () => ({ success: true, rows: [] }));
+    getCompanyFn.mockResolvedValue({
+      success: true,
+      data: { id: COMPANY_ID, name: 'N', currency: 'YER' },
+    });
+    const company = await refreshActiveCompany();
+    expect(company?.id).toBe(COMPANY_ID);
+    expect(useAppStore.getState().activeCompany?.id).toBe(COMPANY_ID);
+  });
+
+  it('refreshActiveCompany leaves the store untouched when no company can be loaded', async () => {
+    useAppStore.setState({ activeCompany: null });
+    const { getCompanyFn } = mockAdapter(async () => ({ success: true, rows: [] }));
+    getCompanyFn.mockResolvedValue({ success: false, error: 'Authentication required' });
+    expect(await refreshActiveCompany()).toBeNull();
+    expect(useAppStore.getState().activeCompany).toBeNull();
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { electronPgAdapter } from './electronPgAdapter';
+import { electronPgAdapter, normalizeRow } from './electronPgAdapter';
 
 /**
  * getCompany must distinguish "populated database, no session" (→ login
@@ -90,5 +90,37 @@ describe('electronPgAdapter.getCompany — auth failure vs empty database', () =
     });
     const r = await electronPgAdapter.getCompany();
     expect(r).toEqual({ success: false, error: 'No company found' });
+  });
+});
+
+describe('electronPgAdapter.normalizeRow — text settings must survive numeric coercion', () => {
+  it('keeps non-numeric text in a numeric-named column (settings.value)', () => {
+    // Regression: settings.value is TEXT, but 'value' is also a numeric column
+    // on opportunities. Blind Number() turned every saved setting into 0 on
+    // desktop PG, so inventory/treasury/credit guardrails read back as defaults.
+    const row = normalizeRow({
+      key: 'policy.allow_negative_sale',
+      value: 'true',
+      category: 'policy',
+    });
+    expect(row.value).toBe('true');
+    expect(row.key).toBe('policy.allow_negative_sale');
+  });
+
+  it('keeps mode strings, uuids, json and empty strings untouched', () => {
+    expect(normalizeRow({ value: 'warn' }).value).toBe('warn');
+    expect(normalizeRow({ value: '11111111-1111-1111-1111-111111111111' }).value).toBe('11111111-1111-1111-1111-111111111111');
+    expect(normalizeRow({ value: '{"a":1}' }).value).toBe('{"a":1}');
+    expect(normalizeRow({ value: '' }).value).toBe('');
+    expect(normalizeRow({ value: '007' }).value).toBe('007');
+  });
+
+  it('still converts real numeric literals to numbers', () => {
+    expect(normalizeRow({ value: '1250.5000' }).value).toBe(1250.5);
+    expect(normalizeRow({ value: '0' }).value).toBe(0);
+    expect(normalizeRow({ value: '-3' }).value).toBe(-3);
+    expect(normalizeRow({ total_amount: '99.25' }).total_amount).toBe(99.25);
+    expect(normalizeRow({ value: 42 }).value).toBe(42);
+    expect(normalizeRow({ value: null }).value).toBeNull();
   });
 });

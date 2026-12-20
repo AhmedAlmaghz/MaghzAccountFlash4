@@ -1,3 +1,7 @@
+import { readPageAggregates, hasAggregates, type PageAggregates } from './pageAggregates';
+export { readPageAggregates, hasAggregates };
+export type { PageAggregates };
+
 export interface PaginatedQueryOptions {
   page: number;
   pageSize: number;
@@ -11,6 +15,8 @@ export interface PaginatedData<T> {
   page: number;
   pageSize: number;
   totalPages: number;
+  /** Aggregates over all matching rows (absent on readers that don't emit them). */
+  aggregates?: PageAggregates;
 }
 
 export interface PaginatedQueryResult<T> {
@@ -39,12 +45,21 @@ export function appendLimitOffset(sql: string): string {
   return `${trimmed} LIMIT $__LIMIT OFFSET $__OFFSET`;
 }
 
-export function paginatedResult<T>(items: T[], total: number, page: number, pageSize: number): PaginatedData<T> {
-  return {
+export function paginatedResult<T>(
+  items: T[],
+  total: number,
+  page: number,
+  pageSize: number,
+  aggregates?: PageAggregates,
+): PaginatedData<T> {
+  const result: PaginatedData<T> = {
     items,
     total,
     page,
     pageSize,
     totalPages: Math.max(1, Math.ceil(total / pageSize)),
   };
+  if (aggregates) result.aggregates = aggregates;
+  return result;
 }
+

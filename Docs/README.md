@@ -5,7 +5,7 @@ slug: "README"
 group: "الدليل / Guide"
 language: "ar,en"
 created: 2026-09-12
-version: "0.82.4"
+version: "0.89.2"
 author: "Ahmed Almaghz"
 ---
 # MaghzAccountPro — User Documentation / توثيق المستخدم
@@ -24,7 +24,7 @@ Both guides mirror the same 17 sections plus appendices, with **112 screenshots*
 
 Each guide documents the current release **v0.45.2** — same structure, same numbers, same screenshots.
 
-كل دليل يوثّق الإصدار الحالي **v0.82.4** — نفس البنية، نفس الأرقام، نفس لقطات الشاشة.
+كل دليل يوثّق الإصدار الحالي **v0.89.2** — نفس البنية، نفس الأرقام، نفس لقطات الشاشة.
 
 ---
 

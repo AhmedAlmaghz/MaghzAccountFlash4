@@ -6,7 +6,7 @@ slug: "ar/Examples/08-contracting-assets"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.82.4"
+version: "0.89.2"
 author: "Ahmed Almaghz"
 ---
 

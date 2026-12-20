@@ -7,6 +7,7 @@ import { safeUserId, resolveExistingUserId } from '@/core/utils/userIdValidator'
 import { validateDeleteReason } from '@/core/utils/softDelete';
 import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createCustomerSchema, createInvoiceSchema, createQuotationSchema, createSalesReturnSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
+import { readPageAggregates } from '@/core/utils/pageAggregates';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { snapshotLineUnit } from '@/core/utils/unitConversion';
 import { getNextDocumentNumber } from '@/core/api';
@@ -136,9 +137,9 @@ export const salesApi = {
         `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
                   + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
-                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
+                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
                   - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM customers c WHERE c.company_id = $1 ORDER BY c.name`,
         [companyId]
@@ -175,13 +176,13 @@ export const salesApi = {
           isActive: filters?.isActive,
         });
         if (!result.success) return { success: false, error: result.error };
-        const { rows, total } = splitPagedRpcRows(result.rows);
+        const { rows, total, aggregates } = splitPagedRpcRows(result.rows);
         const items = rows.map((r: Record<string, unknown>) => {
           const mapped = mapRows<Customer>([r])[0];
           if (r.computed_balance !== undefined) mapped.balance = Number(r.computed_balance) || 0;
           return mapped;
         });
-        return { success: true, data: paginatedResult(items, total, p, ps) };
+        return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -197,11 +198,26 @@ export const salesApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Ledger balance per customer — the single definition shared by the
+      // page query and the card aggregates (all rows, not only this page).
+      const balanceExpr = `(COALESCE(c.opening_balance,0)
+                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
+                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
+                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
+                )`;
+
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM customers c WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE cb.is_active)::int AS agg_active_count,
+                COALESCE(SUM(cb.bal), 0) AS agg_total_balance,
+                COALESCE(SUM(GREATEST(cb.bal, 0)), 0) AS agg_receivable_total,
+                COALESCE(SUM(ABS(LEAST(cb.bal, 0))), 0) AS agg_credit_total
+         FROM (SELECT c.is_active, ${balanceExpr} AS bal FROM customers c WHERE ${where}) cb`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -209,13 +225,7 @@ export const salesApi = {
       const offsetIdx = params.length;
 
       const dataResult = await adapter.query(
-        `SELECT c.*,
-                (COALESCE(c.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
-                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
-                  - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
-                ) AS computed_balance
+        `SELECT c.*, ${balanceExpr} AS computed_balance
          FROM customers c WHERE ${where} ORDER BY c.name ASC LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
         params
       );
@@ -226,7 +236,7 @@ export const salesApi = {
         if (r.computed_balance !== undefined) mapped.balance = Number(r.computed_balance) || 0;
         return mapped;
       });
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -249,9 +259,9 @@ export const salesApi = {
         `SELECT c.*,
                 (COALESCE(c.opening_balance,0)
                   + COALESCE((SELECT SUM(COALESCE(i.base_currency_amount, i.total_amount)) FROM sales_invoices i WHERE i.customer_id = c.id AND i.company_id = c.company_id AND i.status <> 'cancelled' AND i.deleted_at IS NULL AND COALESCE(i.payment_type, 'credit') <> 'cash'),0)
-                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted'),0)
+                  - COALESCE((SELECT SUM(COALESCE(rv.base_currency_amount, rv.amount)) FROM receipt_vouchers rv WHERE rv.customer_id = c.id AND rv.company_id = c.company_id AND rv.status = 'posted' AND rv.deleted_at IS NULL),0)
                   - COALESCE((SELECT SUM(pp.amount) FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = c.company_id AND pp.method = 'cash' AND i.customer_id = c.id AND i.company_id = c.company_id),0)
-                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(total_amount) FROM sales_returns sr WHERE sr.customer_id = c.id AND sr.company_id = c.company_id AND sr.status = 'posted' AND sr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid LIMIT 1`, [id, companyId]);
       if (result.success && result.rows?.[0]) {
@@ -374,7 +384,7 @@ export const salesApi = {
            UNION ALL SELECT 'quotations' FROM quotations WHERE customer_id = $1::uuid AND company_id = $2::uuid
            UNION ALL SELECT 'sales_returns' FROM sales_returns WHERE customer_id = $1::uuid AND company_id = $2::uuid
            UNION ALL SELECT 'receipt_vouchers' FROM receipt_vouchers WHERE customer_id = $1::uuid AND company_id = $2::uuid
-           UNION ALL SELECT 'pos_payments' FROM pos_payments WHERE customer_id = $1::uuid AND company_id = $2::uuid
+           UNION ALL SELECT 'pos_payments' FROM pos_payments pp JOIN sales_invoices si ON si.id = pp.invoice_id WHERE si.customer_id = $1::uuid AND pp.company_id = $2::uuid
          ) t GROUP BY source HAVING count(*) > 0 ORDER BY source`,
         [id, companyId]
       );
@@ -652,9 +662,9 @@ export const salesApi = {
           includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
-        const { rows, total } = splitPagedRpcRows(result.rows);
+        const { rows, total, aggregates } = splitPagedRpcRows(result.rows);
         const items = rows.map((row: Record<string, unknown>) => mapInvoiceRow(row));
-        return { success: true, data: paginatedResult(items, total, p, ps) };
+        return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -683,11 +693,19 @@ export const salesApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Aggregates cover EVERY filtered row (all pages) — the top cards read
+      // these; the table footer sums only the visible page rows.
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM sales_invoices i WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_total_amount,
+                COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN i.paid_amount ELSE 0 END), 0) AS agg_paid_amount,
+                COUNT(*) FILTER (WHERE i.status = 'draft' AND i.deleted_at IS NULL)::int AS agg_draft_count,
+                COUNT(*) FILTER (WHERE i.status NOT IN ('draft', 'cancelled') AND i.deleted_at IS NULL)::int AS agg_posted_count
+         FROM sales_invoices i WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -706,7 +724,7 @@ export const salesApi = {
       if (!dataResult.success) return { success: false, error: dataResult.error };
 
       const items = (dataResult.rows || []).map((row: Record<string, unknown>) => mapInvoiceRow(row));
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }

@@ -22,6 +22,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
 import { useToastStore } from '@/core/store/toastStore';
 import { Can } from '@/core/ui/components/PermissionGate';
+import { hasAggregates } from '@/core/utils/pageAggregates';
 
 interface SupplierForm {
   name: string;
@@ -66,7 +67,7 @@ export const SuppliersPage: React.FC = () => {
     return { isActive, search: search || undefined } as { isActive?: boolean; search?: string };
   }, [search, statusFilter]);
 
-  const { suppliers, total, page, pageSize, isLoading, goToPage, changePageSize, create, update, remove } = useSuppliersPaginated(
+  const { suppliers, total, aggregates, page, pageSize, isLoading, goToPage, changePageSize, create, update, remove } = useSuppliersPaginated(
     activeCompany?.id || '',
     supplierFilters,
   );
@@ -399,12 +400,29 @@ export const SuppliersPage: React.FC = () => {
     [t, openCard, openEdit, handleDelete, handlePrintStatement, formatCurrency],
   );
 
-  const totalBalance = useMemo(() => suppliers.reduce((s, sup) => s + (Number(sup.balance) || 0), 0), [suppliers]);
-  // Payable (positive balances) vs credit-to-us (negative) — the CURRENT NET
-  // balance is the headline; debit/credit shown as a breakdown, never summed.
-  const payableTotal = useMemo(() => suppliers.reduce((s, sup) => s + Math.max(0, Number(sup.balance) || 0), 0), [suppliers]);
-  const creditTotal = useMemo(() => suppliers.reduce((s, sup) => s + Math.abs(Math.min(0, Number(sup.balance) || 0)), 0), [suppliers]);
-  const activeCount = useMemo(() => suppliers.filter((s) => s.isActive).length, [suppliers]);
+  // Card aggregates cover EVERY supplier matching the active filters (all
+  // pages, server-side). The totals row under the table covers only the rows
+  // currently visible on this page.
+  const { totalBalance, payableTotal, creditTotal, activeCount } = useMemo(() => {
+    if (hasAggregates(aggregates)) {
+      return {
+        totalBalance: aggregates.total_balance ?? 0,
+        payableTotal: aggregates.payable_total ?? 0,
+        creditTotal: aggregates.credit_total ?? 0,
+        activeCount: aggregates.active_count ?? 0,
+      };
+    }
+    // Reader without aggregates (older bridge shim) — stay truthful about the
+    // rows on screen rather than showing zeros.
+    return {
+      totalBalance: suppliers.reduce((s, sup) => s + (Number(sup.balance) || 0), 0),
+      // Payable (positive balances) vs credit-to-us (negative) — the CURRENT NET
+      // balance is the headline; debit/credit shown as a breakdown, never summed.
+      payableTotal: suppliers.reduce((s, sup) => s + Math.max(0, Number(sup.balance) || 0), 0),
+      creditTotal: suppliers.reduce((s, sup) => s + Math.abs(Math.min(0, Number(sup.balance) || 0)), 0),
+      activeCount: suppliers.filter((s) => s.isActive).length,
+    };
+  }, [aggregates, suppliers]);
   const inactiveCount = total - activeCount;
   const hasActiveFilter = search.trim().length > 0 || statusFilter !== 'all';
 
@@ -555,7 +573,14 @@ export const SuppliersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<Supplier> tableKey="purchases.suppliers" data={suppliers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} />
+            <DynamicTable<Supplier> tableKey="purchases.suppliers" data={suppliers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading}
+              footer={(rows) => ({
+                label: `${t('table.pageTotals')} (${rows.length})`,
+                cells: {
+                  balance: formatCurrency(rows.reduce((s, row) => s + (Number(row.balance) || 0), 0)),
+                },
+              })}
+            />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

@@ -26,6 +26,7 @@ import { reversePurchaseInvoice } from '@/modules/accounting/reversal';
 import { ReverseDialog } from '@/modules/accounting/components/ReverseDialog';
 import { useToastStore } from '@/core/store/toastStore';
 import type { PurchaseInvoice } from '../types';
+import { hasAggregates } from '@/core/utils/pageAggregates';
 
 export const PurchaseInvoicesPage: React.FC = () => {
   const { t } = useTranslation();
@@ -41,6 +42,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
   const {
     invoices,
     total,
+    aggregates,
     page,
     pageSize,
     isLoading,
@@ -407,14 +409,26 @@ export const PurchaseInvoicesPage: React.FC = () => {
     },
   ], [t, postingId, openView, handleEditRow, handleDelete, handlePrint, handlePost, formatCurrency, formatDate, getUserName, showDiscount]);
 
+  // Card aggregates cover EVERY purchase invoice matching the active filters
+  // (all pages, server-side). The totals row under the table covers only the
+  // rows currently visible on this page.
   const kpis = useMemo(() => {
+    if (hasAggregates(aggregates)) {
+      return {
+        drafts: aggregates.draft_count ?? 0,
+        totalPosted: aggregates.posted_total ?? 0,
+        outstanding: aggregates.outstanding_amount ?? 0,
+      };
+    }
+    // Reader without aggregates (older bridge shim) — stay truthful about the
+    // rows on screen rather than showing zeros.
     const active = invoices.filter(i => i.status !== 'cancelled' && !isSoftDeleted(i));
     const posted = invoices.filter(i => i.status === 'posted' && !isSoftDeleted(i));
     const drafts = invoices.filter(i => i.status === 'draft' && !isSoftDeleted(i)).length;
     const totalPosted = posted.reduce((s, i) => s + Number(i.totalAmount || 0), 0);
     const outstanding = active.reduce((s, i) => s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)), 0);
     return { drafts, totalPosted, outstanding };
-  }, [invoices]);
+  }, [aggregates, invoices]);
 
   const visibleInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -497,6 +511,18 @@ export const PurchaseInvoicesPage: React.FC = () => {
             emptyMessage={t('purchases.invoice.emptyTitle')}
             serverPaginated
             rowClassName={(row) => softDeletedRowClassName(row)}
+            footer={(rows) => {
+              const sum = (pick: (row: PurchaseInvoice) => number) => formatCurrency(rows.reduce((s, row) => s + (Number(pick(row)) || 0), 0));
+              return {
+                label: `${t('table.pageTotals')} (${rows.length})`,
+                cells: {
+                  subtotal: sum(r => r.subtotal),
+                  ...(showDiscount ? { discountAmount: sum(r => r.discountAmount) } : {}),
+                  vatAmount: sum(r => r.vatAmount),
+                  totalAmount: sum(r => r.totalAmount),
+                },
+              };
+            }}
           />
         </div>
         <div className="border-t border-zinc-200 dark:border-zinc-800">

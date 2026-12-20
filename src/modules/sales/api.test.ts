@@ -1944,6 +1944,22 @@ describe('salesApi.deleteCustomer — refuses before touching the row (0039)', (
     }
   });
 
+  // Regression: the guard filtered pos_payments by a customer_id column that
+  // does not exist (payments link through invoice_id). PostgreSQL answered
+  // 42703 → "قاعدة البيانات قديمة — عمود مفقود", so NO customer could ever
+  // be deleted — even one with zero documents.
+  it('reaches pos_payments through its invoice, never through a missing customer_id column', async () => {
+    let guard = '';
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT source/.test(sql)) { guard = sql; return { success: true, rows: [] }; }
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    await salesApi.deleteCustomer(CUSTOMER_ID, COMPANY_ID);
+    expect(guard).toMatch(/FROM\s+pos_payments\s+\w+\s+JOIN\s+sales_invoices/i);
+    expect(guard).not.toMatch(/pos_payments\s+WHERE\s+customer_id/i);
+  });
+
   it('deletes when the customer owns no documents', async () => {
     const seen = adapterReturning([]);
     const res = await salesApi.deleteCustomer(CUSTOMER_ID, COMPANY_ID);

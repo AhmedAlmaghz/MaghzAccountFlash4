@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import type { PaginatedQueryResult } from '@/core/utils/pagination';
+import type { PageAggregates, PaginatedQueryResult } from '@/core/utils/pagination';
 
 export type PaginatedFetchFn<T> = (page: number, pageSize: number) => Promise<PaginatedQueryResult<T>>;
 
@@ -17,6 +17,7 @@ export function usePaginatedList<T>(
   const { initialPage = 1, initialPageSize = 25, autoLoad = true } = options;
   const [items, setItems] = useState<T[]>([]);
   const [total, setTotal] = useState(0);
+  const [aggregates, setAggregates] = useState<PageAggregates>({});
   const [page, setPage] = useState(initialPage);
   const [pageSize, setPageSize] = useState(initialPageSize);
   const [isLoading, setIsLoading] = useState(false);
@@ -35,15 +36,18 @@ export function usePaginatedList<T>(
       if (result.success && result.data) {
         setItems(result.data.items);
         setTotal(result.data.total);
+        setAggregates(result.data.aggregates ?? {});
       } else {
         setItems([]);
         setTotal(0);
+        setAggregates({});
         if (result.error) setError(result.error);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setItems([]);
       setTotal(0);
+      setAggregates({});
     } finally {
       setIsLoading(false);
     }
@@ -71,6 +75,7 @@ export function usePaginatedList<T>(
   return {
     items,
     total,
+    aggregates,
     page,
     pageSize,
     totalPages,
