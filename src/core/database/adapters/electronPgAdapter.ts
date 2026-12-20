@@ -105,6 +105,9 @@ export interface ElectronDB extends PreloadDB {
     createProductCategory(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateProductCategory(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getInventoryKpisAggregates(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getStockTransferLines(payload: { transferId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    createStockTransfer(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    completeStockTransfer(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getInventoryTransactionsPaginated(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getStockTransfersPaginated(payload: { page: number; pageSize: number; status?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getStockAdjustmentsPaginated(payload: { page: number; pageSize: number; status?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

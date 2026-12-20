@@ -785,6 +785,27 @@ export const inventoryApi = {
     try {
       const validation = validateInput(createStockTransferSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Phase-81: typed atomic creation on desktop. Lines are resolved
+      // and validated BEFORE the call (the fallback inserts the header
+      // first and can orphan it on an empty line list).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createStockTransfer) return { success: false, error: 'RPC unavailable' };
+        const lines = data.lines && data.lines.length > 0
+          ? data.lines
+          : (data.productId && data.quantity ? [{ productId: data.productId, quantity: data.quantity }] : []);
+        if (lines.length === 0) return { success: false, error: 'يجب إضافة منتج واحد على الأقل' };
+        const res = await surface.createStockTransfer({
+          header: {
+            fromWarehouseId: data.fromWarehouseId, toWarehouseId: data.toWarehouseId, date: data.date,
+            transferNumber: data.transferNumber ?? null, reference: data.reference ?? null,
+            notes: data.notes ?? null, status: data.status ?? 'draft',
+          },
+          lines: lines.map((l) => ({ productId: l.productId, quantity: l.quantity })),
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Failed to create transfer header' };
+        return { success: true, id: String(res.rows[0].id) };
+      }
       const adapter = await getDbAdapter();
       const headerResult = await adapter.query(
         `INSERT INTO warehouse_transfers (company_id, from_warehouse_id, to_warehouse_id, date, transfer_number, reference, notes, status, created_by, updated_by)
@@ -925,6 +946,14 @@ export const inventoryApi = {
     try {
       const idValidation = validateInput(z.object({ id: uuidSchema, companyId: companyIdSchema }), { id: transferId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-81: typed lines read on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getStockTransferLines) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getStockTransferLines({ transferId });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: mapRows<{ id: string; productId: string; productName?: string; quantity: number }>(res.rows) };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         `SELECT wl.id, wl.product_id, wl.quantity, p.name_ar AS product_name, p.code AS product_code
@@ -973,6 +1002,19 @@ export const inventoryApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      // Phase 4: transfers respect the negative-issue policy — when allowed,
+      // the atomic floor below is skipped (documented override, audited).
+      const { getStockPolicies: getTransferPolicies } = await import('@/core/utils/stockPolicy');
+      const transferPolicies = await getTransferPolicies(companyId, adapter);
+      const enforceFloor = !transferPolicies.allowNegativeIssue;
+      // Phase-81: typed atomic completion on desktop (handler re-reads
+      // the draft header under its transaction lock).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.completeStockTransfer) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.completeStockTransfer({ id, enforceFloor, userId: _userId ?? null });
+        return res.success ? { success: true } : { success: false, error: res.error };
+      }
       const hdr = await adapter.query(
         `SELECT from_warehouse_id, to_warehouse_id FROM warehouse_transfers WHERE id = $1 AND company_id = $2 AND status = 'draft'`,
         [id, companyId]
@@ -980,11 +1022,6 @@ export const inventoryApi = {
       if (!hdr.success || !hdr.rows?.[0]) return { success: false, error: 'Transfer not found or not in draft status' };
       const fromId = String((hdr.rows[0] as Record<string, unknown>).from_warehouse_id);
       const toId = String((hdr.rows[0] as Record<string, unknown>).to_warehouse_id);
-      // Phase 4: transfers respect the negative-issue policy — when allowed,
-      // the atomic floor below is skipped (documented override, audited).
-      const { getStockPolicies: getTransferPolicies } = await import('@/core/utils/stockPolicy');
-      const transferPolicies = await getTransferPolicies(companyId, adapter);
-      const enforceFloor = !transferPolicies.allowNegativeIssue;
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
       // Atomic floor FIRST: abort the whole transaction when any line
       // exceeds source stock. A JS pre-check alone races (concurrent

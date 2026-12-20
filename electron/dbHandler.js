@@ -2950,6 +2950,156 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-81: inventory.createStockTransfer — header + lines INSERT in
+  // ONE main-process transaction (the renderer used to commit the
+  // header first and could orphan it when the lines insert failed or
+  // the line list was empty). Audit stamps come from the session.
+  ipcMain.handle('db:rpc:inventory.createStockTransfer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(hdr.fromWarehouseId || ''))) throw new Error('fromWarehouseId must be a uuid');
+      if (!UUID_RE.test(String(hdr.toWarehouseId || ''))) throw new Error('toWarehouseId must be a uuid');
+      if (!hdr.date || typeof hdr.date !== 'string') throw new Error('date required');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length === 0 || lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity))) throw new Error('line quantity must be a finite number');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO warehouse_transfers (company_id, from_warehouse_id, to_warehouse_id, date, transfer_number, reference, notes, status, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
+        [companyId, String(hdr.fromWarehouseId), String(hdr.toWarehouseId), hdr.date, hdr.transferNumber ?? null, hdr.reference ?? null, hdr.notes ?? null, hdr.status ?? 'draft', session.user.id],
+      );
+      const transferId = ins.rows?.[0]?.id;
+      if (!transferId) throw new Error('Failed to create transfer header');
+      const placeholders = lines.map((_, i) => `($1, $${i * 2 + 2}, $${i * 2 + 3})`).join(', ');
+      await run(
+        `INSERT INTO warehouse_transfer_lines (transfer_id, product_id, quantity) VALUES ${placeholders}`,
+        [String(transferId), ...lines.flatMap((l) => [String(l.productId), Number(l.quantity)])],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(transferId) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-81: inventory.completeStockTransfer — draft-guarded header
+  // read, atomic stock floor (runtime-aggregate CASE, mirroring the
+  // renderer), destination ensure, transfer movements both ways,
+  // stock decrements/increments and the completed flip — ONE
+  // main-process transaction. Floor failure rolls back everything,
+  // exactly like the renderer's adapter.transaction batch.
+  ipcMain.handle('db:rpc:inventory.completeStockTransfer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const hdrRes = await run(
+        `SELECT from_warehouse_id, to_warehouse_id FROM warehouse_transfers WHERE id = $1 AND company_id = $2 AND status = 'draft'`,
+        [String(p.id), companyId],
+      );
+      if (!hdrRes.rows?.[0]) {
+        await client.query('ROLLBACK');
+        began = false;
+        return { success: false, error: 'Transfer not found or not in draft status' };
+      }
+      const fromId = String(hdrRes.rows[0].from_warehouse_id);
+      const toId = String(hdrRes.rows[0].to_warehouse_id);
+      if (p.enforceFloor !== false) {
+        await run(
+          `SELECT CASE WHEN EXISTS (
+                  SELECT 1 FROM warehouse_transfer_lines wtl
+                  LEFT JOIN stock s ON s.company_id = $2::uuid AND s.product_id = wtl.product_id AND s.warehouse_id = $3::uuid
+                 WHERE wtl.transfer_id = $1::uuid AND COALESCE(s.quantity, 0) < wtl.quantity
+                ) THEN 1 / (SELECT COUNT(*) FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid AND 1 = 0) ELSE 1 END AS stock_floor_ok`,
+          [String(p.id), companyId, fromId],
+        );
+      }
+      await run(
+        `INSERT INTO stock (company_id, product_id, warehouse_id, quantity)
+         SELECT $2::uuid, wtl.product_id, $3::uuid, 0
+           FROM warehouse_transfer_lines wtl
+           LEFT JOIN stock s ON s.company_id = $2::uuid AND s.product_id = wtl.product_id AND s.warehouse_id = $3::uuid
+          WHERE wtl.transfer_id = $1::uuid AND s.id IS NULL
+          GROUP BY wtl.product_id`,
+        [String(p.id), companyId, toId],
+      );
+      await run(
+        `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at)
+         SELECT $2::uuid, wtl.product_id, $3::uuid, 'transfer', wtl.quantity, $1, 'تحويل صادر', NOW()
+           FROM warehouse_transfer_lines wtl WHERE wtl.transfer_id = $1::uuid`,
+        [String(p.id), companyId, fromId],
+      );
+      await run(
+        `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at)
+         SELECT $2::uuid, wtl.product_id, $4::uuid, 'transfer', wtl.quantity, $1, 'تحويل وارد', NOW()
+           FROM warehouse_transfer_lines wtl WHERE wtl.transfer_id = $1::uuid`,
+        [String(p.id), companyId, fromId, toId],
+      );
+      await run(
+        `UPDATE stock s SET quantity = s.quantity - sub.qty, updated_at = NOW()
+           FROM (SELECT product_id, SUM(quantity) AS qty FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid GROUP BY product_id) sub
+          WHERE s.company_id = $2::uuid AND s.warehouse_id = $3::uuid AND s.product_id = sub.product_id`,
+        [String(p.id), companyId, fromId],
+      );
+      await run(
+        `UPDATE stock s SET quantity = s.quantity + sub.qty, updated_at = NOW()
+           FROM (SELECT product_id, SUM(quantity) AS qty FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid GROUP BY product_id) sub
+          WHERE s.company_id = $2::uuid AND s.warehouse_id = $3::uuid AND s.product_id = sub.product_id`,
+        [String(p.id), companyId, toId],
+      );
+      await run(
+        `UPDATE warehouse_transfers SET status = 'completed', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, p.userId ? String(p.userId) : null],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -8576,6 +8726,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                    (SELECT COUNT(*)::int FROM warehouses WHERE company_id = $1::uuid) AS warehouse_count,
                    (SELECT COUNT(*)::int FROM stock_movements WHERE company_id = $1::uuid) AS stock_movements_count`,
       params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-81: stock-transfer lines read (company-scoped via EXISTS).
+  registerRpc('inventory.getStockTransferLines', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.transferId || ''))) throw new Error('transferId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT wl.id, wl.product_id, wl.quantity, p.name_ar AS product_name, p.code AS product_code
+              FROM warehouse_transfer_lines wl
+              LEFT JOIN products p ON p.id = wl.product_id
+             WHERE wl.transfer_id = $1
+               AND EXISTS (SELECT 1 FROM warehouse_transfers wt WHERE wt.id = wl.transfer_id AND wt.company_id = $2)
+             ORDER BY p.name_ar`,
+      params: [String(p.transferId), session.user.companyId],
     }),
   });
 

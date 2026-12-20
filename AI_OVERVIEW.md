@@ -2665,6 +2665,28 @@ fixed across the deterministic layers:
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
   passed combined. Tool count unchanged: 295. Version `0.93.0`.
 
+## 5cd. Phase-81 stock transfers migrated (2026-12-20)
+
+- **Slice of inventory/api.ts (16 → 11):**
+  `createStockTransfer` → transactional handler
+  `inventory.createStockTransfer` (header + lines in ONE main-process
+  transaction; desktop validates the line list BEFORE the call, so
+  the fallback's orphan-header-on-empty-lines behavior cannot occur
+  on desktop — a deliberate, noted improvement), `getStockTransferLines`
+  → `inventory.getStockTransferLines`, and `completeStockTransfer` →
+  transactional handler `inventory.completeStockTransfer` (draft
+  header re-read under the transaction, atomic floor CASE mirrored
+  exactly, movements both ways, stock updates, completed flip).
+  Fallbacks unchanged. Preload/adapter/e2e parity included.
+  Ceiling 265 → 260.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 37 passed (incl. desktop create/lines
+  cases; initial fixtures used non-UUID ids the zod schemas reject —
+  corrected to UUID-shaped ids) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.94.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
