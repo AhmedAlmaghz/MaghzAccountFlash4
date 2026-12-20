@@ -165,6 +165,9 @@ export interface ElectronDB extends PreloadDB {
   // take their payload wrapped as { data }.
   manufacturing?: {
     getBoms(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAccountByCode(payload: { code: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveAccount(payload: { functionKey: string; fallbackCode: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getProductTypeInventoryAccount(payload: { productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomsPaginated(payload: { page: number; pageSize: number; search?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createBom(payload: { productId: string; version: string; isActive?: boolean; totalCost?: number | null; notes?: string | null; lines?: { materialId: string; quantity: number; unitCost?: number | null }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

@@ -2462,6 +2462,30 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
   passed combined. Tool count unchanged: 295. Version `0.87.0`.
 
+## 5bw. Phase-75 manufacturing account resolvers migrated (2026-12-20)
+
+- **Slice of manufacturing/api.ts (34 → 25):** The shared GL-account
+  resolver helpers now read via typed RPCs on desktop:
+  `findAccountByCodeLocal` → `manufacturing.getAccountByCode`;
+  `resolveWipAccountId` / `resolveProductionCostAccount` /
+  `resolveProductionLossAccount` → the
+  `manufacturing.resolveAccount` UNION (default_accounts → chart
+  code, same precedence; unknown production categories pass an empty
+  code and match nothing, as before); `resolveInventoryAccountId` →
+  `manufacturing.getProductTypeInventoryAccount` then the UNION;
+  `resolveFinishedGoodsAccountId` → FG UNION, product-type account,
+  inventory UNION (the full documented precedence chain). Fallbacks
+  restructured with ternary short-circuits so both queries stay in
+  the guarded fragment (scanner fragmentation, fixed honestly).
+  Preload/adapter/e2e parity included. Ceiling 309 → 300.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 46 passed (fallback resolver semantics
+  unchanged; desktop resolver cases arrive with the work-order
+  lifecycle slice) · desktopRawSqlGate + channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
+  count unchanged: 295. Version `0.88.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

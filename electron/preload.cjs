@@ -245,6 +245,9 @@ contextBridge.exposeInMainWorld('electronDB', {
   // updateBom / updateWorkOrder use a transaction-wrapped payload ({ data }).
   manufacturing: {
     getBoms: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getBoms', { ...payload, sessionToken }),
+    getAccountByCode: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getAccountByCode', { ...payload, sessionToken }),
+    resolveAccount: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.resolveAccount', { ...payload, sessionToken }),
+    getProductTypeInventoryAccount: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getProductTypeInventoryAccount', { ...payload, sessionToken }),
     getBomsPaginated: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getBomsPaginated', { ...payload, sessionToken }),
     getBomById: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getBomById', { ...payload, sessionToken }),
     createBom: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.createBom', { ...payload, sessionToken }),

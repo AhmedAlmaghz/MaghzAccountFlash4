@@ -7812,6 +7812,45 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-75: manufacturing account-resolver reads (by-code lookup,
+  // default_accounts→code UNION resolution, product-type inventory
+  // account) — the shared helpers behind work-order costing.
+  registerRpc('manufacturing.getAccountByCode', {
+    paramCount: 2,
+    validate: (p) => { if (!p.code || typeof p.code !== 'string') throw new Error('code required'); },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.code)],
+    }),
+  });
+
+  registerRpc('manufacturing.resolveAccount', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.functionKey || typeof p.functionKey !== 'string') throw new Error('functionKey required');
+      if (typeof p.fallbackCode !== 'string') throw new Error('fallbackCode must be a string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT account_id AS id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2
+            UNION ALL
+            SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $3
+            LIMIT 1`,
+      params: [session.user.companyId, String(p.functionKey), String(p.fallbackCode)],
+    }),
+  });
+
+  registerRpc('manufacturing.getProductTypeInventoryAccount', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pt.default_inventory_account_id
+              FROM products p
+              LEFT JOIN product_types pt ON pt.id = p.product_type_id
+             WHERE p.id = $1::uuid AND p.company_id = $2::uuid LIMIT 1`,
+      params: [String(p.productId), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({

@@ -240,7 +240,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // to hr.getPayrollRunTotals and its JE+flip booking to the structured
 // hr.postPayrollRun handler (replacing the retired flip-only channel)
 // — hr/api.ts reaches ZERO and leaves the baseline.
-const CEILING = 309;
+// Lowered 309 -> 300 (Phase-75): manufacturing account-resolver
+// helpers (by-code, inventory/WIP/production-cost/loss/finished-goods
+// chains) migrated to manufacturing.resolveAccount et al.
+const CEILING = 300;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -264,7 +267,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/manufacturing/api.ts': 34,
+  'src/modules/manufacturing/api.ts': 25,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
