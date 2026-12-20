@@ -11,32 +11,40 @@ await page.goto(url, { waitUntil: 'networkidle' });
 await page.waitForFunction(() => !!window.__backupText, null, { timeout: 15000 });
 console.log('backup text ready, len=', await page.evaluate(() => window.__backupText.length));
 
-await page.getByRole('button', { name: 'من ملف في الجهاز' }).click();
-await page.waitForTimeout(1200);
-const afterPick = await page.evaluate(() => ({
-  dialogs: document.querySelectorAll('[role="dialog"]').length,
-  restoreBtnDisabled: Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'استعادة البيانات')?.disabled,
-}));
-console.log('after pick:', JSON.stringify(afterPick));
-console.log('body snippet:', (await page.locator('body').innerText()).slice(0, 600).replace(/\n+/g, ' | '));
+const clickBtn = async (text, scope) =>
+  page.evaluate(
+    ({ text, scope }) => {
+      const root = scope === 'dialog' ? document.querySelector('[role="dialog"]') : document;
+      if (!root) return 'no dialog';
+      const btns = [...root.querySelectorAll('button')];
+      const b = btns.find((x) => x.textContent?.trim() === text || x.textContent?.includes(text));
+      if (!b) return `no button "${text}" (have: ${btns.map((x) => x.textContent?.trim()).join(' | ')})`;
+      b.click();
+      return 'clicked';
+    },
+    { text, scope },
+  );
 
-const restoreBtn = page.locator('button', { hasText: 'استعادة البيانات' }).first();
-console.log('restore button count:', await page.locator('button', { hasText: 'استعادة البيانات' }).count());
-await restoreBtn.click();
-await page.waitForTimeout(400);
+console.log('pick:', await clickBtn('من ملف في الجهاز'));
+await page.waitForTimeout(2500);
+console.log('after pick:', JSON.stringify(await page.evaluate(() => ({
+  dialogs: document.querySelectorAll('[role="dialog"]').length,
+  text: document.body.innerText.includes('تم التحقق من سلامة الملف'),
+  disabled: [...document.querySelectorAll('button')].filter((b) => b.textContent?.trim() === 'استعادة البيانات').map((b) => b.disabled),
+}))));
+
+console.log('open dialog:', await clickBtn('استعادة البيانات'));
+await page.waitForTimeout(500);
 console.log('dialogs after open:', await page.evaluate(() => document.querySelectorAll('[role="dialog"]').length));
 
-const dialog = page.locator('[role="dialog"]').first();
-const confirmBtn = dialog.locator('button', { hasText: 'استعادة البيانات' });
-console.log('confirm button count:', await confirmBtn.count());
-await confirmBtn.click();
-await page.waitForTimeout(1500);
+console.log('confirm:', await clickBtn('استعادة البيانات', 'dialog'));
+await page.waitForTimeout(3000);
 
 const result = await page.evaluate(() => ({
   dialogs: document.querySelectorAll('[role="dialog"]').length,
   calls: (window.__calls || []).length,
   toasts: Array.from(document.querySelectorAll('[role="alert"]')).map((e) => e.textContent),
-  body: document.body.innerText.slice(0, 400),
+  notice: Array.from(document.querySelectorAll('p')).map((p) => p.textContent).filter((t) => /تمت|فشل|كلمة/.test(t || '')),
 }));
 console.log('result:', JSON.stringify(result, null, 1));
 await browser.close();

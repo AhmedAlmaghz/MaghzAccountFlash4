@@ -8,6 +8,7 @@ const rootDir = path.resolve(__dirname, '../..');
 
 export default defineConfig({
   root: __dirname,
+  cacheDir: path.resolve(__dirname, './.vite-cache'),
   plugins: [react()],
   resolve: {
     alias: {

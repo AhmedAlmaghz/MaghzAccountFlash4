@@ -671,18 +671,35 @@ export const manufacturingApi = {
       // only an ACTUAL modification is rejected (identical lines pass).
       if (data.lines !== undefined) {
         const adapter = await getDbAdapter();
-        const stRes = await adapter.query(
-          `SELECT status FROM work_orders WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-          [id, companyId]
-        );
-        const st = stRes.rows?.[0]?.status ? String(stRes.rows[0].status) : '';
-        if (st && st !== 'planned') {
-          const curRes = await adapter.query(
-            `SELECT material_id, planned_quantity, unit_cost FROM work_order_consumptions WHERE work_order_id = $1::uuid`,
-            [id]
+        // Phase-76: status + current-lines probes via typed RPCs on desktop.
+        let st = '';
+        let curRows: Array<Record<string, unknown>> | undefined;
+        if (isElectronPg()) {
+          const stRes = await invokeMfgRpc('getWorkOrderById', { id });
+          if (!stRes.success) return { success: false, error: stRes.error };
+          st = stRes.rows?.[0]?.status ? String(stRes.rows[0].status) : '';
+          if (st && st !== 'planned') {
+            const curRes = await invokeMfgRpc('getWorkOrderConsumptions', { id });
+            if (!curRes.success) return { success: false, error: curRes.error };
+            curRows = curRes.rows || [];
+          }
+        } else {
+          const stRes = await adapter.query(
+            `SELECT status FROM work_orders WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+            [id, companyId]
           );
+          st = stRes.rows?.[0]?.status ? String(stRes.rows[0].status) : '';
+          if (st && st !== 'planned') {
+            const curRes = await adapter.query(
+              `SELECT material_id, planned_quantity, unit_cost FROM work_order_consumptions WHERE work_order_id = $1::uuid`,
+              [id]
+            );
+            curRows = (curRes.rows || []) as Array<Record<string, unknown>>;
+          }
+        }
+        if (st && st !== 'planned') {
           const fmt = (mid: unknown, qty: unknown, uc: unknown) => `${String(mid)}:${Number(qty) || 0}:${Number(uc) || 0}`;
-          const current = ((curRes.rows || []) as Record<string, unknown>[])
+          const current = (curRows || [])
             .map((r) => fmt(r.material_id, r.planned_quantity, r.unit_cost)).sort();
           const incoming = data.lines
             .filter((l) => l.materialId && Number(l.plannedQuantity) > 0)
@@ -701,13 +718,8 @@ export const manufacturingApi = {
         let pcsForCost: ProductionCost[] | undefined;
         const costRelevant = data.lines !== undefined || data.productionCosts !== undefined;
         if (costRelevant) {
-          const curRes = await (await getDbAdapter()).query(
-            `SELECT c.material_id, c.planned_quantity, c.unit_cost, w.production_costs, w.status
-               FROM work_orders w
-               JOIN work_order_consumptions c ON c.work_order_id = w.id
-              WHERE w.id = $1::uuid AND w.company_id = $2::uuid`,
-            [id, companyId]
-          );
+          // Phase-76: cost inputs via typed RPC (inside the desktop branch).
+          const curRes = await invokeMfgRpc('getWorkOrderCostInputs', { id });
           const curRows = (curRes.rows || []) as Record<string, unknown>[];
           const curStatus = curRows[0]?.status ? String(curRows[0].status) : '';
           // Completed orders keep their final posted cost — the estimate stays
@@ -918,29 +930,42 @@ export const manufacturingApi = {
       const batches = Math.max(0, Number(quantity) || 0);
 
       const adapter = await getDbAdapter();
-      const bomRes = await adapter.query(
-        `SELECT output_quantity FROM boms WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [bomId, companyId]
-      );
-      if (!bomRes.success || !bomRes.rows?.[0]) return { success: false, error: 'التركيبة غير موجودة' };
-      const outputQuantity = Math.max(Number(bomRes.rows[0].output_quantity) || 1, 0.0001);
+      // Phase-76: BOM header (existing getBomById) + availability lines
+      // via typed RPCs on desktop; computation below is shared.
+      let outputQuantity: number;
+      let availRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const bomRes = await invokeMfgRpc('getBomById', { id: bomId });
+        if (!bomRes.success || !bomRes.rows?.[0]) return { success: false, error: 'التركيبة غير موجودة' };
+        outputQuantity = Math.max(Number(bomRes.rows[0].output_quantity) || 1, 0.0001);
+        const r = await invokeMfgRpc('getBomAvailabilityLines', { bomId, batches });
+        if (!r.success) return { success: false, error: r.error };
+        availRows = r.rows || [];
+      } else {
+        const bomRes = await adapter.query(
+          `SELECT output_quantity FROM boms WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [bomId, companyId]
+        );
+        if (!bomRes.success || !bomRes.rows?.[0]) return { success: false, error: 'التركيبة غير موجودة' };
+        outputQuantity = Math.max(Number(bomRes.rows[0].output_quantity) || 1, 0.0001);
+        const res = await adapter.query(
+          `SELECT l.material_id,
+                  p.name_ar AS material_name,
+                  l.quantity AS per_batch,
+                  l.quantity * $3::numeric AS required,
+                  COALESCE(SUM(s.quantity), 0) AS available
+             FROM bom_lines l
+             LEFT JOIN products p ON p.id = l.material_id
+             LEFT JOIN stock s ON s.product_id = l.material_id AND s.company_id = $1::uuid
+            WHERE l.bom_id = $2::uuid
+            GROUP BY l.material_id, p.name_ar, l.quantity`,
+          [companyId, bomId, batches]
+        );
+        if (!res.success) return { success: false, error: res.error };
+        availRows = (res.rows || []) as Array<Record<string, unknown>>;
+      }
 
-      const res = await adapter.query(
-        `SELECT l.material_id,
-                p.name_ar AS material_name,
-                l.quantity AS per_batch,
-                l.quantity * $3::numeric AS required,
-                COALESCE(SUM(s.quantity), 0) AS available
-           FROM bom_lines l
-           LEFT JOIN products p ON p.id = l.material_id
-           LEFT JOIN stock s ON s.product_id = l.material_id AND s.company_id = $1::uuid
-          WHERE l.bom_id = $2::uuid
-          GROUP BY l.material_id, p.name_ar, l.quantity`,
-        [companyId, bomId, batches]
-      );
-      if (!res.success) return { success: false, error: res.error };
-
-      const lines = (res.rows || []).map((r: Record<string, unknown>) => {
+      const lines = availRows.map((r: Record<string, unknown>) => {
         const required = Number(r.required) || 0;
         const available = Number(r.available) || 0;
         return {
@@ -952,7 +977,7 @@ export const manufacturingApi = {
         };
       });
       // Max whole batches producible (floor per material), then in units.
-      const batchRatios = (res.rows || [])
+      const batchRatios = availRows
         .map((r: Record<string, unknown>) => ({ perBatch: Number(r.per_batch) || 0, available: Number(r.available) || 0 }))
         .filter((l) => l.perBatch > 0)
         .map((l) => Math.floor(l.available / l.perBatch));
@@ -1684,6 +1709,11 @@ export const manufacturingApi = {
       // order can start fresh — actual dates, WIP cost and recorded actuals
       // belong to the cancelled run, not the new one.
       {
+        // Phase-76: typed reopen transaction on desktop.
+        if (isElectronPg()) {
+          const res = await invokeMfgRpc('reopenWorkOrder', { id, status, updatedBy: _userId || null });
+          return { success: res.success, error: res.error };
+        }
         const adapter = await getDbAdapter();
         // Header + actuals reset in ONE transaction, and the child statement is
         // company-scoped. It used to be a discarded follow-up: a reopened order
@@ -1949,21 +1979,34 @@ function buildInsertStatement(table: string, columns: string[], rows: unknown[][
  * e.g. 20260827-001. Collision-safe via existence check + retry.
  */
 async function generateBatchNumber(companyId: string): Promise<string> {
-  const adapter = await getDbAdapter();
   const d = new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  // Phase-76: count + existence probes via typed RPCs on desktop (same
+  // sequence logic; lookup failure degrades to seq=1 like the raw path).
+  if (isElectronPg()) {
+    const countRes = await invokeMfgRpc('countWorkOrderBatches', { prefix: ymd });
+    const seq = Number(countRes.success ? (countRes.rows?.[0]?.n ?? 0) : 0) + 1;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const candidate = `${ymd}-${String(seq + attempt).padStart(3, '0')}`;
+      const exists = await invokeMfgRpc('workOrderBatchExists', { batchNumber: candidate });
+      if (!exists.success || !exists.rows?.length) return candidate;
+    }
+    return `${ymd}-${String(Date.now()).slice(-6)}`;
+  }
+  const adapter = await getDbAdapter();
   const countRes = await adapter.query(
     `SELECT COUNT(*)::int AS n FROM work_orders WHERE company_id = $1::uuid AND batch_number LIKE $2`,
     [companyId, `${ymd}%`]
   );
   const seq = Number(countRes.rows?.[0]?.n ?? 0) + 1;
-  for (let attempt = 0; attempt < 10; attempt++) {
+  const trySeq = async (attempt: number): Promise<string | null> => {
+    if (attempt >= 10) return null;
     const candidate = `${ymd}-${String(seq + attempt).padStart(3, '0')}`;
     const exists = await adapter.query(
       `SELECT 1 FROM work_orders WHERE company_id = $1::uuid AND batch_number = $2 LIMIT 1`,
       [companyId, candidate]
     );
-    if (!exists.rows?.length) return candidate;
-  }
-  return `${ymd}-${String(Date.now()).slice(-6)}`;
+    return exists.rows?.length ? trySeq(attempt + 1) : candidate;
+  };
+  return (await trySeq(0)) ?? `${ymd}-${String(Date.now()).slice(-6)}`;
 }
