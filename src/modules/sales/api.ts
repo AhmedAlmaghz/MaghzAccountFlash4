@@ -1078,14 +1078,24 @@ export const salesApi = {
       // ── Unified atomic contract (single code path, no Electron/fallback split):
       // fetch draft → build JE statements → ONE transaction that commits the
       // journal entry, the status flip and the customer balance together.
+      // Phase-86: the draft snapshot reads via typed RPC on desktop.
+      let inv: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokeSalesRpc('getInvoiceForPostingSnapshot', { id });
+        if (!r.success || !r.rows?.[0]) {
+          return { success: false, error: 'Invoice not found or not in draft status' };
+        }
+        inv = r.rows[0] as Record<string, unknown>;
+      } else {
         const check = await adapter.query(
          'SELECT customer_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL',
           [id, companyId, 'draft']
         );
-      if (!check.success || !check.rows?.[0]) {
-        return { success: false, error: 'Invoice not found or not in draft status' };
+        if (!check.success || !check.rows?.[0]) {
+          return { success: false, error: 'Invoice not found or not in draft status' };
+        }
+        inv = check.rows[0] as Record<string, unknown>;
       }
-      const inv = check.rows[0] as Record<string, unknown>;
       // Phase 3: closed/filing tax periods are immutable — backdated posting
       // into them would silently rewrite a filed VAT return.
       const { assertPeriodOpen } = await import('@/modules/tax/engine');
@@ -1151,13 +1161,22 @@ export const salesApi = {
       // cost per base unit (method-aware), freeze it on the lines (returns
       // reverse the ORIGINAL cost), and book Dr COGS / Cr Inventory in the
       // same atomic batch as the revenue JE.
-      const saleLinesRes = await adapter.query(
-        `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
-           FROM sales_invoice_lines WHERE invoice_id = $1::uuid AND $2::uuid = (SELECT company_id FROM sales_invoices WHERE id = $1::uuid)`,
-        [id, companyId]
-      );
-      if (!saleLinesRes.success) return { success: false, error: saleLinesRes.error };
-      const saleItems = ((saleLinesRes.rows || []) as Record<string, unknown>[]).map((r) => ({
+      // Phase-86: posting lines via typed RPC on desktop.
+      let saleRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokeSalesRpc('getInvoiceLinesForPosting', { id });
+        if (!r.success) return { success: false, error: r.error };
+        saleRows = r.rows || [];
+      } else {
+        const saleLinesRes = await adapter.query(
+          `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
+             FROM sales_invoice_lines WHERE invoice_id = $1::uuid AND $2::uuid = (SELECT company_id FROM sales_invoices WHERE id = $1::uuid)`,
+          [id, companyId]
+        );
+        if (!saleLinesRes.success) return { success: false, error: saleLinesRes.error };
+        saleRows = (saleLinesRes.rows || []) as Array<Record<string, unknown>>;
+      }
+      const saleItems = saleRows.map((r) => ({
         productId: String(r.product_id),
         baseQty: Number(r.bq) || 0,
       })).filter((l) => l.baseQty > 0);
@@ -2034,14 +2053,24 @@ export const salesApi = {
 
       // ── Unified atomic contract (single code path): JE + stock movements +
       // status flip + customer balance all commit together or not at all.
-      const check = await adapter.query(
-        'SELECT sr.customer_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL',
-        [id, companyId, 'draft']
-      );
-      if (!check.success || !check.rows?.[0]) {
-        return { success: false, error: 'Return not found or not in draft status' };
+      // Phase-86: the draft snapshot reads via typed RPC on desktop.
+      let ret: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokeSalesRpc('getReturnForPostingSnapshot', { id });
+        if (!r.success || !r.rows?.[0]) {
+          return { success: false, error: 'Return not found or not in draft status' };
+        }
+        ret = r.rows[0] as Record<string, unknown>;
+      } else {
+        const check = await adapter.query(
+          'SELECT sr.customer_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL',
+          [id, companyId, 'draft']
+        );
+        if (!check.success || !check.rows?.[0]) {
+          return { success: false, error: 'Return not found or not in draft status' };
+        }
+        ret = check.rows[0] as Record<string, unknown>;
       }
-      const ret = check.rows[0] as Record<string, unknown>;
       const { assertPeriodOpen: assertReturnPeriod } = await import('@/modules/tax/engine');
       const retGate = await assertReturnPeriod(companyId, toDateString(ret.date) || '', adapter);
       if (!retGate.open) {
@@ -2098,10 +2127,13 @@ export const salesApi = {
       // Without a linked invoice the return is assumed base already.
       let retBase = { sub: retSubtotal, vat: retVat, total: retSubtotal + retVat };
       if (srcInvoiceId) {
-        const srcHead = await adapter.query(
-          `SELECT total_amount, exchange_rate, base_currency_amount FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid`,
-          [srcInvoiceId, companyId]
-        );
+        // Phase-86: source-invoice head via typed read on desktop.
+        const srcHead = isElectronPg()
+          ? await invokeSalesRpc('getInvoiceForPostingSnapshot', { id: srcInvoiceId })
+          : await adapter.query(
+              `SELECT total_amount, exchange_rate, base_currency_amount FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid`,
+              [srcInvoiceId, companyId]
+            );
         if (srcHead.success && srcHead.rows?.[0]) {
           const sh = srcHead.rows[0] as Record<string, unknown>;
           const srcTotal = Number(sh.total_amount) || 0;
@@ -2115,13 +2147,22 @@ export const salesApi = {
           );
         }
       }
-      const retLinesRes = await adapter.query(
-        `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
-           FROM sales_return_lines WHERE return_id = $1`,
-        [id]
-      );
-      if (!retLinesRes.success) return { success: false, error: retLinesRes.error };
-      const retItems = ((retLinesRes.rows || []) as Record<string, unknown>[]).map((r) => ({
+      // Phase-86: posting lines via typed RPC on desktop.
+      let retRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokeSalesRpc('getReturnLinesForPosting', { id });
+        if (!r.success) return { success: false, error: r.error };
+        retRows = r.rows || [];
+      } else {
+        const retLinesRes = await adapter.query(
+          `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
+             FROM sales_return_lines WHERE return_id = $1`,
+          [id]
+        );
+        if (!retLinesRes.success) return { success: false, error: retLinesRes.error };
+        retRows = (retLinesRes.rows || []) as Array<Record<string, unknown>>;
+      }
+      const retItems = retRows.map((r) => ({
         productId: String(r.product_id),
         baseQty: Number(r.bq) || 0,
       })).filter((l) => l.baseQty > 0);

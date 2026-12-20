@@ -9562,6 +9562,50 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-86: sales posting reads (invoice draft snapshot, invoice
+  // lines, return draft snapshot, return lines, source-invoice head).
+  registerRpc('sales.getInvoiceForPostingSnapshot', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('sales.getInvoiceLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq, line_total
+              FROM sales_invoice_lines
+             WHERE invoice_id = $1
+               AND EXISTS (SELECT 1 FROM sales_invoices WHERE id = invoice_id AND company_id = $2::uuid)`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('sales.getReturnForPostingSnapshot', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sr.supplier_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, s.name as supplier_name FROM sales_returns sr LEFT JOIN customers s ON sr.customer_id = s.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('sales.getReturnLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT srl.product_id, COALESCE(NULLIF(srl.base_quantity, 0), srl.quantity) AS bq
+              FROM sales_return_lines srl
+              JOIN sales_returns sr ON sr.id = srl.return_id
+             WHERE srl.return_id = $1 AND sr.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({

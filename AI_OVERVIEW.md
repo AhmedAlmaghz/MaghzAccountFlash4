@@ -2793,6 +2793,31 @@ fixed across the deterministic layers:
   typedRpcSurfaceGate passed in the combined run. Tool count
   unchanged: 295. Version `0.98.0`.
 
+## 5ci. Phase-86 sales posting reads migrated — sales/api.ts reaches ZERO (2026-12-21)
+
+- **Slice of sales/api.ts (13 → 0):** `postInvoice` and `postReturn`
+  draft snapshots + posting-lines reads → four typed sales RPCs
+  (`sales.getInvoiceForPostingSnapshot` / `...LinesForPosting` /
+  `sales.getReturnForPostingSnapshot` / `...LinesForPosting`); the
+  return's source-invoice head reuses the invoice snapshot RPC.
+  Posting writes (JE + stock + flips + balances, built
+  renderer-side) stay on the unified transaction path — the
+  module's documented doctrine. The e2e shim + preload + adapter
+  surfaces gained the four channels (wiring gates caught the two
+  missed ones mid-phase, as designed); Phase-55's paramCount sweep
+  caught both snapshot channels' literal 3 (status = 'draft'
+  literal). **`sales/api.ts` reaches ZERO desktop-reachable raw
+  statements** (sixth module file to fully clear). Ceiling 209 →
+  198 (5 sales + 6 concurrently migrated by the AI-module session,
+  verified by the sweep).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/blind→0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed (CEILING pinned to the
+  verified sweep 198) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed (after the preload/shim/paramCount
+  fixes the gates themselves caught). Tool count unchanged: 295.
+  Version `0.99.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

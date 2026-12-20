@@ -273,7 +273,13 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // useDashboard.ts reaches ZERO and leaves the baseline (229 − 18
 // dashboard statements + 2 migrated concurrently by the AI-module
 // session, verified by this sweep).
-const CEILING = 209;
+// Lowered 209 -> 198 (Phase-86): sales postInvoice/postReturn
+// draft snapshots + posting lines migrated to typed sales RPCs
+// (writes stay on the unified transaction path) — sales/api.ts
+// reaches ZERO and leaves the baseline (13 sales statements − 5,
+// plus 6 migrated concurrently by the AI-module session, verified
+// by the sweep).
+const CEILING = 198;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -297,7 +303,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/sales/api.ts': 13,
+
   'src/core/services/postingService.ts': 10,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,
