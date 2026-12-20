@@ -620,15 +620,36 @@ const NUMERIC_COLUMNS = new Set([
   'system_qty', 'actual_qty', 'difference',
 ]);
 
-function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
+// A numeric literal as PostgreSQL renders it ('0', '1250.5000', '-3', '1e-7').
+// Leading zeros are excluded on purpose: a code like '007' is text, not a number.
+const NUMERIC_LITERAL = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/**
+ * PostgreSQL numeric types are returned as strings by node-postgres.
+ * Auto-convert known numeric columns to actual JS numbers to avoid NaN / "ليس رقماً".
+ *
+ * The list is keyed by column NAME, and one name can be numeric in one table
+ * and text in another: `opportunities.value` is numeric, while `settings.value`
+ * is TEXT. Blind `Number(val)` turned every text setting ('true', 'warn', a
+ * warehouse uuid) into 0 on desktop PG, so the settings screens read their own
+ * saved values back as 0 and the guardrails looked unsaved. Only real numeric
+ * literals are converted now; any other text passes through untouched.
+ */
+export function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   if (!row || typeof row !== 'object') return row;
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(row)) {
     if (val === null || val === undefined) {
       out[key] = val;
     } else if (NUMERIC_COLUMNS.has(key)) {
-      const n = Number(val);
-      out[key] = isNaN(n) ? 0 : n;
+      if (typeof val === 'number') {
+        out[key] = Number.isFinite(val) ? val : 0;
+      } else if (typeof val === 'string' && NUMERIC_LITERAL.test(val.trim())) {
+        const n = Number(val);
+        out[key] = Number.isFinite(n) ? n : val;
+      } else {
+        out[key] = val;
+      }
     } else {
       out[key] = val;
     }

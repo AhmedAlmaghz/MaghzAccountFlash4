@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   getStockPolicies,
   writeSetting,
@@ -15,7 +15,7 @@ vi.mock('@/core/database/adapters', () => ({
   isElectronPg: vi.fn(() => false),
 }));
 
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 
 function stubDb(impl: (sql: string, params: unknown[]) => { success: boolean; rows?: unknown[]; error?: string }) {
   return { query: vi.fn(async (sql: string, params: unknown[]) => impl(sql, params)) };
@@ -175,5 +175,35 @@ describe('getCashBoxGlBalance', () => {
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
     expect(await getCashBoxGlBalance('comp-1', null)).toBeNull();
     expect(adapter.query).not.toHaveBeenCalled();
+  });
+});
+
+describe('writeSetting on Electron + PostgreSQL', () => {
+  afterEach(() => {
+    vi.mocked(isElectronPg).mockReturnValue(false);
+    (window as unknown as { electronDB?: unknown }).electronDB = undefined;
+  });
+
+  it('writes through core.setSetting so the session stamps company_id', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const setSetting = vi.fn(async () => ({ success: true, rows: [], rowCount: 1 }));
+    (window as unknown as { electronDB?: unknown }).electronDB = { core: { setSetting } };
+    const adapter = stubDb(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await writeSetting('ui-company', 'policy.credit_overlimit', 'warn', 'policy');
+
+    expect(res).toEqual({ success: true, error: undefined });
+    expect(setSetting).toHaveBeenCalledWith({ key: 'policy.credit_overlimit', value: 'warn', category: 'policy' });
+    expect(adapter.query).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the RPC failure instead of pretending the save worked', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const setSetting = vi.fn(async () => ({ success: false, error: 'Permission denied' }));
+    (window as unknown as { electronDB?: unknown }).electronDB = { core: { setSetting } };
+
+    const res = await writeSetting('ui-company', 'policy.allow_negative_cashbox', 'true', 'policy');
+    expect(res).toEqual({ success: false, error: 'Permission denied' });
   });
 });
