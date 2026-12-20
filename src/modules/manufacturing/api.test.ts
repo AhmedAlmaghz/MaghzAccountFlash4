@@ -1394,6 +1394,59 @@ describe('manufacturingApi', () => {
         vi.mocked(isElectronPg).mockReturnValue(false);
       }
     });
+
+    it('Phase-79: cancelWorkOrder desktop sends structured returns + WIP-reversal JE in ONE RPC', async () => {
+      const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+      vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+      const getWorkOrderById = vi.fn(async () => ({
+        success: true,
+        rows: [{ id: WO_ID, status: 'in_progress', wip_materials_cost: 1000, order_number: 'WO-0001' }],
+      }));
+      const getWorkOrderConsumptions = vi.fn(async () => ({
+        success: true,
+        rows: [{ material_id: 'm1', planned_quantity: 10, unit_cost: 100 }],
+      }));
+      const getFirstWarehouse = vi.fn(async () => ({ success: true, rows: [{ id: 'wh1' }] }));
+      const getRichestStockWarehouse = vi.fn(async () => ({ success: true, rows: [{ warehouse_id: 'wh2' }] }));
+      const getProductTypeInventoryAccount = vi.fn(async () => ({ success: true, rows: [{ default_inventory_account_id: null }] }));
+      const ACC: Record<string, string> = { default_inventory: 'acc-inv', default_wip: 'acc-wip' };
+      const resolveAccount = vi.fn(async (p: { functionKey: string }) => ({
+        success: true, rows: [{ id: ACC[p.functionKey] }],
+      }));
+      const cancelWorkOrder = vi.fn(async () => ({ success: true, rows: [{ id: WO_ID, returned_lines: 1 }] }));
+      vi.mocked(isElectronPg).mockReturnValue(true);
+      Object.defineProperty(window, 'electronDB', {
+        configurable: true,
+        value: {
+          manufacturing: {
+            getWorkOrderById, getWorkOrderConsumptions, getFirstWarehouse,
+            getRichestStockWarehouse, getProductTypeInventoryAccount, resolveAccount, cancelWorkOrder,
+          },
+        },
+      });
+      try {
+        const res = await manufacturingApi.cancelWorkOrder(WO_ID, COMPANY_ID, {});
+        expect(res.success, res.error || '').toBe(true);
+        expect(res.data?.returnedLines).toBe(1);
+        expect(cancelWorkOrder).toHaveBeenCalledTimes(1);
+        const sent = (cancelWorkOrder.mock.calls[0][0] as {
+          returns: Array<{ materialId: string; warehouseId: string; quantity: number }>;
+          je: { reference: string; totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number }> };
+        });
+        expect(sent.returns).toEqual([{ materialId: 'm1', warehouseId: 'wh2', quantity: 10 }]);
+        expect(sent.je.reference).toBe('WO-0001');
+        expect(sent.je.totalAmount).toBe(1000);
+        expect(sent.je.entries).toEqual(expect.arrayContaining([
+          expect.objectContaining({ accountId: 'acc-inv', debit: 1000, credit: 0 }),
+          expect.objectContaining({ accountId: 'acc-wip', debit: 0, credit: 1000 }),
+        ]));
+        const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+        expect(rawCalls.some((s) => s.includes('wip_materials_cost'))).toBe(false);
+      } finally {
+        Reflect.deleteProperty(window, 'electronDB');
+        vi.mocked(isElectronPg).mockReturnValue(false);
+      }
+    });
   });
 
 });

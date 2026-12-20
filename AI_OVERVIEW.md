@@ -2621,6 +2621,28 @@ fixed across the deterministic layers:
   sqlGuardCoverage + typedRpcSurfaceGate passed. Tool count
   unchanged: 295. Version `0.91.0`.
 
+## 5cb. Phase-79 cancelWorkOrder structured handler — manufacturing/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of manufacturing/api.ts (4 → 0):** `cancelWorkOrder`
+  migrated to `manufacturing.cancelWorkOrder`: material returns
+  (ensure + movement + increment per line), WIP settlement JE from
+  the structured spec (return-flow rounding absorption preserved
+  renderer-side), and the cancelled flip in ONE main-process
+  transaction. Reads moved first: snapshot reuse of
+  `manufacturing.getWorkOrderById`, consumptions reuse of
+  `manufacturing.getWorkOrderConsumptions`, first warehouse reuse,
+  richest-stock warehouse → `manufacturing.getRichestStockWarehouse`.
+  Guards and messages unchanged; fallback batch untouched.
+  **`manufacturing/api.ts` reaches ZERO desktop-reachable raw
+  statements and leaves the baseline** (third module file to fully
+  clear, after accounting and HR). Ceiling 279 → 275.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 52 passed (incl. the desktop structured
+  cancel case) · desktopRawSqlGate + channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
+  count unchanged: 295. Version `0.92.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

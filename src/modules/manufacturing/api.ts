@@ -1676,14 +1676,23 @@ export const manufacturingApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
 
       const adapter = await getDbAdapter();
-      const woRes = await adapter.query(
-        `SELECT w.status, w.wip_materials_cost, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
-        [id, companyId]
-      );
-      if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
-      const status = String(woRes.rows[0].status);
-      const wipPosted = Math.round((Number(woRes.rows[0].wip_materials_cost) || 0) * 100) / 100;
-      const orderNumber = woRes.rows[0].order_number ? String(woRes.rows[0].order_number) : '';
+      // Phase-79: snapshot + consumptions via typed RPCs on desktop.
+      let woRow: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokeMfgRpc('getWorkOrderById', { id });
+        if (!r.success || !r.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
+        woRow = r.rows[0] as Record<string, unknown>;
+      } else {
+        const woRes = await adapter.query(
+          `SELECT w.status, w.wip_materials_cost, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
+          [id, companyId]
+        );
+        if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
+        woRow = woRes.rows[0] as Record<string, unknown>;
+      }
+      const status = String(woRow.status);
+      const wipPosted = Math.round((Number(woRow.wip_materials_cost) || 0) * 100) / 100;
+      const orderNumber = woRow.order_number ? String(woRow.order_number) : '';
       if (status === 'completed') {
         return { success: false, error: 'لا يمكن إلغاء أمر مكتمل — الإنتاج تم توريده للمخزون' };
       }
@@ -1705,27 +1714,47 @@ export const manufacturingApi = {
       const returnCostByAccount = new Map<string, number>();
       let returnCostRawTotal = 0;
 
+      const returnRows: Array<{ materialId: string; warehouseId: string; quantity: number }> = [];
       if (returnMaterials) {
         // START issued each consumption's planned_quantity — return exactly that.
-        const consRes = await adapter.query(
-          `SELECT c.material_id, c.planned_quantity, c.unit_cost
-              FROM work_order_consumptions c WHERE c.work_order_id = $1::uuid`,
-          [id]
-        );
-        if (!consRes.success) return { success: false, error: consRes.error };
-        const whRes = await adapter.query('SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [companyId]);
-        const fallbackWh = whRes.success && whRes.rows?.[0]?.id ? String(whRes.rows[0].id) : null;
+        let consRows: Array<Record<string, unknown>>;
+        let fallbackWh: string | null;
+        if (isElectronPg()) {
+          const r = await invokeMfgRpc('getWorkOrderConsumptions', { id });
+          if (!r.success) return { success: false, error: r.error };
+          consRows = r.rows || [];
+          const whR = await invokeMfgRpc('getFirstWarehouse');
+          fallbackWh = whR.success && whR.rows?.[0]?.id ? String(whR.rows[0].id) : null;
+        } else {
+          const consRes = await adapter.query(
+            `SELECT c.material_id, c.planned_quantity, c.unit_cost
+                FROM work_order_consumptions c WHERE c.work_order_id = $1::uuid`,
+            [id]
+          );
+          if (!consRes.success) return { success: false, error: consRes.error };
+          consRows = (consRes.rows || []) as Array<Record<string, unknown>>;
+          const whRes = await adapter.query('SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [companyId]);
+          fallbackWh = whRes.success && whRes.rows?.[0]?.id ? String(whRes.rows[0].id) : null;
+        }
 
-        for (const r of (consRes.rows || []) as Record<string, unknown>[]) {
+        for (const r of consRows) {
           const materialId = String(r.material_id);
           const qty = Number(r.planned_quantity) || 0;
           if (qty <= 0) continue;
-          const whRes2 = await adapter.query(
-            `SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1`,
-            [companyId, materialId]
-          );
-          const whId = whRes2.success && whRes2.rows?.[0]?.warehouse_id ? String(whRes2.rows[0].warehouse_id) : fallbackWh;
+          // Phase-79: richest-stock warehouse via typed RPC on desktop.
+          let whId: string | null;
+          if (isElectronPg()) {
+            const rr = await invokeMfgRpc('getRichestStockWarehouse', { materialId });
+            whId = (rr.success && rr.rows?.[0]?.warehouse_id ? String(rr.rows[0].warehouse_id) : null) || fallbackWh;
+          } else {
+            const whRes2 = await adapter.query(
+              `SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1`,
+              [companyId, materialId]
+            );
+            whId = whRes2.success && whRes2.rows?.[0]?.warehouse_id ? String(whRes2.rows[0].warehouse_id) : fallbackWh;
+          }
           if (!whId) continue;
+          returnRows.push({ materialId, warehouseId: whId, quantity: qty });
           statements.push({
             sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
             params: [companyId, materialId, whId],
@@ -1756,6 +1785,7 @@ export const manufacturingApi = {
       //  - materials RETURNED  → DR inventory account(s), CR WIP (reversal)
       //  - materials NOT returned → DR 53501 production losses, CR WIP
       //    (consumed value is expensed — abnormal loss per IAS 2)
+      let jeSpecCancel: { reference: string; description: string; date: string; totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } | null = null;
       if (wipPosted > 0 && status === 'in_progress') {
         const wipAccountId = await resolveWipAccountId(companyId);
         if (!wipAccountId) {
@@ -1782,19 +1812,30 @@ export const manufacturingApi = {
           entries.push({ accountId: lossAccountId, debit: wipPosted, credit: 0, memo: `خامات مستهلكة لأمر ملغي - ${orderNumber || id}` });
           entries.push({ accountId: wipAccountId, debit: 0, credit: wipPosted, memo: `عكس قيد خامات - ${orderNumber || id}` });
         }
-        statements.push(buildJournalEntryStatement(companyId, {
+        jeSpecCancel = {
           reference: orderNumber || String(id),
           description: `إلغاء أمر التشغيل ${orderNumber} — تسوية بضاعة تحت التشغيل`.trim(),
           date: localToday(),
           totalAmount: wipPosted,
           entries,
-        }));
+        };
+        statements.push(buildJournalEntryStatement(companyId, jeSpecCancel));
       }
 
       statements.push({
         sql: `UPDATE work_orders SET status = 'cancelled', wip_materials_cost = 0, updated_at = NOW()${opts.userId ? ', updated_by = $3::uuid' : ''} WHERE id = $1::uuid AND company_id = $2::uuid`,
         params: opts.userId ? [id, companyId, opts.userId] : [id, companyId],
       });
+
+      // Phase-79: structured atomic cancellation on desktop.
+      if (isElectronPg()) {
+        const res = await invokeMfgRpc('cancelWorkOrder', {
+          id, orderNumber, userId: opts.userId ?? null,
+          returns: returnRows, je: jeSpecCancel,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: { returnedLines } };
+      }
 
       const result = await runTransaction(statements);
       if (!result.success) return { success: false, error: result.error };

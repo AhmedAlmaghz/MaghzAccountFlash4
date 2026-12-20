@@ -263,6 +263,8 @@ contextBridge.exposeInMainWorld('electronDB', {
     getCompletionConsumptions: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getCompletionConsumptions', { ...payload, sessionToken }),
     getProductStockAndCost: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getProductStockAndCost', { ...payload, sessionToken }),
     completeWorkOrder: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.completeWorkOrder', { ...payload, sessionToken }),
+    getRichestStockWarehouse: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getRichestStockWarehouse', { ...payload, sessionToken }),
+    cancelWorkOrder: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.cancelWorkOrder', { ...payload, sessionToken }),
     getBomsPaginated: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getBomsPaginated', { ...payload, sessionToken }),
     getBomById: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.getBomById', { ...payload, sessionToken }),
     createBom: (payload) => ipcRenderer.invoke('db:rpc:manufacturing.createBom', { ...payload, sessionToken }),

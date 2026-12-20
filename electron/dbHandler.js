@@ -2851,6 +2851,105 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-79: manufacturing.cancelWorkOrder — atomic cancellation:
+  // material returns (ensure + movement + stock increment per line),
+  // WIP settlement JE from the structured spec, and the cancelled
+  // flip — ONE main-process transaction replacing the renderer's
+  // runTransaction batch. Guards stay renderer-side.
+  ipcMain.handle('db:rpc:manufacturing.cancelWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const returns = Array.isArray(p.returns) ? p.returns : [];
+      if (returns.length > 10000) throw new Error('returns out of range');
+      for (const r of returns) {
+        if (!UUID_RE.test(String(r?.materialId || ''))) throw new Error('return materialId must be a uuid');
+        if (!UUID_RE.test(String(r?.warehouseId || ''))) throw new Error('return warehouseId must be a uuid');
+        if (!Number.isFinite(Number(r.quantity)) || Number(r.quantity) <= 0) throw new Error('return quantity must be positive');
+      }
+      let je = null;
+      if (p.je) {
+        je = p.je;
+        if (!dayRe.test(String(je.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+        if (!Number.isFinite(Number(je.totalAmount))) throw new Error('je.totalAmount must be a finite number');
+        const entries = Array.isArray(je.entries) ? je.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error('je entry accountId must be a uuid');
+          if (!Number.isFinite(Number(e.debit)) || !Number.isFinite(Number(e.credit)) || Number(e.debit) < 0 || Number(e.credit) < 0) {
+            throw new Error('je entry amounts must be non-negative finite numbers');
+          }
+        }
+      }
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      for (const r of returns) {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(r.materialId), String(r.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, 'in', $4::numeric, $5, $6, $7)`,
+          [companyId, String(r.materialId), String(r.warehouseId), Number(r.quantity), p.orderNumber || String(p.id), 'إلغاء أمر تشغيل — إرجاع خامات', p.userId ?? null],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(r.quantity), companyId, String(r.materialId), String(r.warehouseId)],
+        );
+      }
+
+      if (je) {
+        const rows = je.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(je.date), je.reference ?? null, je.description ?? null,
+            Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      }
+
+      await run(
+        `UPDATE work_orders SET status = 'cancelled', wip_materials_cost = 0, updated_at = NOW(), updated_by = COALESCE($3::uuid, updated_by) WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, p.userId ? String(p.userId) : null],
+      );
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id), returned_lines: returns.length }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -8364,6 +8463,16 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT (SELECT COALESCE(SUM(quantity), 0) FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid) AS q,
                    (SELECT cost_price FROM products WHERE id = $2::uuid AND company_id = $1::uuid) AS cost_price`,
       params: [session.user.companyId, String(p.productId)],
+    }),
+  });
+
+  // Phase-79: richest-stock warehouse probe for cancelWorkOrder returns.
+  registerRpc('manufacturing.getRichestStockWarehouse', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.materialId || ''))) throw new Error('materialId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1`,
+      params: [session.user.companyId, String(p.materialId)],
     }),
   });
 
