@@ -1224,18 +1224,27 @@ export const hrApi = {
       const statements: TxStatement[] = [];
 
       // 1) Locked read of run + lines totals (single CTE for validation done below via adapter)
-      const runRes = await adapter.query(
-        `SELECT pr.run_number, pr.status, pr.month, pr.year,
-                COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
-                COALESCE(SUM(pl.deductions), 0) AS deductions,
-                COALESCE(SUM(pl.net_salary), 0) AS net
-           FROM payroll_runs pr
-           JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
-          WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
-          GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
-        [id, companyId],
-      );
-      const run = runRes.rows?.[0] as { run_number?: string; status: string; month?: string | number; year?: string | number; gross: string | number; deductions: string | number; net: string | number } | undefined;
+      // Phase-74: totals read via typed RPC on desktop.
+      type PayrollRunTotals = { run_number?: string; status: string; month?: string | number; year?: string | number; gross: string | number; deductions: string | number; net: string | number };
+      let run: PayrollRunTotals | undefined;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getPayrollRunTotals', { id });
+        if (!r.success) return { success: false, error: r.error };
+        run = r.rows?.[0] as PayrollRunTotals | undefined;
+      } else {
+        const runRes = await adapter.query(
+          `SELECT pr.run_number, pr.status, pr.month, pr.year,
+                  COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
+                  COALESCE(SUM(pl.deductions), 0) AS deductions,
+                  COALESCE(SUM(pl.net_salary), 0) AS net
+             FROM payroll_runs pr
+             JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
+            WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
+            GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
+          [id, companyId],
+        );
+        run = runRes.rows?.[0] as PayrollRunTotals | undefined;
+      }
       if (!run) return { success: false, error: 'المسير غير موجود أو لا يحتوي سطوراً.' };
       if (run.status !== 'draft') return { success: false, error: 'لا يمكن ترحيل مسير غير مسودة (أو مرحَّل مسبقاً).' };
 
@@ -1275,6 +1284,24 @@ export const hrApi = {
           ? [{ accountId: deductionsAcc, debit: 0, credit: deductions, memo: `استقطاعات مستحقة — مسير ${runNumber}` }]
           : []),
       ];
+
+      // Phase-74: structured JE + draft-guarded flip in ONE main-process
+      // transaction on desktop (the retired flip-only channel now books
+      // the journal; a lost flip race rolls the JE back with it).
+      if (isElectronPg()) {
+        const res = await invokeHrRpc('postPayrollRun', {
+          id,
+          je: {
+            reference: runNumber || `PR-${id.slice(0, 8)}`,
+            description: `ترحيل مسير رواتب ${runNumber} — إجمالي ${gross} / صافي ${net} / استقطاعات ${deductions}`,
+            date: monthLabel,
+            totalAmount: gross,
+            entries,
+          },
+        });
+        if (!res.success) return { success: false, error: res.error || 'فشل ترحيل المسير' };
+        return { success: true, runNumber };
+      }
 
       statements.push(buildJournalEntryStatement(companyId, {
         reference: runNumber || `PR-${id.slice(0, 8)}`,

@@ -236,7 +236,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // pre-reads, cancelled status write) and postLeaveProvision reads
 // migrated to typed RPCs — hr/api.ts down to the single postPayrollRun
 // totals read.
-const CEILING = 310;
+// Lowered 310 -> 309 (Phase-74): postPayrollRun totals read migrated
+// to hr.getPayrollRunTotals and its JE+flip booking to the structured
+// hr.postPayrollRun handler (replacing the retired flip-only channel)
+// — hr/api.ts reaches ZERO and leaves the baseline.
+const CEILING = 309;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -260,7 +264,6 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 1,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,

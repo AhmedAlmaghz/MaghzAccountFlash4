@@ -7171,32 +7171,90 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // hr.postPayrollRun — RETIRED as a posting path. This channel used to flip
-  // status to 'posted' with NO journal entry; the renderer posting service
-  // (hrApi.postPayrollRun) books the gross-up JE atomically and deliberately
-  // does not use this channel. Flipping here would create a posted run with
-  // no GL behind it, so the channel now refuses every call. It stays
-  // registered (preload surface + wiring-gate documentation) but can never
-  // mutate. `payroll_runs` has no updated_at column; omitted in compose.
-  registerRpc('hr.postPayrollRun', {
-    permission: 'hr.edit',
-    paramCount: 3,
-    validate: async (p, session) => {
-      if (!p.id) throw new Error('id required');
-      const run = await pool.query('SELECT month, year, status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), session.user.companyId]);
-      if (!run.rows?.[0]) throw new Error('Payroll run not found in company');
-      if (String(run.rows[0].status) !== 'draft') throw new Error('Only draft payroll runs can be posted');
-      const year = Number(run.rows[0].year);
-      const month = Number(run.rows[0].month);
-      const lastDay = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
-      await assertPostingPeriodsOpen(session, lastDay);
-      throw new Error('Payroll posting must go through the posting service (hrApi.postPayrollRun) which books the gross-up journal entry atomically — this channel cannot post without a journal');
-    },
-    compose: (p, session) => ({
-      sql: `UPDATE payroll_runs SET status = 'posted', updated_by = $1::uuid
-            WHERE id = $2::uuid AND company_id = $3::uuid RETURNING id`,
-      params: [session.user.id, String(p.id), session.user.companyId],
-    }),
+  // Phase-74: hr.postPayrollRun — the retired flip-only channel (which
+  // refused every call because a status flip without a journal would
+  // create a posted run with no GL) is REPLACED by a real posting
+  // handler: gross-up JE from the renderer's structured spec + the
+  // draft-guarded status flip in ONE main-process transaction. If the
+  // flip matches no row (run posted concurrently), the JE rolls back
+  // with it. Period gates stay renderer-side in hrApi.postPayrollRun
+  // (tax + fiscal asserts run before this call, as on the unified
+  // runTransaction path). `payroll_runs` has no updated_at column.
+  ipcMain.handle('db:rpc:hr.postPayrollRun', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!hasPermission(session, 'hr.edit')) return { success: false, error: 'Permission denied' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const spec = p.je && typeof p.je === 'object' ? p.je : null;
+      if (!spec) throw new Error('je spec required');
+      const dayReP = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayReP.test(String(spec.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+      if (!Number.isFinite(Number(spec.totalAmount))) throw new Error('je.totalAmount must be a finite number');
+      const entries = Array.isArray(spec.entries) ? spec.entries : [];
+      if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+      let dr = 0;
+      let cr = 0;
+      for (const e of entries) {
+        if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error('je entry accountId must be a uuid');
+        const d = Number(e.debit);
+        const c = Number(e.credit);
+        if (!Number.isFinite(d) || !Number.isFinite(c) || d < 0 || c < 0) throw new Error('je entry amounts must be non-negative finite numbers');
+        dr += d;
+        cr += c;
+      }
+      if (Math.abs(dr - cr) > 0.01 || dr === 0) throw new Error('je is not balanced');
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const rows = entries.map((_, idx) => {
+        const base = 9 + idx * 4;
+        return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+      }).join(', ');
+      await run(
+        `WITH new_tx AS (
+           INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+           VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+           RETURNING id
+         )
+         INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+         VALUES ${rows}`,
+        [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
+          Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
+          ...entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+      );
+      const flip = await run(
+        `UPDATE payroll_runs SET status = 'posted', updated_by = $3::uuid
+          WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'
+          RETURNING id`,
+        [String(p.id), companyId, session.user.id],
+      );
+      if (!flip.rows?.length) {
+        await client.query('ROLLBACK');
+        began = false;
+        return { success: false, error: 'لا يمكن ترحيل مسير غير مسودة (أو مرحَّل مسبقاً).' };
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
   });
 
   // hr.deletePayrollRun — draft-only delete (lines cascade via FK). Posted
@@ -7733,6 +7791,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               JOIN accounts a ON a.id = je.account_id
              WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
       params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-74: payroll-run totals read for postPayrollRun (gross-up JE
+  // inputs recomputed from stored lines, exactly as the renderer read).
+  registerRpc('hr.getPayrollRunTotals', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pr.run_number, pr.status, pr.month, pr.year,
+                   COALESCE(SUM(pl.base_salary + pl.allowances + pl.overtime), 0) AS gross,
+                   COALESCE(SUM(pl.deductions), 0) AS deductions,
+                   COALESCE(SUM(pl.net_salary), 0) AS net
+              FROM payroll_runs pr
+              JOIN payroll_lines pl ON pl.payroll_run_id = pr.id
+             WHERE pr.id = $1::uuid AND company_id = $2::uuid
+             GROUP BY pr.run_number, pr.status, pr.month, pr.year`,
+      params: [String(p.id), session.user.companyId],
     }),
   });
 

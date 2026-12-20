@@ -2438,6 +2438,30 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
   passed combined. Tool count unchanged: 295. Version `0.86.0`.
 
+## 5bv. Phase-74 postPayrollRun completed — hr/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of hr/api.ts (1 → 0):** The last HR statement. The run
+  totals read → new `hr.getPayrollRunTotals` RPC. Booking: the
+  retired flip-only `hr.postPayrollRun` channel (which refused every
+  call because a status flip without a journal was unsafe) is
+  REPLACED by a real posting handler under the same channel name:
+  structured gross-up JE spec + draft-guarded status flip in ONE
+  main-process transaction — if the flip matches no row (concurrent
+  post), the JE rolls back with it, closing the race the unified
+  runTransaction path left open. Period gates (tax + fiscal) stay
+  renderer-side before the call, exactly as the production path ran
+  them; the PGlite fallback keeps the unified batch. **`hr/api.ts`
+  reaches ZERO desktop-reachable raw statements and leaves the
+  baseline** (second module file to fully clear, after
+  accounting/api.ts). E2e shim mirrors the handler sequentially.
+  Ceiling 310 → 309.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 83 passed (incl. the desktop gross-up spec case;
+  fallback booking tests unchanged) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.87.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

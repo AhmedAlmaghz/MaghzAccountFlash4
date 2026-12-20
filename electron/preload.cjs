@@ -303,6 +303,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     getCashBoxAccount: (payload) => ipcRenderer.invoke('db:rpc:hr.getCashBoxAccount', { ...payload, sessionToken }),
     getActiveEmployeeSalaries: (payload) => ipcRenderer.invoke('db:rpc:hr.getActiveEmployeeSalaries', { ...payload, sessionToken }),
     getLeaveProvisionBalance: (payload) => ipcRenderer.invoke('db:rpc:hr.getLeaveProvisionBalance', { ...payload, sessionToken }),
+    getPayrollRunTotals: (payload) => ipcRenderer.invoke('db:rpc:hr.getPayrollRunTotals', { ...payload, sessionToken }),
     getEndOfServices: (payload) => ipcRenderer.invoke('db:rpc:hr.getEndOfServices', { ...payload, sessionToken }),
     getEndOfServicesPaginated: (payload) => ipcRenderer.invoke('db:rpc:hr.getEndOfServicesPaginated', { ...payload, sessionToken }),
     createEndOfService: (payload) => ipcRenderer.invoke('db:rpc:hr.createEndOfService', { ...payload, sessionToken }),

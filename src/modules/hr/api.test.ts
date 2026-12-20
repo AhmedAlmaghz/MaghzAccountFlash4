@@ -975,6 +975,48 @@ describe('hrApi.postPayrollRun — atomic gross-up journal entry', () => {
     };
   }
 
+  it('Phase-74: desktop posting reads totals + books JE/flip via typed RPCs with the gross-up spec', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const ACC: Record<string, string> = {
+      default_salaries: 'acc-salaries', default_salaries_payable: 'acc-payable', default_payroll_deductions: 'acc-ded',
+    };
+    const resolveHrAccount = vi.fn(async (p: { functionKey: string }) => ({
+      success: true, rows: [{ id: ACC[p.functionKey] }],
+    }));
+    const getPayrollRunTotals = vi.fn(async () => ({
+      success: true,
+      rows: [{ run_number: 'PR-0001', status: 'draft', month: 8, year: 2026, gross: 507500, deductions: 27000, net: 480500 }],
+    }));
+    const postPayrollRun = vi.fn(async () => ({ success: true, rows: [{ id: 'run1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { resolveHrAccount, getPayrollRunTotals, postPayrollRun } },
+    });
+    try {
+      const res = await hrApi.postPayrollRun('run1', COMPANY_ID, 'user1');
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.runNumber).toBe('PR-0001');
+      expect(getPayrollRunTotals).toHaveBeenCalledWith({ id: 'run1' });
+      expect(postPayrollRun).toHaveBeenCalledTimes(1);
+      const sent = (postPayrollRun.mock.calls[0][0] as { id: string; je: { reference: string; date: string; totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number }> } });
+      expect(sent.id).toBe('run1');
+      expect(sent.je.reference).toBe('PR-0001');
+      expect(sent.je.date).toBe('2026-08-31');
+      expect(sent.je.totalAmount).toBe(507500);
+      expect(sent.je.entries[0]).toEqual(expect.objectContaining({ accountId: 'acc-salaries', debit: 507500, credit: 0 }));
+      expect(sent.je.entries[1]).toEqual(expect.objectContaining({ accountId: 'acc-payable', debit: 0, credit: 480500 }));
+      expect(sent.je.entries[2]).toEqual(expect.objectContaining({ accountId: 'acc-ded', debit: 0, credit: 27000 }));
+      // The totals read must not hit the raw adapter (period gates may).
+      const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+      expect(rawCalls.some((s) => s.includes('FROM payroll_runs pr'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
   it('books the gross-up JE and flips status in ONE transaction', async () => {
     const { adapter, txStatements } = postAdapter({ run_number: 'PR-0001', status: 'draft', gross: 507500, deductions: 27000, net: 480500 });
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
