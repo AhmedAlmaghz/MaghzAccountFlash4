@@ -2543,6 +2543,120 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-77: manufacturing.startWorkOrder — atomic material issue:
+  // stock ensure + movement + decrement per issued line, WIP JE from
+  // the structured spec (no balance enforcement: per-account credit
+  // rounding mirrors the renderer's builder exactly), FIFO layer
+  // decrements, and the in_progress flip — ONE main-process
+  // transaction replacing the renderer's runTransaction batch.
+  ipcMain.handle('db:rpc:manufacturing.startWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!Number.isFinite(Number(p.issuedCostTotal))) throw new Error('issuedCostTotal must be a finite number');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const issues = Array.isArray(p.issues) ? p.issues : [];
+      if (issues.length > 1000) throw new Error('issues out of range');
+      for (const i of issues) {
+        if (!UUID_RE.test(String(i?.materialId || ''))) throw new Error('issue materialId must be a uuid');
+        if (!UUID_RE.test(String(i?.warehouseId || ''))) throw new Error('issue warehouseId must be a uuid');
+        if (!Number.isFinite(Number(i.quantity)) || Number(i.quantity) <= 0) throw new Error('issue quantity must be positive');
+      }
+      const fifo = Array.isArray(p.fifo) ? p.fifo : [];
+      if (fifo.length > 10000) throw new Error('fifo out of range');
+      for (const f of fifo) {
+        if (!UUID_RE.test(String(f?.layerId || ''))) throw new Error('fifo layerId must be a uuid');
+        if (!Number.isFinite(Number(f.qty)) || Number(f.qty) < 0) throw new Error('fifo qty must be a non-negative number');
+      }
+      let je = null;
+      if (p.je) {
+        je = p.je;
+        if (!dayRe.test(String(je.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+        if (!Number.isFinite(Number(je.totalAmount))) throw new Error('je.totalAmount must be a finite number');
+        const entries = Array.isArray(je.entries) ? je.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error('je entry accountId must be a uuid');
+          if (!Number.isFinite(Number(e.debit)) || !Number.isFinite(Number(e.credit)) || Number(e.debit) < 0 || Number(e.credit) < 0) {
+            throw new Error('je entry amounts must be non-negative finite numbers');
+          }
+        }
+      }
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      for (const i of issues) {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(i.materialId), String(i.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, 'out', $4::numeric, $5, $6, $7)`,
+          [companyId, String(i.materialId), String(i.warehouseId), Number(i.quantity), p.orderNumber || String(p.id), 'صرف خامات لأمر تشغيل', p.userId ?? null],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity - $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(i.quantity), companyId, String(i.materialId), String(i.warehouseId)],
+        );
+      }
+
+      if (je) {
+        const rows = je.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(je.date), je.reference ?? null, je.description ?? null,
+            Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      }
+
+      await run(
+        `UPDATE work_orders SET status = 'in_progress', actual_start_date = CURRENT_DATE, wip_materials_cost = $3::numeric, updated_by = COALESCE($4::uuid, updated_by) WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, Number(p.issuedCostTotal) || 0, p.userId ? String(p.userId) : null],
+      );
+
+      for (const f of fifo) {
+        await run(
+          `UPDATE inventory_layers SET qty_remaining = qty_remaining - $1::numeric WHERE id = $2::uuid AND company_id = $3::uuid AND qty_remaining >= $1::numeric`,
+          [Number(f.qty) || 0, String(f.layerId), companyId],
+        );
+      }
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id), warehouse_id: p.defaultWarehouseId ?? null, issued_lines: issues.length }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -7967,6 +8081,48 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT 1 FROM work_orders WHERE company_id = $1::uuid AND batch_number = $2 LIMIT 1`,
       params: [session.user.companyId, String(p.batchNumber)],
+    }),
+  });
+
+  // Phase-77: startWorkOrder reads (consumptions with available stock,
+  // first warehouse, per-material issue warehouse resolution).
+  registerRpc('manufacturing.getStartConsumptions', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT c.material_id, c.planned_quantity, c.unit_cost,
+                   COALESCE(SUM(s.quantity), 0) AS available
+              FROM work_order_consumptions c
+              LEFT JOIN stock s ON s.product_id = c.material_id AND s.company_id = $2::uuid
+             WHERE c.work_order_id = $1::uuid
+             GROUP BY c.material_id, c.planned_quantity, c.unit_cost`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getFirstWarehouse', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.resolveIssueWarehouse', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.materialId || ''))) throw new Error('materialId must be a uuid');
+      if (p.preferredWarehouseId !== undefined && p.preferredWarehouseId !== null && !UUID_RE.test(String(p.preferredWarehouseId))) {
+        throw new Error('preferredWarehouseId must be a uuid');
+      }
+      if (!Number.isFinite(Number(p.quantity))) throw new Error('quantity must be a finite number');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(
+               (SELECT warehouse_id FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid AND quantity >= $4::numeric LIMIT 1),
+               (SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1)
+             ) AS warehouse_id`,
+      params: [session.user.companyId, String(p.materialId), p.preferredWarehouseId ? String(p.preferredWarehouseId) : null, Number(p.quantity)],
     }),
   });
 
