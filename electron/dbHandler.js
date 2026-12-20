@@ -3595,6 +3595,159 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-85: reports.getDashboardData — the dashboard's eight read
+  // groups in ONE main-process call (scalars as one row of subqueries;
+  // series/top-products/AR/cashflow/trend/category as row sets). SQL
+  // lifted verbatim from useDashboard.fetchDashboardData; assembly
+  // (CRM KPIs, aging buckets, trends) stays renderer-side.
+  ipcMain.handle('db:rpc:reports.getDashboardData', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      for (const f of ['from', 'to', 'trendFrom']) {
+        if (!dayRe.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      const monthly = p.monthly === true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(pool, sql, params);
+      };
+      const scalarsRes = await run(
+        `SELECT (SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) FROM sales_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND status != 'cancelled' AND deleted_at IS NULL) AS revenue,
+                (SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) FROM purchase_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND status != 'cancelled' AND deleted_at IS NULL) AS expenses,
+                (SELECT COUNT(*)::int FROM sales_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND deleted_at IS NULL) AS invoices_count,
+                (SELECT COUNT(*)::int FROM customers WHERE company_id = $1) AS customers_count,
+                (SELECT COUNT(*)::int FROM suppliers WHERE company_id = $1) AS suppliers_count,
+                (SELECT COUNT(*)::int FROM employees WHERE company_id = $1) AS employees_count,
+                (SELECT COUNT(*)::int FROM products WHERE company_id = $1 AND is_active = true) AS products_count,
+                (SELECT COUNT(*)::int FROM sales_invoices WHERE company_id = $1 AND status NOT IN ('paid', 'cancelled') AND deleted_at IS NULL AND due_date < CURRENT_DATE AND paid_amount < total_amount) AS overdue_count,
+                (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1 AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_count`,
+        [companyId, String(p.from), String(p.to)],
+      );
+      const seriesSql = monthly
+        ? `WITH months AS (
+             SELECT generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS m
+           )
+           SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
+                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
+                  COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+             FROM months
+             LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month' AND si.status != 'cancelled' AND si.deleted_at IS NULL
+             LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month' AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
+            GROUP BY months.m ORDER BY months.m`
+        : `WITH days AS (
+             SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+           )
+           SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
+                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
+                  COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+             FROM days
+             LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
+             LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
+            GROUP BY days.d ORDER BY days.d`;
+      const seriesRes = await run(seriesSql, [companyId, String(p.from), String(p.to)]);
+      const topRes = await run(
+        `SELECT p.name_ar AS name, COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS value
+           FROM products p
+           JOIN sales_invoice_lines sil ON sil.product_id = p.id
+           JOIN sales_invoices si ON sil.invoice_id = si.id
+          WHERE p.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.status != 'cancelled' AND si.deleted_at IS NULL
+          GROUP BY p.id, p.name_ar ORDER BY value DESC LIMIT 5`,
+        [companyId, String(p.from), String(p.to)],
+      );
+      const arCustomersRes = await run(
+        `SELECT id, name, phone, balance FROM customers WHERE company_id = $1`,
+        [companyId],
+      );
+      const arBucketsRes = await run(
+        `SELECT customer_id, date::text AS date, due_date::text AS due_date,
+                (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
+           FROM sales_invoices
+          WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
+          UNION ALL
+          SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
+            FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
+          UNION ALL
+          SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
+            FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+          UNION ALL
+          SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
+            FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`,
+        [companyId],
+      );
+      const cashSql = monthly
+        ? `WITH months AS (
+             SELECT generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS m
+           )
+           SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
+                  COALESCE(SUM(je.credit) FILTER (WHERE je.credit > 0), 0) AS inflow,
+                  COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
+             FROM months
+             LEFT JOIN journal_entries je ON je.company_id = $1
+                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
+             LEFT JOIN accounts a ON je.account_id = a.id
+                   AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
+            WHERE je.id IS NULL OR a.id IS NOT NULL
+            GROUP BY months.m ORDER BY months.m`
+        : `WITH days AS (
+             SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+           )
+           SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
+                  COALESCE(SUM(je.credit) FILTER (WHERE je.credit > 0), 0) AS inflow,
+                  COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
+             FROM days
+             LEFT JOIN journal_entries je ON je.company_id = $1
+                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
+             LEFT JOIN accounts a ON je.account_id = a.id
+                   AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
+            GROUP BY days.d ORDER BY days.d`;
+      const cashRes = await run(cashSql, [companyId, String(p.from), String(p.to)]);
+      const trendRes = await run(
+        `WITH days AS (
+           SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+         )
+         SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
+              COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS sales,
+              COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
+           FROM days
+           LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
+           LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
+          GROUP BY days.d ORDER BY days.d`,
+        [companyId, String(p.trendFrom), String(p.to)],
+      );
+      const catRes = await run(
+        `SELECT COALESCE(pc.name, 'غير مصنف') AS name,
+                COALESCE(SUM(s.quantity * p.cost_price), 0) AS value
+           FROM stock s
+           JOIN products p ON s.product_id = p.id
+           LEFT JOIN product_product_categories ppc ON ppc.product_id = p.id
+           LEFT JOIN product_categories pc ON ppc.category_id = pc.id
+          WHERE p.company_id = $1
+          GROUP BY pc.name ORDER BY value DESC LIMIT 6`,
+        [companyId],
+      );
+      return {
+        success: true,
+        data: {
+          scalars: scalarsRes.rows?.[0] || {},
+          series: seriesRes.rows || [],
+          topProducts: topRes.rows || [],
+          arCustomers: arCustomersRes.rows || [],
+          arBuckets: arBucketsRes.rows || [],
+          cashFlow: cashRes.rows || [],
+          salesTrend: trendRes.rows || [],
+          categoryShare: catRes.rows || [],
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -9409,6 +9562,50 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-86: sales posting reads (invoice draft snapshot, invoice
+  // lines, return draft snapshot, return lines, source-invoice head).
+  registerRpc('sales.getInvoiceForPostingSnapshot', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('sales.getInvoiceLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq, line_total
+              FROM sales_invoice_lines
+             WHERE invoice_id = $1
+               AND EXISTS (SELECT 1 FROM sales_invoices WHERE id = invoice_id AND company_id = $2::uuid)`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('sales.getReturnForPostingSnapshot', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sr.supplier_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, s.name as supplier_name FROM sales_returns sr LEFT JOIN customers s ON sr.customer_id = s.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('sales.getReturnLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT srl.product_id, COALESCE(NULLIF(srl.base_quantity, 0), srl.quantity) AS bq
+              FROM sales_return_lines srl
+              JOIN sales_returns sr ON sr.id = srl.return_id
+             WHERE srl.return_id = $1 AND sr.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
@@ -9805,19 +10002,56 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // sales.deleteCustomer
+  // sales.deleteCustomer — guard + delete in ONE main-process statement.
+  // The renderer's five-table reference probe cannot cross the raw-SQL tenant
+  // gate on desktop: unqualified `company_id = $2` predicates cannot be attributed
+  // to a table when several tenant tables appear in one statement, so the
+  // probe was rejected with "Cross-company access denied" and NO customer could
+  // be deleted — not even one with zero documents. The database fact is decided
+  // here instead, from one snapshot, exactly like inventory.deleteWarehouse /
+  // inventory.deleteProduct. The renderer keeps its probe only for PGlite.
   registerRpc('sales.deleteCustomer', {
     permission: 'sales.delete',
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT id::text FROM check_row), (SELECT id::text FROM del)`,
+        sql: `WITH refs AS (
+                SELECT source, count(*)::int AS count FROM (
+                  SELECT 'sales_invoices' AS source FROM sales_invoices si WHERE si.customer_id = $1::uuid AND si.company_id = $2::uuid
+                  UNION ALL SELECT 'quotations' FROM quotations q WHERE q.customer_id = $1::uuid AND q.company_id = $2::uuid
+                  UNION ALL SELECT 'sales_returns' FROM sales_returns sr WHERE sr.customer_id = $1::uuid AND sr.company_id = $2::uuid
+                  UNION ALL SELECT 'receipt_vouchers' FROM receipt_vouchers rv WHERE rv.customer_id = $1::uuid AND rv.company_id = $2::uuid
+                  UNION ALL SELECT 'pos_payments' FROM pos_payments pp JOIN sales_invoices si2 ON si2.id = pp.invoice_id AND si2.company_id = $2::uuid WHERE si2.customer_id = $1::uuid AND pp.company_id = $2::uuid
+                ) t GROUP BY source HAVING count(*) > 0 ORDER BY source
+              ), check_row AS (
+                SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)
+              ), del AS (
+                DELETE FROM customers c
+                 WHERE c.id = $1::uuid AND c.company_id = $2::uuid
+                   AND ($3::uuid IS NULL OR c.created_by = $3::uuid)
+                   AND NOT EXISTS (SELECT 1 FROM refs)
+                RETURNING c.id
+              )
+              SELECT (SELECT COALESCE(json_agg(json_build_object('source', source, 'count', count) ORDER BY source), '[]'::json) FROM refs) AS refs,
+                     (SELECT count(*) FROM check_row)::int AS found,
+                     (SELECT count(*) FROM del)::int AS deleted`,
         params: [String(p.id), session.user.companyId, ownerId],
       };
     },
-    paramCount: 3,
-    validate: (p) => {
-      if (!p.id) throw new Error('id required');
+    mapResult: (rows) => {
+      const r = rows && rows[0];
+      if (r && Number(r.deleted) === 0) {
+        if (Number(r.found) === 0) throw new Error('العميل غير موجود');
+        const list = Array.isArray(r.refs)
+          ? r.refs.map((x) => `${x.source}: ${x.count}`).join('، ')
+          : '';
+        throw new Error(`لا يمكن حذف العميل لوجود مستندات مسجّلة باسمه (${list}). عطّل العميل بدلاً من حذفه.`);
+      }
+      return rows;
     },
   });
 

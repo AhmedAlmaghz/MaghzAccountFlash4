@@ -2767,6 +2767,57 @@ fixed across the deterministic layers:
   (3, caught by the Phase-55 sweep). Tool count unchanged: 295.
   Version `0.97.0`.
 
+## 5ch. Phase-85 dashboard data migrated — useDashboard.ts reaches ZERO (2026-12-21)
+
+- **Slice of reports/dashboards/useDashboard.ts (18 → 0):** The
+  dashboard's eight read groups (period totals, master counts, the
+  monthly/daily revenue series, top products, AR aging buckets +
+  customer rows, cash-flow series, sales trend, category share)
+  migrated to ONE handler `reports.getDashboardData` — SQL lifted
+  verbatim into the main process, month/day variants chosen by a
+  `monthly` flag, the trend window passed in. The renderer keeps the
+  cache keys, the CRM KPI calls and the aging assembly
+  (`aggregateCustomerAging`) — identical mapping, zero data loss.
+  The fallback keeps the original ten raw queries; its month/day
+  ternaries were restructured into single awaited expressions
+  (scanner-fragmentation fix). **`useDashboard.ts` reaches ZERO
+  desktop-reachable raw statements and leaves the baseline.**
+  First `reports.*` surface on the preload. Ceiling 229 → 209
+  (18 dashboard statements removed + 2 migrated concurrently by the
+  AI-module session, verified by the gate sweep).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed (first sweep read 209 vs a
+  written 211 — the concurrent AI-session migration, CEILING pinned
+  to the verified sweep) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed in the combined run. Tool count
+  unchanged: 295. Version `0.98.0`.
+
+## 5ci. Phase-86 sales posting reads migrated — sales/api.ts reaches ZERO (2026-12-21)
+
+- **Slice of sales/api.ts (13 → 0):** `postInvoice` and `postReturn`
+  draft snapshots + posting-lines reads → four typed sales RPCs
+  (`sales.getInvoiceForPostingSnapshot` / `...LinesForPosting` /
+  `sales.getReturnForPostingSnapshot` / `...LinesForPosting`); the
+  return's source-invoice head reuses the invoice snapshot RPC.
+  Posting writes (JE + stock + flips + balances, built
+  renderer-side) stay on the unified transaction path — the
+  module's documented doctrine. The e2e shim + preload + adapter
+  surfaces gained the four channels (wiring gates caught the two
+  missed ones mid-phase, as designed); Phase-55's paramCount sweep
+  caught both snapshot channels' literal 3 (status = 'draft'
+  literal). **`sales/api.ts` reaches ZERO desktop-reachable raw
+  statements** (sixth module file to fully clear). Ceiling 209 →
+  198 (5 sales + 6 concurrently migrated by the AI-module session,
+  verified by the sweep).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/blind→0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed (CEILING pinned to the
+  verified sweep 198) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed (after the preload/shim/paramCount
+  fixes the gates themselves caught). Tool count unchanged: 295.
+  Version `0.99.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

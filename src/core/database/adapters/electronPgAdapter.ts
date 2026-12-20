@@ -22,6 +22,9 @@ export interface ElectronDB extends PreloadDB {
   // Typed RPC surface (Phase 4) — preferred over `_exec` for new code.
   // Each method sends a structured payload to a fixed SQL statement in
   // the main process; the renderer never composes SQL.
+  reports?: {
+    getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
+  };
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     searchAccounts(payload: { tokens: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -285,6 +288,10 @@ export interface ElectronDB extends PreloadDB {
   // transactions in the main process and take { data } payloads.
   sales?: {
     getCustomers(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getInvoiceForPostingSnapshot(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getInvoiceLinesForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnForPostingSnapshot(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnLinesForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomersPaginated(payload: { page: number; pageSize: number; isActive?: boolean | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getCustomerById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getLastPartyPrice(payload: { customerId: string; productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

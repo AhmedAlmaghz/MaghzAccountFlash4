@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { cachedPromise, invalidateQueryCache } from '@/core/utils/queryCache';
 import { localDateString, parseLocalDate } from '@/core/utils/date';
 import type { DbAdapter } from '@/core/database/adapters/types';
@@ -201,6 +201,110 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const durationMs = range.to.getTime() - range.from.getTime();
   const days = Math.max(1, Math.ceil(durationMs / (1000 * 60 * 60 * 24)));
 
+  // Phase-85: one typed dashboard read on desktop (all eight SQL
+  // sections main-side); CRM KPIs + assembly below are shared logic
+  // duplicated only at the return, mirroring the fallback's mapping.
+  if (isElectronPg()) {
+    const surface = typeof window !== 'undefined' ? window.electronDB?.reports : undefined;
+    if (!surface?.getDashboardData) throw new Error('RPC unavailable');
+    const trendDays = Math.min(30, days);
+    const trendFrom = new Date(range.to);
+    trendFrom.setDate(trendFrom.getDate() - trendDays + 1);
+    const res = await surface.getDashboardData({
+      from: fromStr, to: toStr, trendFrom: formatDate(trendFrom), monthly: days > 60,
+    });
+    if (!res.success || !res.data) throw new Error(res.error || 'Dashboard read failed');
+    const d = res.data as Record<string, unknown>;
+    const scalars = (d.scalars || {}) as Record<string, unknown>;
+    const totalRevenue = toNum(scalars.revenue);
+    const totalExpenses = toNum(scalars.expenses);
+    const crmDashRes = await crmApi.getCrmDashboardKpis(companyId);
+    const crmDash = (crmDashRes.success && crmDashRes.data) ? (crmDashRes.data as Record<string, unknown>) : {};
+    const crmLeadsCount = toNum(crmDash.leads_total);
+    const crmOpportunitiesCount = toNum(crmDash.open_opportunities);
+    const crmPipelineValue = toNum(crmDash.pipeline_value);
+    const crmConversionRate = crmLeadsCount > 0 ? Math.round((crmOpportunitiesCount / crmLeadsCount) * 100) : 0;
+    const crmWonDealsCount = toNum(crmDash.won_count);
+    const crmLostDealsCount = toNum(crmDash.lost_count);
+    const crmAvgDealValue = toNum(crmDash.avg_won_value);
+    const stageBreakdownRes = await crmApi.getOpportunityStageBreakdown(companyId);
+    const pipelineByStage: DashboardData['pipelineByStage'] = (stageBreakdownRes.success && stageBreakdownRes.data
+      ? (stageBreakdownRes.data as Record<string, unknown>[]).map((r) => ({
+          stage: String(r.stage),
+          value: toNum(r.value),
+          count: toNum(r.cnt),
+        }))
+      : []);
+    const monthlyRevenue: DashboardData['monthlyRevenue'] = ((d.series || []) as Array<Record<string, unknown>>).map((r) => ({
+      month: String(r.month ?? r.day ?? ''),
+      revenue: toNum(r.revenue),
+      expenses: toNum(r.expenses),
+    }));
+    const topProducts: DashboardData['topProducts'] = ((d.topProducts || []) as Array<Record<string, unknown>>).map((r) => ({
+      name: String(r.name || ''),
+      value: toNum(r.value),
+    }));
+    const customerAgingList: CustomerAging[] = aggregateCustomerAging(
+      parseOutstandingRows({ rows: (d.arBuckets || []) as unknown[] }),
+      toStr,
+      ((d.arCustomers || []) as Array<Record<string, unknown>>).map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        phone: String(r.phone || ''),
+        balance: toNum(r.balance),
+      })),
+    );
+    const arAging: DashboardData['arAging'] = [
+      { range: 'Current', amount: customerAgingList.reduce((s, c) => s + c.bucketCurrent, 0) },
+      { range: '0-30', amount: customerAgingList.reduce((s, c) => s + c.bucket0to30, 0) },
+      { range: '31-60', amount: customerAgingList.reduce((s, c) => s + c.bucket31to60, 0) },
+      { range: '61-90', amount: customerAgingList.reduce((s, c) => s + c.bucket61to90, 0) },
+      { range: '90+', amount: customerAgingList.reduce((s, c) => s + c.bucket90plus, 0) },
+    ];
+    const cashFlow: DashboardData['cashFlow'] = ((d.cashFlow || []) as Array<Record<string, unknown>>).map((r) => ({
+      month: String(r.month ?? r.day ?? ''),
+      inflow: toNum(r.inflow),
+      outflow: toNum(r.outflow),
+    }));
+    const salesTrend: DashboardData['salesTrend'] = ((d.salesTrend || []) as Array<Record<string, unknown>>).map((r) => ({
+      date: String(r.day),
+      sales: toNum(r.sales),
+      purchases: toNum(r.purchases),
+    }));
+    const profitTrend: DashboardData['profitTrend'] = salesTrend.map((t) => ({ date: t.date, profit: t.sales - t.purchases }));
+    const categoryShare: DashboardData['categoryShare'] = ((d.categoryShare || []) as Array<Record<string, unknown>>).map((r) => ({
+      name: String(r.name || 'غير مصنف'),
+      value: toNum(r.value),
+    }));
+    return {
+      totalRevenue,
+      totalExpenses,
+      netProfit: totalRevenue - totalExpenses,
+      invoicesCount: toNum(scalars.invoices_count),
+      productsCount: toNum(scalars.products_count),
+      customersCount: toNum(scalars.customers_count),
+      suppliersCount: toNum(scalars.suppliers_count),
+      employeesCount: toNum(scalars.employees_count),
+      lowStockCount: toNum(scalars.low_stock_count),
+      overdueInvoicesCount: toNum(scalars.overdue_count),
+      crmLeadsCount,
+      crmOpportunitiesCount,
+      crmPipelineValue,
+      crmConversionRate,
+      crmWonDealsCount,
+      crmLostDealsCount,
+      crmAvgDealValue,
+      pipelineByStage,
+      monthlyRevenue,
+      topProducts,
+      arAging,
+      cashFlow,
+      salesTrend,
+      profitTrend,
+      categoryShare,
+    };
+  }
+
   // 1. Period totals (revenue, expenses, profit)
   const [revResult, expResult, invResult] = await Promise.all([
     adapter.query<{ revenue: string | number }>(
@@ -283,59 +387,49 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   // 3. Monthly revenue (only when period spans >60 days, otherwise daily)
   const showMonthly = days > 60;
   const monthlyRevenue: DashboardData['monthlyRevenue'] = [];
-  if (showMonthly) {
-    const monthRes = await adapter.query<{ month: string; revenue: string | number; expenses: string | number }>(
-      `WITH months AS (
-         SELECT generate_series(
-           date_trunc('month', $2::date),
-           date_trunc('month', $3::date),
-           '1 month'::interval
-         ) AS m
-       )
-       SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
-              COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-              COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
-         FROM months
-         LEFT JOIN sales_invoices si ON si.company_id = $1
-               AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month'
-               AND si.status != 'cancelled' AND si.deleted_at IS NULL
-          LEFT JOIN purchase_invoices pi ON pi.company_id = $1
-               AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month'
-               AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-        GROUP BY months.m
-        ORDER BY months.m`,
-      [companyId, fromStr, toStr],
-    );
-    for (const r of monthRes.rows || []) {
-      monthlyRevenue.push({
-        month: String(r.month),
-        revenue: toNum(r.revenue),
-        expenses: toNum(r.expenses),
-      });
-    }
-  } else {
-    const dayRes = await adapter.query<{ day: string; revenue: string | number; expenses: string | number }>(
-      `WITH days AS (
-         SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
-       )
-       SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
-              COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-              COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
-         FROM days
-         LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
-         LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-        GROUP BY days.d
-        ORDER BY days.d`,
-      [companyId, fromStr, toStr],
-    );
-    for (const r of dayRes.rows || []) {
-      monthlyRevenue.push({
-        month: String(r.day),
-        revenue: toNum(r.revenue),
-        expenses: toNum(r.expenses),
-      });
-    }
-  }
+  const seriesRes = await (showMonthly
+    ? adapter.query<{ month: string; revenue: string | number; expenses: string | number }>(
+        `WITH months AS (
+           SELECT generate_series(
+             date_trunc('month', $2::date),
+             date_trunc('month', $3::date),
+             '1 month'::interval
+           ) AS m
+         )
+         SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
+                COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+           FROM months
+           LEFT JOIN sales_invoices si ON si.company_id = $1
+                 AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month'
+                 AND si.status != 'cancelled' AND si.deleted_at IS NULL
+            LEFT JOIN purchase_invoices pi ON pi.company_id = $1
+                 AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month'
+                 AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
+          GROUP BY months.m
+          ORDER BY months.m`,
+        [companyId, fromStr, toStr],
+      )
+    : adapter.query<{ day: string; revenue: string | number; expenses: string | number }>(
+        `WITH days AS (
+           SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+         )
+         SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
+                COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+           FROM days
+           LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
+           LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
+          GROUP BY days.d
+          ORDER BY days.d`,
+        [companyId, fromStr, toStr],
+      ));
+  const seriesRows = (seriesRes.rows || []) as Array<Record<string, unknown>>;
+  monthlyRevenue.push(...seriesRows.map((r) => ({
+    month: String(r.month ?? r.day ?? ''),
+    revenue: toNum(r.revenue),
+    expenses: toNum(r.expenses),
+  })));
 
   // 4. Top products (top 5 by sales)
   const topProdResult = await adapter.query<{ name: string; value: string | number }>(
@@ -388,8 +482,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
 
   // 6. Cash flow (cash accounts: codes 111* or 112*) — monthly or daily
   const cashFlow: DashboardData['cashFlow'] = [];
-  if (showMonthly) {
-    const cfRes = await adapter.query<{ month: string; inflow: string | number; outflow: string | number }>(
+  const cfRes = await (showMonthly
+    ? adapter.query<{ month: string; inflow: string | number; outflow: string | number }>(
       `WITH months AS (
          SELECT generate_series(
            date_trunc('month', $2::date),
@@ -409,12 +503,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
          GROUP BY months.m
          ORDER BY months.m`,
        [companyId, fromStr, toStr],
-     );
-     for (const r of cfRes.rows || []) {
-       cashFlow.push({ month: String(r.month), inflow: toNum(r.inflow), outflow: toNum(r.outflow) });
-     }
-   } else {
-     const cfRes = await adapter.query<{ day: string; inflow: string | number; outflow: string | number }>(
+     )
+    : adapter.query<{ day: string; inflow: string | number; outflow: string | number }>(
        `WITH days AS (
           SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
         )
@@ -429,11 +519,9 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
         GROUP BY days.d
         ORDER BY days.d`,
       [companyId, fromStr, toStr],
-    );
-    for (const r of cfRes.rows || []) {
-      cashFlow.push({ month: String(r.day), inflow: toNum(r.inflow), outflow: toNum(r.outflow) });
-    }
-  }
+    ));
+  const cfRows = (cfRes.rows || []) as Array<Record<string, unknown>>;
+  cashFlow.push(...cfRows.map((r) => ({ month: String(r.month ?? r.day ?? ''), inflow: toNum(r.inflow), outflow: toNum(r.outflow) })));
 
   // 7. Sales trend (daily, last min(30, days) days)
   const trendDays = Math.min(30, days);

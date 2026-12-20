@@ -120,6 +120,9 @@ contextBridge.exposeInMainWorld('electronDB', {
   // Preferred over `_exec`. The renderer sends structured payloads — the
   // main process composes and authorizes the SQL. Each method is bound
   // to a fixed SQL statement and reuses the same auth/RBAC surface.
+  reports: {
+    getDashboardData: (payload) => ipcRenderer.invoke('db:rpc:reports.getDashboardData', { ...payload, sessionToken }),
+  },
   accounting: {
     getAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.getAccounts', { ...payload, sessionToken }),
     searchAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.searchAccounts', { ...payload, sessionToken }),
@@ -370,6 +373,10 @@ contextBridge.exposeInMainWorld('electronDB', {
     getCustomerStatement: (payload) => ipcRenderer.invoke('db:rpc:sales.getCustomerStatement', { ...payload, sessionToken }),
     getCustomerArAging: (payload) => ipcRenderer.invoke('db:rpc:sales.getCustomerArAging', { ...payload, sessionToken }),
     getInvoices: (payload) => ipcRenderer.invoke('db:rpc:sales.getInvoices', { ...payload, sessionToken }),
+    getInvoiceForPostingSnapshot: (payload) => ipcRenderer.invoke('db:rpc:sales.getInvoiceForPostingSnapshot', { ...payload, sessionToken }),
+    getInvoiceLinesForPosting: (payload) => ipcRenderer.invoke('db:rpc:sales.getInvoiceLinesForPosting', { ...payload, sessionToken }),
+    getReturnForPostingSnapshot: (payload) => ipcRenderer.invoke('db:rpc:sales.getReturnForPostingSnapshot', { ...payload, sessionToken }),
+    getReturnLinesForPosting: (payload) => ipcRenderer.invoke('db:rpc:sales.getReturnLinesForPosting', { ...payload, sessionToken }),
     getOutstandingInvoicesForCustomer: (payload) => ipcRenderer.invoke('db:rpc:sales.getOutstandingInvoicesForCustomer', { ...payload, sessionToken }),
     getPostedInvoicesWithLines: (payload) => ipcRenderer.invoke('db:rpc:sales.getPostedInvoicesWithLines', { ...payload, sessionToken }),
     getInvoicesPaginated: (payload) => ipcRenderer.invoke('db:rpc:sales.getInvoicesPaginated', { ...payload, sessionToken }),

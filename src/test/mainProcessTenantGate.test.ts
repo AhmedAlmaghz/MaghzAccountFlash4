@@ -160,4 +160,25 @@ describe('main-process RPC keeps a tenant guard (dbHandler)', () => {
       expect(reason.length, `${channel} needs a reason`).toBeGreaterThan(15);
     }
   });
+
+  // A customer with zero documents used to be undeletable on desktop: the
+  // renderer's multi-table guard probe was refused by the raw-SQL tenant gate.
+  // The fact now lives in this RPC, so the channel itself must keep the guard.
+  it('sales.deleteCustomer resolves references and deletes in one scoped RPC', () => {
+    const channel = channels.find((c) => c.channel === 'sales.deleteCustomer');
+    expect(channel, 'sales.deleteCustomer is parsed').toBeDefined();
+    expect(channel!.hasSessionCompany).toBe(true);
+
+    const start = SRC.indexOf("registerRpc('sales.deleteCustomer'");
+    expect(start, 'sales.deleteCustomer handler exists').toBeGreaterThan(-1);
+    const next = SRC.indexOf('registerRpc(', start + 10);
+    const body = SRC.slice(start, next > 0 ? next : undefined);
+    expect(body).toMatch(/WITH refs AS/);
+    for (const table of ['sales_invoices', 'quotations', 'sales_returns', 'receipt_vouchers', 'pos_payments']) {
+      expect(body, `${table} is guarded`).toContain(table);
+    }
+    expect(body).toMatch(/NOT EXISTS \(SELECT 1 FROM refs\)/);
+    expect(body).toMatch(/mapResult/);
+    expect(body).toMatch(/عطّل العميل/);
+  });
 });
