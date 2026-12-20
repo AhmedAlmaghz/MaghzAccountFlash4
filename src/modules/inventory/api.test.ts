@@ -6,7 +6,7 @@ vi.mock('@/core/database/adapters', () => ({
 }));
 
 import { inventoryApi } from './api';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 
 function makeMockAdapter(
   queryImpl: (sql: string, params: unknown[]) => Promise<{ success: boolean; rows?: unknown[]; error?: string }>,
@@ -528,5 +528,193 @@ describe('inventoryApi product units — flag clearing is atomic (Phase 82c on t
     expect(batch).toHaveLength(2);
     expect(batch[0].sql).toMatch(/SET is_default_sale = false/);
     expect(batch[1].sql).toMatch(/UPDATE product_units SET .*factor/);
+  });
+});
+
+describe('inventoryApi desktop reads/writes (Phase-80)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('getProductsForSelect: desktop reads via ONE typed RPC with clamped limit', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getProductsForSelect = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: PRODUCT_ID, company_id: COMPANY_ID, code: 'P1', name_ar: 'منتج' }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { getProductsForSelect } },
+    });
+    try {
+      const res = await inventoryApi.getProductsForSelect(COMPANY_ID, { search: 'منتج', limit: 500 });
+      expect(res.success).toBe(true);
+      expect(getProductsForSelect).toHaveBeenCalledWith({ search: 'منتج', isActive: undefined, productTypeId: undefined, limit: 100 });
+      expect(res.data?.[0]?.id).toBe(PRODUCT_ID);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('getInventoryKpis: desktop aggregates in ONE RPC call', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getInventoryKpisAggregates = vi.fn(async () => ({
+      success: true,
+      rows: [{ stock_value: 12345, low_stock_items: 3, warehouse_count: 2, stock_movements_count: 99 }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { getInventoryKpisAggregates } },
+    });
+    try {
+      const res = await inventoryApi.getInventoryKpis(COMPANY_ID);
+      expect(res.success).toBe(true);
+      expect(res.data).toEqual({ stockValue: 12345, lowStockItems: 3, warehouseCount: 2, stockMovementsCount: 99 });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('createWarehouse: desktop insert via typed RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createWarehouse = vi.fn(async () => ({ success: true, rows: [{ id: 'wh-9' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { createWarehouse } },
+    });
+    try {
+      const res = await inventoryApi.createWarehouse({
+        companyId: COMPANY_ID, name: 'Main', code: 'WH1',
+      } as never);
+      expect(res.success).toBe(true);
+      expect(res.id).toBe('wh-9');
+      expect(createWarehouse).toHaveBeenCalledWith({ name: 'Main', code: 'WH1', branchId: null, isActive: true });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-81: createStockTransfer desktop sends header+lines in ONE RPC (empty lines refused pre-call)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createStockTransfer = vi.fn(async () => ({ success: true, rows: [{ id: 'tr-1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { createStockTransfer } },
+    });
+    const W1 = '55555555-5555-4555-8555-555555555555';
+    const W2 = '66666666-6666-4666-8666-666666666666';
+    try {
+      const empty = await inventoryApi.createStockTransfer({
+        companyId: COMPANY_ID, fromWarehouseId: W1, toWarehouseId: W2, date: '2026-06-01', lines: [],
+      } as never);
+      expect(empty.success).toBe(false);
+      expect(createStockTransfer).not.toHaveBeenCalled();
+      const res = await inventoryApi.createStockTransfer({
+        companyId: COMPANY_ID, fromWarehouseId: W1, toWarehouseId: W2, date: '2026-06-01',
+        lines: [{ productId: PRODUCT_ID, quantity: 5 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.id).toBe('tr-1');
+      const sent = (createStockTransfer.mock.calls[0][0] as { header: Record<string, unknown>; lines: unknown[] });
+      expect(sent.header.fromWarehouseId).toBe(W1);
+      expect(sent.lines).toEqual([{ productId: PRODUCT_ID, quantity: 5 }]);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-81: getStockTransferLines desktop reads via typed RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getStockTransferLines = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: 'l1', product_id: PRODUCT_ID, quantity: 5, product_name: 'منتج' }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { getStockTransferLines } },
+    });
+    const TR_ID = '77777777-7777-4777-8777-777777777777';
+    try {
+      const res = await inventoryApi.getStockTransferLines(TR_ID, COMPANY_ID);
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.data?.[0]?.productId).toBe(PRODUCT_ID);
+      expect(getStockTransferLines).toHaveBeenCalledWith({ transferId: TR_ID });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-82: updateProduct desktop sends header + categoryIds + sync in ONE RPC and maps warnings', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const updateProduct = vi.fn(async () => ({
+      success: true,
+      rows: [{ warnings: ['تعذّر تحديث التصنيفات: boom'] }],
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { updateProduct } },
+    });
+    try {
+      const res = await inventoryApi.updateProduct(PRODUCT_ID, COMPANY_ID, UNIT_ROW_ID, {
+        nameAr: 'جديد', costPrice: 12, categoryIds: ['cat-1'],
+      } as never);
+      expect(res.success).toBe(true);
+      expect(res.warning).toContain('تعذّر تحديث التصنيفات');
+      const sent = (updateProduct.mock.calls[0][0] as { header: Record<string, unknown>; categoryIds: unknown; sync: Record<string, unknown> });
+      expect(sent.header.nameAr).toBe('جديد');
+      expect(sent.header.costPrice).toBe(12);
+      expect(sent.categoryIds).toEqual(['cat-1']);
+      expect(sent.sync).toEqual({ costPrice: 12 });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-82: createInventoryTransaction desktop sends signed delta in ONE RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createInventoryTransaction = vi.fn(async () => ({ success: true, rows: [{ id: 'mov-1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { inventory: { createInventoryTransaction } },
+    });
+    try {
+      const res = await inventoryApi.createInventoryTransaction({
+        companyId: COMPANY_ID, type: 'in', productId: PRODUCT_ID,
+        warehouseId: UNIT_ID, quantity: 7, date: '2026-06-01',
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.id).toBe('mov-1');
+      const sent = (createInventoryTransaction.mock.calls[0][0] as Record<string, unknown>);
+      expect(sent.delta).toBe(7);
+      expect(sent.quantity).toBe(7);
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });

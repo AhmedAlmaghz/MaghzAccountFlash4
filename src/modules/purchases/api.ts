@@ -481,6 +481,8 @@ export const purchasesApi = {
           isActive: supplierData.isActive,
         });
         result = { success: rpc.success, rows: rpc.rows, error: rpc.error };
+        // Phase-83: fail fast here (the shared tail only runs on success).
+        if (!rpc.success) return { success: false, error: rpc.error };
       } else {
         const adapter = await getDbAdapter();
         result = await adapter.query(
@@ -1156,14 +1158,25 @@ export const purchasesApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const check = await adapter.query(
-        'SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL',
-        [id, companyId, 'draft']
-      );
-      if (!check.success || !check.rows?.[0]) {
-        return { success: false, error: 'Invoice not found or not in draft status' };
+      // Phase-83: draft snapshot via existing getInvoiceById RPC on desktop.
+      let inv: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokePurchasesRpc('getInvoiceById', { id });
+        const row = r.success ? r.rows?.[0] : undefined;
+        if (!row || String(row.status) !== 'draft') {
+          return { success: false, error: 'Invoice not found or not in draft status' };
+        }
+        inv = row as Record<string, unknown>;
+      } else {
+        const check = await adapter.query(
+          'SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL',
+          [id, companyId, 'draft']
+        );
+        if (!check.success || !check.rows?.[0]) {
+          return { success: false, error: 'Invoice not found or not in draft status' };
+        }
+        inv = check.rows[0] as Record<string, unknown>;
       }
-      const inv = check.rows[0] as Record<string, unknown>;
       // Phase 3: closed/filing tax periods are immutable (see sales/api.ts).
       const { assertPeriodOpen } = await import('@/modules/tax/engine');
       const periodGate = await assertPeriodOpen(companyId, toDateString(inv.date) || '', adapter);
@@ -1209,13 +1222,22 @@ export const purchasesApi = {
         totalAmount
       );
       const method = await getValuationMethod(companyId, adapter);
-      const purchLinesRes = await adapter.query(
-        `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq, line_total
-           FROM purchase_invoice_lines WHERE invoice_id = $1`,
-        [id]
-      );
-      if (!purchLinesRes.success) return { success: false, error: purchLinesRes.error };
-      const purchItems = ((purchLinesRes.rows || []) as Record<string, unknown>[]).map((r) => ({
+      // Phase-83: posting lines via typed RPC on desktop.
+      let purchRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokePurchasesRpc('getInvoiceLinesForPosting', { id });
+        if (!r.success) return { success: false, error: r.error };
+        purchRows = r.rows || [];
+      } else {
+        const purchLinesRes = await adapter.query(
+          `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq, line_total
+             FROM purchase_invoice_lines WHERE invoice_id = $1`,
+          [id]
+        );
+        if (!purchLinesRes.success) return { success: false, error: purchLinesRes.error };
+        purchRows = (purchLinesRes.rows || []) as Array<Record<string, unknown>>;
+      }
+      const purchItems = purchRows.map((r) => ({
         productId: String(r.product_id),
         baseQty: Number(r.bq) || 0,
         lineTotal: Number(r.line_total) || 0,
@@ -1542,6 +1564,30 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       const orderId = crypto.randomUUID();
+      // Phase-83: typed atomic creation on desktop (header + lines).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.createOrder) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.createOrder({
+          id: orderId,
+          userId: safeUserId(_userId),
+          header: {
+            orderNumber: data.orderNumber, supplierId: data.supplierId, date: data.date,
+            expectedDate: data.expectedDate, totalAmount: data.totalAmount, status: data.status,
+            paymentType: data.paymentType || 'credit', cashBoxId: data.cashBoxId || null,
+            notes: data.notes, reference: data.reference || null,
+          },
+          lines: (data.lines || []).map((line) => {
+            const usnap = snapshotLineUnit(line);
+            return {
+              productId: line.productId, quantity: line.quantity, unitPrice: line.unitPrice,
+              lineTotal: line.lineTotal, unitId: usnap.unitId, unitFactor: usnap.unitFactor, baseQuantity: usnap.baseQuantity,
+            };
+          }),
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error };
+        return { success: true, id: String(res.rows[0].id) };
+      }
       const params: unknown[] = [orderId, data.companyId, data.orderNumber, data.supplierId, data.date, data.expectedDate, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, safeUserId(_userId), safeUserId(_userId), data.reference || null];
       let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
       if (data.lines?.length) {
@@ -1569,6 +1615,35 @@ export const purchasesApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-83: typed OCC update on desktop (no-op when nothing changed).
+      if (isElectronPg()) {
+        const hasChanges = data.supplierId !== undefined || data.date !== undefined || data.expectedDate !== undefined
+          || data.totalAmount !== undefined || data.status !== undefined || data.paymentType !== undefined
+          || data.cashBoxId !== undefined || data.reference !== undefined || data.notes !== undefined;
+        if (!hasChanges) return { success: true };
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.updateOrder) return { success: false, error: 'RPC unavailable' };
+        const fields: Record<string, unknown> = {};
+        if (data.supplierId !== undefined) fields.supplierId = data.supplierId;
+        if (data.date !== undefined) fields.date = data.date;
+        if (data.expectedDate !== undefined) fields.expectedDate = data.expectedDate;
+        if (data.totalAmount !== undefined) fields.totalAmount = data.totalAmount;
+        if (data.status !== undefined) fields.status = data.status;
+        if (data.paymentType !== undefined) fields.paymentType = data.paymentType;
+        if (data.cashBoxId !== undefined) fields.cashBoxId = data.cashBoxId || null;
+        if (data.reference !== undefined) fields.reference = data.reference || null;
+        if (data.notes !== undefined) fields.notes = data.notes;
+        const res = await surface.updateOrder({
+          id, fields, updatedBy: safeUserId(_userId),
+          expectedVersion: (data as { expectedVersion?: number }).expectedVersion ?? null,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        if (res.rows?.length) return { success: true };
+        const existsRes = await invokePurchasesRpc('getOrderById', { id });
+        return existsRes.success && existsRes.rows?.length
+          ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+          : { success: false, error: 'Order not found' };
+      }
       const adapter = await getDbAdapter();
       const fields: string[] = [];
       const values: unknown[] = [];
@@ -1611,6 +1686,13 @@ export const purchasesApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-83: typed transaction on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.deleteOrder) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.deleteOrder({ id });
+        return { success: res.success, error: res.error };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.transaction([
         { sql: 'DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)', params: [id, companyId] },
@@ -1642,12 +1724,22 @@ export const purchasesApi = {
       // Claim the order BEFORE consuming a document number. The conditional
       // UPDATE ... RETURNING is the mutual exclusion: a second conversion
       // finds status='invoiced' and gets zero rows.
-      const claim = await adapter.query<{ id: string }>(
-        `UPDATE purchase_orders SET status = 'invoiced', updated_by = $3::uuid, updated_at = NOW()
-          WHERE id = $1::uuid AND company_id = $2::uuid AND status = ANY($4::text[])
-          RETURNING id`,
-        [orderId, companyId, safeUserId(_userId), [...CONVERTIBLE]]
-      );
+      // Phase-83: claim via typed RPC on desktop.
+      let claim: { success: boolean; rows?: Array<{ id: string }>; error?: string };
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.claimOrderForConversion) return { success: false, error: 'RPC unavailable' };
+        claim = await surface.claimOrderForConversion({
+          id: orderId, updatedBy: safeUserId(_userId), statuses: [...CONVERTIBLE],
+        }) as { success: boolean; rows?: Array<{ id: string }>; error?: string };
+      } else {
+        claim = await adapter.query<{ id: string }>(
+          `UPDATE purchase_orders SET status = 'invoiced', updated_by = $3::uuid, updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $2::uuid AND status = ANY($4::text[])
+            RETURNING id`,
+          [orderId, companyId, safeUserId(_userId), [...CONVERTIBLE]]
+        );
+      }
       if (!claim.success || !claim.rows || claim.rows.length === 0) {
         return { success: false, error: `تعذّر حجز أمر الشراء ${order.data.orderNumber} — قد يكون محوّلاً بالفعل أو معدّلاً بالتزامن` };
       }
@@ -1693,12 +1785,22 @@ export const purchasesApi = {
         // an order is never un-claimed behind a real invoice. A failed release
         // is reported, never swallowed: the order would stay 'invoiced' with no
         // invoice behind it and could never be converted again.
-        const rel = await adapter.query(
-          `UPDATE purchase_orders SET status = $3, updated_at = NOW()
-            WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
-              AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
-          [orderId, companyId, previousStatus]
-        );
+        // Phase-83: release via typed RPC on desktop.
+        let rel: { success: boolean; error?: string };
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+          if (!surface?.releaseOrderClaim) {
+            return { success: false, error: `${createResult.error || 'تعذّر إنشاء فاتورة الشراء'} — تعذّر تحرير أمر الشراء من حالة «محوّل»؛ راجع حالته يدوياً قبل إعادة المحاولة.` };
+          }
+          rel = await surface.releaseOrderClaim({ id: orderId, previousStatus }) as { success: boolean; error?: string };
+        } else {
+          rel = await adapter.query(
+            `UPDATE purchase_orders SET status = $3, updated_at = NOW()
+              WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
+                AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
+            [orderId, companyId, previousStatus]
+          );
+        }
         if (!rel.success) {
           return { success: false, error: `${createResult.error || 'تعذّر إنشاء فاتورة الشراء'} — تعذّر تحرير أمر الشراء من حالة «محوّل»؛ راجع حالته يدوياً قبل إعادة المحاولة.` };
         }
@@ -1854,6 +1956,34 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       const returnId = crypto.randomUUID();
+      // Phase-84: typed atomic creation on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.createReturn) return { success: false, error: 'RPC unavailable' };
+        const prRateD = Number(data.exchangeRate) > 0 ? Number(data.exchangeRate) : 1;
+        const prBaseD = data.baseCurrencyAmount !== undefined ? Number(data.baseCurrencyAmount) : Number(data.totalAmount) * prRateD;
+        const res = await surface.createReturn({
+          id: returnId,
+          userId: safeUserId(_userId),
+          header: {
+            returnNumber: data.returnNumber, invoiceId: data.invoiceId || null, supplierId: data.supplierId,
+            date: data.date, subtotal: data.subtotal, vatAmount: data.vatAmount, totalAmount: data.totalAmount,
+            status: data.status, paymentType: data.paymentType || 'credit', cashBoxId: data.cashBoxId || null,
+            notes: data.notes, reason: data.reason, reference: data.reference || null,
+            currencyCode: data.currencyCode || 'YER', exchangeRate: prRateD, baseCurrencyAmount: prBaseD,
+          },
+          lines: (data.lines || []).map((line) => {
+            const usnap = snapshotLineUnit(line);
+            return {
+              productId: line.productId, description: line.description ?? null, quantity: line.quantity,
+              unitPrice: line.unitPrice, lineTotal: line.lineTotal,
+              unitId: usnap.unitId, unitFactor: usnap.unitFactor, baseQuantity: usnap.baseQuantity,
+            };
+          }),
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error };
+        return { success: true, id: String(res.rows[0].id) };
+      }
       const prRate = Number(data.exchangeRate) > 0 ? Number(data.exchangeRate) : 1;
       const prBase = data.baseCurrencyAmount !== undefined ? Number(data.baseCurrencyAmount) : Number(data.totalAmount) * prRate;
       const params: unknown[] = [returnId, data.companyId, data.returnNumber, data.invoiceId || null, data.supplierId, data.date, data.subtotal, data.vatAmount, data.totalAmount, data.status, data.paymentType || 'credit', data.cashBoxId || null, data.notes, data.reason, safeUserId(_userId), safeUserId(_userId), data.reference || null, data.currencyCode || 'YER', prRate, prBase];
@@ -1891,16 +2021,57 @@ export const purchasesApi = {
       // sales.updateReturn) — editing money on a posted return corrupts the
       // standing JE/stock/balance just as badly as flipping its status.
       if (data.status !== undefined || (data as { lines?: unknown }).lines !== undefined || data.totalAmount !== undefined || data.subtotal !== undefined || data.vatAmount !== undefined) {
-        const cur = await adapter.query<{ status: string }>(
-          `SELECT status FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid`,
-          [id, companyId]
-        );
-        if (!cur.success) return { success: false, error: cur.error };
-        const curStatus = String(cur.rows?.[0]?.status ?? '');
+        // Phase-83: status guard read via existing getReturnById RPC on desktop.
+        let curStatus = '';
+        if (isElectronPg()) {
+          const r = await invokePurchasesRpc('getReturnById', { id });
+          if (!r.success) return { success: false, error: r.error };
+          curStatus = String(r.rows?.[0]?.status ?? '');
+        } else {
+          const cur = await adapter.query<{ status: string }>(
+            `SELECT status FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid`,
+            [id, companyId]
+          );
+          if (!cur.success) return { success: false, error: cur.error };
+          curStatus = String(cur.rows?.[0]?.status ?? '');
+        }
         if (!curStatus) return { success: false, error: 'Return not found' };
         if (curStatus !== 'draft') {
           return { success: false, error: 'Cannot modify a posted return.' };
         }
+      }
+      // Phase-83: typed OCC update on desktop (no-op when nothing changed).
+      if (isElectronPg()) {
+        const hasChanges = data.supplierId !== undefined || data.invoiceId !== undefined || data.date !== undefined
+          || data.subtotal !== undefined || data.vatAmount !== undefined || data.totalAmount !== undefined
+          || data.status !== undefined || data.paymentType !== undefined || data.cashBoxId !== undefined
+          || data.reference !== undefined || data.notes !== undefined || data.reason !== undefined;
+        if (!hasChanges) return { success: true };
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.updateReturn) return { success: false, error: 'RPC unavailable' };
+        const fields: Record<string, unknown> = {};
+        if (data.supplierId !== undefined) fields.supplierId = data.supplierId;
+        if (data.invoiceId !== undefined) fields.invoiceId = data.invoiceId;
+        if (data.date !== undefined) fields.date = data.date;
+        if (data.subtotal !== undefined) fields.subtotal = data.subtotal;
+        if (data.vatAmount !== undefined) fields.vatAmount = data.vatAmount;
+        if (data.totalAmount !== undefined) fields.totalAmount = data.totalAmount;
+        if (data.status !== undefined) fields.status = data.status;
+        if (data.paymentType !== undefined) fields.paymentType = data.paymentType;
+        if (data.cashBoxId !== undefined) fields.cashBoxId = data.cashBoxId || null;
+        if (data.reference !== undefined) fields.reference = data.reference || null;
+        if (data.notes !== undefined) fields.notes = data.notes;
+        if (data.reason !== undefined) fields.reason = data.reason;
+        const res = await surface.updateReturn({
+          id, fields, updatedBy: safeUserId(_userId),
+          expectedVersion: (data as { expectedVersion?: number }).expectedVersion ?? null,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        if (res.rows?.length) return { success: true };
+        const existsRes = await invokePurchasesRpc('getReturnById', { id });
+        return existsRes.success && existsRes.rows?.length
+          ? { success: false, error: OCC_CONFLICT_MESSAGE_P }
+          : { success: false, error: 'Return not found' };
       }
       const fields: string[] = [];
       const values: unknown[] = [];
@@ -1954,19 +2125,41 @@ export const purchasesApi = {
       // Phase 0 fix: parity with sales.deleteReturn — a posted return
       // already moved stock + JE + supplier balance; it is reversed,
       // never deleted.
-      const check = await adapter.query(
-        'SELECT status, deleted_at FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid',
-        [id, companyId]
-      );
-      if (!check.success || !check.rows?.[0]) {
-        return { success: false, error: 'Return not found' };
+      // Phase-83: guard snapshot via existing getReturnById RPC on desktop.
+      let retRow: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokePurchasesRpc('getReturnById', { id });
+        if (!r.success || !r.rows?.[0]) {
+          return { success: false, error: 'Return not found' };
+        }
+        retRow = r.rows[0] as Record<string, unknown>;
+      } else {
+        const check = await adapter.query(
+          'SELECT status, deleted_at FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        if (!check.success || !check.rows?.[0]) {
+          return { success: false, error: 'Return not found' };
+        }
+        retRow = check.rows[0] as Record<string, unknown>;
       }
-      const retRow = check.rows[0] as Record<string, unknown>;
       if (retRow.deleted_at) {
         return { success: false, error: 'This return is already deleted' };
       }
       if (String(retRow.status) !== 'draft') {
         return { success: false, error: 'Cannot delete posted return. Cancel it first.' };
+      }
+      // Phase-83: guarded soft-delete via typed RPC on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.purchases : undefined;
+        if (!surface?.deleteReturn) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.deleteReturn({
+          id, reason: String(reason).trim(), userId: safeUserId(userId),
+        });
+        if (!res.success) return { success: false, error: res.error };
+        const row = (res.rows?.[0] || {}) as Record<string, unknown>;
+        if (Number(row.deleted) === 0) return { success: false, error: 'Return not found' };
+        return { success: true };
       }
       const result = await adapter.query<{ id: string }>(
         `UPDATE purchase_returns
@@ -1988,14 +2181,24 @@ export const purchasesApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const check = await adapter.query(
-        'SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL',
-        [id, companyId, 'draft']
-      );
-      if (!check.success || !check.rows?.[0]) {
-        return { success: false, error: 'Return not found or not in draft status' };
+      // Phase-84: draft snapshot via typed RPC on desktop.
+      let ret: Record<string, unknown>;
+      if (isElectronPg()) {
+        const r = await invokePurchasesRpc('getReturnForPosting', { id });
+        if (!r.success || !r.rows?.[0]) {
+          return { success: false, error: 'Return not found or not in draft status' };
+        }
+        ret = r.rows[0] as Record<string, unknown>;
+      } else {
+        const check = await adapter.query(
+          'SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL',
+          [id, companyId, 'draft']
+        );
+        if (!check.success || !check.rows?.[0]) {
+          return { success: false, error: 'Return not found or not in draft status' };
+        }
+        ret = check.rows[0] as Record<string, unknown>;
       }
-      const ret = check.rows[0] as Record<string, unknown>;
       const { assertPeriodOpen: assertPReturnPeriod } = await import('@/modules/tax/engine');
       const pretGate = await assertPReturnPeriod(companyId, toDateString(ret.date) || '', adapter);
       if (!pretGate.open) {
@@ -2026,10 +2229,13 @@ export const purchasesApi = {
       let pretBase = { sub: pretSubtotal, vat: pretVat, total: pretSubtotal + pretVat };
       const pretSrcId = ret.invoice_id ? String(ret.invoice_id) : null;
       if (pretSrcId) {
-        const srcHead = await adapter.query(
-          `SELECT total_amount, exchange_rate, base_currency_amount FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid`,
-          [pretSrcId, companyId]
-        );
+        // Phase-84: source-invoice head via existing getInvoiceById RPC on desktop.
+        const srcHead = isElectronPg()
+          ? await invokePurchasesRpc('getInvoiceById', { id: pretSrcId })
+          : await adapter.query(
+              `SELECT total_amount, exchange_rate, base_currency_amount FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid`,
+              [pretSrcId, companyId]
+            );
         if (srcHead.success && srcHead.rows?.[0]) {
           const sh = srcHead.rows[0] as Record<string, unknown>;
           const srcTotal = Number(sh.total_amount) || 0;
@@ -2042,13 +2248,22 @@ export const purchasesApi = {
           );
         }
       }
-      const pretLinesRes = await adapter.query(
-        `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
-           FROM purchase_return_lines WHERE return_id = $1`,
-        [id]
-      );
-      if (!pretLinesRes.success) return { success: false, error: pretLinesRes.error };
-      const pretItems = ((pretLinesRes.rows || []) as Record<string, unknown>[]).map((r) => ({
+      // Phase-84: posting lines via typed RPC on desktop.
+      let pretRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokePurchasesRpc('getReturnLinesForPosting', { id });
+        if (!r.success) return { success: false, error: r.error };
+        pretRows = r.rows || [];
+      } else {
+        const pretLinesRes = await adapter.query(
+          `SELECT product_id, COALESCE(NULLIF(base_quantity, 0), quantity) AS bq
+             FROM purchase_return_lines WHERE return_id = $1`,
+          [id]
+        );
+        if (!pretLinesRes.success) return { success: false, error: pretLinesRes.error };
+        pretRows = (pretLinesRes.rows || []) as Array<Record<string, unknown>>;
+      }
+      const pretItems = pretRows.map((r) => ({
         productId: String(r.product_id),
         baseQty: Number(r.bq) || 0,
       })).filter((l) => l.baseQty > 0);

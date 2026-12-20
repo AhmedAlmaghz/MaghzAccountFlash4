@@ -2657,6 +2657,944 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-78: manufacturing.completeWorkOrder — atomic completion:
+  // consumption actuals persist, variance stock moves (± FIFO layers),
+  // FG receipt, moving-average product cost, FG FIFO layer, balanced
+  // GL posting JE and the completed flip — ONE main-process
+  // transaction replacing the renderer's runTransaction batch. All
+  // decisions (quantities, costs, accounts, JE entries) are computed
+  // renderer-side exactly as before; only structured data crosses.
+  ipcMain.handle('db:rpc:manufacturing.completeWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      const roundCost = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+      const uuidIn = (v, label) => { if (!UUID_RE.test(String(v || ''))) throw new Error(`${label} must be a uuid`); };
+      const fin = (v, label) => { const n = Number(v); if (!Number.isFinite(n)) throw new Error(`${label} must be a finite number`); return n; };
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const actuals = Array.isArray(p.actuals) ? p.actuals : [];
+      if (actuals.length > 10000) throw new Error('actuals out of range');
+      for (const a of actuals) {
+        uuidIn(a?.id, 'actual id');
+        fin(a.actualQuantity, 'actualQuantity');
+        fin(a.actualUnitCost, 'actualUnitCost');
+      }
+      const moves = Array.isArray(p.varianceMoves) ? p.varianceMoves : [];
+      if (moves.length > 10000) throw new Error('varianceMoves out of range');
+      for (const m of moves) {
+        uuidIn(m?.materialId, 'move materialId');
+        uuidIn(m?.warehouseId, 'move warehouseId');
+        const d = fin(m.delta, 'move delta');
+        if (d === 0) throw new Error('move delta must be non-zero');
+        for (const f of Array.isArray(m.fifoConsume) ? m.fifoConsume : []) {
+          uuidIn(f?.layerId, 'fifo layerId');
+          fin(f.qty, 'fifo qty');
+        }
+        if (m.fifoRestore) {
+          fin(m.fifoRestore.qty, 'fifoRestore qty');
+          fin(m.fifoRestore.unitCost, 'fifoRestore unitCost');
+          if (!dayRe.test(String(m.fifoRestore.receivedDate || ''))) throw new Error('fifoRestore.receivedDate must be YYYY-MM-DD');
+        }
+      }
+      if (p.output) {
+        uuidIn(p.output.productId, 'output productId');
+        uuidIn(p.output.warehouseId, 'output warehouseId');
+        fin(p.output.quantity, 'output quantity');
+      }
+      if (p.productCostUpdate) {
+        uuidIn(p.productCostUpdate.productId, 'productCostUpdate productId');
+        fin(p.productCostUpdate.newCostPrice, 'newCostPrice');
+      }
+      if (p.fgLayer) {
+        uuidIn(p.fgLayer.productId, 'fgLayer productId');
+        uuidIn(p.fgLayer.warehouseId, 'fgLayer warehouseId');
+        fin(p.fgLayer.qty, 'fgLayer qty');
+        fin(p.fgLayer.unitCost, 'fgLayer unitCost');
+        if (!dayRe.test(String(p.fgLayer.receivedDate || ''))) throw new Error('fgLayer.receivedDate must be YYYY-MM-DD');
+      }
+      let je = null;
+      if (p.je) {
+        je = p.je;
+        if (!dayRe.test(String(je.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+        fin(je.totalAmount, 'je.totalAmount');
+        const entries = Array.isArray(je.entries) ? je.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+        for (const e of entries) {
+          uuidIn(e?.accountId, 'je entry accountId');
+          if (fin(e.debit, 'je debit') < 0 || fin(e.credit, 'je credit') < 0) throw new Error('je entry amounts must be non-negative');
+        }
+      }
+      const flip = p.flip && typeof p.flip === 'object' ? p.flip : null;
+      if (!flip) throw new Error('flip required');
+      fin(flip.producedQuantity, 'flip.producedQuantity');
+      fin(flip.totalCost, 'flip.totalCost');
+      if (flip.outputWarehouseId && !UUID_RE.test(String(flip.outputWarehouseId))) throw new Error('flip.outputWarehouseId must be a uuid');
+      if (flip.userId !== undefined && flip.userId !== null && !UUID_RE.test(String(flip.userId))) throw new Error('flip.userId must be a uuid');
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      for (const a of actuals) {
+        await run(
+          `UPDATE work_order_consumptions SET actual_quantity = $2::numeric, actual_unit_cost = $3::numeric, updated_at = NOW() WHERE id = $1::uuid`,
+          [String(a.id), Number(a.actualQuantity) || 0, Number(a.actualUnitCost) || 0],
+        );
+      }
+      for (const m of moves) {
+        const delta = Number(m.delta);
+        const qty = Math.abs(delta);
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(m.materialId), String(m.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, $8, $4::numeric, $5, $6, $7)`,
+          [companyId, String(m.materialId), String(m.warehouseId), qty, p.orderNumber || String(p.id), m.notes ?? null, p.userId ?? null, delta > 0 ? 'out' : 'in'],
+        );
+        await run(
+          delta > 0
+            ? `UPDATE stock SET quantity = quantity - $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`
+            : `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [qty, companyId, String(m.materialId), String(m.warehouseId)],
+        );
+        for (const f of Array.isArray(m.fifoConsume) ? m.fifoConsume : []) {
+          await run(
+            `UPDATE inventory_layers SET qty_remaining = qty_remaining - $1::numeric WHERE id = $2::uuid AND company_id = $3::uuid AND qty_remaining >= $1::numeric`,
+            [Number(f.qty) || 0, String(f.layerId), companyId],
+          );
+        }
+        if (m.fifoRestore) {
+          const r = m.fifoRestore;
+          const rQty = roundCost(r.qty);
+          if (rQty > 0) {
+            await run(
+              `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::date, $7)`,
+              [companyId, String(m.materialId), String(m.warehouseId), rQty, roundCost(r.unitCost), String(r.receivedDate), r.sourceRef ?? null],
+            );
+          }
+        }
+      }
+      if (p.output) {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(p.output.productId), String(p.output.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, 'in', $4::numeric, $5, $6, $7)`,
+          [companyId, String(p.output.productId), String(p.output.warehouseId), Number(p.output.quantity) || 0, p.orderNumber || String(p.id), 'توريد منتج تام الإنتاج', p.userId ?? null],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(p.output.quantity) || 0, companyId, String(p.output.productId), String(p.output.warehouseId)],
+        );
+      }
+      if (p.productCostUpdate) {
+        await run(
+          `UPDATE products SET cost_price = $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
+          [Number(p.productCostUpdate.newCostPrice) || 0, String(p.productCostUpdate.productId), companyId],
+        );
+      }
+      if (p.fgLayer) {
+        const g = p.fgLayer;
+        const gQty = roundCost(g.qty);
+        if (gQty > 0) {
+          await run(
+            `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::date, $7)`,
+            [companyId, String(g.productId), String(g.warehouseId), gQty, roundCost(g.unitCost), String(g.receivedDate), g.sourceRef ?? null],
+          );
+        }
+      }
+      if (je) {
+        const rows = je.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(je.date), je.reference ?? null, je.description ?? null,
+            Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      }
+      await run(
+        `UPDATE work_orders SET status = 'completed', actual_end_date = CURRENT_DATE, produced_quantity = $3::numeric, total_cost = $4::numeric, wip_materials_cost = 0, output_warehouse_id = COALESCE($5::uuid, output_warehouse_id), updated_at = NOW(), updated_by = COALESCE($6::uuid, updated_by) WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, Number(flip.producedQuantity) || 0, Number(flip.totalCost) || 0, flip.outputWarehouseId ? String(flip.outputWarehouseId) : null, flip.userId ? String(flip.userId) : null],
+      );
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-79: manufacturing.cancelWorkOrder — atomic cancellation:
+  // material returns (ensure + movement + stock increment per line),
+  // WIP settlement JE from the structured spec, and the cancelled
+  // flip — ONE main-process transaction replacing the renderer's
+  // runTransaction batch. Guards stay renderer-side.
+  ipcMain.handle('db:rpc:manufacturing.cancelWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const returns = Array.isArray(p.returns) ? p.returns : [];
+      if (returns.length > 10000) throw new Error('returns out of range');
+      for (const r of returns) {
+        if (!UUID_RE.test(String(r?.materialId || ''))) throw new Error('return materialId must be a uuid');
+        if (!UUID_RE.test(String(r?.warehouseId || ''))) throw new Error('return warehouseId must be a uuid');
+        if (!Number.isFinite(Number(r.quantity)) || Number(r.quantity) <= 0) throw new Error('return quantity must be positive');
+      }
+      let je = null;
+      if (p.je) {
+        je = p.je;
+        if (!dayRe.test(String(je.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+        if (!Number.isFinite(Number(je.totalAmount))) throw new Error('je.totalAmount must be a finite number');
+        const entries = Array.isArray(je.entries) ? je.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+        for (const e of entries) {
+          if (!UUID_RE.test(String(e?.accountId || ''))) throw new Error('je entry accountId must be a uuid');
+          if (!Number.isFinite(Number(e.debit)) || !Number.isFinite(Number(e.credit)) || Number(e.debit) < 0 || Number(e.credit) < 0) {
+            throw new Error('je entry amounts must be non-negative finite numbers');
+          }
+        }
+      }
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      for (const r of returns) {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(r.materialId), String(r.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, 'in', $4::numeric, $5, $6, $7)`,
+          [companyId, String(r.materialId), String(r.warehouseId), Number(r.quantity), p.orderNumber || String(p.id), 'إلغاء أمر تشغيل — إرجاع خامات', p.userId ?? null],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(r.quantity), companyId, String(r.materialId), String(r.warehouseId)],
+        );
+      }
+
+      if (je) {
+        const rows = je.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(je.date), je.reference ?? null, je.description ?? null,
+            Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      }
+
+      await run(
+        `UPDATE work_orders SET status = 'cancelled', wip_materials_cost = 0, updated_at = NOW(), updated_by = COALESCE($3::uuid, updated_by) WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, p.userId ? String(p.userId) : null],
+      );
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id), returned_lines: returns.length }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-81: inventory.createStockTransfer — header + lines INSERT in
+  // ONE main-process transaction (the renderer used to commit the
+  // header first and could orphan it when the lines insert failed or
+  // the line list was empty). Audit stamps come from the session.
+  ipcMain.handle('db:rpc:inventory.createStockTransfer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(hdr.fromWarehouseId || ''))) throw new Error('fromWarehouseId must be a uuid');
+      if (!UUID_RE.test(String(hdr.toWarehouseId || ''))) throw new Error('toWarehouseId must be a uuid');
+      if (!hdr.date || typeof hdr.date !== 'string') throw new Error('date required');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length === 0 || lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity))) throw new Error('line quantity must be a finite number');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO warehouse_transfers (company_id, from_warehouse_id, to_warehouse_id, date, transfer_number, reference, notes, status, created_by, updated_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9) RETURNING id`,
+        [companyId, String(hdr.fromWarehouseId), String(hdr.toWarehouseId), hdr.date, hdr.transferNumber ?? null, hdr.reference ?? null, hdr.notes ?? null, hdr.status ?? 'draft', session.user.id],
+      );
+      const transferId = ins.rows?.[0]?.id;
+      if (!transferId) throw new Error('Failed to create transfer header');
+      const placeholders = lines.map((_, i) => `($1, $${i * 2 + 2}, $${i * 2 + 3})`).join(', ');
+      await run(
+        `INSERT INTO warehouse_transfer_lines (transfer_id, product_id, quantity) VALUES ${placeholders}`,
+        [String(transferId), ...lines.flatMap((l) => [String(l.productId), Number(l.quantity)])],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(transferId) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-81: inventory.completeStockTransfer — draft-guarded header
+  // read, atomic stock floor (runtime-aggregate CASE, mirroring the
+  // renderer), destination ensure, transfer movements both ways,
+  // stock decrements/increments and the completed flip — ONE
+  // main-process transaction. Floor failure rolls back everything,
+  // exactly like the renderer's adapter.transaction batch.
+  ipcMain.handle('db:rpc:inventory.completeStockTransfer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const hdrRes = await run(
+        `SELECT from_warehouse_id, to_warehouse_id FROM warehouse_transfers WHERE id = $1 AND company_id = $2 AND status = 'draft'`,
+        [String(p.id), companyId],
+      );
+      if (!hdrRes.rows?.[0]) {
+        await client.query('ROLLBACK');
+        began = false;
+        return { success: false, error: 'Transfer not found or not in draft status' };
+      }
+      const fromId = String(hdrRes.rows[0].from_warehouse_id);
+      const toId = String(hdrRes.rows[0].to_warehouse_id);
+      if (p.enforceFloor !== false) {
+        await run(
+          `SELECT CASE WHEN EXISTS (
+                  SELECT 1 FROM warehouse_transfer_lines wtl
+                  LEFT JOIN stock s ON s.company_id = $2::uuid AND s.product_id = wtl.product_id AND s.warehouse_id = $3::uuid
+                 WHERE wtl.transfer_id = $1::uuid AND COALESCE(s.quantity, 0) < wtl.quantity
+                ) THEN 1 / (SELECT COUNT(*) FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid AND 1 = 0) ELSE 1 END AS stock_floor_ok`,
+          [String(p.id), companyId, fromId],
+        );
+      }
+      await run(
+        `INSERT INTO stock (company_id, product_id, warehouse_id, quantity)
+         SELECT $2::uuid, wtl.product_id, $3::uuid, 0
+           FROM warehouse_transfer_lines wtl
+           LEFT JOIN stock s ON s.company_id = $2::uuid AND s.product_id = wtl.product_id AND s.warehouse_id = $3::uuid
+          WHERE wtl.transfer_id = $1::uuid AND s.id IS NULL
+          GROUP BY wtl.product_id`,
+        [String(p.id), companyId, toId],
+      );
+      await run(
+        `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at)
+         SELECT $2::uuid, wtl.product_id, $3::uuid, 'transfer', wtl.quantity, $1, 'تحويل صادر', NOW()
+           FROM warehouse_transfer_lines wtl WHERE wtl.transfer_id = $1::uuid`,
+        [String(p.id), companyId, fromId],
+      );
+      await run(
+        `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at)
+         SELECT $2::uuid, wtl.product_id, $4::uuid, 'transfer', wtl.quantity, $1, 'تحويل وارد', NOW()
+           FROM warehouse_transfer_lines wtl WHERE wtl.transfer_id = $1::uuid`,
+        [String(p.id), companyId, fromId, toId],
+      );
+      await run(
+        `UPDATE stock s SET quantity = s.quantity - sub.qty, updated_at = NOW()
+           FROM (SELECT product_id, SUM(quantity) AS qty FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid GROUP BY product_id) sub
+          WHERE s.company_id = $2::uuid AND s.warehouse_id = $3::uuid AND s.product_id = sub.product_id`,
+        [String(p.id), companyId, fromId],
+      );
+      await run(
+        `UPDATE stock s SET quantity = s.quantity + sub.qty, updated_at = NOW()
+           FROM (SELECT product_id, SUM(quantity) AS qty FROM warehouse_transfer_lines WHERE transfer_id = $1::uuid GROUP BY product_id) sub
+          WHERE s.company_id = $2::uuid AND s.warehouse_id = $3::uuid AND s.product_id = sub.product_id`,
+        [String(p.id), companyId, toId],
+      );
+      await run(
+        `UPDATE warehouse_transfers SET status = 'completed', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, p.userId ? String(p.userId) : null],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.updateProduct — header write first (failure
+  // aborts), then m2m category replacement and base-unit price sync
+  // as savepoint-guarded optional steps whose failures become the
+  // renderer's warnings (partial success reported, never silent).
+  ipcMain.handle('db:rpc:inventory.updateProduct', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      await run(
+        `UPDATE products SET name_ar = $1, name_en = $2, code = $3, barcode = $4, sku = $5, unit = $6, cost_price = $7, sale_price = $8, is_active = $9, image = $10, min_stock = $11, max_stock = $12, reorder_point = $13, category_id = $14, product_type_id = $15, standard_cost = COALESCE($16::numeric, standard_cost), updated_by = $17, updated_at = NOW() WHERE id = $18 AND company_id = $19`,
+        [hdr.nameAr ?? null, hdr.nameEn ?? null, hdr.code ?? null, hdr.barcode ?? null, hdr.sku ?? null, hdr.unit ?? null,
+          hdr.costPrice ?? null, hdr.salePrice ?? null, hdr.isActive ?? null, hdr.image ?? null, hdr.minStock ?? null,
+          hdr.maxStock ?? null, hdr.reorderPoint ?? null, hdr.categoryId ?? null, hdr.productTypeId ?? null,
+          hdr.standardCost ?? null, p.updatedBy ?? null, String(p.id), companyId],
+      );
+      const warnings = [];
+      if (Array.isArray(p.categoryIds)) {
+        try {
+          await client.query('SAVEPOINT sp_del');
+          await run(
+            'DELETE FROM product_product_categories WHERE product_id = $1 AND $2 = (SELECT company_id FROM products WHERE id = $1)',
+            [String(p.id), companyId],
+          );
+          await client.query('RELEASE SAVEPOINT sp_del');
+          if (p.categoryIds.length > 0) {
+            try {
+              await client.query('SAVEPOINT sp_ins');
+              for (const cid of p.categoryIds) {
+                if (!UUID_RE.test(String(cid || ''))) throw new Error('category id must be a uuid');
+              }
+              const catValues = p.categoryIds.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ');
+              await run(
+                `INSERT INTO product_product_categories (product_id, category_id) VALUES ${catValues} ON CONFLICT DO NOTHING`,
+                p.categoryIds.flatMap((cid) => [String(p.id), String(cid)]),
+              );
+              await client.query('RELEASE SAVEPOINT sp_ins');
+            } catch (e) {
+              await client.query('ROLLBACK TO SAVEPOINT sp_ins');
+              warnings.push(`تعذّر ربط التصنيفات: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_del');
+          warnings.push(`تعذّر تحديث التصنيفات: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      if (p.sync && typeof p.sync === 'object') {
+        try {
+          await client.query('SAVEPOINT sp_sync');
+          const syncFields = [];
+          const syncParams = [];
+          let sIdx = 1;
+          if (p.sync.salePrice !== undefined) { syncFields.push(`sale_price = $${sIdx++}::numeric`); syncParams.push(p.sync.salePrice); }
+          if (p.sync.costPrice !== undefined) { syncFields.push(`purchase_price = $${sIdx++}::numeric`); syncParams.push(p.sync.costPrice); }
+          syncFields.push('updated_at = NOW()');
+          syncParams.push(String(p.id));
+          syncParams.push(companyId);
+          await run(
+            `UPDATE product_units SET ${syncFields.join(', ')} WHERE product_id = $${sIdx++}::uuid AND company_id = $${sIdx}::uuid AND is_base`,
+            syncParams,
+          );
+          await client.query('RELEASE SAVEPOINT sp_sync');
+        } catch (e) {
+          await client.query('ROLLBACK TO SAVEPOINT sp_sync');
+          warnings.push(`تعذّر مزامنة أسعار الوحدة الأساسية: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ warnings }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createInventoryTransaction — single movement
+  // (+ stock delta unless transfer) in one transaction.
+  ipcMain.handle('db:rpc:inventory.createInventoryTransaction', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!p.type || typeof p.type !== 'string' || p.type.length > 30) throw new Error('type required');
+      if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid');
+      if (!UUID_RE.test(String(p.warehouseId || ''))) throw new Error('warehouseId must be a uuid');
+      if (!Number.isFinite(Number(p.quantity)) || !Number.isFinite(Number(p.delta))) throw new Error('quantity/delta must be finite numbers');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO stock_movements (company_id, type, product_id, warehouse_id, quantity, reference, notes, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [companyId, p.type, String(p.productId), String(p.warehouseId), Number(p.quantity), p.reference ?? null, p.notes ?? null, p.userId ?? null, p.userId ?? null],
+      );
+      const movementId = ins.rows?.[0]?.id;
+      if (p.type !== 'transfer') {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(p.productId), String(p.warehouseId)],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(p.delta) || 0, companyId, String(p.productId), String(p.warehouseId)],
+        );
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: movementId ?? null }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createInventoryTransactions — multi-line
+  // document (movements per line + grouped stock deltas) in one
+  // transaction; transfer documents move no stock here, as before.
+  ipcMain.handle('db:rpc:inventory.createInventoryTransactions', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!p.type || typeof p.type !== 'string' || p.type.length > 30) throw new Error('type required');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      const grouped = Array.isArray(p.grouped) ? p.grouped : [];
+      if (lines.length === 0 || lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!UUID_RE.test(String(l?.warehouseId || ''))) throw new Error('line warehouseId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity))) throw new Error('line quantity must be a finite number');
+      }
+      for (const g of grouped) {
+        if (!UUID_RE.test(String(g?.productId || ''))) throw new Error('grouped productId must be a uuid');
+        if (!UUID_RE.test(String(g?.warehouseId || ''))) throw new Error('grouped warehouseId must be a uuid');
+        if (!Number.isFinite(Number(g.delta))) throw new Error('grouped delta must be a finite number');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      for (const l of lines) {
+        await run(
+          `INSERT INTO stock_movements (company_id, type, product_id, warehouse_id, quantity, reference, notes, created_by, updated_by) VALUES ($1::uuid, $2, $3::uuid, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::uuid)`,
+          [companyId, p.type, String(l.productId), String(l.warehouseId), Number(l.quantity), p.reference ?? null, l.notes ?? p.docNotes ?? null, p.userId ?? null, p.userId ?? null],
+        );
+      }
+      if (p.type !== 'transfer') {
+        const seen = new Set();
+        for (const g of grouped) {
+          const key = `${g.productId}|${g.warehouseId}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          await run(
+            `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+            [companyId, String(g.productId), String(g.warehouseId)],
+          );
+        }
+        for (const g of grouped) {
+          await run(
+            `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+            [Number(g.delta) || 0, companyId, String(g.productId), String(g.warehouseId)],
+          );
+        }
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [], rowCount: lines.length };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-82: inventory.createStockAdjustment — header + child lines
+  // in one transaction (mirrors the renderer's single CTE statement).
+  ipcMain.handle('db:rpc:inventory.createStockAdjustment', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!hdr.date || typeof hdr.date !== 'string') throw new Error('date required');
+      if (hdr.productId && !UUID_RE.test(String(hdr.productId))) throw new Error('productId must be a uuid');
+      if (hdr.warehouseId && !UUID_RE.test(String(hdr.warehouseId))) throw new Error('warehouseId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      const finOrNull = (v) => (v === null || v === undefined ? null : Number(v));
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (l.warehouseId && !UUID_RE.test(String(l.warehouseId))) throw new Error('line warehouseId must be a uuid');
+        for (const f of ['systemQty', 'actualQty', 'difference', 'unitCost']) {
+          if (l[f] !== null && l[f] !== undefined && !Number.isFinite(Number(l[f]))) throw new Error(`line ${f} must be a finite number`);
+        }
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const ins = await run(
+        `INSERT INTO stock_adjustments (company_id, date, adjustment_number, product_id, warehouse_id, system_qty, actual_qty, difference, reason, status, unit_cost, created_by, updated_by) VALUES ($1::uuid, $2::date, $3, $4::uuid, $5::uuid, $6::numeric, $7::numeric, $8::numeric, $9, $10, $11::numeric, $12::uuid, $13::uuid) RETURNING id`,
+        [companyId, hdr.date, hdr.adjustmentNumber ?? null, hdr.productId ?? null, hdr.warehouseId ?? null,
+          Number(hdr.systemQty) || 0, Number(hdr.actualQty) || 0, Number(hdr.difference) || 0,
+          hdr.reason ?? null, hdr.status ?? 'draft', finOrNull(hdr.unitCost), p.userId ?? null, p.userId ?? null],
+      );
+      const adjId = ins.rows?.[0]?.id;
+      if (!adjId) throw new Error('Failed to create stock adjustment');
+      if (lines.length > 0) {
+        const off = 3;
+        const valueRows = lines.map((_, i) => {
+          const b = off + i * 7;
+          return `($${b + 1}::uuid, $${b + 2}::uuid, $${b + 3}::numeric, $${b + 4}::numeric, $${b + 5}::numeric, $${b + 6}::numeric, $${b + 7})`;
+        }).join(', ');
+        await run(
+          `INSERT INTO stock_adjustment_lines (adjustment_id, company_id, product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)
+           SELECT $1::uuid, $2::uuid, v.product_id, v.warehouse_id, v.system_qty, v.actual_qty, v.difference, v.unit_cost, v.reason
+             FROM (VALUES ${valueRows}) v(product_id, warehouse_id, system_qty, actual_qty, difference, unit_cost, reason)`,
+          [String(adjId), companyId, ...lines.flatMap((l) => [String(l.productId), l.warehouseId ?? null, Number(l.systemQty) || 0, Number(l.actualQty) || 0, Number(l.difference) || 0, finOrNull(l.unitCost), l.reason ?? null])],
+        );
+      }
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(adjId) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-83: purchases.createOrder — header + lines INSERT in one
+  // main-process transaction (mirrors the renderer's single CTE).
+  ipcMain.handle('db:rpc:purchases.createOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!UUID_RE.test(String(hdr.supplierId || ''))) throw new Error('supplierId must be a uuid');
+      if (hdr.cashBoxId && !UUID_RE.test(String(hdr.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      if (!Number.isFinite(Number(hdr.totalAmount))) throw new Error('totalAmount must be a finite number');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity)) || !Number.isFinite(Number(l.unitPrice)) || !Number.isFinite(Number(l.lineTotal))) {
+          throw new Error('line amounts must be finite numbers');
+        }
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) throw new Error('line unitId must be a uuid');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const params = [String(p.id), companyId, hdr.orderNumber ?? null, String(hdr.supplierId), hdr.date ?? null, hdr.expectedDate ?? null,
+        Number(hdr.totalAmount) || 0, hdr.status ?? 'draft', hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null,
+        hdr.notes ?? null, p.userId ?? null, p.userId ?? null, hdr.reference ?? null];
+      let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
+      if (lines.length > 0) {
+        const lineValues = [];
+        for (const l of lines) {
+          const off = params.length;
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::uuid,$${off + 7}::numeric,$${off + 8}::numeric)`);
+          params.push(String(p.id), String(l.productId), Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0);
+        }
+        sql += `,lines_ins AS (INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) SELECT v.order_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity FROM ord JOIN (VALUES ${lineValues.join(',')}) v(order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) ON true)`;
+      }
+      sql += ' SELECT id FROM ord';
+      const ins = await run(sql, params);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(ins.rows?.[0]?.id ?? p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-83: purchases.deleteOrder — lines + header delete in one
+  // transaction (company-scoped lines delete mirrors the renderer).
+  ipcMain.handle('db:rpc:purchases.deleteOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      await run('DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)', [String(p.id), companyId]);
+      await run('DELETE FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), companyId]);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-83: purchases.deleteReturn — guarded soft-delete in ONE
+  // statement; snapshot counts returned so the renderer keeps its
+  // exact refusal messages (not found / already deleted / not draft).
+  ipcMain.handle('db:rpc:purchases.deleteReturn', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || typeof p.reason !== 'string' || !p.reason.trim()) throw new Error('reason required');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const res = await run(
+        `WITH cur AS (
+           SELECT status, deleted_at FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid
+         ), upd AS (
+           UPDATE purchase_returns
+              SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL AND status = 'draft'
+            RETURNING id
+         )
+         SELECT (SELECT count(*)::int FROM cur) AS found,
+                COALESCE((SELECT status FROM cur), '') AS status,
+                COALESCE((SELECT deleted_at::text FROM cur), '') AS deleted_at,
+                (SELECT count(*)::int FROM upd) AS deleted`,
+        [String(p.id), companyId, p.userId ?? null, String(p.reason).trim()],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: res.rows, rowCount: res.rowCount };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-84: purchases.createReturn — header + lines INSERT in one
+  // main-process transaction (mirrors the renderer's single CTE).
+  ipcMain.handle('db:rpc:purchases.createReturn', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!UUID_RE.test(String(hdr.supplierId || ''))) throw new Error('supplierId must be a uuid');
+      if (hdr.invoiceId && !UUID_RE.test(String(hdr.invoiceId))) throw new Error('invoiceId must be a uuid');
+      if (hdr.cashBoxId && !UUID_RE.test(String(hdr.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      for (const f of ['subtotal', 'vatAmount', 'totalAmount', 'exchangeRate', 'baseCurrencyAmount']) {
+        if (hdr[f] !== undefined && hdr[f] !== null && !Number.isFinite(Number(hdr[f]))) throw new Error(`${f} must be a finite number`);
+      }
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) throw new Error('line unitId must be a uuid');
+        for (const f of ['quantity', 'unitPrice', 'lineTotal', 'unitFactor', 'baseQuantity']) {
+          if (l[f] !== undefined && l[f] !== null && !Number.isFinite(Number(l[f]))) throw new Error(`line ${f} must be a finite number`);
+        }
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const params = [String(p.id), companyId, hdr.returnNumber ?? null, hdr.invoiceId ?? null, String(hdr.supplierId), hdr.date ?? null,
+        hdr.subtotal ?? null, hdr.vatAmount ?? null, hdr.totalAmount ?? null, hdr.status ?? 'draft',
+        hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null, hdr.notes ?? null, hdr.reason ?? null,
+        p.userId ?? null, p.userId ?? null, hdr.reference ?? null, hdr.currencyCode ?? 'YER',
+        Number(hdr.exchangeRate) || 0, Number(hdr.baseCurrencyAmount) || 0];
+      let sql = `WITH ret AS (INSERT INTO purchase_returns (id,company_id,return_number,invoice_id,supplier_id,date,subtotal,vat_amount,total_amount,status,payment_type,cash_box_id,notes,reason,created_by,updated_by,reference,currency_code,exchange_rate,base_currency_amount) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$15::uuid,$16::uuid,$17,$18,$19::numeric,$20::numeric) RETURNING id)`;
+      if (lines.length > 0) {
+        const lineValues = [];
+        for (const l of lines) {
+          const off = params.length;
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::varchar,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::numeric,$${off + 7}::uuid,$${off + 8}::numeric,$${off + 9}::numeric)`);
+          params.push(String(p.id), String(l.productId), l.description ?? null, Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0);
+        }
+        sql += `,lines_ins AS (INSERT INTO purchase_return_lines (return_id,product_id,description,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) SELECT v.return_id,v.product_id,v.description,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity FROM ret JOIN (VALUES ${lineValues.join(',')}) v(return_id,product_id,description,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) ON true)`;
+      }
+      sql += ' SELECT id FROM ret';
+      const ins = await run(sql, params);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(ins.rows?.[0]?.id ?? p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -8123,6 +9061,351 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                (SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1)
              ) AS warehouse_id`,
       params: [session.user.companyId, String(p.materialId), p.preferredWarehouseId ? String(p.preferredWarehouseId) : null, Number(p.quantity)],
+    }),
+  });
+
+  // Phase-78: completeWorkOrder reads (completion snapshot, GL account
+  // balance probe, completion consumptions, product stock+cost).
+  registerRpc('manufacturing.getWorkOrderForCompletion', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT w.status, w.quantity, w.produced_quantity, w.output_warehouse_id, w.bom_id, w.product_id,
+                   w.order_number, w.production_costs, w.wip_materials_cost,
+                   COALESCE(b.output_quantity, 1) AS bom_output_quantity
+              FROM work_orders w
+              LEFT JOIN boms b ON b.id = w.bom_id
+             WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getAccountBalance', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.accountId || ''))) throw new Error('accountId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(SUM(debit - credit), 0) AS bal FROM journal_entries WHERE company_id = $1::uuid AND account_id = $2::uuid`,
+      params: [session.user.companyId, String(p.accountId)],
+    }),
+  });
+
+  registerRpc('manufacturing.getCompletionConsumptions', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT c.id, c.material_id, c.planned_quantity, c.actual_quantity, c.unit_cost, c.actual_unit_cost
+              FROM work_order_consumptions c
+              JOIN work_orders w ON w.id = c.work_order_id
+             WHERE c.work_order_id = $1::uuid AND w.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getProductStockAndCost', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT (SELECT COALESCE(SUM(quantity), 0) FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid) AS q,
+                   (SELECT cost_price FROM products WHERE id = $2::uuid AND company_id = $1::uuid) AS cost_price`,
+      params: [session.user.companyId, String(p.productId)],
+    }),
+  });
+
+  // Phase-79: richest-stock warehouse probe for cancelWorkOrder returns.
+  registerRpc('manufacturing.getRichestStockWarehouse', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.materialId || ''))) throw new Error('materialId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1`,
+      params: [session.user.companyId, String(p.materialId)],
+    }),
+  });
+
+  // Phase-80: inventory select-list/KPI reads + simple writes behind
+  // the remaining raw renderer paths.
+  registerRpc('inventory.getProductsForSelect', {
+    paramCount: 5,
+    validate: (p) => {
+      if (p.productTypeId && !UUID_RE.test(String(p.productTypeId))) throw new Error('productTypeId must be a uuid');
+    },
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(100, Number(p.limit) || 25));
+      const search = typeof p.search === 'string' && p.search.trim() ? `%${p.search.trim()}%` : null;
+      return {
+        sql: `SELECT p.id, p.company_id, p.code, p.name_ar, p.name_en, p.barcode, p.sku, p.unit,
+                     p.product_type_id, p.category_id, p.is_active, p.sale_price, p.cost_price, p.standard_cost
+                FROM products p
+               WHERE p.company_id = $1::uuid
+                 AND ($2::boolean IS NULL OR p.is_active = $2)
+                 AND ($3::uuid IS NULL OR p.product_type_id = $3)
+                 AND ($4::text IS NULL OR (p.name_ar ILIKE $4 OR p.name_en ILIKE $4 OR p.code ILIKE $4 OR p.barcode ILIKE $4 OR p.sku ILIKE $4))
+               ORDER BY p.code, p.name_ar
+               LIMIT $5`,
+        params: [session.user.companyId, p.isActive === undefined || p.isActive === null ? null : p.isActive === true, p.productTypeId ? String(p.productTypeId) : null, search, limit],
+      };
+    },
+  });
+
+  registerRpc('inventory.setProductStandardCost', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!Number.isFinite(Number(p.standardCost))) throw new Error('standardCost must be a finite number');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE products SET standard_cost = $3::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id), Number(p.standardCost)],
+    }),
+  });
+
+  registerRpc('inventory.createWarehouse', {
+    paramCount: 6,
+    validate: (p) => {
+      if (!p.name || typeof p.name !== 'string') throw new Error('name required');
+      if (p.branchId && !UUID_RE.test(String(p.branchId))) throw new Error('branchId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO warehouses (company_id, name, code, branch_id, is_active, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id`,
+      params: [session.user.companyId, p.name, p.code ?? null, p.branchId ?? null, p.isActive ?? true, session.user.id],
+    }),
+  });
+
+  registerRpc('inventory.getProductStock', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid');
+      if (p.warehouseId && !UUID_RE.test(String(p.warehouseId))) throw new Error('warehouseId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM stock WHERE product_id = $2::uuid AND company_id = $1::uuid AND ($3::uuid IS NULL OR warehouse_id = $3)`,
+      params: [session.user.companyId, String(p.productId), p.warehouseId ? String(p.warehouseId) : null],
+    }),
+  });
+
+  registerRpc('inventory.createProductCategory', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.name || typeof p.name !== 'string') throw new Error('name required');
+      if (p.parentId && !UUID_RE.test(String(p.parentId))) throw new Error('parentId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO product_categories (company_id, name, parent_id) VALUES ($1, $2, $3) RETURNING id`,
+      params: [session.user.companyId, p.name, p.parentId ?? null],
+    }),
+  });
+
+  registerRpc('inventory.updateProductCategory', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.parentId !== undefined && p.parentId !== null && !UUID_RE.test(String(p.parentId))) throw new Error('parentId must be a uuid');
+    },
+    compose: (p, session) => {
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (p.name !== undefined) { fields.push(`name = $${idx++}`); values.push(p.name); }
+      if (p.parentId !== undefined) { fields.push(`parent_id = $${idx++}`); values.push(p.parentId); }
+      return {
+        sql: `UPDATE product_categories SET ${fields.join(', ')} WHERE id = $2 AND company_id = $1`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('inventory.getInventoryKpisAggregates', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE((SELECT SUM(s.quantity * p.cost_price) FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1::uuid AND p.is_active = true), 0) AS stock_value,
+                   (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1::uuid AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_items,
+                   (SELECT COUNT(*)::int FROM warehouses WHERE company_id = $1::uuid) AS warehouse_count,
+                   (SELECT COUNT(*)::int FROM stock_movements WHERE company_id = $1::uuid) AS stock_movements_count`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-81: stock-transfer lines read (company-scoped via EXISTS).
+  registerRpc('inventory.getStockTransferLines', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.transferId || ''))) throw new Error('transferId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT wl.id, wl.product_id, wl.quantity, p.name_ar AS product_name, p.code AS product_code
+              FROM warehouse_transfer_lines wl
+              LEFT JOIN products p ON p.id = wl.product_id
+             WHERE wl.transfer_id = $1
+               AND EXISTS (SELECT 1 FROM warehouse_transfers wt WHERE wt.id = wl.transfer_id AND wt.company_id = $2)
+             ORDER BY p.name_ar`,
+      params: [String(p.transferId), session.user.companyId],
+    }),
+  });
+
+  // Phase-82: stock-adjustment posting reads (header snapshot + lines).
+  registerRpc('inventory.getStockAdjustmentForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sa.product_id, sa.warehouse_id, sa.system_qty, sa.actual_qty, sa.difference, sa.reason, sa.date, sa.unit_cost, p.name_ar AS product_name, p.cost_price
+              FROM stock_adjustments sa LEFT JOIN products p ON p.id = sa.product_id
+             WHERE sa.id = $1 AND sa.company_id = $2 AND sa.status IN ('draft','approved')`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('inventory.getStockAdjustmentLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT sal.product_id, sal.warehouse_id, sal.system_qty, sal.actual_qty, sal.difference, sal.unit_cost, sal.reason, p.name_ar AS product_name, p.cost_price
+              FROM stock_adjustment_lines sal LEFT JOIN products p ON p.id = sal.product_id
+             WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
+             ORDER BY sal.created_at`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  // Phase-83: purchases posting/conversion reads + OCC dynamic updates.
+  registerRpc('purchases.getInvoiceLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pil.product_id, COALESCE(NULLIF(pil.base_quantity, 0), pil.quantity) AS bq, pil.line_total
+              FROM purchase_invoice_lines pil
+              JOIN purchase_invoices pi ON pi.id = pil.invoice_id
+             WHERE pil.invoice_id = $1 AND pi.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('purchases.updateOrder', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      if (f.supplierId !== undefined && f.supplierId !== null && !UUID_RE.test(String(f.supplierId))) throw new Error('supplierId must be a uuid');
+      if (f.cashBoxId !== undefined && f.cashBoxId !== null && !UUID_RE.test(String(f.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (f.totalAmount !== undefined && !Number.isFinite(Number(f.totalAmount))) throw new Error('totalAmount must be a finite number');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
+    },
+    compose: (p, session) => {
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}::uuid`); values.push(f.supplierId); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(f.date); }
+      if (f.expectedDate !== undefined) { fields.push(`expected_date = $${idx++}::date`); values.push(f.expectedDate); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(p.updatedBy ?? null);
+      fields.push('updated_at = NOW()');
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
+      const evIdx = idx;
+      values.push(p.expectedVersion ?? null);
+      return {
+        sql: `UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('purchases.updateReturn', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      for (const k of ['supplierId', 'invoiceId', 'cashBoxId']) {
+        if (f[k] !== undefined && f[k] !== null && !UUID_RE.test(String(f[k]))) throw new Error(`${k} must be a uuid`);
+      }
+      for (const k of ['subtotal', 'vatAmount', 'totalAmount']) {
+        if (f[k] !== undefined && !Number.isFinite(Number(f[k]))) throw new Error(`${k} must be a finite number`);
+      }
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
+    },
+    compose: (p, session) => {
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}`); values.push(f.supplierId); }
+      if (f.invoiceId !== undefined) { fields.push(`invoice_id = $${idx++}`); values.push(f.invoiceId); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}`); values.push(f.date); }
+      if (f.subtotal !== undefined) { fields.push(`subtotal = $${idx++}`); values.push(f.subtotal); }
+      if (f.vatAmount !== undefined) { fields.push(`vat_amount = $${idx++}`); values.push(f.vatAmount); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      if (f.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(f.reason); }
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(p.updatedBy ?? null);
+      fields.push('updated_at = NOW()');
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
+      const evIdx = idx;
+      values.push(p.expectedVersion ?? null);
+      return {
+        sql: `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('purchases.claimOrderForConversion', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (!Array.isArray(p.statuses) || p.statuses.length === 0 || p.statuses.some((s) => typeof s !== 'string')) throw new Error('statuses must be a non-empty string array');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE purchase_orders SET status = 'invoiced', updated_by = $3::uuid, updated_at = NOW()
+             WHERE id = $1::uuid AND company_id = $2::uuid AND status = ANY($4::text[])
+             RETURNING id`,
+      params: [String(p.id), session.user.companyId, p.updatedBy ?? null, p.statuses],
+    }),
+  });
+
+  registerRpc('purchases.releaseOrderClaim', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.previousStatus || typeof p.previousStatus !== 'string') throw new Error('previousStatus required');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE purchase_orders SET status = $3, updated_at = NOW()
+             WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
+               AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
+      params: [String(p.id), session.user.companyId, String(p.previousStatus)],
+    }),
+  });
+
+  // Phase-84: purchase-return posting reads (draft snapshot + lines).
+  registerRpc('purchases.getReturnForPosting', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('purchases.getReturnLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT prl.product_id, COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity) AS bq
+              FROM purchase_return_lines prl
+              JOIN purchase_returns pr ON pr.id = prl.return_id
+             WHERE prl.return_id = $1 AND pr.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
     }),
   });
 

@@ -1487,3 +1487,85 @@ describe('purchasesApi invoice writes — Electron typed-RPC path', () => {
     expect(res).toEqual({ success: true });
   });
 });
+
+describe('purchasesApi desktop writes (Phase-83)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('createOrder: typed RPC with header + snapshot lines, no raw query', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createOrder = vi.fn(async () => ({ success: true, rows: [{ id: ORDER_ID }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { purchases: { createOrder } },
+    });
+    try {
+      const res = await purchasesApi.createOrder({
+        companyId: COMPANY_ID, orderNumber: 'PO-1', supplierId: SUPPLIER_ID,
+        date: '2026-06-01', expectedDate: '2026-06-10', totalAmount: 1000, status: 'draft',
+        lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 500, lineTotal: 1000 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(res.id).toBe(ORDER_ID);
+      expect(createOrder).toHaveBeenCalledTimes(1);
+      const sent = (createOrder.mock.calls[0][0] as { header: Record<string, unknown>; lines: Array<Record<string, unknown>> });
+      expect(sent.header.supplierId).toBe(SUPPLIER_ID);
+      expect(sent.lines[0]).toEqual(expect.objectContaining({ productId: PRODUCT_ID, quantity: 2, baseQuantity: 2 }));
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('deleteReturn: posted return refused from the getReturnById snapshot before any write RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getReturnById = vi.fn(async () => ({ success: true, rows: [{ status: 'posted', deleted_at: null }] }));
+    const deleteReturn = vi.fn(async () => ({ success: true, rows: [{ found: 1, status: 'posted', deleted_at: '', deleted: 0 }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { purchases: { getReturnById, deleteReturn } },
+    });
+    try {
+      const res = await purchasesApi.deleteReturn(ORDER_ID, COMPANY_ID, 'سبب تجريبي');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('Cannot delete posted return');
+      expect(deleteReturn).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-84: createReturn desktop sends header + snapshot lines in ONE RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createReturn = vi.fn(async (p: { id: string }) => ({ success: true, rows: [{ id: p.id }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { purchases: { createReturn } },
+    });
+    try {
+      const res = await purchasesApi.createReturn({
+        companyId: COMPANY_ID, returnNumber: 'PR-1', supplierId: SUPPLIER_ID,
+        date: '2026-06-01', subtotal: 100, vatAmount: 10, totalAmount: 110, status: 'draft',
+        lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 50, lineTotal: 100 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(createReturn).toHaveBeenCalledTimes(1);
+      const sent = (createReturn.mock.calls[0][0] as { header: Record<string, unknown>; lines: Array<Record<string, unknown>> });
+      expect(sent.header.supplierId).toBe(SUPPLIER_ID);
+      expect(sent.header.exchangeRate).toBe(1);
+      expect(sent.lines[0]).toEqual(expect.objectContaining({ productId: PRODUCT_ID, quantity: 2, baseQuantity: 2 }));
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});

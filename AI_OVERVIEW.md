@@ -2594,6 +2594,179 @@ fixed across the deterministic layers:
   files passed (2 pre-existing `streamIsolation` failures unrelated to AI
   engine changes, reproduced solo).
 
+## 5ca. Phase-78 completeWorkOrder structured booking handler (2026-12-20)
+
+(Note: labelled 5ca because the concurrent AI-module session took
+5bz for its own Phase-78 in the same file.)
+
+- **Slice of manufacturing/api.ts (11 → 4):** `completeWorkOrder`
+  migrated to the structured handler `manufacturing.completeWorkOrder`:
+  consumption actuals persist, variance stock moves (± FIFO consume /
+  restore layers), FG receipt, moving-average product-cost update,
+  FG FIFO layer, the balanced GL posting JE (WIP-flow variance legs
+  or legacy relief, built renderer-side exactly as before), and the
+  completed flip — ONE main-process transaction. Reads moved first:
+  completion snapshot → `manufacturing.getWorkOrderForCompletion`,
+  soft-guard balances → `manufacturing.getAccountBalance`,
+  consumptions → `manufacturing.getCompletionConsumptions`,
+  stock+cost → `manufacturing.getProductStockAndCost`; warehouse
+  resolution reuses Phase-77 channels. All decisions, gates and
+  messages unchanged; the PGlite fallback keeps the unified batch.
+  Preload/adapter/e2e parity included. Ceiling 286 → 279.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 51 passed (incl. the desktop structured
+  completion case) · desktopRawSqlGate 8 passed (5s-timeout flake
+  under parallel load, passed solo) · channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate passed. Tool count
+  unchanged: 295. Version `0.91.0`.
+
+## 5cb. Phase-79 cancelWorkOrder structured handler — manufacturing/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of manufacturing/api.ts (4 → 0):** `cancelWorkOrder`
+  migrated to `manufacturing.cancelWorkOrder`: material returns
+  (ensure + movement + increment per line), WIP settlement JE from
+  the structured spec (return-flow rounding absorption preserved
+  renderer-side), and the cancelled flip in ONE main-process
+  transaction. Reads moved first: snapshot reuse of
+  `manufacturing.getWorkOrderById`, consumptions reuse of
+  `manufacturing.getWorkOrderConsumptions`, first warehouse reuse,
+  richest-stock warehouse → `manufacturing.getRichestStockWarehouse`.
+  Guards and messages unchanged; fallback batch untouched.
+  **`manufacturing/api.ts` reaches ZERO desktop-reachable raw
+  statements and leaves the baseline** (third module file to fully
+  clear, after accounting and HR). Ceiling 279 → 275.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 52 passed (incl. the desktop structured
+  cancel case) · desktopRawSqlGate + channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
+  count unchanged: 295. Version `0.92.0`.
+
+## 5cc. Phase-80 inventory reads + simple writes migrated (2026-12-20)
+
+- **Slice of inventory/api.ts (26 → 16):** `getProductsForSelect` →
+  `inventory.getProductsForSelect` (fixed slots, clamped limit),
+  `createProduct`'s standard-cost follow-up extracted to the
+  `persistStandardCost` helper behind `inventory.setProductStandardCost`
+  (warning-string return preserves the partial-success reporting),
+  `createWarehouse` → `inventory.createWarehouse` (session-stamped
+  audit columns), `getProductStock` → `inventory.getProductStock`,
+  `createProductCategory` / `updateProductCategory` →
+  `inventory.createProductCategory` / `inventory.updateProductCategory`
+  (dynamic partial SET composed main-side), and `getInventoryKpis`
+  → `inventory.getInventoryKpisAggregates` (four parallel reads
+  collapse into one scalar-subquery statement). Fallbacks unchanged.
+  Preload/adapter/e2e parity included. Ceiling 275 → 265.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 35 passed (incl. desktop select-list, KPI
+  aggregates and warehouse-create cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.93.0`.
+
+## 5cd. Phase-81 stock transfers migrated (2026-12-20)
+
+- **Slice of inventory/api.ts (16 → 11):**
+  `createStockTransfer` → transactional handler
+  `inventory.createStockTransfer` (header + lines in ONE main-process
+  transaction; desktop validates the line list BEFORE the call, so
+  the fallback's orphan-header-on-empty-lines behavior cannot occur
+  on desktop — a deliberate, noted improvement), `getStockTransferLines`
+  → `inventory.getStockTransferLines`, and `completeStockTransfer` →
+  transactional handler `inventory.completeStockTransfer` (draft
+  header re-read under the transaction, atomic floor CASE mirrored
+  exactly, movements both ways, stock updates, completed flip).
+  Fallbacks unchanged. Preload/adapter/e2e parity included.
+  Ceiling 265 → 260.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 37 passed (incl. desktop create/lines
+  cases; initial fixtures used non-UUID ids the zod schemas reject —
+  corrected to UUID-shaped ids) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.94.0`.
+
+## 5ce. Phase-82 inventory completion — inventory/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of inventory/api.ts (11 → 0):** `updateProduct` →
+  transactional handler `inventory.updateProduct` (header first with
+  abort-on-failure, then savepoint-guarded m2m replacement and
+  base-unit sync whose failures become the same warnings the
+  renderer reported — partial success preserved inside one
+  transaction); `createInventoryTransaction` →
+  `inventory.createInventoryTransaction` (movement + stock delta,
+  transfer type moves no stock, as before);
+  `createInventoryTransactions` → `inventory.createInventoryTransactions`
+  (per-line movements + grouped deltas, renderer computes the
+  grouping); `createStockAdjustment` → `inventory.createStockAdjustment`
+  (header + lines in one transaction mirroring the single CTE);
+  `postStockAdjustment` reads → `inventory.getStockAdjustmentForPosting`
+  / `...LinesForPosting` (writes stay on the unified transaction path
+  with gates renderer-side, as before). **`inventory/api.ts` reaches
+  ZERO desktop-reachable raw statements** (fourth module file to
+  fully clear). `channelWiringGate` probe threshold 10 → 5 (measured
+  9). Preload/adapter/e2e parity included. Ceiling 260 → 249.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 39 passed (incl. desktop updateProduct
+  warnings mapping and signed-delta transaction cases; two fixture
+  corrections along the way — sufficiency gate ordering and the
+  schema's required date) · desktopRawSqlGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed combined · channelWiringGate 3 passed
+  after the threshold lowering. Tool count unchanged: 295.
+  Version `0.95.0`.
+
+## 5cf. Phase-83 purchases lifecycle migrated (2026-12-20)
+
+- **Slice of purchases/api.ts (20 → 5):** `createSupplier`'s
+  desktop branch now fails fast (the shared tail only runs on
+  success — identical semantics, scanner-visible guard);
+  `postInvoice` reads → existing `purchases.getInvoiceById` (status
+  re-checked renderer-side) + new `purchases.getInvoiceLinesForPosting`
+  (writes stay on the unified transaction path, as documented in
+  the module); `createOrder` → transactional handler
+  `purchases.createOrder`; `updateOrder` / `updateReturn` → dynamic
+  OCC RPCs `purchases.updateOrder` / `purchases.updateReturn`
+  (no-op when nothing changed, OCC-vs-not-found mapping preserved
+  via the existing ById reads); `deleteOrder` → transactional
+  handler; conversion claim/release →
+  `purchases.claimOrderForConversion` / `purchases.releaseOrderClaim`;
+  `deleteReturn` → guarded soft-delete handler
+  `purchases.deleteReturn` returning snapshot counts so refusal
+  messages are unchanged. Fallbacks byte-identical throughout.
+  Preload/adapter/e2e parity included. Ceiling 249 → 234.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: purchases/api 67 passed (incl. desktop createOrder and
+  deleteReturn-refusal cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.96.0`.
+
+## 5cg. Phase-84 purchases completion — purchases/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of purchases/api.ts (5 → 0):** `createReturn` →
+  transactional handler `purchases.createReturn` (header + lines in
+  one main-process transaction mirroring the single CTE);
+  `postReturn` reads → `purchases.getReturnForPosting` (draft
+  snapshot with supplier name), source-invoice head via existing
+  `purchases.getInvoiceById`, and lines →
+  `purchases.getReturnLinesForPosting`. Posting writes stay on the
+  unified transaction path (builder-composed JE/stock statements
+  through the guarded internal-transaction channel, gates
+  renderer-side — the module's documented doctrine, same as the
+  EOS approvals). **`purchases/api.ts` reaches ZERO
+  desktop-reachable raw statements** (fifth module file to fully
+  clear). Preload/adapter/e2e parity included. Ceiling 234 → 229.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: purchases/api 68 passed (incl. desktop createReturn
+  case) · desktopRawSqlGate + channelWiringGate +
+  typedRpcSurfaceGate passed combined · sqlGuardCoverage 5 passed
+  after correcting `getReturnForPosting`'s declared paramCount
+  (3, caught by the Phase-55 sweep). Tool count unchanged: 295.
+  Version `0.97.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

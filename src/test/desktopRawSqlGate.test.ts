@@ -249,7 +249,26 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 290 -> 286 (Phase-77): startWorkOrder migrated to the
 // structured manufacturing.startWorkOrder handler (issues + WIP JE +
 // flip + FIFO in one main-process transaction).
-const CEILING = 286;
+// Lowered 286 -> 279 (Phase-78): completeWorkOrder migrated to the
+// structured manufacturing.completeWorkOrder handler (actuals +
+// variance moves + FG receipt/cost + JE + flip in one transaction).
+// Lowered 279 -> 275 (Phase-79): cancelWorkOrder migrated to the
+// structured manufacturing.cancelWorkOrder handler — manufacturing/
+// api.ts reaches ZERO and leaves the baseline.
+// Lowered 275 -> 265 (Phase-80): inventory select-list/KPI reads,
+// standard-cost follow-up, warehouse/category creates and product
+// stock read migrated to typed RPCs.
+// Lowered 265 -> 260 (Phase-81): stock transfers (create/lines/
+// complete) migrated to typed RPCs + atomic handlers.
+// Lowered 260 -> 249 (Phase-82): updateProduct, single/multi inventory
+// transactions, stock-adjustment creation and posting reads migrated
+// to typed RPCs/handlers — inventory/api.ts reaches ZERO.
+// Lowered 249 -> 234 (Phase-83): purchases lifecycle migrated
+// (createSupplier guard, postInvoice reads, create/update/delete
+// orders, conversion claim/release, update/delete returns).
+// Lowered 234 -> 229 (Phase-84): createReturn transactional handler
+// + postReturn posting reads migrated — purchases/api.ts reaches ZERO.
+const CEILING = 229;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -273,9 +292,6 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/manufacturing/api.ts': 11,
-  'src/modules/inventory/api.ts': 26,
-  'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
   'src/modules/sales/api.ts': 13,
   'src/core/services/postingService.ts': 10,

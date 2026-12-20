@@ -47,6 +47,22 @@ const PRODUCT_UNITS_SELECT = `SELECT pu.*,
   u.name_ar AS unit_name, u.name_en AS unit_name_en, u.code AS unit_code
   FROM product_units pu JOIN units u ON u.id = pu.unit_id`;
 
+/** Phase-80: standard-cost follow-up write; returns a warning string or null. */
+async function persistStandardCost(productId: string, companyId: string, standardCost: unknown): Promise<string | null> {
+  if (isElectronPg()) {
+    const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+    if (!surface?.setProductStandardCost) return 'تعذّر حفظ التكلفة المعيارية: RPC unavailable';
+    const res = await surface.setProductStandardCost({ id: productId, standardCost: Number(standardCost) });
+    return res.success ? null : `تعذّر حفظ التكلفة المعيارية: ${res.error || 'سبب غير معروف'}`;
+  }
+  const adapter = await getDbAdapter();
+  const costRes = await adapter.query(
+    `UPDATE products SET standard_cost = $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
+    [standardCost, productId, companyId]
+  );
+  return costRes.success ? null : `تعذّر حفظ التكلفة المعيارية: ${costRes.error || 'سبب غير معروف'}`;
+}
+
 export const inventoryApi = {
   // ─── Products ─────────────────────────────────────────────────────────────
   /**
@@ -86,6 +102,17 @@ export const inventoryApi = {
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
       const adapter = await getDbAdapter();
       const limit = Math.min(Math.max(filters?.limit ?? 25, 1), 100);
+      // Phase-80: typed select-list read on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getProductsForSelect) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getProductsForSelect({
+          search: filters?.search, isActive: filters?.isActive,
+          productTypeId: filters?.productTypeId, limit,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: mapRows<Product>(res.rows || []) };
+      }
       const conditions: string[] = ['p.company_id = $1'];
       const params: unknown[] = [companyId];
       if (filters?.isActive !== undefined) {
@@ -220,11 +247,8 @@ export const inventoryApi = {
     // Phase 1: the typed-RPC create path has a fixed column list without
     // standard_cost — persist it with a follow-up UPDATE on all transports.
     if (data.standardCost !== undefined && data.standardCost !== null) {
-      const costRes = await adapter.query(
-        `UPDATE products SET standard_cost = $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-        [data.standardCost, productId, data.companyId]
-      );
-      if (!costRes.success) warnings.push(`تعذّر حفظ التكلفة المعيارية: ${costRes.error || 'سبب غير معروف'}`);
+      const costWarning = await persistStandardCost(productId, data.companyId, data.standardCost);
+      if (costWarning) warnings.push(costWarning);
     }
     // Every product owns at least its base unit row (migration 0021
     // backfills history; this covers newly created products).
@@ -266,6 +290,30 @@ export const inventoryApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-82: structured update on desktop (header first, then
+      // savepoint-guarded m2m/sync steps; warnings mapped identically).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.updateProduct) return { success: false, error: 'RPC unavailable' };
+        const sync: Record<string, unknown> = {};
+        if (data.salePrice !== undefined) sync.salePrice = data.salePrice;
+        if (data.costPrice !== undefined) sync.costPrice = data.costPrice;
+        const res = await surface.updateProduct({
+          id,
+          updatedBy: safeUserId(_updatedBy ?? data.updatedBy),
+          header: {
+            nameAr: data.nameAr, nameEn: data.nameEn, code: data.code, barcode: data.barcode, sku: data.sku,
+            unit: data.unit, costPrice: data.costPrice, salePrice: data.salePrice, isActive: data.isActive,
+            image: data.image, minStock: data.minStock, maxStock: data.maxStock, reorderPoint: data.reorderPoint,
+            categoryId: data.categoryId ?? null, productTypeId: data.productTypeId ?? null, standardCost: data.standardCost ?? null,
+          },
+          categoryIds: data.categoryIds !== undefined ? data.categoryIds : null,
+          sync: sync.salePrice !== undefined || sync.costPrice !== undefined ? sync : null,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        const w = (res.rows?.[0]?.warnings as string[] | undefined) || [];
+        return w.length > 0 ? { success: true, warning: w.join(' | ') } : { success: true };
+      }
       const adapter = await getDbAdapter();
       // The product row is written FIRST. The previous order replaced the m2m
       // category links before this statement, and neither result was checked —
@@ -563,6 +611,16 @@ export const inventoryApi = {
     try {
       const validation = validateInput(createWarehouseSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Phase-80: typed insert on desktop (audit stamps from session).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createWarehouse) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.createWarehouse({
+          name: data.name, code: data.code ?? null, branchId: data.branchId ?? null, isActive: data.isActive ?? true,
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error };
+        return { success: true, id: res.rows[0].id as string };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         `INSERT INTO warehouses (company_id, name, code, branch_id, is_active, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
@@ -688,6 +746,14 @@ export const inventoryApi = {
     try {
       const idValidation = validateInput(z.object({ productId: uuidSchema, companyId: companyIdSchema }), { productId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-80: typed stock read on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getProductStock) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getProductStock({ productId, warehouseId: warehouseId ?? null });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: mapRows<Stock>(res.rows) };
+      }
       const adapter = await getDbAdapter();
       let sql = 'SELECT * FROM stock WHERE product_id = $1 AND company_id = $2';
       const params: (string | number)[] = [productId, companyId];
@@ -743,6 +809,27 @@ export const inventoryApi = {
     try {
       const validation = validateInput(createStockTransferSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Phase-81: typed atomic creation on desktop. Lines are resolved
+      // and validated BEFORE the call (the fallback inserts the header
+      // first and can orphan it on an empty line list).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createStockTransfer) return { success: false, error: 'RPC unavailable' };
+        const lines = data.lines && data.lines.length > 0
+          ? data.lines
+          : (data.productId && data.quantity ? [{ productId: data.productId, quantity: data.quantity }] : []);
+        if (lines.length === 0) return { success: false, error: 'يجب إضافة منتج واحد على الأقل' };
+        const res = await surface.createStockTransfer({
+          header: {
+            fromWarehouseId: data.fromWarehouseId, toWarehouseId: data.toWarehouseId, date: data.date,
+            transferNumber: data.transferNumber ?? null, reference: data.reference ?? null,
+            notes: data.notes ?? null, status: data.status ?? 'draft',
+          },
+          lines: lines.map((l) => ({ productId: l.productId, quantity: l.quantity })),
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'Failed to create transfer header' };
+        return { success: true, id: String(res.rows[0].id) };
+      }
       const adapter = await getDbAdapter();
       const headerResult = await adapter.query(
         `INSERT INTO warehouse_transfers (company_id, from_warehouse_id, to_warehouse_id, date, transfer_number, reference, notes, status, created_by, updated_by)
@@ -883,6 +970,14 @@ export const inventoryApi = {
     try {
       const idValidation = validateInput(z.object({ id: uuidSchema, companyId: companyIdSchema }), { id: transferId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-81: typed lines read on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getStockTransferLines) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getStockTransferLines({ transferId });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: mapRows<{ id: string; productId: string; productName?: string; quantity: number }>(res.rows) };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         `SELECT wl.id, wl.product_id, wl.quantity, p.name_ar AS product_name, p.code AS product_code
@@ -931,6 +1026,19 @@ export const inventoryApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
+      // Phase 4: transfers respect the negative-issue policy — when allowed,
+      // the atomic floor below is skipped (documented override, audited).
+      const { getStockPolicies: getTransferPolicies } = await import('@/core/utils/stockPolicy');
+      const transferPolicies = await getTransferPolicies(companyId, adapter);
+      const enforceFloor = !transferPolicies.allowNegativeIssue;
+      // Phase-81: typed atomic completion on desktop (handler re-reads
+      // the draft header under its transaction lock).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.completeStockTransfer) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.completeStockTransfer({ id, enforceFloor, userId: _userId ?? null });
+        return res.success ? { success: true } : { success: false, error: res.error };
+      }
       const hdr = await adapter.query(
         `SELECT from_warehouse_id, to_warehouse_id FROM warehouse_transfers WHERE id = $1 AND company_id = $2 AND status = 'draft'`,
         [id, companyId]
@@ -938,11 +1046,6 @@ export const inventoryApi = {
       if (!hdr.success || !hdr.rows?.[0]) return { success: false, error: 'Transfer not found or not in draft status' };
       const fromId = String((hdr.rows[0] as Record<string, unknown>).from_warehouse_id);
       const toId = String((hdr.rows[0] as Record<string, unknown>).to_warehouse_id);
-      // Phase 4: transfers respect the negative-issue policy — when allowed,
-      // the atomic floor below is skipped (documented override, audited).
-      const { getStockPolicies: getTransferPolicies } = await import('@/core/utils/stockPolicy');
-      const transferPolicies = await getTransferPolicies(companyId, adapter);
-      const enforceFloor = !transferPolicies.allowNegativeIssue;
       const tx: Array<{ sql: string; params?: unknown[] }> = [];
       // Atomic floor FIRST: abort the whole transaction when any line
       // exceeds source stock. A JS pre-check alone races (concurrent
@@ -1143,6 +1246,18 @@ export const inventoryApi = {
         }
       }
       const delta = data.type === 'out' || data.type === 'adjustment_out' ? -qty : qty;
+      // Phase-82: typed single-transaction write on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createInventoryTransaction) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.createInventoryTransaction({
+          type: data.type, productId: data.productId, warehouseId: data.warehouseId,
+          quantity: qty, delta, reference: data.reference ?? null, notes: data.notes ?? null,
+          userId: safeUserId(_userId),
+        });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, id: res.rows?.[0]?.id as string | undefined };
+      }
       // Skip stock update for transfers (handled by dedicated transfer flow)
       if (data.type === 'transfer') {
         const result = await adapter.query(
@@ -1267,6 +1382,25 @@ export const inventoryApi = {
             params: [delta, data.companyId, g.productId, g.warehouseId],
           });
         }
+      }
+      // Phase-82: structured multi-line write on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createInventoryTransactions) return { success: false, error: 'RPC unavailable' };
+        const groupedMap = new Map<string, { productId: string; warehouseId: string; delta: number }>();
+        for (const l of lines) {
+          const key = `${l.productId}|${l.warehouseId}`;
+          const g = groupedMap.get(key);
+          if (g) g.delta += deltaFor(l.quantity);
+          else groupedMap.set(key, { productId: l.productId, warehouseId: l.warehouseId, delta: deltaFor(l.quantity) });
+        }
+        const res = await surface.createInventoryTransactions({
+          type, reference: data.reference ?? null, docNotes: data.notes ?? null,
+          userId: safeUserId(_userId),
+          lines: lines.map((l) => ({ productId: l.productId, warehouseId: l.warehouseId, quantity: l.quantity, notes: l.notes })),
+          grouped: [...groupedMap.values()],
+        });
+        return res.success ? { success: true } : { success: false, error: res.error };
       }
       const txRes = await adapter.transaction(tx);
       if (!txRes.success) return { success: false, error: txRes.error };
@@ -1432,6 +1566,25 @@ export const inventoryApi = {
       const headerActualQty = lines.length > 0 ? sumActual : (Number(data.actualQty) || 0);
       const headerDifference = lines.length > 0 ? sumDiff : (Number(data.difference) || 0);
 
+      // Phase-82: typed atomic creation on desktop (header + lines in
+      // one main-process transaction; same computed header/lines).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createStockAdjustment) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.createStockAdjustment({
+          header: {
+            date: data.date, adjustmentNumber: data.adjustmentNumber ?? null,
+            productId: headerProductId, warehouseId: headerWarehouseId,
+            systemQty: headerSystemQty, actualQty: headerActualQty, difference: headerDifference,
+            reason: data.reason ?? null, status: data.status ?? 'draft', unitCost: data.unitCost ?? null,
+          },
+          lines: lines.length > 0 ? lines : null,
+          userId,
+        });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error };
+        return { success: true, id: String(res.rows[0].id) };
+      }
+
       // Single atomic statement: WITH ins AS (INSERT header RETURNING id),
       // lines_ins AS (INSERT child lines SELECT ins.id, ... CROSS JOIN VALUES)
       const headerParams: unknown[] = [data.companyId, data.date, data.adjustmentNumber ?? null, headerProductId, headerWarehouseId, headerSystemQty, headerActualQty, headerDifference, data.reason ?? null, data.status ?? 'draft', data.unitCost ?? null, userId, userId];
@@ -1556,25 +1709,40 @@ export const inventoryApi = {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const chk = await adapter.query(
-        `SELECT sa.product_id, sa.warehouse_id, sa.system_qty, sa.actual_qty, sa.difference, sa.reason, sa.date, sa.unit_cost, p.name_ar AS product_name, p.cost_price
-           FROM stock_adjustments sa LEFT JOIN products p ON p.id = sa.product_id
-          WHERE sa.id = $1 AND sa.company_id = $2 AND sa.status IN ('draft','approved')`,
-        [id, companyId]
-      );
-      if (!chk.success || !chk.rows?.[0]) return { success: false, error: 'Adjustment not found or not in draft/approved status' };
-      const adj = chk.rows[0] as Record<string, unknown>;
+      // Phase-82: posting snapshot + lines via typed RPCs on desktop.
+      let adj: Record<string, unknown>;
+      let lineRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getStockAdjustmentForPosting || !surface?.getStockAdjustmentLinesForPosting) {
+          return { success: false, error: 'RPC unavailable' };
+        }
+        const chkRes = await surface.getStockAdjustmentForPosting({ id });
+        if (!chkRes.success || !chkRes.rows?.[0]) return { success: false, error: 'Adjustment not found or not in draft/approved status' };
+        adj = chkRes.rows[0] as Record<string, unknown>;
+        const linesRes = await surface.getStockAdjustmentLinesForPosting({ id });
+        lineRows = linesRes.success ? ((linesRes.rows || []) as Array<Record<string, unknown>>) : [];
+      } else {
+        const chk = await adapter.query(
+          `SELECT sa.product_id, sa.warehouse_id, sa.system_qty, sa.actual_qty, sa.difference, sa.reason, sa.date, sa.unit_cost, p.name_ar AS product_name, p.cost_price
+             FROM stock_adjustments sa LEFT JOIN products p ON p.id = sa.product_id
+            WHERE sa.id = $1 AND sa.company_id = $2 AND sa.status IN ('draft','approved')`,
+          [id, companyId]
+        );
+        if (!chk.success || !chk.rows?.[0]) return { success: false, error: 'Adjustment not found or not in draft/approved status' };
+        adj = chk.rows[0] as Record<string, unknown>;
+        // Multi-line `stock_adjustment_lines` (fall back to header single line).
+        const linesRes = await adapter.query(
+          `SELECT sal.product_id, sal.warehouse_id, sal.system_qty, sal.actual_qty, sal.difference, sal.unit_cost, sal.reason, p.name_ar AS product_name, p.cost_price
+             FROM stock_adjustment_lines sal LEFT JOIN products p ON p.id = sal.product_id
+            WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
+            ORDER BY sal.created_at`,
+          [id, companyId]
+        );
+        lineRows = linesRes.success ? (linesRes.rows as Record<string, unknown>[]) : [];
+      }
       const headerWarehouseId = adj.warehouse_id ? String(adj.warehouse_id) : '';
       const reason = String(adj.reason || '');
-      // Multi-line `stock_adjustment_lines` (fall back to header single line).
-      const linesRes = await adapter.query(
-        `SELECT sal.product_id, sal.warehouse_id, sal.system_qty, sal.actual_qty, sal.difference, sal.unit_cost, sal.reason, p.name_ar AS product_name, p.cost_price
-           FROM stock_adjustment_lines sal LEFT JOIN products p ON p.id = sal.product_id
-          WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
-          ORDER BY sal.created_at`,
-        [id, companyId]
-      );
-      const lineRows = linesRes.success ? (linesRes.rows as Record<string, unknown>[]) : [];
       const unitCostOf = (stored: unknown, costPrice: unknown): number => {
         const s = stored !== null && stored !== undefined && stored !== '' ? Number(stored) : NaN;
         return !isNaN(s) && s > 0 ? s : (Number(costPrice) || 0);
@@ -1735,6 +1903,14 @@ export const inventoryApi = {
     try {
       const validation = validateInput(createProductCategorySchema, data);
       if (!validation.success) return { success: false, error: validation.error };
+      // Phase-80: typed insert on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.createProductCategory) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.createProductCategory({ name: data.name, parentId: data.parentId ?? null });
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error };
+        return { success: true, id: res.rows[0].id as string };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query(
         'INSERT INTO product_categories (company_id, name, parent_id) VALUES ($1, $2, $3) RETURNING id',
@@ -1753,6 +1929,14 @@ export const inventoryApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Phase-80: typed partial update on desktop (no-op when nothing changed).
+      if (isElectronPg()) {
+        if (data.name === undefined && data.parentId === undefined) return { success: true };
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.updateProductCategory) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.updateProductCategory({ id, name: data.name, parentId: data.parentId });
+        return { success: res.success, error: res.error };
+      }
       const adapter = await getDbAdapter();
       const fields: string[] = [];
       const params: unknown[] = [];
@@ -1802,6 +1986,23 @@ export const inventoryApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-80: one aggregates RPC on desktop (four scalar subqueries).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.inventory : undefined;
+        if (!surface?.getInventoryKpisAggregates) return { success: false, error: 'RPC unavailable' };
+        const res = await surface.getInventoryKpisAggregates({});
+        if (!res.success) return { success: false, error: res.error };
+        const row = (res.rows?.[0] || {}) as Record<string, unknown>;
+        return {
+          success: true,
+          data: {
+            stockValue: Number(row.stock_value || 0),
+            lowStockItems: Number(row.low_stock_items || 0),
+            warehouseCount: Number(row.warehouse_count || 0),
+            stockMovementsCount: Number(row.stock_movements_count || 0),
+          },
+        };
+      }
       const adapter = await getDbAdapter();
       const [stockResult, lowStockResult, whResult, movResult] = await Promise.all([
         adapter.query<{ total: string | number }>(
