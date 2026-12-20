@@ -530,6 +530,41 @@ describe('hrApi.createLeave — server-side computation + overlap guard', () => 
   });
 });
 
+describe('hrApi.createLeave — desktop probes (Phase-72)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('desktop: existence via getEmployeeById + overlap via getOverlappingLeave RPCs refuses overlap', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getEmployeeById = vi.fn(async () => ({ success: true, rows: [{ id: EMP_ID }] }));
+    const getOverlappingLeave = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: 'l0', start_date: '2026-08-05', end_date: '2026-08-08' }],
+    }));
+    const createLeave = vi.fn(async () => ({ success: true, rows: [{ id: 'l1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getEmployeeById, getOverlappingLeave, createLeave } },
+    });
+    try {
+      const res = await hrApi.createLeave({
+        companyId: COMPANY_ID, employeeId: EMP_ID, leaveType: 'annual',
+        startDate: '2026-08-07', endDate: '2026-08-12', days: 999, status: 'pending', reason: 'x',
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('متداخل');
+      expect(getEmployeeById).toHaveBeenCalledWith({ id: EMP_ID });
+      expect(getOverlappingLeave).toHaveBeenCalledWith({ employeeId: EMP_ID, start: '2026-08-07', end: '2026-08-12' });
+      expect(createLeave).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});
+
 describe('hrApi.updateLeaveStatus — state machine + strict balance', () => {
   beforeEach(() => { vi.clearAllMocks(); });
 
@@ -857,6 +892,53 @@ describe('hrApi.createPayrollRun — server-side recomputation + period guard', 
     } as never);
     expect(res.success).toBe(false);
     expect(res.error).toContain('بدون موظفين');
+  });
+
+  it('Phase-72: desktop period-dupe probe via getPayrollRunByPeriod RPC refuses before any write', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getPayrollRunByPeriod = vi.fn(async () => ({ success: true, rows: [{ id: 'r0' }] }));
+    const createPayrollRun = vi.fn(async () => ({ success: true, rows: [{ id: 'r1' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getPayrollRunByPeriod, createPayrollRun } },
+    });
+    try {
+      const res = await hrApi.createPayrollRun({
+        companyId: COMPANY_ID, month: 8, year: 2026, totalAmount: 0, status: 'draft',
+        lines: [{ employeeId: 'e1', employeeName: 'Ahmed', baseSalary: 1, allowances: 0, deductions: 0, overtime: 0, netSalary: 1 }],
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('يوجد مسير رواتب للفترة 8/2026');
+      expect(getPayrollRunByPeriod).toHaveBeenCalledWith({ month: 8, year: 2026 });
+      expect(createPayrollRun).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('Phase-72: desktop preview reads the active list via getActiveEmployeesForPayroll RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getActiveEmployeesForPayroll = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getActiveEmployeesForPayroll } },
+    });
+    try {
+      const res = await hrApi.previewPayrollRun(COMPANY_ID, 8, 2026);
+      expect(res.success).toBe(true);
+      expect(res.data?.lines).toHaveLength(0);
+      expect(getActiveEmployeesForPayroll).toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });
 

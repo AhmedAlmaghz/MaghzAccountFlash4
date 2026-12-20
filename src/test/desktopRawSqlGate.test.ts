@@ -228,7 +228,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // (deleteEmployee history probe, deletePayrollRun/EOS status reads)
 // migrated to hr.getEmployeeHistoryRel / hr.getPayrollRunById /
 // hr.getEndOfServiceById RPCs.
-const CEILING = 329;
+// Lowered 329 -> 322 (Phase-72): createLeave probes (existence via
+// hr.getEmployeeById, overlap via hr.getOverlappingLeave) and
+// create/previewPayrollRun reads (period dupe, employees-by-ids,
+// active list) migrated to typed RPCs.
+const CEILING = 322;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -252,7 +256,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 20,
+  'src/modules/hr/api.ts': 13,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,

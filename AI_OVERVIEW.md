@@ -2391,6 +2391,27 @@ could not see. Each fix below is pinned by a test that failed before it.
   typedRpcSurfaceGate passed. Tool count unchanged: 295.
   Version `0.84.0`.
 
+## 5bt. Phase-72 HR leave/payroll creation probes migrated (2026-12-20)
+
+- **Slice of hr/api.ts (20 → 13):** `createLeave`'s employee-existence
+  probe reuses `hr.getEmployeeById` and its overlap probe →
+  `hr.getOverlappingLeave`; `createPayrollRun`'s period-duplicate
+  probe → `hr.getPayrollRunByPeriod` and its employee-cards fetch →
+  `hr.getEmployeesByIds`; `previewPayrollRun`'s active-employee list
+  → `hr.getActiveEmployeesForPayroll`. Guards, server-side
+  recomputation order and Arabic messages are unchanged (shared
+  tails); writes already ran typed channels. `channelWiringGate`
+  behavioral-probe threshold lowered 20 → 15 (measured count now
+  20). Fallbacks byte-identical. Preload/adapter/e2e parity included.
+  Ceiling 329 → 322.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 78 passed (incl. desktop overlap-refusal,
+  period-dupe-refusal and preview-list cases) · desktopRawSqlGate 8
+  passed (5s-timeout flake under parallel load, passed on rerun) ·
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate passed.
+  Tool count unchanged: 295. Version `0.85.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

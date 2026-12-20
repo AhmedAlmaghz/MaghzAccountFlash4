@@ -214,6 +214,10 @@ export interface ElectronDB extends PreloadDB {
     getEmployeeHistoryRel(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPayrollRunById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServiceById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPayrollRunByPeriod(payload: { month: number; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getEmployeesByIds(payload: { employeeIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getActiveEmployeesForPayroll(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOverlappingLeave(payload: { employeeId: string; start: string; end: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServices(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServicesPaginated(payload: { page: number; pageSize: number; status?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createEndOfService(payload: { employeeId: string; terminationDate: string; serviceYears?: number; lastSalary?: number; eosAmount?: number; reason?: string; status?: string; notes?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

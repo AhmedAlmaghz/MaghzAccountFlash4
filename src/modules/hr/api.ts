@@ -973,11 +973,20 @@ export const hrApi = {
 
       // Guard: one active run per period (uq_payroll_runs_period backs this
       // at the DB level too — the pre-check gives a friendly Arabic error).
-      const dupe = await adapter.query<{ id: string }>(
-        `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
-        [data.companyId, data.month, data.year],
-      );
-      if (dupe.rows?.[0]?.id) {
+      // Phase-72: duplicate probe via typed RPC on desktop.
+      let dupeId: string | undefined;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getPayrollRunByPeriod', { month: data.month, year: data.year });
+        if (!r.success) return { success: false, error: r.error };
+        dupeId = r.rows?.[0]?.id as string | undefined;
+      } else {
+        const dupe = await adapter.query<{ id: string }>(
+          `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
+          [data.companyId, data.month, data.year],
+        );
+        dupeId = dupe.rows?.[0]?.id;
+      }
+      if (dupeId) {
         return { success: false, error: `يوجد مسير رواتب للفترة ${data.month}/${data.year} بالفعل. لا يمكن إنشاء مسيرين لنفس الشهر.` };
       }
 
@@ -997,11 +1006,19 @@ export const hrApi = {
       // cards, recompute every line through the payroll engine (proration +
       // unpaid/absent days included). Client-supplied derived values are
       // merged only as signed adjustments the engine re-validates.
-      const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
-        [data.companyId, empIds],
-      );
-      const empRows = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      // Phase-72: employee cards via typed RPC on desktop.
+      let empRows: PayrollEmployeeSourceRow[];
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getEmployeesByIds', { employeeIds: empIds });
+        if (!r.success) return { success: false, error: r.error };
+        empRows = (r.rows || []) as unknown as PayrollEmployeeSourceRow[];
+      } else {
+        const empsRes = await adapter.query(
+          `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
+          [data.companyId, empIds],
+        );
+        empRows = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      }
       const emps = new Map(empRows.map((r) => [String(r.id), r]));
       if (empIds.some((id) => !emps.has(id))) {
         return { success: false, error: 'بعض الموظفين في المسير غير موجودين في الشركة — راجع قائمة الموظفين.' };
@@ -1113,11 +1130,19 @@ export const hrApi = {
       if (month < 1 || month > 12 || year < 2000 || year > 2100) return { success: false, error: 'شهر أو سنة غير صالحة.' };
       const adapter = await getDbAdapter();
 
-      const empsRes = await adapter.query(
-        `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
-        [companyId],
-      );
-      const employees = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      // Phase-72: active-employee list via typed RPC on desktop.
+      let employees: PayrollEmployeeSourceRow[];
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getActiveEmployeesForPayroll');
+        if (!r.success) return { success: false, error: r.error };
+        employees = (r.rows || []) as unknown as PayrollEmployeeSourceRow[];
+      } else {
+        const empsRes = await adapter.query(
+          `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
+          [companyId],
+        );
+        employees = (empsRes.rows || []) as PayrollEmployeeSourceRow[];
+      }
       if (employees.length === 0) return { success: true, data: { lines: [], totalGross: 0, totalDeductions: 0, totalNet: 0, totalOvertimeHours: 0 } };
 
       const policy = await loadHrPolicy(companyId);
@@ -1384,25 +1409,42 @@ export const hrApi = {
       const adapter = await getDbAdapter();
       // The employee must exist in THIS company (friendly error instead of
       // a raw FK failure deep inside the INSERT).
-      const empRes = await adapter.query<{ id: string }>(
-        `SELECT id FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [data.employeeId, data.companyId],
-      );
-      if (!empRes.rows?.[0]) return { success: false, error: 'الموظف غير موجود في الشركة.' };
-
       // Overlap guard: reject a new request intersecting a pending/approved
       // leave. Bounds are INCLUSIVE ('[]'): the default '[)' range excludes
       // the end date, which made single-day leaves (empty ranges) invisible
       // to this check entirely — duplicate same-day leaves slipped through.
-      const overlap = await adapter.query<{ id: string; start_date: string; end_date: string }>(
-        `SELECT id, start_date, end_date FROM leaves
-          WHERE company_id = $1::uuid AND employee_id = $2::uuid
-            AND status IN ('pending', 'approved')
-            AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
-          LIMIT 1`,
-        [data.companyId, data.employeeId, startDate, endDate],
-      );
-      const ov = overlap.rows?.[0];
+      // Phase-72: both probes via typed RPCs on desktop (existence reuses
+      // hr.getEmployeeById); guards/messages shared.
+      let empExists = false;
+      let ov: { id: string; start_date: unknown; end_date: unknown } | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: data.employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        empExists = Boolean(empRes.rows?.[0]);
+        if (empExists) {
+          const overlapRes = await invokeHrRpc('getOverlappingLeave', { employeeId: data.employeeId, start: startDate, end: endDate });
+          if (!overlapRes.success) return { success: false, error: overlapRes.error };
+          ov = overlapRes.rows?.[0] as { id: string; start_date: unknown; end_date: unknown } | undefined;
+        }
+      } else {
+        const empRes = await adapter.query<{ id: string }>(
+          `SELECT id FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [data.employeeId, data.companyId],
+        );
+        empExists = Boolean(empRes.rows?.[0]);
+        if (empExists) {
+          const overlap = await adapter.query<{ id: string; start_date: string; end_date: string }>(
+            `SELECT id, start_date, end_date FROM leaves
+              WHERE company_id = $1::uuid AND employee_id = $2::uuid
+                AND status IN ('pending', 'approved')
+                AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
+              LIMIT 1`,
+            [data.companyId, data.employeeId, startDate, endDate],
+          );
+          ov = overlap.rows?.[0];
+        }
+      }
+      if (!empExists) return { success: false, error: 'الموظف غير موجود في الشركة.' };
       if (ov && leavesOverlap(startDate, endDate, dateOnly(ov.start_date), dateOnly(ov.end_date))) {
         return { success: false, error: `يوجد طلب إجازة متداخل للفترة ${dateOnly(ov.start_date)} إلى ${dateOnly(ov.end_date)}.` };
       }

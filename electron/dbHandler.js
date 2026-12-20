@@ -7638,6 +7638,63 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-72: payroll/leave creation pre-reads (period duplicate probe,
+  // employees-by-ids fetch, active-employee list for preview, leave
+  // overlap probe). Writes already ran typed channels in the renderer.
+  registerRpc('hr.getPayrollRunByPeriod', {
+    paramCount: 3,
+    validate: (p) => {
+      const m = Number(p.month);
+      const y = Number(p.year);
+      if (!Number.isInteger(m) || m < 1 || m > 12) throw new Error('month must be 1..12');
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id FROM payroll_runs WHERE company_id = $1::uuid AND month = $2 AND year = $3 AND status IN ('draft', 'posted') LIMIT 1`,
+      params: [session.user.companyId, Number(p.month), Number(p.year)],
+    }),
+  });
+
+  registerRpc('hr.getEmployeesByIds', {
+    paramCount: 2,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.employeeIds.map(String);
+      return {
+        sql: `SELECT id, full_name, base_salary, hire_date, termination_date, is_active FROM employees WHERE company_id = $1::uuid AND id = ANY($2::uuid[])`,
+        params: [session.user.companyId, ids],
+      };
+    },
+  });
+
+  registerRpc('hr.getActiveEmployeesForPayroll', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, full_name, base_salary, hire_date, termination_date FROM employees WHERE company_id = $1::uuid AND is_active = true ORDER BY full_name`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getOverlappingLeave', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid');
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayRe.test(String(p.start || '')) || !dayRe.test(String(p.end || ''))) throw new Error('start/end must be YYYY-MM-DD');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id, start_date, end_date FROM leaves
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid
+               AND status IN ('pending', 'approved')
+               AND daterange(start_date, end_date, '[]') && daterange($3::date, $4::date, '[]')
+             LIMIT 1`,
+      params: [session.user.companyId, String(p.employeeId), String(p.start), String(p.end)],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
