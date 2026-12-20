@@ -22,6 +22,9 @@ export interface ElectronDB extends PreloadDB {
   // Typed RPC surface (Phase 4) — preferred over `_exec` for new code.
   // Each method sends a structured payload to a fixed SQL statement in
   // the main process; the renderer never composes SQL.
+  reports?: {
+    getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
+  };
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     searchAccounts(payload: { tokens: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

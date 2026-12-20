@@ -120,6 +120,9 @@ contextBridge.exposeInMainWorld('electronDB', {
   // Preferred over `_exec`. The renderer sends structured payloads — the
   // main process composes and authorizes the SQL. Each method is bound
   // to a fixed SQL statement and reuses the same auth/RBAC surface.
+  reports: {
+    getDashboardData: (payload) => ipcRenderer.invoke('db:rpc:reports.getDashboardData', { ...payload, sessionToken }),
+  },
   accounting: {
     getAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.getAccounts', { ...payload, sessionToken }),
     searchAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.searchAccounts', { ...payload, sessionToken }),

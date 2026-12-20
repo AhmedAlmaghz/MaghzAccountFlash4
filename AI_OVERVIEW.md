@@ -2767,6 +2767,32 @@ fixed across the deterministic layers:
   (3, caught by the Phase-55 sweep). Tool count unchanged: 295.
   Version `0.97.0`.
 
+## 5ch. Phase-85 dashboard data migrated — useDashboard.ts reaches ZERO (2026-12-21)
+
+- **Slice of reports/dashboards/useDashboard.ts (18 → 0):** The
+  dashboard's eight read groups (period totals, master counts, the
+  monthly/daily revenue series, top products, AR aging buckets +
+  customer rows, cash-flow series, sales trend, category share)
+  migrated to ONE handler `reports.getDashboardData` — SQL lifted
+  verbatim into the main process, month/day variants chosen by a
+  `monthly` flag, the trend window passed in. The renderer keeps the
+  cache keys, the CRM KPI calls and the aging assembly
+  (`aggregateCustomerAging`) — identical mapping, zero data loss.
+  The fallback keeps the original ten raw queries; its month/day
+  ternaries were restructured into single awaited expressions
+  (scanner-fragmentation fix). **`useDashboard.ts` reaches ZERO
+  desktop-reachable raw statements and leaves the baseline.**
+  First `reports.*` surface on the preload. Ceiling 229 → 209
+  (18 dashboard statements removed + 2 migrated concurrently by the
+  AI-module session, verified by the gate sweep).
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate 8 passed (first sweep read 209 vs a
+  written 211 — the concurrent AI-session migration, CEILING pinned
+  to the verified sweep) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed in the combined run. Tool count
+  unchanged: 295. Version `0.98.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
