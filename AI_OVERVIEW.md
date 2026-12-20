@@ -2412,6 +2412,32 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate passed.
   Tool count unchanged: 295. Version `0.85.0`.
 
+## 5bu. Phase-73 HR EOS + leave-provision reads migrated (2026-12-20)
+
+- **Slice of hr/api.ts (13 → 1):** `createEndOfService` (employee
+  card via existing `hr.getEmployeeById`, live-record probe →
+  `hr.getLiveEndOfService`), `previewEndOfService` (employee card),
+  `updateEndOfServiceStatus` (EOS snapshot via
+  `hr.getEndOfServiceById`; cancelled write via the existing
+  `hr.updateEndOfServiceStatus` channel — the approved accrual JE
+  stays on the documented unified runTransaction path),
+  `payEndOfService` (EOS snapshot + cash-box GL account via
+  `hr.getEndOfServiceById` / `hr.getCashBoxAccount`), and
+  `postLeaveProvision` reads (duplicate probe via
+  `accounting.txByReference`, active salaries →
+  `hr.getActiveEmployeeSalaries`, 21504 balance →
+  `hr.getLeaveProvisionBalance`, provision account →
+  `hr.resolveHrAccount` UNION). Guards, gate order and messages
+  shared/unchanged; fallbacks byte-identical. Preload/adapter/e2e
+  parity included. Ceiling 322 → 310. Only `postPayrollRun`'s totals
+  read remains in hr/api.ts.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 82 passed (incl. desktop EOS refusal/cancel/pay-refusal
+  and provision-duplicate cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.86.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

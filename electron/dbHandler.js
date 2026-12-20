@@ -7695,6 +7695,47 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-73: EOS/provision guard reads (live-EOS probe, cash-box GL
+  // account, active-employee salaries, 21504 provision balance).
+  registerRpc('hr.getLiveEndOfService', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT status FROM end_of_service
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
+             LIMIT 1`,
+      params: [session.user.companyId, String(p.employeeId)],
+    }),
+  });
+
+  registerRpc('hr.getCashBoxAccount', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.cashBoxId || ''))) throw new Error('cashBoxId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.cashBoxId), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getActiveEmployeeSalaries', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getLeaveProvisionBalance', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
+              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+              JOIN accounts a ON a.id = je.account_id
+             WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
+      params: [session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({

@@ -1722,23 +1722,41 @@ export const hrApi = {
       if (!data.employeeId) return { success: false, error: 'الموظف مطلوب.' };
 
       const adapter = await getDbAdapter();
-      const empRes = await adapter.query(
-        `SELECT hire_date, base_salary, full_name FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [data.employeeId, data.companyId],
-      );
-      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number; full_name: string } | undefined;
+      // Phase-73: employee card + live-EOS probes via typed RPCs on desktop.
+      type EosEmpRow = { hire_date: unknown; base_salary: string | number; full_name: string };
+      let emp: EosEmpRow | undefined;
+      let dupStatus: string | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: data.employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        emp = empRes.rows?.[0] as EosEmpRow | undefined;
+        if (emp) {
+          const dupRes = await invokeHrRpc('getLiveEndOfService', { employeeId: data.employeeId });
+          if (!dupRes.success) return { success: false, error: dupRes.error };
+          dupStatus = dupRes.rows?.[0]?.status as string | undefined;
+        }
+      } else {
+        const empRes = await adapter.query(
+          `SELECT hire_date, base_salary, full_name FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [data.employeeId, data.companyId],
+        );
+        emp = empRes.rows?.[0] as EosEmpRow | undefined;
+        if (emp) {
+          const dupRes = await adapter.query<{ status: string }>(
+            `SELECT status FROM end_of_service
+              WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
+              LIMIT 1`,
+            [data.companyId, data.employeeId],
+          );
+          dupStatus = dupRes.rows?.[0]?.status;
+        }
+      }
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
 
       // One live EOS per employee: a second draft/approved/paid record would
       // book a second accrual and pay the same gratuity twice.
-      const dupRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM end_of_service
-          WHERE company_id = $1::uuid AND employee_id = $2::uuid AND status IN ('draft', 'approved', 'paid')
-          LIMIT 1`,
-        [data.companyId, data.employeeId],
-      );
-      if (dupRes.rows?.[0]) {
-        const st = String(dupRes.rows[0].status);
+      if (dupStatus) {
+        const st = String(dupStatus);
         const stLabel = st === 'draft' ? 'مسودة' : st === 'approved' ? 'معتمد (قيد الاستحقاق محجوز)' : 'مدفوع';
         return { success: false, error: `يوجد سجل نهاية خدمة قائم لهذا الموظف (${stLabel}). لا يمكن إنشاء أكثر من سجل نشط واحد لكل موظف.` };
       }
@@ -1789,11 +1807,19 @@ export const hrApi = {
       const idValidation = validateInput(idCompanySchema, { id: employeeId, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
-      const empRes = await adapter.query(
-        `SELECT hire_date, base_salary FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [employeeId, companyId],
-      );
-      const emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      // Phase-73: employee card via typed RPC on desktop.
+      let emp: { hire_date: unknown; base_salary: string | number } | undefined;
+      if (isElectronPg()) {
+        const empRes = await invokeHrRpc('getEmployeeById', { id: employeeId });
+        if (!empRes.success) return { success: false, error: empRes.error };
+        emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      } else {
+        const empRes = await adapter.query(
+          `SELECT hire_date, base_salary FROM employees WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [employeeId, companyId],
+        );
+        emp = empRes.rows?.[0] as { hire_date: unknown; base_salary: string | number } | undefined;
+      }
       if (!emp) return { success: false, error: 'الموظف غير موجود.' };
       const policy = await loadHrPolicy(companyId);
       const computed = computeEos(dateOnly(emp.hire_date), dateOnly(terminationDate), Number(emp.base_salary) || 0, reason, policy);
@@ -1818,11 +1844,19 @@ export const hrApi = {
         return { success: false, error: 'حالة غير صالحة.' };
       }
       const adapter = await getDbAdapter();
-      const eosRes = await adapter.query(
-        `SELECT status, eos_amount, employee_id, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      // Phase-73: EOS pre-read via typed RPC on desktop.
+      let eos: { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      if (isElectronPg()) {
+        const eosRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!eosRes.success) return { success: false, error: eosRes.error };
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      } else {
+        const eosRes = await adapter.query(
+          `SELECT status, eos_amount, employee_id, termination_date FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id: string; termination_date?: unknown } | undefined;
+      }
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       const from = String(eos.status);
       if (from === status) return { success: true };
@@ -1899,6 +1933,11 @@ export const hrApi = {
 
       // cancelled (from draft or approved — approved cancellation does NOT
       // auto-reverse the accrual JE; accountants post a manual reversal JE)
+      // Phase-73: typed status RPC on desktop (session-stamped).
+      if (isElectronPg()) {
+        const result = await invokeHrRpc('updateEndOfServiceStatus', { id, status });
+        return { success: result.success, error: result.error };
+      }
       const result = await adapter.query(
         `UPDATE end_of_service SET status = 'cancelled', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
         [id, companyId, safeUserId(_userId)],
@@ -1920,24 +1959,44 @@ export const hrApi = {
       if (!cashBoxId) return { success: false, error: 'الخزنة مطلوبة لتسوية الدفع.' };
       const adapter = await getDbAdapter();
 
-      const eosRes = await adapter.query(
-        `SELECT status, eos_amount FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      // Phase-73: EOS snapshot + cash-box account via typed RPCs on desktop.
+      let eos: { status: string; eos_amount: string | number } | undefined;
+      if (isElectronPg()) {
+        const eosRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!eosRes.success) return { success: false, error: eosRes.error };
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      } else {
+        const eosRes = await adapter.query(
+          `SELECT status, eos_amount FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+      }
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       if (String(eos.status) !== 'approved') return { success: false, error: 'لا يمكن الدفع قبل اعتماد الاستحقاق.' };
       const amount = Number(eos.eos_amount) || 0;
       if (amount <= 0) return { success: false, error: 'المبلغ صفر.' };
 
-      const [eosPayableAcc, cashBoxRes] = await Promise.all([
-        resolveHrAccountId(companyId, 'default_eos_payable', '21503'),
-        adapter.query<{ account_id: string }>(
-          `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-          [cashBoxId, companyId],
-        ),
-      ]);
-      const cashAcc = cashBoxRes.rows?.[0]?.account_id || null;
+      let eosPayableAcc: string | null;
+      let cashAcc: string | null;
+      if (isElectronPg()) {
+        const [payableRes, boxRes] = await Promise.all([
+          invokeHrRpc('resolveHrAccount', { functionKey: 'default_eos_payable', fallbackCode: '21503' }),
+          invokeHrRpc('getCashBoxAccount', { cashBoxId }),
+        ]);
+        eosPayableAcc = payableRes.success ? ((payableRes.rows?.[0]?.id as string | undefined) || null) : null;
+        cashAcc = boxRes.success ? ((boxRes.rows?.[0]?.account_id as string | undefined) || null) : null;
+      } else {
+        const [payableAcc, cashBoxRes] = await Promise.all([
+          resolveHrAccountId(companyId, 'default_eos_payable', '21503'),
+          adapter.query<{ account_id: string }>(
+            `SELECT account_id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+            [cashBoxId, companyId],
+          ),
+        ]);
+        eosPayableAcc = payableAcc;
+        cashAcc = cashBoxRes.rows?.[0]?.account_id || null;
+      }
       if (!eosPayableAcc) return { success: false, error: 'حساب مستحقات نهاية الخدمة غير مهيأ (21503).' };
       if (!cashAcc) return { success: false, error: 'الخزنة المختارة غير مرتبطة بحساب محاسبي — راجع شاشة النقدية والخزائن.' };
       // Phase 5: the settlement JE is dated today — a closed fiscal year
@@ -2005,21 +2064,42 @@ export const hrApi = {
         return { success: false, error: `السنة المالية ${gate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
       const reference = `LEAVE-${year}`;
-      const dup = await adapter.query(
-        `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-        [companyId, reference]
-      );
-      if (!dup.success) return { success: false, error: dup.error };
-      if (dup.rows?.length) return { success: false, error: 'Provision for this year is already posted — reverse it to correct' };
+      // Phase-73: duplicate probe + active salaries + 21504 balance via
+      // typed RPCs on desktop (accounting.txByReference mirrors the raw
+      // probe exactly); computation and JE booking are shared.
+      let dupExists = false;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+        if (!surface?.txByReference) return { success: false, error: 'RPC unavailable' };
+        const dupRes = (await surface.txByReference({ reference })) as RpcEnvelope;
+        if (!dupRes.success) return { success: false, error: dupRes.error };
+        dupExists = Boolean(dupRes.rows?.length);
+      } else {
+        const dup = await adapter.query(
+          `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+          [companyId, reference]
+        );
+        if (!dup.success) return { success: false, error: dup.error };
+        dupExists = Boolean(dup.rows?.length);
+      }
+      if (dupExists) return { success: false, error: 'Provision for this year is already posted — reverse it to correct' };
       const policy = await loadHrPolicy(companyId);
-      const empRes = await adapter.query(
-        `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
-        [companyId]
-      );
-      if (!empRes.success) return { success: false, error: empRes.error };
+      let empRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getActiveEmployeeSalaries');
+        if (!r.success) return { success: false, error: r.error };
+        empRows = r.rows || [];
+      } else {
+        const empRes = await adapter.query(
+          `SELECT id, base_salary FROM employees WHERE company_id = $1::uuid AND is_active = true`,
+          [companyId]
+        );
+        if (!empRes.success) return { success: false, error: empRes.error };
+        empRows = (empRes.rows || []) as Record<string, unknown>[];
+      }
       let target = 0;
       let employees = 0;
-      for (const r of (empRes.rows || []) as Record<string, unknown>[]) {
+      for (const r of empRows) {
         const used = await getUsedLeaveDays(companyId, String(r.id), 'annual', year);
         const balance = computeLeaveBalance({ leaveType: 'annual', usedDays: used, policy });
         if (balance.uncapped || balance.remaining <= 0) continue;
@@ -2029,30 +2109,47 @@ export const hrApi = {
         employees++;
       }
       target = Math.round(target * 100) / 100;
-      const cur = await adapter.query(
-        `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
-           FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-           JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
-        [companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
+      let curBal: unknown;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('getLeaveProvisionBalance');
+        if (!r.success) return { success: false, error: r.error };
+        curBal = r.rows?.[0]?.bal;
+      } else {
+        const cur = await adapter.query(
+          `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
+             FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
+             JOIN accounts a ON a.id = je.account_id
+            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND a.code = '21504'`,
+          [companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        curBal = (cur.rows?.[0] as Record<string, unknown> | undefined)?.bal;
+      }
       // 21504 is credit-natured: balance>0 means over-provided... note the
       // JE sign convention here is (debit − credit), so a credit balance
       // reads NEGATIVE. Flip to liability-positive for the true-up math.
-      const current = -1 * (Number((cur.rows?.[0] as Record<string, unknown> | undefined)?.bal) || 0);
+      const current = -1 * (Number(curBal) || 0);
       const delta = Math.round((target - current) * 100) / 100;
       if (Math.abs(delta) < 0.005) {
         return { success: true, data: { reference, employees, amount: 0 } };
       }
       const salariesAcc = await getDefaultAccountId(companyId, 'default_salaries');
-      let provisionAcc = await getDefaultAccountId(companyId, 'default_leave_provision');
-      if (!provisionAcc) {
-        const byCode = await adapter.query(
-          `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = '21504' LIMIT 1`,
-          [companyId]
-        );
-        provisionAcc = byCode.success ? String((byCode.rows?.[0] as Record<string, unknown> | undefined)?.id || '') : '';
+      // Phase-73: on desktop the default→code fallback is the single
+      // hr.resolveHrAccount UNION read (same precedence as the two raw
+      // steps below).
+      let provisionAcc: string | null;
+      if (isElectronPg()) {
+        const r = await invokeHrRpc('resolveHrAccount', { functionKey: 'default_leave_provision', fallbackCode: '21504' });
+        provisionAcc = r.success ? ((r.rows?.[0]?.id as string | undefined) || null) : null;
+      } else {
+        provisionAcc = await getDefaultAccountId(companyId, 'default_leave_provision');
+        if (!provisionAcc) {
+          const byCode = await adapter.query(
+            `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = '21504' LIMIT 1`,
+            [companyId]
+          );
+          provisionAcc = byCode.success ? String((byCode.rows?.[0] as Record<string, unknown> | undefined)?.id || '') : '';
+        }
       }
       if (!salariesAcc) return { success: false, error: 'Salaries account not configured (52101)' };
       if (!provisionAcc) return { success: false, error: 'Leave-provision account not configured (21504)' };

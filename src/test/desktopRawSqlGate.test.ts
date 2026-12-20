@@ -232,7 +232,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // hr.getEmployeeById, overlap via hr.getOverlappingLeave) and
 // create/previewPayrollRun reads (period dupe, employees-by-ids,
 // active list) migrated to typed RPCs.
-const CEILING = 322;
+// Lowered 322 -> 310 (Phase-73): EOS flows (create/preview/update/pay
+// pre-reads, cancelled status write) and postLeaveProvision reads
+// migrated to typed RPCs — hr/api.ts down to the single postPayrollRun
+// totals read.
+const CEILING = 310;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -256,7 +260,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 13,
+  'src/modules/hr/api.ts': 1,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
