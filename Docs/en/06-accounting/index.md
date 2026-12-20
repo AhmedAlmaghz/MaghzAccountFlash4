@@ -6,7 +6,7 @@ slug: "en/06-accounting/index"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-12
-version: "0.89.1"
+version: "0.89.2"
 author: "Ahmed Almaghz"
 ---
 
