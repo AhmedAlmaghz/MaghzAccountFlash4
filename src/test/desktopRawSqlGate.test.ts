@@ -279,7 +279,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // reaches ZERO and leaves the baseline (13 sales statements − 5,
 // plus 6 migrated concurrently by the AI-module session, verified
 // by the sweep).
-const CEILING = 198;
+// Lowered 198 -> 189 (Phase-87): CRM aggregates + page KPIs +
+// lead duplicate probe migrated to typed CRM RPCs — crm/api.ts
+// reaches ZERO and leaves the baseline.
+const CEILING = 189;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -308,7 +311,6 @@ const BASELINE: Record<string, number> = {
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
-  'src/modules/crm/api.ts': 9,
   'src/modules/reports/ProfitAnalysisReport.tsx': 9,
   'src/modules/tax/engine.ts': 11,
   'src/core/utils/useSettings.ts': 7,

@@ -100,6 +100,13 @@ async function findExactLeadDuplicate(
   name: string,
   phone?: string,
 ): Promise<{ id: string; name: string } | null> {
+  // Phase-87: typed duplicate probe on desktop (normalized name travels
+  // as a value — shared normalizeArabic — never as SQL).
+  if (isElectronPg()) {
+    const res = await invokeCrmRpc('findExactLeadDuplicate', { name: normalizeArabic(name), phone: phone || null });
+    if (!res.success || !res.rows?.[0]) return null;
+    return { id: String(res.rows[0].id), name: String(res.rows[0].name) };
+  }
   const adapter = await getDbAdapter();
   const result = await adapter.query<{ id: string; name: string }>(
     `SELECT id, name FROM leads
@@ -1170,6 +1177,20 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed KPI read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getLeadKpis');
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'no data' };
+        const r = res.rows[0];
+        return {
+          success: true,
+          data: {
+            total: Number(r.total), new: Number(r.new_leads), contacted: Number(r.contacted),
+            qualified: Number(r.qualified), converted: Number(r.converted), lost: Number(r.lost),
+            pipelineValue: Number(r.pipeline_value),
+          },
+        };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT COUNT(*)::int AS total,
@@ -1205,6 +1226,19 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed KPI read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getOpportunityKpis');
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'no data' };
+        const r = res.rows[0];
+        return {
+          success: true,
+          data: {
+            total: Number(r.total), open: Number(r.open_count), won: Number(r.won), lost: Number(r.lost),
+            pipelineValue: Number(r.pipeline_value), weightedValue: Number(r.weighted_value), wonValue: Number(r.won_value),
+          },
+        };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT COUNT(*)::int AS total,
@@ -1240,6 +1274,19 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed KPI read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getTaskKpis');
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'no data' };
+        const r = res.rows[0];
+        return {
+          success: true,
+          data: {
+            total: Number(r.total), pending: Number(r.pending), completed: Number(r.completed),
+            cancelled: Number(r.cancelled), overdue: Number(r.overdue),
+          },
+        };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT COUNT(*)::int AS total,
@@ -1271,6 +1318,19 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed KPI read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getActivityKpis');
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'no data' };
+        const r = res.rows[0];
+        return {
+          success: true,
+          data: {
+            total: Number(r.total), calls: Number(r.calls), meetings: Number(r.meetings),
+            totalMinutes: Number(r.total_minutes),
+          },
+        };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT COUNT(*)::int AS total,
@@ -1301,6 +1361,12 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed aggregate read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getLeadConversionStats', { fromDate, toDate });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: { rows: res.rows || [] } };
+      }
       const adapter = await getDbAdapter();
       const conditions = ['company_id = $1::uuid'];
       const params: unknown[] = [companyId];
@@ -1324,6 +1390,12 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed aggregate read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getPipelineStats');
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: { rows: res.rows || [] } };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT o.stage, o.probability, o.value, c.name AS customer_name, u.full_name AS assigned_name
@@ -1344,6 +1416,12 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed aggregate read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getCrmDashboardKpis');
+        if (!res.success || !res.rows?.[0]) return { success: false, error: res.error || 'no data' };
+        return { success: true, data: res.rows[0] };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT
@@ -1369,6 +1447,12 @@ export const crmApi = {
     try {
       const cidValidation = validateInput(companyIdSchema, companyId);
       if (!cidValidation.success) return { success: false, error: cidValidation.error };
+      // Phase-87: typed aggregate read on desktop.
+      if (isElectronPg()) {
+        const res = await invokeCrmRpc('getOpportunityStageBreakdown');
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: (res.rows || []) as Record<string, unknown>[] };
+      }
       const adapter = await getDbAdapter();
       const result = await adapter.query<Record<string, unknown>>(
         `SELECT stage, COALESCE(SUM(value), 0) AS value, COUNT(*)::int AS cnt

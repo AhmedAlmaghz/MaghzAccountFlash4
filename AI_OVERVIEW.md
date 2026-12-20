@@ -2818,6 +2818,30 @@ fixed across the deterministic layers:
   fixes the gates themselves caught). Tool count unchanged: 295.
   Version `0.99.0`.
 
+## 5cj. Phase-87 CRM completion — crm/api.ts reaches ZERO (2026-12-21)
+
+- **Slice of crm/api.ts (9 → 0):** The four report/dashboard
+  aggregates (`getLeadConversionStats` with its dynamic date
+  window, `getPipelineStats`, `getCrmDashboardKpis`,
+  `getOpportunityStageBreakdown`), the four page KPIs
+  (`getLeadKpis` / `getOpportunityKpis` / `getTaskKpis` /
+  `getActivityKpis`), and the lead exact-duplicate probe
+  (`findExactLeadDuplicate` — the normalized name travels as a
+  VALUE, never as SQL) migrated to ten typed CRM RPCs.
+  **`crm/api.ts` reaches ZERO desktop-reachable raw statements**
+  (seventh module file to fully clear). `channelWiringGate`'s
+  behavioral-probe floor lowered to 0: only ONE raw-measurable
+  method remains across all surfaces, so the gate's exhaustive
+  channel/surface checks now carry the load it was built for.
+  Preload/adapter/e2e parity included (ten shim channels). Ceiling
+  198 → 189.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: desktopRawSqlGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed combined · channelWiringGate 3 passed
+  (after the floor lowering — measured raw count now 1). Tool
+  count unchanged: 295. Version `1.0.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

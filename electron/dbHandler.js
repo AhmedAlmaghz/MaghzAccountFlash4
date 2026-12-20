@@ -9606,6 +9606,137 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-87: CRM aggregates for reports & dashboard.
+  registerRpc('crm.getLeadConversionStats', {
+    paramCount: null,
+    compose: (p, session) => {
+      const conditions = ['company_id = $1::uuid'];
+      const params = [session.user.companyId];
+      if (p.fromDate) { params.push(String(p.fromDate)); conditions.push(`created_at >= $${params.length}::date`); }
+      if (p.toDate) { params.push(String(p.toDate)); conditions.push(`created_at < ($${params.length}::date + INTERVAL '1 day')`); }
+      return {
+        sql: `SELECT status, source, COUNT(*)::int AS count FROM leads WHERE ${conditions.join(' AND ')} GROUP BY status, source`,
+        params,
+      };
+    },
+  });
+
+  registerRpc('crm.getPipelineStats', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT o.stage, o.probability, o.value, c.name AS customer_name, u.full_name AS assigned_name
+              FROM opportunities o
+              LEFT JOIN customers c ON o.customer_id = c.id
+              LEFT JOIN users u ON o.assigned_to = u.id
+             WHERE o.company_id = $1::uuid AND o.stage NOT IN ('won', 'lost')`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('crm.getCrmDashboardKpis', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT
+           (SELECT COUNT(*)::int FROM leads WHERE company_id = $1::uuid) AS leads_total,
+           (SELECT COUNT(*)::int FROM leads WHERE company_id = $1::uuid AND status = 'converted') AS leads_converted,
+           (SELECT COUNT(*)::int FROM opportunities WHERE company_id = $1::uuid AND stage NOT IN ('won','lost')) AS open_opportunities,
+           (SELECT COALESCE(AVG(probability), 0)::float8 FROM opportunities WHERE company_id = $1::uuid AND stage NOT IN ('won','lost')) AS avg_probability,
+           (SELECT COALESCE(SUM(value), 0)::float8 FROM opportunities WHERE company_id = $1::uuid AND stage NOT IN ('won','lost')) AS pipeline_value,
+           (SELECT COUNT(*)::int FROM opportunities WHERE company_id = $1::uuid AND stage = 'won') AS won_count,
+           (SELECT COUNT(*)::int FROM opportunities WHERE company_id = $1::uuid AND stage = 'lost') AS lost_count,
+           (SELECT COALESCE(AVG(value), 0)::float8 FROM opportunities WHERE company_id = $1::uuid AND stage = 'won') AS avg_won_value,
+           (SELECT COUNT(*)::int FROM tasks WHERE company_id = $1::uuid AND status = 'pending' AND due_date < CURRENT_DATE) AS overdue_tasks`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('crm.getOpportunityStageBreakdown', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT stage, COALESCE(SUM(value), 0) AS value, COUNT(*)::int AS cnt
+              FROM opportunities
+             WHERE company_id = $1::uuid
+             GROUP BY stage
+             ORDER BY MIN(CASE stage WHEN 'new' THEN 1 WHEN 'qualified' THEN 2 WHEN 'proposal' THEN 3 WHEN 'negotiation' THEN 4 WHEN 'won' THEN 5 WHEN 'lost' THEN 6 ELSE 7 END)`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-87: CRM page KPIs (whole-company aggregates).
+  // Phase-87: CRM lead exact-duplicate probe (normalized name OR phone).
+  // The normalized form travels from the renderer (shared normalizeArabic
+  // util) — it is a value, never SQL.
+  registerRpc('crm.findExactLeadDuplicate', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!p.name || typeof p.name !== 'string') throw new Error('name required');
+      if (p.phone !== undefined && p.phone !== null && typeof p.phone !== 'string') throw new Error('phone must be a string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT id, name FROM leads
+              WHERE company_id = $1::uuid
+                AND (LOWER(name) = LOWER($2) OR ($3::text IS NOT NULL AND phone = $4))
+                AND status <> 'converted'
+              LIMIT 1`,
+      params: [session.user.companyId, String(p.name), p.phone ?? null, p.phone ?? null],
+    }),
+  });
+
+  registerRpc('crm.getLeadKpis', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status = 'new')::int AS new_leads,
+                COUNT(*) FILTER (WHERE status = 'contacted')::int AS contacted,
+                COUNT(*) FILTER (WHERE status = 'qualified')::int AS qualified,
+                COUNT(*) FILTER (WHERE status = 'converted')::int AS converted,
+                COUNT(*) FILTER (WHERE status = 'lost')::int AS lost,
+                COALESCE(SUM(estimated_value) FILTER (WHERE status <> 'converted' AND status <> 'lost'), 0)::float8 AS pipeline_value
+           FROM leads WHERE company_id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('crm.getOpportunityKpis', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE stage NOT IN ('won', 'lost'))::int AS open_count,
+                COUNT(*) FILTER (WHERE stage = 'won')::int AS won,
+                COUNT(*) FILTER (WHERE stage = 'lost')::int AS lost,
+                COALESCE(SUM(value) FILTER (WHERE stage NOT IN ('won', 'lost')), 0)::float8 AS pipeline_value,
+                COALESCE(SUM(value * probability / 100.0) FILTER (WHERE stage NOT IN ('won', 'lost')), 0)::float8 AS weighted_value,
+                COALESCE(SUM(value) FILTER (WHERE stage = 'won'), 0)::float8 AS won_value
+           FROM opportunities WHERE company_id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('crm.getTaskKpis', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+                COUNT(*) FILTER (WHERE status = 'completed')::int AS completed,
+                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled,
+                COUNT(*) FILTER (WHERE status = 'pending' AND due_date < CURRENT_DATE)::int AS overdue
+           FROM tasks WHERE company_id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('crm.getActivityKpis', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE type = 'call')::int AS calls,
+                COUNT(*) FILTER (WHERE type = 'meeting')::int AS meetings,
+                COALESCE(SUM(duration_minutes), 0)::int AS total_minutes
+           FROM activities WHERE company_id = $1::uuid`,
+      params: [session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
