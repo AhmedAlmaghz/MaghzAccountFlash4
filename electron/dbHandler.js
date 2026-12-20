@@ -7604,6 +7604,40 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-71: delete-guard pre-reads for the three remaining divergent
+  // HR deletes (employee history probe, payroll-run status, EOS status)
+  // — the writes already ran typed channels; only these reads were raw.
+  registerRpc('hr.getEmployeeHistoryRel', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+            LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getPayrollRunById', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getEndOfServiceById', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({

@@ -595,18 +595,27 @@ export const hrApi = {
       // Guard: an employee with any payroll/leave/attendance/EOS history must
       // be deactivated, never hard-deleted (FK CASCADE would silently destroy
       // financial history).
-      const hist = await adapter.query<{ rel: string }>(
-        `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
-         LIMIT 1`,
-        [id, companyId],
-      );
-      if (hist.rows?.[0]?.rel) {
+      // Phase-71: history probe via typed RPC on desktop.
+      let histRel: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getEmployeeHistoryRel', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        histRel = readRes.rows?.[0]?.rel as string | undefined;
+      } else {
+        const hist = await adapter.query<{ rel: string }>(
+          `SELECT 'payroll_lines' AS rel FROM payroll_lines pl JOIN employees e ON pl.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'leaves' FROM leaves l JOIN employees e ON l.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'attendance' FROM attendance a JOIN employees e ON a.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           UNION ALL SELECT 'end_of_service' FROM end_of_service eos JOIN employees e ON eos.employee_id = e.id WHERE e.id = $1::uuid AND e.company_id = $2::uuid
+           LIMIT 1`,
+          [id, companyId],
+        );
+        histRel = hist.rows?.[0]?.rel;
+      }
+      if (histRel) {
         return {
           success: false,
-          error: `لا يمكن حذف الموظف لوجود سجلات مرتبطة (${hist.rows[0].rel === 'payroll_lines' ? 'مسيرات رواتب' : hist.rows[0].rel === 'leaves' ? 'إجازات' : hist.rows[0].rel === 'attendance' ? 'حضور' : 'نهاية خدمة'}). استخدم "تعطيل الموظف" بدلاً من الحذف.`,
+          error: `لا يمكن حذف الموظف لوجود سجلات مرتبطة (${histRel === 'payroll_lines' ? 'مسيرات رواتب' : histRel === 'leaves' ? 'إجازات' : histRel === 'attendance' ? 'حضور' : 'نهاية خدمة'}). استخدم "تعطيل الموظف" بدلاً من الحذف.`,
         };
       }
       if (isElectronPg()) {
@@ -1130,11 +1139,19 @@ export const hrApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       // Draft-only: posted runs already booked the GL entry.
-      const statusRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const status = statusRes.rows?.[0]?.status;
+      // Phase-71: status pre-read via typed RPC on desktop.
+      let status: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getPayrollRunById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        status = readRes.rows?.[0]?.status as string | undefined;
+      } else {
+        const statusRes = await adapter.query<{ status: string }>(
+          `SELECT status FROM payroll_runs WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        status = statusRes.rows?.[0]?.status;
+      }
       if (!status) return { success: false, error: 'المسير غير موجود.' };
       if (status !== 'draft') return { success: false, error: 'لا يمكن حذف مسير مرحَّل. المسيرات المرحّلة محفوظة للسلامة المالية.' };
       if (isElectronPg()) {
@@ -2038,11 +2055,19 @@ export const hrApi = {
       if (!idValidation.success) return { success: false, error: idValidation.error };
       const adapter = await getDbAdapter();
       // Only draft/cancelled may be deleted — approved/paid records carry JEs.
-      const statusRes = await adapter.query<{ status: string }>(
-        `SELECT status FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
-        [id, companyId],
-      );
-      const st = statusRes.rows?.[0]?.status;
+      // Phase-71: status pre-read via typed RPC on desktop.
+      let st: string | undefined;
+      if (isElectronPg()) {
+        const readRes = await invokeHrRpc('getEndOfServiceById', { id });
+        if (!readRes.success) return { success: false, error: readRes.error };
+        st = readRes.rows?.[0]?.status as string | undefined;
+      } else {
+        const statusRes = await adapter.query<{ status: string }>(
+          `SELECT status FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          [id, companyId],
+        );
+        st = statusRes.rows?.[0]?.status;
+      }
       if (!st) return { success: false, error: 'السجل غير موجود.' };
       if (st === 'approved' || st === 'paid') {
         return { success: false, error: `لا يمكن حذف سجل ${st === 'paid' ? 'مدفوع' : 'معتمد'} — له قيود محاسبية مرتبطة.` };

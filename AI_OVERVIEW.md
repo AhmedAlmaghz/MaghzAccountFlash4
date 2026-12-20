@@ -2366,6 +2366,31 @@ could not see. Each fix below is pinned by a test that failed before it.
   the combined run. Tool count unchanged: 295. Version `0.83.0`
   (minor bump from the interim 0.82.4 patch line).
 
+## 5bs. Phase-71 HR divergent deletes settled — guard pre-reads to typed RPCs (2026-12-20)
+
+- **Slice of hr/api.ts (26 → 20):** The last three
+  `channelWiringGate`-divergent HR deletes are settled the Phase-69
+  way. Each channel handler was read and found faithful
+  (`hr.deletePayrollRun` even carries its draft guard in-channel;
+  the other two are plain deletes behind renderer guards), so the
+  check-then-write orchestration is unchanged and failure behaviour
+  identical — only the guard pre-reads moved to typed RPCs:
+  `deleteEmployee`'s history UNION probe →
+  `hr.getEmployeeHistoryRel`, `deletePayrollRun`'s status read →
+  `hr.getPayrollRunById`, `deleteEndOfService`'s status read →
+  `hr.getEndOfServiceById`. All three entries left
+  `DIVERGENT_CHANNELS` (now empty, with the settlement recorded);
+  the gate caught each removal as designed across phases 69–71.
+  Fallbacks byte-identical. Preload/adapter/e2e parity included.
+  Ceiling 335 → 329.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 75 passed (incl. four new desktop delete cases) ·
+  desktopRawSqlGate 8 passed (one 5s-timeout flake under parallel
+  load, passed solo) · channelWiringGate + sqlGuardCoverage +
+  typedRpcSurfaceGate passed. Tool count unchanged: 295.
+  Version `0.84.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

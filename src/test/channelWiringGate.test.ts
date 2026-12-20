@@ -185,24 +185,14 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
   // itself was already the typed channel. So the divergence it
   // documented no longer exists.
 
-  // The remaining three HR channels are registered with dynamic SQL, and their renderer
-  // counterparts run two or more statements: a status/dependency guard, then the
-  // mutation. So the main-process version is an atomic consolidation rather than a
-  // line-for-line translation. That is an improvement, not a bug - but it changes
-  // failure behaviour, so connecting it is a decision and not a cleanup, and
-  // confirming fidelity means reading each handler rather than trusting the name.
-  'hr.deleteEmployee':
-    'renderer runs a dependency check then the delete as separate statements; the channel is ' +
-    'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
-    'changes the failure behaviour and needs its handler read first',
-  'hr.deleteEndOfService':
-    'renderer runs a status check then the delete as separate statements; the channel is ' +
-    'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
-    'changes the failure behaviour and needs its handler read first',
-  'hr.deletePayrollRun':
-    'renderer runs a status check then the delete as separate statements; the channel is ' +
-    'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
-    'changes the failure behaviour and needs its handler read first',
+  // hr.deleteEmployee / hr.deleteEndOfService / hr.deletePayrollRun used
+  // to sit here under the same rationale. Phase-71 settled all three
+  // the Phase-69 way: handlers were read, found faithful (plain deletes;
+  // deletePayrollRun's channel even carries the draft guard), and the
+  // renderer guard pre-reads moved to typed RPCs
+  // (hr.getEmployeeHistoryRel / hr.getPayrollRunById /
+  // hr.getEndOfServiceById). Check-then-write orchestration and failure
+  // behaviour are unchanged, so no divergence remains to document.
   // hr.postPayrollRun used to sit here. Phase-70's helper migrations
   // (policy/components/inputs/account resolution) mean the behavioral
   // probe no longer measures postPayrollRun as raw-reachable — its one
