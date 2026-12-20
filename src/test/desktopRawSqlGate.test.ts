@@ -221,7 +221,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // target schema) instead of failing with 42703 "database is old — column
 // missing". It is a read-only, parameterized, company-independent catalog
 // query; a typed RPC for restore introspection remains the follow-up.
-const CEILING = 343;
+// Lowered 343 -> 335 (Phase-70): HR module helpers (policy, components,
+// used-leave days, period unpaid/overtime, account resolution) migrated
+// to typed RPCs behind the shared invokeHrRpc bridge.
+const CEILING = 335;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -245,7 +248,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/hr/api.ts': 34,
+  'src/modules/hr/api.ts': 26,
   'src/modules/manufacturing/api.ts': 34,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,

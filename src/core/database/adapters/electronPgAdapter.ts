@@ -205,6 +205,12 @@ export interface ElectronDB extends PreloadDB {
     updateLeaveStatus(payload: { id: string; status: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     deleteLeave(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getLeaveById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getHrPolicySettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getActivePayrollComponents(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getUsedLeaveDays(payload: { employeeId: string; leaveType: string; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPeriodUnpaidDays(payload: { employeeIds: string[]; start: string; end: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getPeriodOvertime(payload: { employeeIds: string[]; month: number; year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveHrAccount(payload: { functionKey: string; fallbackCode: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServices(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getEndOfServicesPaginated(payload: { page: number; pageSize: number; status?: string | null; search?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createEndOfService(payload: { employeeId: string; terminationDate: string; serviceYears?: number; lastSalary?: number; eosAmount?: number; reason?: string; status?: string; notes?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

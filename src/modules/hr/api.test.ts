@@ -611,6 +611,35 @@ describe('hrApi.updateLeaveStatus — state machine + strict balance', () => {
       vi.mocked(isElectronPg).mockReturnValue(false);
     }
   });
+
+  it('Phase-70: desktop balance check reads used-days + policy via typed RPCs (26 used → 5 remaining refuses 10)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getLeaveById = vi.fn(async () => ({
+      success: true,
+      rows: [{ employee_id: EMP_ID, type: 'annual', start_date: '2026-08-01', end_date: '2026-08-10', status: 'pending' }],
+    }));
+    const getHrPolicySettings = vi.fn(async () => ({ success: true, rows: [] }));
+    const getUsedLeaveDays = vi.fn(async () => ({ success: true, rows: [{ total: '26' }] }));
+    const updateLeaveStatus = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { hr: { getLeaveById, getHrPolicySettings, getUsedLeaveDays, updateLeaveStatus } },
+    });
+    try {
+      const res = await hrApi.updateLeaveStatus('l1', COMPANY_ID, 'approved');
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('المتبقي 5');
+      expect(getHrPolicySettings).toHaveBeenCalled();
+      expect(getUsedLeaveDays).toHaveBeenCalledWith({ employeeId: EMP_ID, leaveType: 'annual', year: 2026 });
+      expect(updateLeaveStatus).not.toHaveBeenCalled();
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
 
 describe('hrApi.deleteLeave — approved-leave protection', () => {

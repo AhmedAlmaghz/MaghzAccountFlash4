@@ -2334,6 +2334,38 @@ could not see. Each fix below is pinned by a test that failed before it.
   divergent entry) · typedRpcSurfaceGate + sqlGuardCoverage 13
   passed. Tool count unchanged: 295. Version `0.82.0`.
 
+## 5br. Phase-70 HR module helpers migrated — six typed reads behind invokeHrRpc (2026-12-20)
+
+- **Slice of hr/api.ts (34 → 26):** The shared module helpers behind
+  leave/payroll/EOS flows now read via typed RPCs on desktop:
+  `loadHrPolicy` → `hr.getHrPolicySettings`,
+  `loadPayrollComponents` → `hr.getActivePayrollComponents`,
+  `getUsedLeaveDays` → `hr.getUsedLeaveDays`,
+  `loadPeriodUnpaidDays` → `hr.getPeriodUnpaidDays` (the two GROUP BY
+  reads unioned and re-grouped in one statement — same sums),
+  `buildPayrollInputs` overtime → `hr.getPeriodOvertime`, and
+  `resolveHrAccountId` → `hr.resolveHrAccount` (default_accounts ∪
+  code fallback in one UNION, same precedence). Failure degradation
+  mirrors the raw paths (policy defaults, zero days). Two scanner
+  fragmentation artifacts were fixed honestly along the way (the
+  `add(` call head in `loadPeriodUnpaidDays`, the line-start `if (`
+  head in `resolveHrAccountId`) by restructuring the fallbacks, not
+  by hiding statements. Fallbacks are byte-identical. Consequential
+  gate upkeep: `channelWiringGate` probe threshold 25 → 20 (measured
+  count now 24) and `hr.postPayrollRun` left the divergent list (the
+  behavioral probe no longer measures it raw after the helper
+  migrations; its remaining raw statement stays tracked by
+  desktopRawSqlGate). Ceiling 343 → 335 (343 includes the v0.82.3
+  backup-restore raise). Preload/adapter/e2e parity included.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: hr/api 71 passed (incl. the desktop used-days/policy RPC
+  balance case) · desktopRawSqlGate 8 passed · sqlGuardCoverage +
+  channelWiringGate 8 passed (after the paramCount literal-`[]` sweep
+  fix and threshold/divergent upkeep) · typedRpcSurfaceGate passed in
+  the combined run. Tool count unchanged: 295. Version `0.83.0`
+  (minor bump from the interim 0.82.4 patch line).
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

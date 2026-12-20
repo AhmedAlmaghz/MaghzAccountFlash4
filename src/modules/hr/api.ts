@@ -93,6 +93,14 @@ function parseJsonLines(value: unknown): Record<string, unknown>[] {
 // ─── Policy & component loaders (work on BOTH environments via adapter.query) ──
 
 async function loadHrPolicy(companyId: string): Promise<HrPolicy> {
+  // Phase-70: typed read on desktop. A failed lookup degrades to the
+  // default policy exactly like the raw path (rows absent → defaults).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getHrPolicySettings');
+    const rows: Record<string, unknown> = {};
+    for (const r of res.success ? (res.rows || []) : []) rows[String(r.key)] = r.value;
+    return buildPolicy(rows);
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ key: string; value: string }>(
     `SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'`,
@@ -104,6 +112,17 @@ async function loadHrPolicy(companyId: string): Promise<HrPolicy> {
 }
 
 async function loadPayrollComponents(companyId: string): Promise<PayrollComponentRule[]> {
+  // Phase-70: typed read on desktop.
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getActivePayrollComponents');
+    return (res.success ? (res.rows || []) : []).map((r: Record<string, unknown>) => ({
+      code: String(r.code),
+      nameAr: String(r.name_ar || r.code),
+      type: String(r.type) as PayrollComponentRule['type'],
+      calculationMethod: String(r.calculation_method) as PayrollComponentRule['calculationMethod'],
+      defaultAmount: Number(r.default_amount) || 0,
+    }));
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query(
     `SELECT code, name_ar, type, calculation_method, default_amount
@@ -144,6 +163,11 @@ function periodRange(year: number, month: number): { start: string; end: string;
  * SUM(days) grouped by start year charged the whole leave to year one.
  */
 async function getUsedLeaveDays(companyId: string, employeeId: string, leaveType: string, year: number): Promise<number> {
+  // Phase-70: typed read on desktop.
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getUsedLeaveDays', { employeeId, leaveType, year });
+    return Number(res.rows?.[0]?.total || 0);
+  }
   const adapter = await getDbAdapter();
   const res = await adapter.query<{ total: string | number }>(
     `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
@@ -177,14 +201,21 @@ async function loadPeriodUnpaidDays(
 ): Promise<Map<string, number>> {
   const result = new Map<string, number>();
   if (!policy.deductUnpaidAndAbsent || empIds.length === 0) return result;
-  const adapter = await getDbAdapter();
   const { start, end } = periodRange(year, month);
-  const add = (rows: Array<Record<string, unknown>> | undefined) => {
-    for (const r of rows || []) {
-      const id = String(r.employee_id);
-      result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+  // Phase-70: one combined typed read on desktop (unpaid-leave days +
+  // absent count unioned and re-grouped — the same sums the two raw
+  // queries below added together).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('getPeriodUnpaidDays', { employeeIds: empIds, start, end });
+    if (res.success) {
+      for (const r of res.rows || []) {
+        const id = String(r.employee_id);
+        result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+      }
     }
-  };
+    return result;
+  }
+  const adapter = await getDbAdapter();
   const unpaid = await adapter.query<Record<string, unknown>>(
     `SELECT employee_id, COALESCE(SUM(LEAST(end_date, $4::date) - GREATEST(start_date, $3::date) + 1), 0) AS total
        FROM leaves
@@ -193,7 +224,6 @@ async function loadPeriodUnpaidDays(
       GROUP BY 1`,
     [companyId, empIds, start, end],
   );
-  add(unpaid.rows as Array<Record<string, unknown>> | undefined);
   const absent = await adapter.query<Record<string, unknown>>(
     `SELECT employee_id, COUNT(*)::int AS total FROM attendance
       WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND status = 'absent'
@@ -201,7 +231,10 @@ async function loadPeriodUnpaidDays(
       GROUP BY 1`,
     [companyId, empIds, start, end],
   );
-  add(absent.rows as Array<Record<string, unknown>> | undefined);
+  for (const r of [...(unpaid.rows || []), ...(absent.rows || [])] as Array<Record<string, unknown>>) {
+    const id = String(r.employee_id);
+    result.set(id, (result.get(id) || 0) + (Number(r.total) || 0));
+  }
   return result;
 }
 
@@ -220,6 +253,32 @@ async function buildPayrollInputs(
   const adapter = await getDbAdapter();
   const empIds = employees.map((e) => String(e.id));
   const { days: periodDays } = periodRange(year, month);
+  // Phase-70: desktop overtime via one typed read; the tail (unpaid
+  // days + employee mapping) is identical to the fallback's.
+  if (isElectronPg()) {
+    const otByEmp = new Map<string, number>();
+    if (empIds.length > 0) {
+      const r = await invokeHrRpc('getPeriodOvertime', { employeeIds: empIds, month, year });
+      if (r.success) {
+        for (const row of r.rows || []) otByEmp.set(String(row.employee_id), Number(row.total) || 0);
+      }
+    }
+    const unpaidByEmp = await loadPeriodUnpaidDays(companyId, empIds, month, year, policy);
+    return employees.map((e) => {
+      const hireDate = e.hire_date !== undefined && e.hire_date !== null ? dateOnly(e.hire_date) : undefined;
+      const terminationDate = e.termination_date ? dateOnly(e.termination_date) : undefined;
+      const payableDays = computePayableDaysInPeriod(hireDate || null, terminationDate || null, year, month);
+      return {
+        employeeId: String(e.id),
+        employeeName: e.full_name ? String(e.full_name) : undefined,
+        baseSalary: Number(e.base_salary) || 0,
+        overtimeHours: otByEmp.get(String(e.id)) ?? 0,
+        payableDays,
+        periodDays,
+        unpaidDays: Math.min(payableDays, unpaidByEmp.get(String(e.id)) || 0),
+      };
+    });
+  }
   const otRes = empIds.length > 0
     ? await adapter.query<{ employee_id: string; total: string | number }>(
         `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
@@ -249,17 +308,25 @@ async function buildPayrollInputs(
 
 /** Resolve a default-account id by function key (default_accounts → code fallback). */
 async function resolveHrAccountId(companyId: string, functionKey: string, fallbackCode: string): Promise<string | null> {
+  // Phase-70: one typed UNION read on desktop (default_accounts first,
+  // then the chart-of-accounts code fallback — same precedence).
+  if (isElectronPg()) {
+    const res = await invokeHrRpc('resolveHrAccount', { functionKey, fallbackCode });
+    if (!res.success) return null;
+    return (res.rows?.[0]?.id as string | undefined) || null;
+  }
   const adapter = await getDbAdapter();
   const da = await adapter.query<{ account_id: string }>(
     `SELECT account_id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2`,
     [companyId, functionKey],
   );
-  if (da.rows?.[0]?.account_id) return da.rows[0].account_id;
-  const acc = await adapter.query<{ id: string }>(
-    `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
-    [companyId, fallbackCode],
-  );
-  return acc.rows?.[0]?.id || null;
+  const acc = da.rows?.[0]?.account_id
+    ? null
+    : await adapter.query<{ id: string }>(
+        `SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $2 LIMIT 1`,
+        [companyId, fallbackCode],
+      );
+  return da.rows?.[0]?.account_id || acc?.rows?.[0]?.id || null;
 }
 
 export const hrApi = {

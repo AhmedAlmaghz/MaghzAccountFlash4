@@ -185,7 +185,7 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
   // itself was already the typed channel. So the divergence it
   // documented no longer exists.
 
-  // The remaining four HR channels are registered with dynamic SQL, and their renderer
+  // The remaining three HR channels are registered with dynamic SQL, and their renderer
   // counterparts run two or more statements: a status/dependency guard, then the
   // mutation. So the main-process version is an atomic consolidation rather than a
   // line-for-line translation. That is an improvement, not a bug - but it changes
@@ -203,10 +203,11 @@ const DIVERGENT_CHANNELS: Record<string, string> = {
     'renderer runs a status check then the delete as separate statements; the channel is ' +
     'registered with dynamic SQL consistent with an explicit transaction handler, so wiring it ' +
     'changes the failure behaviour and needs its handler read first',
-  'hr.postPayrollRun':
-    'the payroll gross-up posting; the channel is registered with dynamic SQL while the renderer ' +
-    'reads the run and posts separately, so this is financial logic and must not be wired without ' +
-    'reading the handler against the generator',
+  // hr.postPayrollRun used to sit here. Phase-70's helper migrations
+  // (policy/components/inputs/account resolution) mean the behavioral
+  // probe no longer measures postPayrollRun as raw-reachable — its one
+  // remaining raw statement is still tracked by desktopRawSqlGate, and
+  // the channel itself is retired as a posting path in dbHandler.
 };
 
 describe('a channel that exists is not a method that was migrated', () => {
@@ -222,7 +223,9 @@ describe('a channel that exists is not a method that was migrated', () => {
     // Phase-61: cumulative RPC migrations (accounts, assets, yearEnd
     // periods, vouchers, attendance…) brought the raw-measurable count
     // to 30 — still proof the probe detects raw methods when they exist.
-    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(25);
+    // Phase-70: HR helper migrations brought it to 24; threshold lowered
+    // to 20 so the probe keeps proving itself while the count falls.
+    expect(rawCount, 'no method was measured as raw - the probe is not working').toBeGreaterThan(20);
   });
 
   it('every method that is both raw-reachable and has a channel is documented as divergent', async () => {

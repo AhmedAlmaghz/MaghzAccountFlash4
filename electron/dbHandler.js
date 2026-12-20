@@ -7498,6 +7498,112 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // hr.getHrKpis — company-wide aggregates in one statement. Every figure is
   // over the FULL tables (pages must not derive KPIs from their current
   // 25-row page). Aliases mirror the renderer mapping in hr/api.ts.
+  // Phase-70: HR module-helper reads (policy settings, active payroll
+  // components, used-leave days, period unpaid/absent days, period
+  // overtime, default-account resolution) — the shared loaders behind
+  // leave/payroll/EOS flows. Fixed slots; company from the session.
+  registerRpc('hr.getHrPolicySettings', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT key, value FROM settings WHERE company_id = $1::uuid AND key LIKE 'hr.%'`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getActivePayrollComponents', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT code, name_ar, type, calculation_method, default_amount
+              FROM payroll_components
+             WHERE company_id = $1::uuid AND is_active = true
+             ORDER BY type, code`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('hr.getUsedLeaveDays', {
+    paramCount: 5,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.employeeId || ''))) throw new Error('employeeId must be a uuid');
+      if (!p.leaveType || typeof p.leaveType !== 'string') throw new Error('leaveType required');
+      const y = Number(p.year);
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(SUM(LEAST(end_date, $5::date) - GREATEST(start_date, $4::date) + 1), 0) AS total FROM leaves
+             WHERE company_id = $1::uuid AND employee_id = $2::uuid AND type = $3
+               AND status IN ('pending', 'approved')
+               AND start_date <= $5::date AND end_date >= $4::date`,
+      params: [session.user.companyId, String(p.employeeId), String(p.leaveType), `${Number(p.year)}-01-01`, `${Number(p.year)}-12-31`],
+    }),
+  });
+
+  registerRpc('hr.getPeriodUnpaidDays', {
+    paramCount: 4,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      if (!dayRe.test(String(p.start || '')) || !dayRe.test(String(p.end || ''))) throw new Error('start/end must be YYYY-MM-DD');
+    },
+    compose: (p, session) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds.map(String) : [];
+      return {
+      sql: `SELECT employee_id, SUM(total) AS total FROM (
+              SELECT employee_id, COALESCE(SUM(LEAST(end_date, $4::date) - GREATEST(start_date, $3::date) + 1), 0) AS total
+                FROM leaves
+               WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND type = 'unpaid' AND status = 'approved'
+                 AND start_date <= $4::date AND end_date >= $3::date
+               GROUP BY 1
+              UNION ALL
+              SELECT employee_id, COUNT(*)::int AS total
+                FROM attendance
+               WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[]) AND status = 'absent'
+                 AND date >= $3::date AND date <= $4::date
+               GROUP BY 1
+            ) s GROUP BY employee_id`,
+      params: [session.user.companyId, ids, String(p.start), String(p.end)],
+      };
+    },
+  });
+
+  registerRpc('hr.getPeriodOvertime', {
+    paramCount: 4,
+    validate: (p) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('employeeIds must be uuids');
+      const m = Number(p.month);
+      const y = Number(p.year);
+      if (!Number.isInteger(m) || m < 1 || m > 12) throw new Error('month must be 1..12');
+      if (!Number.isInteger(y) || y < 1900 || y > 2999) throw new Error('year must be a 4-digit year');
+    },
+    compose: (p, session) => {
+      const ids = Array.isArray(p.employeeIds) ? p.employeeIds.map(String) : [];
+      return {
+      sql: `SELECT employee_id, COALESCE(SUM(overtime_hours), 0) AS total FROM attendance
+             WHERE company_id = $1::uuid AND employee_id = ANY($2::uuid[])
+               AND EXTRACT(MONTH FROM date) = $3 AND EXTRACT(YEAR FROM date) = $4
+             GROUP BY employee_id`,
+      params: [session.user.companyId, ids, Number(p.month), Number(p.year)],
+      };
+    },
+  });
+
+  registerRpc('hr.resolveHrAccount', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.functionKey || typeof p.functionKey !== 'string') throw new Error('functionKey required');
+      if (!p.fallbackCode || typeof p.fallbackCode !== 'string') throw new Error('fallbackCode required');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT account_id AS id FROM default_accounts WHERE company_id = $1::uuid AND function_key = $2
+            UNION ALL
+            SELECT id FROM accounts WHERE company_id = $1::uuid AND code = $3
+            LIMIT 1`,
+      params: [session.user.companyId, String(p.functionKey), String(p.fallbackCode)],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
