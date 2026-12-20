@@ -2657,6 +2657,200 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-78: manufacturing.completeWorkOrder — atomic completion:
+  // consumption actuals persist, variance stock moves (± FIFO layers),
+  // FG receipt, moving-average product cost, FG FIFO layer, balanced
+  // GL posting JE and the completed flip — ONE main-process
+  // transaction replacing the renderer's runTransaction batch. All
+  // decisions (quantities, costs, accounts, JE entries) are computed
+  // renderer-side exactly as before; only structured data crosses.
+  ipcMain.handle('db:rpc:manufacturing.completeWorkOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      const roundCost = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+      const uuidIn = (v, label) => { if (!UUID_RE.test(String(v || ''))) throw new Error(`${label} must be a uuid`); };
+      const fin = (v, label) => { const n = Number(v); if (!Number.isFinite(n)) throw new Error(`${label} must be a finite number`); return n; };
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const actuals = Array.isArray(p.actuals) ? p.actuals : [];
+      if (actuals.length > 10000) throw new Error('actuals out of range');
+      for (const a of actuals) {
+        uuidIn(a?.id, 'actual id');
+        fin(a.actualQuantity, 'actualQuantity');
+        fin(a.actualUnitCost, 'actualUnitCost');
+      }
+      const moves = Array.isArray(p.varianceMoves) ? p.varianceMoves : [];
+      if (moves.length > 10000) throw new Error('varianceMoves out of range');
+      for (const m of moves) {
+        uuidIn(m?.materialId, 'move materialId');
+        uuidIn(m?.warehouseId, 'move warehouseId');
+        const d = fin(m.delta, 'move delta');
+        if (d === 0) throw new Error('move delta must be non-zero');
+        for (const f of Array.isArray(m.fifoConsume) ? m.fifoConsume : []) {
+          uuidIn(f?.layerId, 'fifo layerId');
+          fin(f.qty, 'fifo qty');
+        }
+        if (m.fifoRestore) {
+          fin(m.fifoRestore.qty, 'fifoRestore qty');
+          fin(m.fifoRestore.unitCost, 'fifoRestore unitCost');
+          if (!dayRe.test(String(m.fifoRestore.receivedDate || ''))) throw new Error('fifoRestore.receivedDate must be YYYY-MM-DD');
+        }
+      }
+      if (p.output) {
+        uuidIn(p.output.productId, 'output productId');
+        uuidIn(p.output.warehouseId, 'output warehouseId');
+        fin(p.output.quantity, 'output quantity');
+      }
+      if (p.productCostUpdate) {
+        uuidIn(p.productCostUpdate.productId, 'productCostUpdate productId');
+        fin(p.productCostUpdate.newCostPrice, 'newCostPrice');
+      }
+      if (p.fgLayer) {
+        uuidIn(p.fgLayer.productId, 'fgLayer productId');
+        uuidIn(p.fgLayer.warehouseId, 'fgLayer warehouseId');
+        fin(p.fgLayer.qty, 'fgLayer qty');
+        fin(p.fgLayer.unitCost, 'fgLayer unitCost');
+        if (!dayRe.test(String(p.fgLayer.receivedDate || ''))) throw new Error('fgLayer.receivedDate must be YYYY-MM-DD');
+      }
+      let je = null;
+      if (p.je) {
+        je = p.je;
+        if (!dayRe.test(String(je.date || ''))) throw new Error('je.date must be YYYY-MM-DD');
+        fin(je.totalAmount, 'je.totalAmount');
+        const entries = Array.isArray(je.entries) ? je.entries : [];
+        if (entries.length === 0 || entries.length > 1000) throw new Error('je entries out of range');
+        for (const e of entries) {
+          uuidIn(e?.accountId, 'je entry accountId');
+          if (fin(e.debit, 'je debit') < 0 || fin(e.credit, 'je credit') < 0) throw new Error('je entry amounts must be non-negative');
+        }
+      }
+      const flip = p.flip && typeof p.flip === 'object' ? p.flip : null;
+      if (!flip) throw new Error('flip required');
+      fin(flip.producedQuantity, 'flip.producedQuantity');
+      fin(flip.totalCost, 'flip.totalCost');
+      if (flip.outputWarehouseId && !UUID_RE.test(String(flip.outputWarehouseId))) throw new Error('flip.outputWarehouseId must be a uuid');
+      if (flip.userId !== undefined && flip.userId !== null && !UUID_RE.test(String(flip.userId))) throw new Error('flip.userId must be a uuid');
+
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+
+      for (const a of actuals) {
+        await run(
+          `UPDATE work_order_consumptions SET actual_quantity = $2::numeric, actual_unit_cost = $3::numeric, updated_at = NOW() WHERE id = $1::uuid`,
+          [String(a.id), Number(a.actualQuantity) || 0, Number(a.actualUnitCost) || 0],
+        );
+      }
+      for (const m of moves) {
+        const delta = Number(m.delta);
+        const qty = Math.abs(delta);
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(m.materialId), String(m.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, $8, $4::numeric, $5, $6, $7)`,
+          [companyId, String(m.materialId), String(m.warehouseId), qty, p.orderNumber || String(p.id), m.notes ?? null, p.userId ?? null, delta > 0 ? 'out' : 'in'],
+        );
+        await run(
+          delta > 0
+            ? `UPDATE stock SET quantity = quantity - $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`
+            : `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [qty, companyId, String(m.materialId), String(m.warehouseId)],
+        );
+        for (const f of Array.isArray(m.fifoConsume) ? m.fifoConsume : []) {
+          await run(
+            `UPDATE inventory_layers SET qty_remaining = qty_remaining - $1::numeric WHERE id = $2::uuid AND company_id = $3::uuid AND qty_remaining >= $1::numeric`,
+            [Number(f.qty) || 0, String(f.layerId), companyId],
+          );
+        }
+        if (m.fifoRestore) {
+          const r = m.fifoRestore;
+          const rQty = roundCost(r.qty);
+          if (rQty > 0) {
+            await run(
+              `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::date, $7)`,
+              [companyId, String(m.materialId), String(m.warehouseId), rQty, roundCost(r.unitCost), String(r.receivedDate), r.sourceRef ?? null],
+            );
+          }
+        }
+      }
+      if (p.output) {
+        await run(
+          `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
+          [companyId, String(p.output.productId), String(p.output.warehouseId)],
+        );
+        await run(
+          `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_by) VALUES ($1::uuid, $2::uuid, $3::uuid, 'in', $4::numeric, $5, $6, $7)`,
+          [companyId, String(p.output.productId), String(p.output.warehouseId), Number(p.output.quantity) || 0, p.orderNumber || String(p.id), 'توريد منتج تام الإنتاج', p.userId ?? null],
+        );
+        await run(
+          `UPDATE stock SET quantity = quantity + $1::numeric, updated_at = NOW() WHERE company_id = $2::uuid AND product_id = $3::uuid AND warehouse_id = $4::uuid`,
+          [Number(p.output.quantity) || 0, companyId, String(p.output.productId), String(p.output.warehouseId)],
+        );
+      }
+      if (p.productCostUpdate) {
+        await run(
+          `UPDATE products SET cost_price = $1::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
+          [Number(p.productCostUpdate.newCostPrice) || 0, String(p.productCostUpdate.productId), companyId],
+        );
+      }
+      if (p.fgLayer) {
+        const g = p.fgLayer;
+        const gQty = roundCost(g.qty);
+        if (gQty > 0) {
+          await run(
+            `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::numeric, $5::numeric, $6::date, $7)`,
+            [companyId, String(g.productId), String(g.warehouseId), gQty, roundCost(g.unitCost), String(g.receivedDate), g.sourceRef ?? null],
+          );
+        }
+      }
+      if (je) {
+        const rows = je.entries.map((_, idx) => {
+          const base = 9 + idx * 4;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        }).join(', ');
+        await run(
+          `WITH new_tx AS (
+             INSERT INTO transactions (company_id, date, reference, description, total_amount, status, source_type, source_id)
+             VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
+             RETURNING id
+           )
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           VALUES ${rows}`,
+          [companyId, String(je.date), je.reference ?? null, je.description ?? null,
+            Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+        );
+      }
+      await run(
+        `UPDATE work_orders SET status = 'completed', actual_end_date = CURRENT_DATE, produced_quantity = $3::numeric, total_cost = $4::numeric, wip_materials_cost = 0, output_warehouse_id = COALESCE($5::uuid, output_warehouse_id), updated_at = NOW(), updated_by = COALESCE($6::uuid, updated_by) WHERE id = $1::uuid AND company_id = $2::uuid`,
+        [String(p.id), companyId, Number(flip.producedQuantity) || 0, Number(flip.totalCost) || 0, flip.outputWarehouseId ? String(flip.outputWarehouseId) : null, flip.userId ? String(flip.userId) : null],
+      );
+
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -8123,6 +8317,53 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                (SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1)
              ) AS warehouse_id`,
       params: [session.user.companyId, String(p.materialId), p.preferredWarehouseId ? String(p.preferredWarehouseId) : null, Number(p.quantity)],
+    }),
+  });
+
+  // Phase-78: completeWorkOrder reads (completion snapshot, GL account
+  // balance probe, completion consumptions, product stock+cost).
+  registerRpc('manufacturing.getWorkOrderForCompletion', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT w.status, w.quantity, w.produced_quantity, w.output_warehouse_id, w.bom_id, w.product_id,
+                   w.order_number, w.production_costs, w.wip_materials_cost,
+                   COALESCE(b.output_quantity, 1) AS bom_output_quantity
+              FROM work_orders w
+              LEFT JOIN boms b ON b.id = w.bom_id
+             WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getAccountBalance', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.accountId || ''))) throw new Error('accountId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(SUM(debit - credit), 0) AS bal FROM journal_entries WHERE company_id = $1::uuid AND account_id = $2::uuid`,
+      params: [session.user.companyId, String(p.accountId)],
+    }),
+  });
+
+  registerRpc('manufacturing.getCompletionConsumptions', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT c.id, c.material_id, c.planned_quantity, c.actual_quantity, c.unit_cost, c.actual_unit_cost
+              FROM work_order_consumptions c
+              JOIN work_orders w ON w.id = c.work_order_id
+             WHERE c.work_order_id = $1::uuid AND w.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('manufacturing.getProductStockAndCost', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT (SELECT COALESCE(SUM(quantity), 0) FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid) AS q,
+                   (SELECT cost_price FROM products WHERE id = $2::uuid AND company_id = $1::uuid) AS cost_price`,
+      params: [session.user.companyId, String(p.productId)],
     }),
   });
 

@@ -1323,6 +1323,77 @@ describe('manufacturingApi', () => {
         vi.mocked(isElectronPg).mockReturnValue(false);
       }
     });
+
+    it('Phase-78: completeWorkOrder desktop sends structured actuals/output/cost/JE/flip in ONE RPC', async () => {
+      const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+      vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+      const getWorkOrderForCompletion = vi.fn(async () => ({
+        success: true,
+        rows: [{
+          status: 'in_progress', quantity: 10, produced_quantity: 0, output_warehouse_id: null,
+          bom_id: BOM_ID, product_id: PRODUCT_ID, order_number: 'WO-0001',
+          production_costs: JSON.stringify([{ category: 'labor', description: 'Labor', amount: 1000 }]),
+          wip_materials_cost: 5000, bom_output_quantity: 2,
+        }],
+      }));
+      const getAccountBalance = vi.fn(async () => ({ success: true, rows: [{ bal: 1000 }] }));
+      const getFirstWarehouse = vi.fn(async () => ({ success: true, rows: [{ id: 'wh1' }] }));
+      const getCompletionConsumptions = vi.fn(async () => ({
+        success: true,
+        rows: [{ id: 'c1', material_id: 'm1', planned_quantity: 10, actual_quantity: 10, unit_cost: 500, actual_unit_cost: null }],
+      }));
+      const getProductStockAndCost = vi.fn(async () => ({ success: true, rows: [{ q: 0, cost_price: 0 }] }));
+      const ACC: Record<string, string> = {
+        default_finished_goods: 'acc-fg', default_wip: 'acc-wip', default_inventory: 'acc-inv', default_production_labor: 'acc-labor',
+      };
+      const resolveAccount = vi.fn(async (p: { functionKey: string }) => ({
+        success: true, rows: [{ id: ACC[p.functionKey] }],
+      }));
+      const getProductTypeInventoryAccount = vi.fn(async () => ({ success: true, rows: [{ default_inventory_account_id: null }] }));
+      const completeWorkOrder = vi.fn(async () => ({ success: true, rows: [{ id: WO_ID }] }));
+      vi.mocked(isElectronPg).mockReturnValue(true);
+      Object.defineProperty(window, 'electronDB', {
+        configurable: true,
+        value: {
+          manufacturing: {
+            getWorkOrderForCompletion, getAccountBalance, getFirstWarehouse,
+            getCompletionConsumptions, getProductStockAndCost, resolveAccount,
+            getProductTypeInventoryAccount, completeWorkOrder,
+          },
+        },
+      });
+      try {
+        const res = await manufacturingApi.completeWorkOrder(WO_ID, COMPANY_ID, {});
+        expect(res.success, res.error || '').toBe(true);
+        expect(res.data).toEqual({ producedQuantity: 20, totalCost: 6000, unitCost: 300, outputWarehouseId: 'wh1' });
+        expect(completeWorkOrder).toHaveBeenCalledTimes(1);
+        const sent = (completeWorkOrder.mock.calls[0][0] as {
+          actuals: Array<{ id: string; actualQuantity: number; actualUnitCost: number }>;
+          varianceMoves: unknown[];
+          output: { productId: string; warehouseId: string; quantity: number };
+          productCostUpdate: { productId: string; newCostPrice: number };
+          je: { totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number }> };
+          flip: { producedQuantity: number; totalCost: number; outputWarehouseId: string | null };
+        });
+        expect(sent.actuals).toEqual([{ id: 'c1', actualQuantity: 10, actualUnitCost: 500 }]);
+        expect(sent.varianceMoves).toEqual([]);
+        expect(sent.output).toEqual({ productId: PRODUCT_ID, warehouseId: 'wh1', quantity: 20 });
+        expect(sent.productCostUpdate).toEqual({ productId: PRODUCT_ID, newCostPrice: 300 });
+        expect(sent.je.totalAmount).toBe(6000);
+        expect(sent.je.entries).toEqual(expect.arrayContaining([
+          expect.objectContaining({ accountId: 'acc-fg', debit: 6000, credit: 0 }),
+          expect.objectContaining({ accountId: 'acc-wip', debit: 0, credit: 5000 }),
+          expect.objectContaining({ accountId: 'acc-labor', debit: 0, credit: 1000 }),
+        ]));
+        expect(sent.flip).toEqual({ producedQuantity: 20, totalCost: 6000, outputWarehouseId: 'wh1', userId: null });
+        const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+        expect(rawCalls.some((s) => s.includes('bom_output_quantity'))).toBe(false);
+        expect(rawCalls.some((s) => s.includes('FROM work_order_consumptions c WHERE'))).toBe(false);
+      } finally {
+        Reflect.deleteProperty(window, 'electronDB');
+        vi.mocked(isElectronPg).mockReturnValue(false);
+      }
+    });
   });
 
 });

@@ -2594,6 +2594,33 @@ fixed across the deterministic layers:
   files passed (2 pre-existing `streamIsolation` failures unrelated to AI
   engine changes, reproduced solo).
 
+## 5ca. Phase-78 completeWorkOrder structured booking handler (2026-12-20)
+
+(Note: labelled 5ca because the concurrent AI-module session took
+5bz for its own Phase-78 in the same file.)
+
+- **Slice of manufacturing/api.ts (11 → 4):** `completeWorkOrder`
+  migrated to the structured handler `manufacturing.completeWorkOrder`:
+  consumption actuals persist, variance stock moves (± FIFO consume /
+  restore layers), FG receipt, moving-average product-cost update,
+  FG FIFO layer, the balanced GL posting JE (WIP-flow variance legs
+  or legacy relief, built renderer-side exactly as before), and the
+  completed flip — ONE main-process transaction. Reads moved first:
+  completion snapshot → `manufacturing.getWorkOrderForCompletion`,
+  soft-guard balances → `manufacturing.getAccountBalance`,
+  consumptions → `manufacturing.getCompletionConsumptions`,
+  stock+cost → `manufacturing.getProductStockAndCost`; warehouse
+  resolution reuses Phase-77 channels. All decisions, gates and
+  messages unchanged; the PGlite fallback keeps the unified batch.
+  Preload/adapter/e2e parity included. Ceiling 286 → 279.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 51 passed (incl. the desktop structured
+  completion case) · desktopRawSqlGate 8 passed (5s-timeout flake
+  under parallel load, passed solo) · channelWiringGate +
+  sqlGuardCoverage + typedRpcSurfaceGate passed. Tool count
+  unchanged: 295. Version `0.91.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
