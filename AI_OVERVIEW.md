@@ -2717,6 +2717,32 @@ fixed across the deterministic layers:
   after the threshold lowering. Tool count unchanged: 295.
   Version `0.95.0`.
 
+## 5cf. Phase-83 purchases lifecycle migrated (2026-12-20)
+
+- **Slice of purchases/api.ts (20 → 5):** `createSupplier`'s
+  desktop branch now fails fast (the shared tail only runs on
+  success — identical semantics, scanner-visible guard);
+  `postInvoice` reads → existing `purchases.getInvoiceById` (status
+  re-checked renderer-side) + new `purchases.getInvoiceLinesForPosting`
+  (writes stay on the unified transaction path, as documented in
+  the module); `createOrder` → transactional handler
+  `purchases.createOrder`; `updateOrder` / `updateReturn` → dynamic
+  OCC RPCs `purchases.updateOrder` / `purchases.updateReturn`
+  (no-op when nothing changed, OCC-vs-not-found mapping preserved
+  via the existing ById reads); `deleteOrder` → transactional
+  handler; conversion claim/release →
+  `purchases.claimOrderForConversion` / `purchases.releaseOrderClaim`;
+  `deleteReturn` → guarded soft-delete handler
+  `purchases.deleteReturn` returning snapshot counts so refusal
+  messages are unchanged. Fallbacks byte-identical throughout.
+  Preload/adapter/e2e parity included. Ceiling 249 → 234.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: purchases/api 67 passed (incl. desktop createOrder and
+  deleteReturn-refusal cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.96.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

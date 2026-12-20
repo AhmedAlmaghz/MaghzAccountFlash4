@@ -397,6 +397,14 @@ contextBridge.exposeInMainWorld('electronDB', {
   // composed main-side so the renderer never sends SQL for them.
   purchases: {
     getSuppliers: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSuppliers', { ...payload, sessionToken }),
+    getInvoiceLinesForPosting: (payload) => ipcRenderer.invoke('db:rpc:purchases.getInvoiceLinesForPosting', { ...payload, sessionToken }),
+    updateOrder: (payload) => ipcRenderer.invoke('db:rpc:purchases.updateOrder', { ...payload, sessionToken }),
+    updateReturn: (payload) => ipcRenderer.invoke('db:rpc:purchases.updateReturn', { ...payload, sessionToken }),
+    claimOrderForConversion: (payload) => ipcRenderer.invoke('db:rpc:purchases.claimOrderForConversion', { ...payload, sessionToken }),
+    releaseOrderClaim: (payload) => ipcRenderer.invoke('db:rpc:purchases.releaseOrderClaim', { ...payload, sessionToken }),
+    createOrder: (payload) => ipcRenderer.invoke('db:rpc:purchases.createOrder', { ...payload, sessionToken }),
+    deleteOrder: (payload) => ipcRenderer.invoke('db:rpc:purchases.deleteOrder', { ...payload, sessionToken }),
+    deleteReturn: (payload) => ipcRenderer.invoke('db:rpc:purchases.deleteReturn', { ...payload, sessionToken }),
     getSuppliersPaginated: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSuppliersPaginated', { ...payload, sessionToken }),
     getSupplierById: (payload) => ipcRenderer.invoke('db:rpc:purchases.getSupplierById', { ...payload, sessionToken }),
     getLastPartyPrice: (payload) => ipcRenderer.invoke('db:rpc:purchases.getLastPartyPrice', { ...payload, sessionToken }),

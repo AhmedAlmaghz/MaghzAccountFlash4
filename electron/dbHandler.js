@@ -3384,6 +3384,151 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-83: purchases.createOrder — header + lines INSERT in one
+  // main-process transaction (mirrors the renderer's single CTE).
+  ipcMain.handle('db:rpc:purchases.createOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!UUID_RE.test(String(hdr.supplierId || ''))) throw new Error('supplierId must be a uuid');
+      if (hdr.cashBoxId && !UUID_RE.test(String(hdr.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      if (!Number.isFinite(Number(hdr.totalAmount))) throw new Error('totalAmount must be a finite number');
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (!Number.isFinite(Number(l.quantity)) || !Number.isFinite(Number(l.unitPrice)) || !Number.isFinite(Number(l.lineTotal))) {
+          throw new Error('line amounts must be finite numbers');
+        }
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) throw new Error('line unitId must be a uuid');
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const params = [String(p.id), companyId, hdr.orderNumber ?? null, String(hdr.supplierId), hdr.date ?? null, hdr.expectedDate ?? null,
+        Number(hdr.totalAmount) || 0, hdr.status ?? 'draft', hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null,
+        hdr.notes ?? null, p.userId ?? null, p.userId ?? null, hdr.reference ?? null];
+      let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
+      if (lines.length > 0) {
+        const lineValues = [];
+        for (const l of lines) {
+          const off = params.length;
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::uuid,$${off + 7}::numeric,$${off + 8}::numeric)`);
+          params.push(String(p.id), String(l.productId), Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0);
+        }
+        sql += `,lines_ins AS (INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) SELECT v.order_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity FROM ord JOIN (VALUES ${lineValues.join(',')}) v(order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) ON true)`;
+      }
+      sql += ' SELECT id FROM ord';
+      const ins = await run(sql, params);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(ins.rows?.[0]?.id ?? p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-83: purchases.deleteOrder — lines + header delete in one
+  // transaction (company-scoped lines delete mirrors the renderer).
+  ipcMain.handle('db:rpc:purchases.deleteOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      await run('DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)', [String(p.id), companyId]);
+      await run('DELETE FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), companyId]);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-83: purchases.deleteReturn — guarded soft-delete in ONE
+  // statement; snapshot counts returned so the renderer keeps its
+  // exact refusal messages (not found / already deleted / not draft).
+  ipcMain.handle('db:rpc:purchases.deleteReturn', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.reason || typeof p.reason !== 'string' || !p.reason.trim()) throw new Error('reason required');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const res = await run(
+        `WITH cur AS (
+           SELECT status, deleted_at FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid
+         ), upd AS (
+           UPDATE purchase_returns
+              SET deleted_at = NOW(), deleted_by = $3, deleted_reason = $4, updated_by = $3, updated_at = NOW()
+            WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL AND status = 'draft'
+            RETURNING id
+         )
+         SELECT (SELECT count(*)::int FROM cur) AS found,
+                COALESCE((SELECT status FROM cur), '') AS status,
+                COALESCE((SELECT deleted_at::text FROM cur), '') AS deleted_at,
+                (SELECT count(*)::int FROM upd) AS deleted`,
+        [String(p.id), companyId, p.userId ?? null, String(p.reason).trim()],
+      );
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: res.rows, rowCount: res.rowCount };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -9049,6 +9194,130 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              WHERE sal.adjustment_id = $1::uuid AND sal.company_id = $2::uuid
              ORDER BY sal.created_at`,
       params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  // Phase-83: purchases posting/conversion reads + OCC dynamic updates.
+  registerRpc('purchases.getInvoiceLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pil.product_id, COALESCE(NULLIF(pil.base_quantity, 0), pil.quantity) AS bq, pil.line_total
+              FROM purchase_invoice_lines pil
+              JOIN purchase_invoices pi ON pi.id = pil.invoice_id
+             WHERE pil.invoice_id = $1 AND pi.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('purchases.updateOrder', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      if (f.supplierId !== undefined && f.supplierId !== null && !UUID_RE.test(String(f.supplierId))) throw new Error('supplierId must be a uuid');
+      if (f.cashBoxId !== undefined && f.cashBoxId !== null && !UUID_RE.test(String(f.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (f.totalAmount !== undefined && !Number.isFinite(Number(f.totalAmount))) throw new Error('totalAmount must be a finite number');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
+    },
+    compose: (p, session) => {
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}::uuid`); values.push(f.supplierId); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(f.date); }
+      if (f.expectedDate !== undefined) { fields.push(`expected_date = $${idx++}::date`); values.push(f.expectedDate); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(p.updatedBy ?? null);
+      fields.push('updated_at = NOW()');
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
+      const evIdx = idx;
+      values.push(p.expectedVersion ?? null);
+      return {
+        sql: `UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('purchases.updateReturn', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      for (const k of ['supplierId', 'invoiceId', 'cashBoxId']) {
+        if (f[k] !== undefined && f[k] !== null && !UUID_RE.test(String(f[k]))) throw new Error(`${k} must be a uuid`);
+      }
+      for (const k of ['subtotal', 'vatAmount', 'totalAmount']) {
+        if (f[k] !== undefined && !Number.isFinite(Number(f[k]))) throw new Error(`${k} must be a finite number`);
+      }
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
+    },
+    compose: (p, session) => {
+      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}`); values.push(f.supplierId); }
+      if (f.invoiceId !== undefined) { fields.push(`invoice_id = $${idx++}`); values.push(f.invoiceId); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}`); values.push(f.date); }
+      if (f.subtotal !== undefined) { fields.push(`subtotal = $${idx++}`); values.push(f.subtotal); }
+      if (f.vatAmount !== undefined) { fields.push(`vat_amount = $${idx++}`); values.push(f.vatAmount); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      if (f.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(f.reason); }
+      fields.push(`updated_by = $${idx++}::uuid`);
+      values.push(p.updatedBy ?? null);
+      fields.push('updated_at = NOW()');
+      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
+      const evIdx = idx;
+      values.push(p.expectedVersion ?? null);
+      return {
+        sql: `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('purchases.claimOrderForConversion', {
+    paramCount: 4,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
+      if (!Array.isArray(p.statuses) || p.statuses.length === 0 || p.statuses.some((s) => typeof s !== 'string')) throw new Error('statuses must be a non-empty string array');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE purchase_orders SET status = 'invoiced', updated_by = $3::uuid, updated_at = NOW()
+             WHERE id = $1::uuid AND company_id = $2::uuid AND status = ANY($4::text[])
+             RETURNING id`,
+      params: [String(p.id), session.user.companyId, p.updatedBy ?? null, p.statuses],
+    }),
+  });
+
+  registerRpc('purchases.releaseOrderClaim', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!p.previousStatus || typeof p.previousStatus !== 'string') throw new Error('previousStatus required');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE purchase_orders SET status = $3, updated_at = NOW()
+             WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
+               AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
+      params: [String(p.id), session.user.companyId, String(p.previousStatus)],
     }),
   });
 
