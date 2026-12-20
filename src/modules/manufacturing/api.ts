@@ -999,12 +999,24 @@ export const manufacturingApi = {
       const adapter = await getDbAdapter();
 
       // Guard: only planned orders can start (idempotency by state machine).
-      const woRes = await adapter.query(
-        `SELECT w.status, w.output_warehouse_id, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
-        [id, companyId]
-      );
-      if (!woRes.success || !woRes.rows?.[0]) return { success: false, error: 'أمر التشغيل غير موجود' };
-      if (String(woRes.rows[0].status) !== 'planned') {
+      // Phase-77: snapshot via existing getWorkOrderById RPC on desktop.
+      let woRow: { status: unknown; order_number?: unknown } | undefined;
+      let woOk = false;
+      if (isElectronPg()) {
+        const r = await invokeMfgRpc('getWorkOrderById', { id });
+        woOk = r.success && Boolean(r.rows?.[0]);
+        woRow = r.rows?.[0] as { status: unknown; order_number?: unknown } | undefined;
+        if (!woOk) return { success: false, error: 'أمر التشغيل غير موجود' };
+      } else {
+        const woRes = await adapter.query(
+          `SELECT w.status, w.output_warehouse_id, w.order_number FROM work_orders w WHERE w.id = $1::uuid AND w.company_id = $2::uuid AND w.deleted_at IS NULL LIMIT 1`,
+          [id, companyId]
+        );
+        woOk = Boolean(woRes.success && woRes.rows?.[0]);
+        woRow = woRes.rows?.[0] as { status: unknown; order_number?: unknown } | undefined;
+      }
+      if (!woOk || !woRow) return { success: false, error: 'أمر التشغيل غير موجود' };
+      if (String(woRow.status) !== 'planned') {
         return { success: false, error: 'لا يمكن بدء أمر غير مخطط — حالته الحالية ليست "مخطط"' };
       }
       // Phase 5: starting issues materials + posts the WIP JE dated today —
@@ -1014,19 +1026,27 @@ export const manufacturingApi = {
       if (!fiscalStartGate.open) {
         return { success: false, error: `السنة المالية ${fiscalStartGate.period.year} مقفلة — لا يمكن الترحيل بتاريخ داخلها` };
       }
-      const orderNumber = woRes.rows[0].order_number ? String(woRes.rows[0].order_number) : '';
+      const orderNumber = woRow.order_number ? String(woRow.order_number) : '';
 
-      const consRes = await adapter.query(
-        `SELECT c.material_id, c.planned_quantity, c.unit_cost,
-                COALESCE(SUM(s.quantity), 0) AS available
-           FROM work_order_consumptions c
-            LEFT JOIN stock s ON s.product_id = c.material_id AND s.company_id = $2::uuid
-          WHERE c.work_order_id = $1::uuid
-          GROUP BY c.material_id, c.planned_quantity, c.unit_cost`,
-        [id, companyId]
-      );
-      if (!consRes.success) return { success: false, error: consRes.error };
-      const consRows = (consRes.rows || []) as Record<string, unknown>[];
+      // Phase-77: consumptions + available stock via typed RPC on desktop.
+      let consRows: Array<Record<string, unknown>>;
+      if (isElectronPg()) {
+        const r = await invokeMfgRpc('getStartConsumptions', { id });
+        if (!r.success) return { success: false, error: r.error };
+        consRows = r.rows || [];
+      } else {
+        const consRes = await adapter.query(
+          `SELECT c.material_id, c.planned_quantity, c.unit_cost,
+                  COALESCE(SUM(s.quantity), 0) AS available
+             FROM work_order_consumptions c
+              LEFT JOIN stock s ON s.product_id = c.material_id AND s.company_id = $2::uuid
+            WHERE c.work_order_id = $1::uuid
+            GROUP BY c.material_id, c.planned_quantity, c.unit_cost`,
+          [id, companyId]
+        );
+        if (!consRes.success) return { success: false, error: consRes.error };
+        consRows = (consRes.rows || []) as Record<string, unknown>[];
+      }
 
       // Availability gate AGGREGATED per material — a material may appear on
       // several consumption lines; the TOTAL requirement must fit the stock.
@@ -1051,6 +1071,7 @@ export const manufacturingApi = {
         await import('@/core/utils/valuation');
       const startMethod = await getMethodStart(companyId, adapter);
       let startFifoStmts: Array<{ sql: string; params?: unknown[] }> = [];
+      let startFifo: Array<{ layerId: string; qty: number }> = [];
       if (startMethod === 'fifo') {
         const issueItems = [...reqByMaterial.entries()]
           .map(([productId, baseQty]) => ({ productId, baseQty }))
@@ -1060,6 +1081,7 @@ export const manufacturingApi = {
           if (!alloc.success) return { success: false, error: alloc.error };
           startFifoStmts = consumeStart(companyId, alloc.consumptions)
             .map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] }));
+          startFifo = alloc.consumptions.map((c) => ({ layerId: String(c.layerId), qty: Number(c.qty) || 0 }));
         }
       }
 
@@ -1086,8 +1108,16 @@ export const manufacturingApi = {
       // availability check read) — first active warehouse for FG is NOT used
       // here because raw materials live wherever stock rows say they are.
       const statements: Array<{ sql: string; params?: unknown[] }> = [];
-      const whRes = await adapter.query('SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [companyId]);
-      const defaultWh = whRes.success && whRes.rows?.[0]?.id ? String(whRes.rows[0].id) : null;
+      const issueRows: Array<{ materialId: string; warehouseId: string; quantity: number }> = [];
+      // Phase-77: default warehouse via typed RPC on desktop.
+      let defaultWh: string | null;
+      if (isElectronPg()) {
+        const r = await invokeMfgRpc('getFirstWarehouse');
+        defaultWh = r.success && r.rows?.[0]?.id ? String(r.rows[0].id) : null;
+      } else {
+        const whRes = await adapter.query('SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at ASC LIMIT 1', [companyId]);
+        defaultWh = whRes.success && whRes.rows?.[0]?.id ? String(whRes.rows[0].id) : null;
+      }
       const issuedLines = consRows.length;
 
       // Phase 4: default source warehouse first (when it holds the planned
@@ -1098,15 +1128,23 @@ export const manufacturingApi = {
         const materialId = String(r.material_id);
         const qty = Number(r.planned_quantity) || 0;
         if (qty <= 0) continue;
-        const whRes2 = await adapter.query(
-          `SELECT COALESCE(
-             (SELECT warehouse_id FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid AND quantity >= $4::numeric LIMIT 1),
-             (SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1)
-           ) AS warehouse_id`,
-          [companyId, materialId, startPreferredWh, qty]
-        );
-        const whId = whRes2.success && whRes2.rows?.[0]?.warehouse_id ? String(whRes2.rows[0].warehouse_id) : defaultWh;
+        // Phase-77: issue-warehouse resolution via typed RPC on desktop.
+        let whId: string | null;
+        if (isElectronPg()) {
+          const r = await invokeMfgRpc('resolveIssueWarehouse', { materialId, preferredWarehouseId: startPreferredWh ?? null, quantity: qty });
+          whId = (r.success && r.rows?.[0]?.warehouse_id ? String(r.rows[0].warehouse_id) : null) || defaultWh;
+        } else {
+          const whRes2 = await adapter.query(
+            `SELECT COALESCE(
+               (SELECT warehouse_id FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid AND quantity >= $4::numeric LIMIT 1),
+               (SELECT st.warehouse_id FROM stock st WHERE st.company_id = $1::uuid AND st.product_id = $2::uuid ORDER BY st.quantity DESC LIMIT 1)
+             ) AS warehouse_id`,
+            [companyId, materialId, startPreferredWh, qty]
+          );
+          whId = whRes2.success && whRes2.rows?.[0]?.warehouse_id ? String(whRes2.rows[0].warehouse_id) : defaultWh;
+        }
         if (!whId) continue;
+        issueRows.push({ materialId, warehouseId: whId, quantity: qty });
 
         statements.push({
           sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity) SELECT $1::uuid, $2::uuid, $3::uuid, 0 WHERE NOT EXISTS (SELECT 1 FROM stock WHERE company_id = $1::uuid AND product_id = $2::uuid AND warehouse_id = $3::uuid)`,
@@ -1128,6 +1166,7 @@ export const manufacturingApi = {
       // inventory NOW (at issue) and parks in WIP until completion.
       //   DR 11302 WIP            — issued material cost (total)
       //   CR inventory account(s) — per material's own account
+      let jeSpec: { reference: string; description: string; date: string; totalAmount: number; entries: Array<{ accountId: string; debit: number; credit: number; memo?: string }> } | null = null;
       if (issuedCostTotal > 0) {
         const wipAccountId = await resolveWipAccountId(companyId);
         if (!wipAccountId) {
@@ -1139,13 +1178,14 @@ export const manufacturingApi = {
         for (const [accId, amount] of issueCostByAccount) {
           entries.push({ accountId: accId, debit: 0, credit: Math.round(amount * 100) / 100, memo: 'مواد خام مصروفة لأمر تشغيل' });
         }
-        statements.push(buildJournalEntryStatement(companyId, {
+        jeSpec = {
           reference: orderNumber || String(id),
           description: `صرف خامات أمر التشغيل ${orderNumber}`.trim(),
           date: localToday(),
           totalAmount: issuedCostTotal,
           entries,
-        }));
+        };
+        statements.push(buildJournalEntryStatement(companyId, jeSpec));
       }
 
       statements.push({
@@ -1154,6 +1194,17 @@ export const manufacturingApi = {
       });
       // Phase 1: FIFO layer consumption for the issued materials.
       statements.push(...startFifoStmts);
+
+      // Phase-77: structured atomic issue on desktop (stock movements +
+      // WIP JE + flip + FIFO decrements in one main-process transaction).
+      if (isElectronPg()) {
+        const res = await invokeMfgRpc('startWorkOrder', {
+          id, orderNumber, issuedCostTotal, userId: userId ?? null,
+          defaultWarehouseId: defaultWh, issues: issueRows, je: jeSpec, fifo: startFifo,
+        });
+        if (!res.success) return { success: false, error: res.error };
+        return { success: true, data: { warehouseId: defaultWh, issuedLines } };
+      }
 
       const result = await runTransaction(statements);
       if (!result.success) return { success: false, error: result.error };

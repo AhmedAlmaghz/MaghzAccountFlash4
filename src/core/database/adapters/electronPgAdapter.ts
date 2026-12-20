@@ -174,6 +174,10 @@ export interface ElectronDB extends PreloadDB {
     countWorkOrderBatches(payload: { prefix: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     workOrderBatchExists(payload: { batchNumber: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     reopenWorkOrder(payload: { id: string; status: string; updatedBy?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getStartConsumptions(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getFirstWarehouse(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveIssueWarehouse(payload: { materialId: string; preferredWarehouseId?: string | null; quantity: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    startWorkOrder(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomsPaginated(payload: { page: number; pageSize: number; search?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBomById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createBom(payload: { productId: string; version: string; isActive?: boolean; totalCost?: number | null; notes?: string | null; lines?: { materialId: string; quantity: number; unitCost?: number | null }[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

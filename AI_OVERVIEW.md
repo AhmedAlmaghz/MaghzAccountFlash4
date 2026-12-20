@@ -2511,6 +2511,89 @@ could not see. Each fix below is pinned by a test that failed before it.
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate passed.
   Tool count unchanged: 295. Version `0.89.0`.
 
+## 5by. Phase-77 startWorkOrder structured booking handler (2026-12-20)
+
+- **Slice of manufacturing/api.ts (15 → 11):** `startWorkOrder`
+  migrated to the structured handler `manufacturing.startWorkOrder`:
+  stock ensure + movement + decrement per issued line, WIP JE from
+  the renderer's structured spec (no balance enforcement — per-account
+  credit rounding mirrors the builder exactly), FIFO layer
+  decrements (`{layerId, qty}` pairs from the valuation allocator),
+  and the in_progress flip in ONE main-process transaction. Reads
+  moved first: work-order snapshot via existing
+  `manufacturing.getWorkOrderById`, consumptions+availability →
+  `manufacturing.getStartConsumptions`, default warehouse →
+  `manufacturing.getFirstWarehouse`, per-material issue warehouse →
+  `manufacturing.resolveIssueWarehouse`. Availability gate, FIFO
+  allocation and cost accumulation stay renderer-side with identical
+  messages; the PGlite fallback keeps the unified runTransaction
+  batch. `channelWiringGate` probe threshold 15 → 10 (measured 15).
+  Preload/adapter/e2e parity included. Ceiling 290 → 286.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: manufacturing/api 50 passed (incl. the desktop structured
+  start case) · desktopRawSqlGate + channelWiringGate 11 passed
+  (desktop-gate 5s-timeout flake under parallel load, passed on
+  rerun) · sqlGuardCoverage + typedRpcSurfaceGate passed in the
+  combined run. Tool count unchanged: 295. Version `0.90.0`.
+
+## 5bz. Phase-78 report-read execution — no questions, no apology loops (2026-12-20)
+
+User report: asking the assistant for a statement/report produced many
+questions, searches, apologies, and delayed results. Root causes found and
+fixed across the deterministic layers:
+
+- **Planner misclassification (main cause):** `requestPlanner.detectIntent`
+  saw party words (عميل/مورد/مبيعات) in report phrases and planned a WRITE:
+  "كشف حساب العميل محمد" → `sales.invoice` + `plan:'ask'` ("ما الكمية
+  المطلوبة؟") + `sales.create_invoice` pinned into the advertised set +
+  customer/product "missing → create it?" entity verdicts (query was the
+  whole blob "حساب العميل محمد"). Same for "تقرير المبيعات", "أرصدة العملاء",
+  "ذمم الموردين", "فواتير المبيعات". New `report.read` intent (detected
+  BEFORE party keywords, requires no write action verb; print/export verbs
+  are reads): `writeTool:null`, `plan:'generic'`, `missing:[]`, no write
+  entity resolution, `suggestedTools` naming the exact read tools
+  (statement/aging/ledger/financial/HR/inventory…), and entity requests only
+  for the entity the report references (customer/supplier/account/product).
+  `extractEntityQuery` now strips report/party/question/time vocabulary
+  ("كشف حساب العميل أحمد من يناير إلى مارس" → "احمد").
+  Question-form reads ("ما رصيد العميل محمد؟") keep intent `generic`
+  (golden contract) but carry the same read plan.
+- **Entity block poisoning:** `renderEntityBlock(…, {readOnly})` never tells
+  the model "غير موجود — اسأله أتريد إنشاءه؟" on a read request; a single
+  unambiguous mid-band candidate is auto-accepted for reads
+  (`resolveEntities(..., {autoConfirmSingle})`) — rivals still confirm.
+- **Routing:** report pins (`pinnedReportToolsForText`) ride tier 1 in BOTH
+  routers (legacy + JEV) so `purchases.supplier_statement`,
+  `sales.invoices_detailed`, `inventory.stock_status_detailed`… survive the
+  48-cap; `extraToolNames` (planner suggestions) are tier 1 in JEV too;
+  accounting keywords gained دخل/ذمم/أعمار/مستحقات/مديونية/كشف حساب
+  ("قائمة الدخل" previously routed 0 accounting tools).
+- **Send context:** a `readDirective` ("طلب قراءة/تقرير — نفّذ فوراً") names
+  the suggested tools and forbids quantity/price/date questions and
+  "سأستدعي…" narration; the internal entity/slot note is no longer rendered
+  as a user-visible chat bubble (it still reaches the model history).
+- **Anti-fabrication false positives (apology loop):** report answers like
+  "تم إنشاء كشف الحساب" or "تم ترحيل الفواتير" were deleted as fabricated
+  write claims → the model was forced to apologize. `claimsBusinessAction`
+  now ignores report-generation objects; `evaluateFinalTextGuards` skips
+  write-claim correction when the send is read-only; JEV claim correction is
+  skipped for read-backed report answers. Successful reads are counted per
+  send (`noteReads`) as evidence.
+- **Prompt + skills:** new READ_REQUESTS block and rules 61/62 (execute read
+  orders in the first cycle, no narration/apology); skill examples that
+  taught "سأستدعي…" (reportSmartAssistant, arabicBusinessWriter,
+  accountingExpertise, crmAssistant, inventoryUnits, taxCompliance,
+  regionalFluency, fixedAssets, themeDesigner) rewritten to result-first
+  answers; `arabicBusinessWriter` no longer prescribes "حسناً/سأقوم بـ"
+  openings or a pre-tool "هل تريد التأكيد؟"; streamed preambles before
+  tool calls are dropped from the UI (kept in history).
+- **Tests:** planner (+9), claims (+2), sendContext, goldenData (4 planner +
+  5 router report cases). Verification: `tsc -b` 0; engine suite 63 files /
+  751 tests passed (`--pool=threads`); eval/jev/skills/tools-contract/api 27
+  files passed (2 pre-existing `streamIsolation` failures unrelated to AI
+  engine changes, reproduced solo).
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

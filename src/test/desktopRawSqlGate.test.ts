@@ -246,7 +246,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 300 -> 290 (Phase-76): manufacturing lifecycle pre-reads
 // (BOM availability, work-order immutability/cost probes, batch-number
 // probes) and the reopen transaction migrated to typed RPCs.
-const CEILING = 290;
+// Lowered 290 -> 286 (Phase-77): startWorkOrder migrated to the
+// structured manufacturing.startWorkOrder handler (issues + WIP JE +
+// flip + FIFO in one main-process transaction).
+const CEILING = 286;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -270,7 +273,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/manufacturing/api.ts': 15,
+  'src/modules/manufacturing/api.ts': 11,
   'src/modules/inventory/api.ts': 26,
   'src/modules/purchases/api.ts': 20,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
