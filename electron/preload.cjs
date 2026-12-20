@@ -236,6 +236,15 @@ contextBridge.exposeInMainWorld('electronDB', {
   // renderer payload carries only the editable fields + filters.
   crm: {
     getLeads: (payload) => ipcRenderer.invoke('db:rpc:crm.getLeads', { ...payload, sessionToken }),
+    getLeadConversionStats: (payload) => ipcRenderer.invoke('db:rpc:crm.getLeadConversionStats', { ...payload, sessionToken }),
+    getPipelineStats: (payload) => ipcRenderer.invoke('db:rpc:crm.getPipelineStats', { ...payload, sessionToken }),
+    getCrmDashboardKpis: (payload) => ipcRenderer.invoke('db:rpc:crm.getCrmDashboardKpis', { ...payload, sessionToken }),
+    getOpportunityStageBreakdown: (payload) => ipcRenderer.invoke('db:rpc:crm.getOpportunityStageBreakdown', { ...payload, sessionToken }),
+    getLeadKpis: (payload) => ipcRenderer.invoke('db:rpc:crm.getLeadKpis', { ...payload, sessionToken }),
+    getOpportunityKpis: (payload) => ipcRenderer.invoke('db:rpc:crm.getOpportunityKpis', { ...payload, sessionToken }),
+    getTaskKpis: (payload) => ipcRenderer.invoke('db:rpc:crm.getTaskKpis', { ...payload, sessionToken }),
+    getActivityKpis: (payload) => ipcRenderer.invoke('db:rpc:crm.getActivityKpis', { ...payload, sessionToken }),
+    findExactLeadDuplicate: (payload) => ipcRenderer.invoke('db:rpc:crm.findExactLeadDuplicate', { ...payload, sessionToken }),
     getLeadsPaginated: (payload) => ipcRenderer.invoke('db:rpc:crm.getLeadsPaginated', { ...payload, sessionToken }),
     getLeadById: (payload) => ipcRenderer.invoke('db:rpc:crm.getLeadById', { ...payload, sessionToken }),
     createLead: (payload) => ipcRenderer.invoke('db:rpc:crm.createLead', { ...payload, sessionToken }),
