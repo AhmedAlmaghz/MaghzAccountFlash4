@@ -9805,19 +9805,56 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
-  // sales.deleteCustomer
+  // sales.deleteCustomer — guard + delete in ONE main-process statement.
+  // The renderer's five-table reference probe cannot cross the raw-SQL tenant
+  // gate on desktop: unqualified `company_id = $2` predicates cannot be attributed
+  // to a table when several tenant tables appear in one statement, so the
+  // probe was rejected with "Cross-company access denied" and NO customer could
+  // be deleted — not even one with zero documents. The database fact is decided
+  // here instead, from one snapshot, exactly like inventory.deleteWarehouse /
+  // inventory.deleteProduct. The renderer keeps its probe only for PGlite.
   registerRpc('sales.deleteCustomer', {
     permission: 'sales.delete',
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+    },
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT id::text FROM check_row), (SELECT id::text FROM del)`,
+        sql: `WITH refs AS (
+                SELECT source, count(*)::int AS count FROM (
+                  SELECT 'sales_invoices' AS source FROM sales_invoices si WHERE si.customer_id = $1::uuid AND si.company_id = $2::uuid
+                  UNION ALL SELECT 'quotations' FROM quotations q WHERE q.customer_id = $1::uuid AND q.company_id = $2::uuid
+                  UNION ALL SELECT 'sales_returns' FROM sales_returns sr WHERE sr.customer_id = $1::uuid AND sr.company_id = $2::uuid
+                  UNION ALL SELECT 'receipt_vouchers' FROM receipt_vouchers rv WHERE rv.customer_id = $1::uuid AND rv.company_id = $2::uuid
+                  UNION ALL SELECT 'pos_payments' FROM pos_payments pp JOIN sales_invoices si2 ON si2.id = pp.invoice_id AND si2.company_id = $2::uuid WHERE si2.customer_id = $1::uuid AND pp.company_id = $2::uuid
+                ) t GROUP BY source HAVING count(*) > 0 ORDER BY source
+              ), check_row AS (
+                SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)
+              ), del AS (
+                DELETE FROM customers c
+                 WHERE c.id = $1::uuid AND c.company_id = $2::uuid
+                   AND ($3::uuid IS NULL OR c.created_by = $3::uuid)
+                   AND NOT EXISTS (SELECT 1 FROM refs)
+                RETURNING c.id
+              )
+              SELECT (SELECT COALESCE(json_agg(json_build_object('source', source, 'count', count) ORDER BY source), '[]'::json) FROM refs) AS refs,
+                     (SELECT count(*) FROM check_row)::int AS found,
+                     (SELECT count(*) FROM del)::int AS deleted`,
         params: [String(p.id), session.user.companyId, ownerId],
       };
     },
-    paramCount: 3,
-    validate: (p) => {
-      if (!p.id) throw new Error('id required');
+    mapResult: (rows) => {
+      const r = rows && rows[0];
+      if (r && Number(r.deleted) === 0) {
+        if (Number(r.found) === 0) throw new Error('العميل غير موجود');
+        const list = Array.isArray(r.refs)
+          ? r.refs.map((x) => `${x.source}: ${x.count}`).join('، ')
+          : '';
+        throw new Error(`لا يمكن حذف العميل لوجود مستندات مسجّلة باسمه (${list}). عطّل العميل بدلاً من حذفه.`);
+      }
+      return rows;
     },
   });
 

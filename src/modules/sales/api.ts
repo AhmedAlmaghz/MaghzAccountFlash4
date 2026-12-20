@@ -372,11 +372,23 @@ export const salesApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
-      // Check the references explicitly instead of waiting for a constraint to
-      // be violated: the error message below was previously unreachable because
-      // nothing pointed at customers. Migration 0039 adds the FKs, but an
-      // explicit count gives the operator the same answer with no dependency on
-      // which engine ran the statement.
+      // Desktop: guard + delete are ONE typed RPC in the main process. The
+      // renderer-composed five-table probe used to be rejected by the raw-SQL
+      // tenant gate ("Cross-company access denied"), so no customer could be
+      // deleted — not even one without a single document.
+      if (isElectronPg()) {
+        const result = await invokeSalesRpc('deleteCustomer', { id });
+        if (result.success) return { success: true };
+        const msg = result.error || '';
+        if (msg.includes('foreign key') || msg.includes('violates')) {
+          return { success: false, error: 'Cannot delete customer with existing invoices, quotations, or returns. Deactivate instead.' };
+        }
+        return { success: false, error: result.error };
+      }
+
+      // PGlite (in-browser) fallback. Check references explicitly instead of
+      // waiting for a constraint: migration 0039 adds the FKs, but an explicit
+      // count gives the operator the same answer on every engine.
       const adapter = await getDbAdapter();
       const refs = await adapter.query<{ source: string; count: number }>(
         `SELECT source, count(*)::int AS count FROM (
@@ -395,15 +407,6 @@ export const salesApi = {
           success: false,
           error: `لا يمكن حذف العميل لوجود مستندات مسجّلة باسمه (${rows.map((r) => `${r.source}: ${r.count}`).join('، ')}). عطّل العميل بدلاً من حذفه.`,
         };
-      }
-      if (isElectronPg()) {
-        const result = await invokeSalesRpc('deleteCustomer', { id });
-        if (result.success) return { success: true };
-        const msg = result.error || '';
-        if (msg.includes('foreign key') || msg.includes('violates')) {
-          return { success: false, error: 'Cannot delete customer with existing invoices, quotations, or returns. Deactivate instead.' };
-        }
-        return { success: false, error: result.error };
       }
       const result = await adapter.query('DELETE FROM customers WHERE id = $1::uuid AND company_id = $2::uuid', [id, companyId]);
       if (!result.success) {

@@ -1977,4 +1977,38 @@ describe('salesApi.deleteCustomer — refuses before touching the row (0039)', (
     expect(res.success).toBe(false);
     expect(res.error).toBeTruthy();
   });
+
+  // Regression (desktop): the renderer's five-table probe is rejected by the
+  // main-process raw-SQL tenant gate, so it must never run on Electron. The
+  // typed RPC decides guard + delete in one statement instead.
+  it('desktop path deletes through the typed RPC with no renderer probe', async () => {
+    const seen: string[] = [];
+    const adapter = makeMockAdapter(async (sql) => {
+      seen.push(sql);
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const rpc = vi.fn(async () => ({ success: true, rows: [{ deleted: 1 }] }));
+    (window as unknown as { electronDB: unknown }).electronDB = { sales: { deleteCustomer: rpc } };
+
+    const res = await salesApi.deleteCustomer(CUSTOMER_ID, COMPANY_ID);
+
+    expect(res.success, res.error).toBe(true);
+    expect(rpc).toHaveBeenCalledWith({ id: CUSTOMER_ID });
+    expect(seen.some((s) => /SELECT source, count/.test(s))).toBe(false);
+    expect(seen.some((s) => /^DELETE FROM customers/.test(s))).toBe(false);
+  });
+
+  it('desktop path surfaces the main-process guard error unchanged', async () => {
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    const rpc = vi.fn(async () => ({ success: false, error: 'لا يمكن حذف العميل لوجود مستندات مسجّلة باسمه (sales_invoices: 2). عطّل العميل بدلاً من حذفه.' }));
+    (window as unknown as { electronDB: unknown }).electronDB = { sales: { deleteCustomer: rpc } };
+
+    const res = await salesApi.deleteCustomer(CUSTOMER_ID, COMPANY_ID);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toMatch(/sales_invoices: 2/);
+    expect(res.error).toMatch(/عطّل العميل/);
+  });
 });
