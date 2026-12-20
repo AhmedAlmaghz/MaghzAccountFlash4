@@ -2643,6 +2643,28 @@ fixed across the deterministic layers:
   sqlGuardCoverage + typedRpcSurfaceGate 24 passed combined. Tool
   count unchanged: 295. Version `0.92.0`.
 
+## 5cc. Phase-80 inventory reads + simple writes migrated (2026-12-20)
+
+- **Slice of inventory/api.ts (26 → 16):** `getProductsForSelect` →
+  `inventory.getProductsForSelect` (fixed slots, clamped limit),
+  `createProduct`'s standard-cost follow-up extracted to the
+  `persistStandardCost` helper behind `inventory.setProductStandardCost`
+  (warning-string return preserves the partial-success reporting),
+  `createWarehouse` → `inventory.createWarehouse` (session-stamped
+  audit columns), `getProductStock` → `inventory.getProductStock`,
+  `createProductCategory` / `updateProductCategory` →
+  `inventory.createProductCategory` / `inventory.updateProductCategory`
+  (dynamic partial SET composed main-side), and `getInventoryKpis`
+  → `inventory.getInventoryKpisAggregates` (four parallel reads
+  collapse into one scalar-subquery statement). Fallbacks unchanged.
+  Preload/adapter/e2e parity included. Ceiling 275 → 265.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: inventory/api 35 passed (incl. desktop select-list, KPI
+  aggregates and warehouse-create cases) · desktopRawSqlGate +
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
+  passed combined. Tool count unchanged: 295. Version `0.93.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

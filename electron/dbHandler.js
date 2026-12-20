@@ -8476,6 +8476,109 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-80: inventory select-list/KPI reads + simple writes behind
+  // the remaining raw renderer paths.
+  registerRpc('inventory.getProductsForSelect', {
+    paramCount: 5,
+    validate: (p) => {
+      if (p.productTypeId && !UUID_RE.test(String(p.productTypeId))) throw new Error('productTypeId must be a uuid');
+    },
+    compose: (p, session) => {
+      const limit = Math.max(1, Math.min(100, Number(p.limit) || 25));
+      const search = typeof p.search === 'string' && p.search.trim() ? `%${p.search.trim()}%` : null;
+      return {
+        sql: `SELECT p.id, p.company_id, p.code, p.name_ar, p.name_en, p.barcode, p.sku, p.unit,
+                     p.product_type_id, p.category_id, p.is_active, p.sale_price, p.cost_price, p.standard_cost
+                FROM products p
+               WHERE p.company_id = $1::uuid
+                 AND ($2::boolean IS NULL OR p.is_active = $2)
+                 AND ($3::uuid IS NULL OR p.product_type_id = $3)
+                 AND ($4::text IS NULL OR (p.name_ar ILIKE $4 OR p.name_en ILIKE $4 OR p.code ILIKE $4 OR p.barcode ILIKE $4 OR p.sku ILIKE $4))
+               ORDER BY p.code, p.name_ar
+               LIMIT $5`,
+        params: [session.user.companyId, p.isActive === undefined || p.isActive === null ? null : p.isActive === true, p.productTypeId ? String(p.productTypeId) : null, search, limit],
+      };
+    },
+  });
+
+  registerRpc('inventory.setProductStandardCost', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!Number.isFinite(Number(p.standardCost))) throw new Error('standardCost must be a finite number');
+    },
+    compose: (p, session) => ({
+      sql: `UPDATE products SET standard_cost = $3::numeric, updated_at = NOW() WHERE id = $2::uuid AND company_id = $1::uuid`,
+      params: [session.user.companyId, String(p.id), Number(p.standardCost)],
+    }),
+  });
+
+  registerRpc('inventory.createWarehouse', {
+    paramCount: 6,
+    validate: (p) => {
+      if (!p.name || typeof p.name !== 'string') throw new Error('name required');
+      if (p.branchId && !UUID_RE.test(String(p.branchId))) throw new Error('branchId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO warehouses (company_id, name, code, branch_id, is_active, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id`,
+      params: [session.user.companyId, p.name, p.code ?? null, p.branchId ?? null, p.isActive ?? true, session.user.id],
+    }),
+  });
+
+  registerRpc('inventory.getProductStock', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid');
+      if (p.warehouseId && !UUID_RE.test(String(p.warehouseId))) throw new Error('warehouseId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM stock WHERE product_id = $2::uuid AND company_id = $1::uuid AND ($3::uuid IS NULL OR warehouse_id = $3)`,
+      params: [session.user.companyId, String(p.productId), p.warehouseId ? String(p.warehouseId) : null],
+    }),
+  });
+
+  registerRpc('inventory.createProductCategory', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.name || typeof p.name !== 'string') throw new Error('name required');
+      if (p.parentId && !UUID_RE.test(String(p.parentId))) throw new Error('parentId must be a uuid');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO product_categories (company_id, name, parent_id) VALUES ($1, $2, $3) RETURNING id`,
+      params: [session.user.companyId, p.name, p.parentId ?? null],
+    }),
+  });
+
+  registerRpc('inventory.updateProductCategory', {
+    paramCount: null,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.parentId !== undefined && p.parentId !== null && !UUID_RE.test(String(p.parentId))) throw new Error('parentId must be a uuid');
+    },
+    compose: (p, session) => {
+      const values = [session.user.companyId, String(p.id)];
+      const fields = [];
+      let idx = 3;
+      if (p.name !== undefined) { fields.push(`name = $${idx++}`); values.push(p.name); }
+      if (p.parentId !== undefined) { fields.push(`parent_id = $${idx++}`); values.push(p.parentId); }
+      return {
+        sql: `UPDATE product_categories SET ${fields.join(', ')} WHERE id = $2 AND company_id = $1`,
+        params: values,
+      };
+    },
+  });
+
+  registerRpc('inventory.getInventoryKpisAggregates', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: `SELECT COALESCE((SELECT SUM(s.quantity * p.cost_price) FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1::uuid AND p.is_active = true), 0) AS stock_value,
+                   (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1::uuid AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_items,
+                   (SELECT COUNT(*)::int FROM warehouses WHERE company_id = $1::uuid) AS warehouse_count,
+                   (SELECT COUNT(*)::int FROM stock_movements WHERE company_id = $1::uuid) AS stock_movements_count`,
+      params: [session.user.companyId],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
