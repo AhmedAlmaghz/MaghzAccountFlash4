@@ -19,6 +19,7 @@ import { Pagination } from '@/core/ui/components/Pagination';
 import { useUserMap } from '@/core/utils/useUserMap';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { hasAggregates } from '@/core/utils/pageAggregates';
 import type { PaymentVoucher } from '../types';
 import { useToastStore } from '@/core/store/toastStore';
 
@@ -36,7 +37,7 @@ export const PaymentVouchersPage: React.FC = () => {
     () => ({ status: statusFilter || undefined, search: search || undefined, paymentMethod: methodFilter || undefined, includeDeleted: showDeleted }),
     [statusFilter, search, methodFilter, showDeleted],
   );
-  const { vouchers, total, page, pageSize, isLoading, goToPage, changePageSize, update, remove, reload } =
+  const { vouchers, total, aggregates, page, pageSize, isLoading, goToPage, changePageSize, update, remove, reload } =
       usePaymentVouchersPaginated(activeCompany?.id || '', voucherFilters);
   const [reverseRow, setReverseRow] = useState<PaymentVoucher | null>(null);
 
@@ -178,9 +179,29 @@ export const PaymentVouchersPage: React.FC = () => {
     );
   }, [vouchers, t, formatCurrency, activeCompany?.name]);
 
-  const totalCash = useMemo(() => vouchers.filter((v) => v.status === 'posted' && v.paymentMethod === 'cash').reduce((s, v) => s + v.amount, 0), [vouchers]);
-  const totalBank = useMemo(() => vouchers.filter((v) => v.status === 'posted' && v.paymentMethod === 'bank').reduce((s, v) => s + v.amount, 0), [vouchers]);
-  const draftCount = useMemo(() => vouchers.filter((v) => v.status === 'draft').length, [vouchers]);
+  // Card aggregates cover EVERY payment voucher matching the active filters
+  // (all pages, server-side). The totals row under the table covers only the
+  // rows currently visible on this page.
+  const { totalCash, totalBank, draftCount, postedCount } = useMemo(() => {
+    if (hasAggregates(aggregates)) {
+      return {
+        totalCash: aggregates.posted_cash_amount ?? 0,
+        totalBank: aggregates.posted_bank_amount ?? 0,
+        draftCount: aggregates.draft_count ?? 0,
+        postedCount: aggregates.posted_count ?? 0,
+      };
+    }
+    // Reader without aggregates (older bridge shim) — stay truthful about the
+    // rows on screen rather than showing zeros.
+    const cash = vouchers.filter((v) => v.status === 'posted' && v.paymentMethod === 'cash').reduce((s, v) => s + v.amount, 0);
+    const bank = vouchers.filter((v) => v.status === 'posted' && v.paymentMethod === 'bank').reduce((s, v) => s + v.amount, 0);
+    return {
+      totalCash: cash,
+      totalBank: bank,
+      draftCount: vouchers.filter((v) => v.status === 'draft').length,
+      postedCount: vouchers.filter((v) => v.status === 'posted').length,
+    };
+  }, [aggregates, vouchers]);
   const hasActiveFilter = search.trim().length > 0 || statusFilter || methodFilter;
 
   const columns = useMemo(
@@ -451,7 +472,7 @@ export const PaymentVouchersPage: React.FC = () => {
             <div>
               <p className="text-xs font-semibold tracking-wider uppercase text-slate-500">{t('accounting.voucherCount')}</p>
               <p className="mt-1 text-3xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">{total}</p>
-              <p className="text-xs text-slate-500 mt-1">{draftCount} {t('accounting.voucher.draft')} • {total - draftCount} {t('accounting.voucher.posted')}</p>
+              <p className="text-xs text-slate-500 mt-1">{draftCount} {t('accounting.voucher.draft')} • {postedCount} {t('accounting.voucher.posted')}</p>
             </div>
             <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center">
               <FileText size={20} className="text-slate-600 dark:text-slate-400" />
@@ -491,7 +512,14 @@ export const PaymentVouchersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} serverPaginated rowClassName={(row) => softDeletedRowClassName(row as PaymentVoucher)} />
+            <DynamicTable tableKey="accounting.paymentVouchers" data={vouchers} columns={columns as never} keyExtractor={(row) => row.id} isLoading={isLoading} emptyMessage={t('accounting.noData')} serverPaginated rowClassName={(row) => softDeletedRowClassName(row as PaymentVoucher)}
+              footer={(rows) => ({
+                label: `${t('table.pageTotals')} (${rows.length})`,
+                cells: {
+                  amount: formatCurrency((rows as PaymentVoucher[]).reduce((s, row) => s + (Number(row.amount) || 0), 0)),
+                },
+              })}
+            />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

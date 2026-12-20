@@ -178,6 +178,7 @@ export function usePurchaseInvoicesPaginated(companyId: string, filters?: Purcha
   return {
     invoices: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     isLoading: list.isLoading,
@@ -245,6 +246,7 @@ export function useSuppliersPaginated(companyId: string, filters?: SupplierFilte
   return {
     suppliers: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     isLoading: list.isLoading,

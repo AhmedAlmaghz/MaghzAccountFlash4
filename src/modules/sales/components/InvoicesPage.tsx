@@ -27,6 +27,7 @@ import { logAudit } from '@/core/utils/auditLogger';
 import { useOwnerFilter } from '@/core/utils/useOwnerFilter';
 import { OwnerFilterToggle } from '@/core/ui/components/OwnerFilterToggle';
 import type { SalesInvoice } from '../types';
+import { hasAggregates } from '@/core/utils/pageAggregates';
 
 export const InvoicesPage: React.FC = () => {
   const { t } = useTranslation();
@@ -50,6 +51,7 @@ export const InvoicesPage: React.FC = () => {
   const {
     invoices,
     total,
+    aggregates,
     page,
     pageSize,
     isLoading,
@@ -391,14 +393,27 @@ export const InvoicesPage: React.FC = () => {
       )},
   ];
 
+  // Card aggregates cover EVERY invoice matching the active filters (all
+  // pages, server-side). The totals row under the table covers only the rows
+  // currently visible on this page.
   const stats = useMemo(() => {
+    if (hasAggregates(aggregates)) {
+      return {
+        total: aggregates.total_amount ?? 0,
+        paid: aggregates.paid_amount ?? 0,
+        draftCount: aggregates.draft_count ?? 0,
+        postedCount: aggregates.posted_count ?? 0,
+      };
+    }
+    // Reader without aggregates (older bridge shim) — stay truthful about the
+    // rows on screen rather than showing zeros.
     const active = invoices.filter(i => i.status !== 'cancelled' && !isSoftDeleted(i));
-    const total = active.reduce((s, i) => s + i.totalAmount, 0);
+    const totalAmount = active.reduce((s, i) => s + i.totalAmount, 0);
     const paid = active.reduce((s, i) => s + i.paidAmount, 0);
     const draftCount = invoices.filter(i => i.status === 'draft' && !isSoftDeleted(i)).length;
     const postedCount = active.length - draftCount;
-    return { total, paid, draftCount, postedCount };
-  }, [invoices]);
+    return { total: totalAmount, paid, draftCount, postedCount };
+  }, [aggregates, invoices]);
 
   const filteredInvoices = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -508,7 +523,21 @@ export const InvoicesPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} serverPaginated rowClassName={(row) => softDeletedRowClassName(row)} />
+            <DynamicTable<SalesInvoice> tableKey="sales.invoices" data={filteredInvoices} columns={tableColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} serverPaginated rowClassName={(row) => softDeletedRowClassName(row)}
+              footer={(rows) => {
+                const sum = (pick: (row: SalesInvoice) => number) => formatCurrency(rows.reduce((s, row) => s + (Number(pick(row)) || 0), 0));
+                return {
+                  label: `${t('table.pageTotals')} (${rows.length})`,
+                  cells: {
+                    subtotal: sum(r => r.subtotal),
+                    ...(showDiscount ? { discountAmount: sum(r => r.discountAmount) } : {}),
+                    vatAmount: sum(r => r.vatAmount),
+                    totalAmount: sum(r => r.totalAmount),
+                    paidAmount: sum(r => r.paidAmount),
+                  },
+                };
+              }}
+            />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

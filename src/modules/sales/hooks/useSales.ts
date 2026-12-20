@@ -82,6 +82,7 @@ export function useCustomersPaginated(companyId: string, filters?: CustomerFilte
   return {
     customers: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     isLoading: list.isLoading,
@@ -333,6 +334,7 @@ export function useInvoicesPaginated(companyId: string, filters?: InvoiceFilters
   return {
     invoices: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     totalPages: list.totalPages,

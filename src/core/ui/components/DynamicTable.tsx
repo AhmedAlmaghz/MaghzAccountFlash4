@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Columns3, Filter, RotateCcw, Search, X
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { cn } from '@/core/utils';
 import type { TableProps, ColumnMobileRole } from './Table';
+import { TableFooterSummary } from './Table';
 
 /**
  * System-wide dynamic table.
@@ -139,6 +140,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
     disableSorting,
     serverPaginated = false,
     title,
+    footer,
   } = props;
 
   const { t } = useTranslation();
@@ -255,6 +257,10 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
 
   const alignClass = { left: 'text-start', center: 'text-center', right: 'text-end' };
 
+  // Totals row covers the rows this table actually shows (after its own
+  // column filters) — never the full server-side dataset.
+  const footerSpec = footer && processed.length > 0 ? footer(processed) : null;
+
   return (
     <div className={cn('space-y-3', className)}>
       {/* Server-pagination caveat: say plainly what the column filters do and
@@ -364,6 +370,7 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
             })}
           </div>
         )}
+        {footerSpec && <TableFooterSummary spec={footerSpec} columns={visibleColumns} />}
       </div>
 
       {/* Desktop table */}
@@ -421,6 +428,29 @@ function DynamicTableNoMemo<T>(props: DynamicTableProps<T>) {
               ))
             )}
           </tbody>
+          {footerSpec && (
+            <tfoot>
+              <tr className="border-t-2 border-zinc-200 dark:border-zinc-700 bg-zinc-50/80 dark:bg-zinc-800/60 font-semibold">
+                {visibleColumns.map((col, colIndex) => {
+                  const cell = footerSpec.cells[col.key];
+                  const content = cell !== undefined && cell !== null
+                    ? cell
+                    : (colIndex === 0 ? (footerSpec.label ?? null) : null);
+                  return (
+                    <td
+                      key={col.key}
+                      className={cn(
+                        'px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 whitespace-nowrap tabular-nums',
+                        alignClass[col.align || 'left']
+                      )}
+                    >
+                      {content}
+                    </td>
+                  );
+                })}
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 

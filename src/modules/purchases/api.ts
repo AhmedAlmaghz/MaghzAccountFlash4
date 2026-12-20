@@ -5,6 +5,7 @@ import { validateDeleteReason } from '@/core/utils/softDelete';
 import { splitPagedRpcRows } from '@/core/utils/pagedRpc';
 import { validateInput, idCompanySchema, companyIdSchema, uuidSchema, createSupplierSchema, createPurchaseInvoiceSchema, createPurchaseOrderSchema, createPurchaseReturnSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
+import { readPageAggregates } from '@/core/utils/pageAggregates';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { snapshotLineUnit } from '@/core/utils/unitConversion';
 import { toDateString } from '@/core/utils/mapPgRow';
@@ -315,8 +316,8 @@ export const purchasesApi = {
         `SELECT s.*,
                 (COALESCE(s.opening_balance,0)
                   + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
-                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
-                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM suppliers s WHERE s.company_id = $1 AND s.is_active = true ORDER BY s.name`,
         [companyId]
@@ -354,8 +355,8 @@ export const purchasesApi = {
           search: filters?.search ?? null,
         });
         if (!result.success) return { success: false, error: result.error };
-        const { rows, total } = splitPagedRpcRows(result.rows);
-                return { success: true, data: paginatedResult(mapSupplierRows(rows), total, p, ps) };
+        const { rows, total, aggregates } = splitPagedRpcRows(result.rows);
+                return { success: true, data: paginatedResult(mapSupplierRows(rows), total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -371,11 +372,25 @@ export const purchasesApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Payable balance per supplier — one definition shared by the page
+      // query and the card aggregates (all rows, not only this page).
+      const balanceExpr = `(COALESCE(s.opening_balance,0)
+                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+                )`;
+
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM suppliers WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE cb.is_active)::int AS agg_active_count,
+                COALESCE(SUM(cb.bal), 0) AS agg_total_balance,
+                COALESCE(SUM(GREATEST(cb.bal, 0)), 0) AS agg_payable_total,
+                COALESCE(SUM(ABS(LEAST(cb.bal, 0))), 0) AS agg_credit_total
+         FROM (SELECT s.is_active, ${balanceExpr} AS bal FROM suppliers s WHERE ${where}) cb`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -383,12 +398,7 @@ export const purchasesApi = {
       const offsetIdx = params.length;
 
       const dataResult = await adapter.query(
-        `SELECT s.*,
-                (COALESCE(s.opening_balance,0)
-                  + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
-                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
-                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
-                ) AS computed_balance
+        `SELECT s.*, ${balanceExpr} AS computed_balance
          FROM suppliers s WHERE ${where} ORDER BY s.name LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
         params
       );
@@ -399,7 +409,7 @@ export const purchasesApi = {
         if (r.computed_balance !== undefined) mapped.balance = Number(r.computed_balance) || 0;
         return mapped;
       });
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -423,8 +433,8 @@ export const purchasesApi = {
         `SELECT s.*,
                 (COALESCE(s.opening_balance,0)
                   + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
-                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted'),0)
-                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted'),0)
+                 - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
+                  - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
                 ) AS computed_balance
          FROM suppliers s WHERE s.id = $1 AND s.company_id = $2 LIMIT 1`,
         [id, companyId]
@@ -784,8 +794,8 @@ export const purchasesApi = {
           includeDeleted: filters?.includeDeleted === true,
         });
         if (!result.success) return { success: false, error: result.error };
-        const { rows, total } = splitPagedRpcRows(result.rows);
-                return { success: true, data: paginatedResult(rows.map((r) => mapInvoice(r)), total, p, ps) };
+        const { rows, total, aggregates } = splitPagedRpcRows(result.rows);
+                return { success: true, data: paginatedResult(rows.map((r) => mapInvoice(r)), total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -809,11 +819,18 @@ export const purchasesApi = {
       }
       const where = conditions.join(' AND ');
 
+      // Aggregates cover EVERY filtered row (all pages) — the top cards read
+      // these; the table footer sums only the visible page rows.
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM purchase_invoices i WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN i.status = 'posted' AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_posted_total,
+                COUNT(*) FILTER (WHERE i.status = 'draft' AND i.deleted_at IS NULL)::int AS agg_draft_count,
+                COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN GREATEST(COALESCE(i.total_amount, 0) - COALESCE(i.paid_amount, 0), 0) ELSE 0 END), 0) AS agg_outstanding_amount
+         FROM purchase_invoices i WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -832,7 +849,7 @@ export const purchasesApi = {
       if (!dataResult.success) return { success: false, error: dataResult.error };
 
       const items = (dataResult.rows || []).map((row: Record<string, unknown>) => mapInvoice(row));
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }

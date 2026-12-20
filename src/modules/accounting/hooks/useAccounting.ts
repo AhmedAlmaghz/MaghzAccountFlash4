@@ -386,6 +386,7 @@ export function useReceiptVouchersPaginated(companyId: string, filters?: Receipt
   return {
     vouchers: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     isLoading: list.isLoading,
@@ -491,6 +492,7 @@ export function usePaymentVouchersPaginated(companyId: string, filters?: Payment
   return {
     vouchers: list.items,
     total: list.total,
+    aggregates: list.aggregates,
     page: list.page,
     pageSize: list.pageSize,
     isLoading: list.isLoading,

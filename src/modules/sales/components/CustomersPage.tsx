@@ -40,6 +40,7 @@ import { logAudit } from '@/core/utils/auditLogger';
 import type { Customer, CustomerStatementRow } from '../types';
 import { Can } from '@/core/ui/components/PermissionGate';
 import { useToastStore } from '@/core/store/toastStore';
+import { hasAggregates } from '@/core/utils/pageAggregates';
 
 type TabKey = 'details' | 'statement' | 'aging';
 type FormErrors = Partial<Record<'name' | 'phone' | 'email' | 'code', string>>;
@@ -63,6 +64,7 @@ export const CustomersPage: React.FC = () => {
   const {
     customers,
     total,
+    aggregates,
     page,
     pageSize,
     isLoading,
@@ -464,13 +466,30 @@ export const CustomersPage: React.FC = () => {
     [t, formatCurrency],
   );
 
-  const totalBalance = useMemo(() => customers.reduce((s, c) => s + (Number(c.balance) || 0), 0), [customers]);
-  // Receivable (positive balances) vs credit (negative) — the CURRENT NET
-  // balance is what matters; debit/credit are shown as a breakdown, never
-  // summed together (summing cancels real receivables).
-  const receivableTotal = useMemo(() => customers.reduce((s, c) => s + Math.max(0, Number(c.balance) || 0), 0), [customers]);
-  const creditTotal = useMemo(() => customers.reduce((s, c) => s + Math.abs(Math.min(0, Number(c.balance) || 0)), 0), [customers]);
-  const activeCount = useMemo(() => customers.filter((c) => c.isActive).length, [customers]);
+  // Card aggregates cover EVERY customer matching the active filters (all
+  // pages, server-side). The totals row under the table covers only the rows
+  // currently visible on this page.
+  const { totalBalance, receivableTotal, creditTotal, activeCount } = useMemo(() => {
+    if (hasAggregates(aggregates)) {
+      return {
+        totalBalance: aggregates.total_balance ?? 0,
+        receivableTotal: aggregates.receivable_total ?? 0,
+        creditTotal: aggregates.credit_total ?? 0,
+        activeCount: aggregates.active_count ?? 0,
+      };
+    }
+    // Reader without aggregates (older bridge shim) — stay truthful about the
+    // rows on screen rather than showing zeros.
+    return {
+      totalBalance: customers.reduce((s, c) => s + (Number(c.balance) || 0), 0),
+      // Receivable (positive balances) vs credit (negative) — the CURRENT NET
+      // balance is what matters; debit/credit are shown as a breakdown, never
+      // summed together (summing cancels real receivables).
+      receivableTotal: customers.reduce((s, c) => s + Math.max(0, Number(c.balance) || 0), 0),
+      creditTotal: customers.reduce((s, c) => s + Math.abs(Math.min(0, Number(c.balance) || 0)), 0),
+      activeCount: customers.filter((c) => c.isActive).length,
+    };
+  }, [aggregates, customers]);
   const inactiveCount = total - activeCount;
   const hasActiveFilter = search.trim().length > 0 || statusFilter !== 'all';
 
@@ -623,7 +642,14 @@ export const CustomersPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <DynamicTable<Customer> tableKey="sales.customers" data={customers} columns={customerColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading} />
+            <DynamicTable<Customer> tableKey="sales.customers" data={customers} columns={customerColumns} keyExtractor={(row, i) => row.id || String(i)} isLoading={isLoading}
+              footer={(rows) => ({
+                label: `${t('table.pageTotals')} (${rows.length})`,
+                cells: {
+                  balance: formatCurrency(rows.reduce((s, row) => s + (Number(row.balance) || 0), 0)),
+                },
+              })}
+            />
             <div className="border-t border-slate-200 dark:border-slate-800">
               <Pagination page={page} pageSize={pageSize} total={total} onPageChange={goToPage} onPageSizeChange={changePageSize} />
             </div>

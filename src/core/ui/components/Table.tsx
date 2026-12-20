@@ -14,6 +14,16 @@ import { cn } from '@/core/utils';
  */
 export type ColumnMobileRole = 'title' | 'subtitle' | 'status' | 'meta' | 'actions' | 'hidden';
 
+/**
+ * Totals row rendered under a table, aligned with the visible columns.
+ * Values are keyed by column key; the label shows in the first column when
+ * that column has no explicit cell.
+ */
+export interface TableFooterSpec {
+  label?: React.ReactNode;
+  cells: Record<string, React.ReactNode>;
+}
+
 export interface TableProps<T> {
   data: T[];
   columns: {
@@ -35,6 +45,12 @@ export interface TableProps<T> {
    * cell color) and to the mobile card root.
    */
   rowClassName?: (row: T) => string | undefined;
+  /**
+   * Totals row for the rows currently displayed — receives the rows the table
+   * actually renders (after its own column filters and sorting), not the full
+   * dataset. Rendered as a <tfoot> on desktop and a summary card on mobile.
+   */
+  footer?: (rows: T[]) => TableFooterSpec | null;
 }
 
 function cellValue<T>(row: T, col: TableProps<T>['columns'][number]): React.ReactNode {
@@ -144,6 +160,37 @@ function MobileCards<T>({
   );
 }
 
+/** Mobile rendering of a totals row (below the stacked cards). */
+export function TableFooterSummary({
+  spec,
+  columns,
+}: {
+  spec: TableFooterSpec;
+  columns: { key: string; header: string }[];
+}) {
+  const entries = columns
+    .map((col) => ({ col, cell: spec.cells[col.key] }))
+    .filter((e) => e.cell !== undefined && e.cell !== null && e.cell !== '');
+  if (entries.length === 0 && !spec.label) return null;
+  return (
+    <div className="mt-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-4 shadow-card">
+      {spec.label && (
+        <div className="text-xs font-semibold uppercase text-zinc-500 dark:text-zinc-400 mb-2">{spec.label}</div>
+      )}
+      {entries.length > 0 && (
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
+          {entries.map(({ col, cell }) => (
+            <div key={col.key} className="min-w-0">
+              <dt className="text-[10px] uppercase font-semibold text-zinc-400 dark:text-zinc-500 mb-0.5">{col.header}</dt>
+              <dd className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 tabular-nums truncate">{cell}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
 function TableNoMemo<T>({
   data,
   columns,
@@ -153,6 +200,7 @@ function TableNoMemo<T>({
   className,
   onRowClick,
   rowClassName,
+  footer,
 }: TableProps<T>) {
   const { t } = useTranslation();
   const resolvedEmptyMessage = emptyMessage ?? t('common.noData');
@@ -165,6 +213,8 @@ function TableNoMemo<T>({
       </div>
     );
   }
+
+  const footerSpec = footer ? footer(data) : null;
 
   const alignClass = {
     left: 'text-start',
@@ -184,6 +234,7 @@ function TableNoMemo<T>({
           emptyMessage={resolvedEmptyMessage}
           rowClassName={rowClassName}
         />
+        {footerSpec && <TableFooterSummary spec={footerSpec} columns={columns} />}
       </div>
 
       {/* Desktop: classic table */}
@@ -241,6 +292,29 @@ function TableNoMemo<T>({
               </tr>
             ))}
           </tbody>
+          {footerSpec && (
+            <tfoot>
+              <tr className="border-t-2 border-zinc-200 dark:border-zinc-700 bg-zinc-50/80 dark:bg-zinc-800/60 font-semibold">
+                {columns.map((col, colIndex) => {
+                  const cell = footerSpec.cells[col.key];
+                  const content = cell !== undefined && cell !== null
+                    ? cell
+                    : (colIndex === 0 ? (footerSpec.label ?? null) : null);
+                  return (
+                    <td
+                      key={col.key}
+                      className={cn(
+                        'px-4 py-3 text-sm text-zinc-900 dark:text-zinc-100 whitespace-nowrap tabular-nums',
+                        alignClass[col.align || 'left']
+                      )}
+                    >
+                      {content}
+                    </td>
+                  );
+                })}
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
     </>

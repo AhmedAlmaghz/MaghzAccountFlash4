@@ -6,6 +6,7 @@ import { mapRows, toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { validateDeleteReason } from '@/core/utils/softDelete';import { validateInput, idCompanySchema, companyIdSchema, createTransactionSchema, createReceiptVoucherSchema, createPaymentVoucherSchema } from '@/core/utils/validation';
 import { clampPageArgs, paginatedResult, type PaginatedQueryResult } from '@/core/utils/pagination';
+import { readPageAggregates } from '@/core/utils/pageAggregates';
 import { YER_CODE } from '@/core/utils/currencyConverter';
 import { accountingService } from './services';
 import type { Account, Transaction, JournalEntry, TrialBalanceRow, LedgerRow, ReceiptVoucher, PaymentVoucher, CashFlowStatement } from
@@ -979,9 +980,9 @@ export const accountingApi = {
           includeDeleted: filters?.includeDeleted === true,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
-        const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
+        const { rows: pageRows, total, aggregates } = splitPagedRpcRows(res.rows);
         const items = mapRows<ReceiptVoucher>(pageRows);
-        return { success: true, data: paginatedResult(items, total, p, ps) };
+        return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -1004,10 +1005,16 @@ export const accountingApi = {
       const where = conditions.join(' AND ');
 
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM receipt_vouchers rv LEFT JOIN customers c ON rv.customer_id = c.id WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN rv.status = 'posted' AND rv.payment_method = 'cash' AND rv.deleted_at IS NULL THEN rv.amount ELSE 0 END), 0) AS agg_posted_cash_amount,
+                COALESCE(SUM(CASE WHEN rv.status = 'posted' AND rv.payment_method = 'bank' AND rv.deleted_at IS NULL THEN rv.amount ELSE 0 END), 0) AS agg_posted_bank_amount,
+                COUNT(*) FILTER (WHERE rv.status = 'draft' AND rv.deleted_at IS NULL)::int AS agg_draft_count,
+                COUNT(*) FILTER (WHERE rv.status = 'posted' AND rv.deleted_at IS NULL)::int AS agg_posted_count
+         FROM receipt_vouchers rv LEFT JOIN customers c ON rv.customer_id = c.id WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -1026,7 +1033,7 @@ export const accountingApi = {
       if (!dataResult.success) return { success: false, error: dataResult.error };
 
       const items = mapRows<ReceiptVoucher>(dataResult.rows || []);
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }
@@ -1735,9 +1742,9 @@ export const accountingApi = {
           includeDeleted: filters?.includeDeleted === true,
         })) as AccountingRpcEnvelope;
         if (!res.success) return { success: false, error: res.error };
-        const { rows: pageRows, total } = splitPagedRpcRows(res.rows);
+        const { rows: pageRows, total, aggregates } = splitPagedRpcRows(res.rows);
         const items = mapRows<PaymentVoucher>(pageRows);
-        return { success: true, data: paginatedResult(items, total, p, ps) };
+        return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
       }
       const adapter = await getDbAdapter();
 
@@ -1760,10 +1767,16 @@ export const accountingApi = {
       const where = conditions.join(' AND ');
 
       const countResult = await adapter.query(
-        `SELECT COUNT(*)::int AS total FROM payment_vouchers pv LEFT JOIN suppliers c ON pv.supplier_id = c.id WHERE ${where}`,
+        `SELECT COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN pv.status = 'posted' AND pv.payment_method = 'cash' AND pv.deleted_at IS NULL THEN pv.amount ELSE 0 END), 0) AS agg_posted_cash_amount,
+                COALESCE(SUM(CASE WHEN pv.status = 'posted' AND pv.payment_method = 'bank' AND pv.deleted_at IS NULL THEN pv.amount ELSE 0 END), 0) AS agg_posted_bank_amount,
+                COUNT(*) FILTER (WHERE pv.status = 'draft' AND pv.deleted_at IS NULL)::int AS agg_draft_count,
+                COUNT(*) FILTER (WHERE pv.status = 'posted' AND pv.deleted_at IS NULL)::int AS agg_posted_count
+         FROM payment_vouchers pv LEFT JOIN suppliers c ON pv.supplier_id = c.id WHERE ${where}`,
         params
       );
       const total = Number(countResult.rows?.[0]?.total || 0);
+      const aggregates = readPageAggregates(countResult.rows?.[0]);
 
       params.push(ps);
       params.push(offset);
@@ -1783,7 +1796,7 @@ export const accountingApi = {
       if (!dataResult.success) return { success: false, error: dataResult.error };
 
       const items = mapRows<PaymentVoucher>(dataResult.rows || []);
-      return { success: true, data: paginatedResult(items, total, p, ps) };
+      return { success: true, data: paginatedResult(items, total, p, ps, aggregates) };
     } catch (e) {
       return { success: false, error: String(e) };
     }
