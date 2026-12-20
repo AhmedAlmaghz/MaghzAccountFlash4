@@ -2743,6 +2743,30 @@ fixed across the deterministic layers:
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 24
   passed combined. Tool count unchanged: 295. Version `0.96.0`.
 
+## 5cg. Phase-84 purchases completion — purchases/api.ts reaches ZERO (2026-12-20)
+
+- **Slice of purchases/api.ts (5 → 0):** `createReturn` →
+  transactional handler `purchases.createReturn` (header + lines in
+  one main-process transaction mirroring the single CTE);
+  `postReturn` reads → `purchases.getReturnForPosting` (draft
+  snapshot with supplier name), source-invoice head via existing
+  `purchases.getInvoiceById`, and lines →
+  `purchases.getReturnLinesForPosting`. Posting writes stay on the
+  unified transaction path (builder-composed JE/stock statements
+  through the guarded internal-transaction channel, gates
+  renderer-side — the module's documented doctrine, same as the
+  EOS approvals). **`purchases/api.ts` reaches ZERO
+  desktop-reachable raw statements** (fifth module file to fully
+  clear). Preload/adapter/e2e parity included. Ceiling 234 → 229.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: purchases/api 68 passed (incl. desktop createReturn
+  case) · desktopRawSqlGate + channelWiringGate +
+  typedRpcSurfaceGate passed combined · sqlGuardCoverage 5 passed
+  after correcting `getReturnForPosting`'s declared paramCount
+  (3, caught by the Phase-55 sweep). Tool count unchanged: 295.
+  Version `0.97.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

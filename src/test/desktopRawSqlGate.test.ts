@@ -266,7 +266,9 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 249 -> 234 (Phase-83): purchases lifecycle migrated
 // (createSupplier guard, postInvoice reads, create/update/delete
 // orders, conversion claim/release, update/delete returns).
-const CEILING = 234;
+// Lowered 234 -> 229 (Phase-84): createReturn transactional handler
+// + postReturn posting reads migrated — purchases/api.ts reaches ZERO.
+const CEILING = 229;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -290,7 +292,6 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  * somewhere and deleting one elsewhere still fails both tests.
  */
 const BASELINE: Record<string, number> = {
-  'src/modules/purchases/api.ts': 5,
   'src/modules/reports/dashboards/useDashboard.ts': 18,
   'src/modules/sales/api.ts': 13,
   'src/core/services/postingService.ts': 10,

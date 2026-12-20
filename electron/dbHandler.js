@@ -3529,6 +3529,72 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-84: purchases.createReturn — header + lines INSERT in one
+  // main-process transaction (mirrors the renderer's single CTE).
+  ipcMain.handle('db:rpc:purchases.createReturn', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const hdr = p.header && typeof p.header === 'object' ? p.header : {};
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (!UUID_RE.test(String(hdr.supplierId || ''))) throw new Error('supplierId must be a uuid');
+      if (hdr.invoiceId && !UUID_RE.test(String(hdr.invoiceId))) throw new Error('invoiceId must be a uuid');
+      if (hdr.cashBoxId && !UUID_RE.test(String(hdr.cashBoxId))) throw new Error('cashBoxId must be a uuid');
+      if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
+      for (const f of ['subtotal', 'vatAmount', 'totalAmount', 'exchangeRate', 'baseCurrencyAmount']) {
+        if (hdr[f] !== undefined && hdr[f] !== null && !Number.isFinite(Number(hdr[f]))) throw new Error(`${f} must be a finite number`);
+      }
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      if (lines.length > 10000) throw new Error('lines out of range');
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) throw new Error('line productId must be a uuid');
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) throw new Error('line unitId must be a uuid');
+        for (const f of ['quantity', 'unitPrice', 'lineTotal', 'unitFactor', 'baseQuantity']) {
+          if (l[f] !== undefined && l[f] !== null && !Number.isFinite(Number(l[f]))) throw new Error(`line ${f} must be a finite number`);
+        }
+      }
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const params = [String(p.id), companyId, hdr.returnNumber ?? null, hdr.invoiceId ?? null, String(hdr.supplierId), hdr.date ?? null,
+        hdr.subtotal ?? null, hdr.vatAmount ?? null, hdr.totalAmount ?? null, hdr.status ?? 'draft',
+        hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null, hdr.notes ?? null, hdr.reason ?? null,
+        p.userId ?? null, p.userId ?? null, hdr.reference ?? null, hdr.currencyCode ?? 'YER',
+        Number(hdr.exchangeRate) || 0, Number(hdr.baseCurrencyAmount) || 0];
+      let sql = `WITH ret AS (INSERT INTO purchase_returns (id,company_id,return_number,invoice_id,supplier_id,date,subtotal,vat_amount,total_amount,status,payment_type,cash_box_id,notes,reason,created_by,updated_by,reference,currency_code,exchange_rate,base_currency_amount) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$15::uuid,$16::uuid,$17,$18,$19::numeric,$20::numeric) RETURNING id)`;
+      if (lines.length > 0) {
+        const lineValues = [];
+        for (const l of lines) {
+          const off = params.length;
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::varchar,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::numeric,$${off + 7}::uuid,$${off + 8}::numeric,$${off + 9}::numeric)`);
+          params.push(String(p.id), String(l.productId), l.description ?? null, Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0);
+        }
+        sql += `,lines_ins AS (INSERT INTO purchase_return_lines (return_id,product_id,description,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) SELECT v.return_id,v.product_id,v.description,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity FROM ret JOIN (VALUES ${lineValues.join(',')}) v(return_id,product_id,description,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) ON true)`;
+      }
+      sql += ' SELECT id FROM ret';
+      const ins = await run(sql, params);
+      await client.query('COMMIT');
+      began = false;
+      return { success: true, rows: [{ id: String(ins.rows?.[0]?.id ?? p.id) }], rowCount: 1 };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -9318,6 +9384,28 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
                AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
       params: [String(p.id), session.user.companyId, String(p.previousStatus)],
+    }),
+  });
+
+  // Phase-84: purchase-return posting reads (draft snapshot + lines).
+  registerRpc('purchases.getReturnForPosting', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL`,
+      params: [String(p.id), session.user.companyId, 'draft'],
+    }),
+  });
+
+  registerRpc('purchases.getReturnLinesForPosting', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT prl.product_id, COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity) AS bq
+              FROM purchase_return_lines prl
+              JOIN purchase_returns pr ON pr.id = prl.return_id
+             WHERE prl.return_id = $1 AND pr.company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
     }),
   });
 

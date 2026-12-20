@@ -1540,4 +1540,32 @@ describe('purchasesApi desktop writes (Phase-83)', () => {
       vi.mocked(isElectronPg).mockReturnValue(false);
     }
   });
+
+  it('Phase-84: createReturn desktop sends header + snapshot lines in ONE RPC', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const createReturn = vi.fn(async (p: { id: string }) => ({ success: true, rows: [{ id: p.id }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { purchases: { createReturn } },
+    });
+    try {
+      const res = await purchasesApi.createReturn({
+        companyId: COMPANY_ID, returnNumber: 'PR-1', supplierId: SUPPLIER_ID,
+        date: '2026-06-01', subtotal: 100, vatAmount: 10, totalAmount: 110, status: 'draft',
+        lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 50, lineTotal: 100 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(createReturn).toHaveBeenCalledTimes(1);
+      const sent = (createReturn.mock.calls[0][0] as { header: Record<string, unknown>; lines: Array<Record<string, unknown>> });
+      expect(sent.header.supplierId).toBe(SUPPLIER_ID);
+      expect(sent.header.exchangeRate).toBe(1);
+      expect(sent.lines[0]).toEqual(expect.objectContaining({ productId: PRODUCT_ID, quantity: 2, baseQuantity: 2 }));
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
 });
