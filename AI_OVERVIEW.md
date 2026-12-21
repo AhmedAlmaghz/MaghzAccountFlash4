@@ -2810,7 +2810,7 @@ fixed across the deterministic layers:
   statements** (sixth module file to fully clear). Ceiling 209 →
   198 (5 sales + 6 concurrently migrated by the AI-module session,
   verified by the sweep).
-- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/blind→0/0 ·
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
   `node --check` on dbHandler/preload OK · `vite build` OK ·
   `vitest`: desktopRawSqlGate 8 passed (CEILING pinned to the
   verified sweep 198) · channelWiringGate + sqlGuardCoverage +
@@ -2862,12 +2862,35 @@ fixed across the deterministic layers:
   `compensate()` verifying its result). Also fixed: a doc-comment
   mention of the transaction call was being counted as a phantom
   twelfth statement. Ceiling 189 → 181.
-- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/blind→0/0 ·
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
   `vite build` OK · `vitest`: postingService.compensation 6 passed ·
   desktopRawSqlGate 8 passed (CEILING first pinned at 187 by
   arithmetic slip; the sweep's verified 181 recorded) ·
   sqlGuardCoverage passed. Tool count unchanged: 295.
   Version `1.1.0`.
+
+## 5cl. Phase-89 tax engine guards inlined — tax/engine.ts reaches ZERO (2026-12-22)
+
+- **Slice of tax/engine.ts (11 → 0):** Every function already routed
+  its reads/writes through typed tax RPCs, but behind the `rpcPath()`
+  helper — the gate scanner (correctly) credits only a literal
+  `isElectronPg()` guard with a following return. Phase-89 inlines
+  the guard at all seven call sites (`!db && isElectronPg() &&
+  taxRpc()`, preserving the db-injection-wins test semantics
+  exactly), retires the helper, and restructures three functions
+  around shared `finish` continuations so both paths return through
+  one tail: `getCompanyTaxContext` (parse+defaults, failure still
+  degrades to defaults), `assertPeriodOpen` (snapshot mapping),
+  `listTaxPeriods` (row mapping) and `computeVatReturn` (leg
+  assembly). `postVatSettlement`'s duplicate probe now uses
+  `accounting.txByReference` on desktop. **`tax/engine.ts` reaches
+  ZERO desktop-reachable raw statements** (eighth module file to
+  fully clear). No new channels needed. Ceiling 181 → 170.
+- **Verification:** `tsc -b` 0 (after annotating the guard finish's
+  return type) · `eslint` (changed files) 0/0 · `vite build` OK ·
+  `vitest`: tax/engine 35 passed (fallback semantics unchanged) ·
+  desktopRawSqlGate + sqlGuardCoverage 13 passed. Tool count
+  unchanged: 295. Version `1.2.0`.
 
 ## 6. Verification ladder (this machine)
 

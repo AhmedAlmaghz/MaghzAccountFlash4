@@ -288,7 +288,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // compensate helper's) stay by the module's documented doctrine —
 // renderer-composed statements through the guarded
 // internal-transaction channel, undo verified by compensate().
-const CEILING = 181;
+// Lowered 181 -> 170 (Phase-89): tax engine guards inlined
+// (rpcPath helper retired) behind literal isElectronPg() branches —
+// tax/engine.ts reaches ZERO and leaves the baseline.
+const CEILING = 170;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -318,7 +321,7 @@ const BASELINE: Record<string, number> = {
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
   'src/modules/reports/ProfitAnalysisReport.tsx': 9,
-  'src/modules/tax/engine.ts': 11,
+
   'src/core/utils/useSettings.ts': 7,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
