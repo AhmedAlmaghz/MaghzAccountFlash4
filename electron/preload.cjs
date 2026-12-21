@@ -489,6 +489,9 @@ contextBridge.exposeInMainWorld('electronDB', {
     getShiftSummary: (payload) => ipcRenderer.invoke('db:rpc:pos.getShiftSummary', { ...payload, sessionToken }),
     getShiftInvoices: (payload) => ipcRenderer.invoke('db:rpc:pos.getShiftInvoices', { ...payload, sessionToken }),
     getReceipt: (payload) => ipcRenderer.invoke('db:rpc:pos.getReceipt', { ...payload, sessionToken }),
+    getShiftForClose: (payload) => ipcRenderer.invoke('db:rpc:pos.getShiftForClose', { ...payload, sessionToken }),
+    getOpenShiftForCheckout: (payload) => ipcRenderer.invoke('db:rpc:pos.getOpenShiftForCheckout', { ...payload, sessionToken }),
+    resolveWalkInCustomer: (payload) => ipcRenderer.invoke('db:rpc:pos.resolveWalkInCustomer', { ...payload, sessionToken }),
   },
   // Session-derived company scoping (Phase 4 slice 3). The renderer sends
   // no company id — the main process uses the authenticated session.

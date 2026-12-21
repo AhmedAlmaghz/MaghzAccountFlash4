@@ -291,7 +291,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 181 -> 170 (Phase-89): tax engine guards inlined
 // (rpcPath helper retired) behind literal isElectronPg() branches —
 // tax/engine.ts reaches ZERO and leaves the baseline.
-const CEILING = 170;
+// Lowered 170 -> 160 (Phase-90): POS shift snapshots, walk-in
+// customer resolution and the shift-difference idempotency probe
+// migrated to typed RPCs — pos/api.ts reaches ZERO.
+const CEILING = 160;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -317,7 +320,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
 const BASELINE: Record<string, number> = {
 
   'src/core/services/postingService.ts': 2,
-  'src/modules/pos/api.ts': 10,
+
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
   'src/modules/reports/ProfitAnalysisReport.tsx': 9,

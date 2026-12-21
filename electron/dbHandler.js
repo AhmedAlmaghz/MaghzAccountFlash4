@@ -3748,6 +3748,67 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-90: pos.resolveWalkInCustomer — configured default else the
+  // conventional CASH customer, find-or-create in ONE statement (the
+  // WHERE NOT EXISTS inside the statement is the race guard, exactly
+  // as the renderer composed it). Session company only.
+  ipcMain.handle('db:rpc:pos.resolveWalkInCustomer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const setting = await run(
+        `SELECT value FROM settings WHERE company_id = $1::uuid AND key = 'pos.defaultWalkInCustomerId'`,
+        [companyId],
+      );
+      const configured = setting.success ? String((setting.rows?.[0] && setting.rows[0].value) || '').trim() : '';
+      if (configured && UUID_RE.test(configured)) {
+        const live = await run(
+          `SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND is_active = true`,
+          [configured, companyId],
+        );
+        if (live.success && live.rows?.[0]) {
+          await client.query('COMMIT');
+          began = false;
+          return { success: true, rows: [{ id: String(live.rows[0].id), customer_id: String(live.rows[0].id) }] };
+        }
+      }
+      const ensured = await run(
+        `WITH sel AS (SELECT id FROM customers WHERE company_id = $1::uuid AND code = 'CASH' LIMIT 1),
+              ins AS (INSERT INTO customers (company_id, code, name, is_active)
+                      SELECT $1::uuid, 'CASH', 'عملاء النقدية', true
+                       WHERE NOT EXISTS (SELECT 1 FROM sel)
+                       RETURNING id)
+         SELECT id FROM ins UNION ALL SELECT id FROM sel LIMIT 1`,
+        [companyId],
+      );
+      await client.query('COMMIT');
+      began = false;
+      if (!ensured.success) return { success: false, error: ensured.error };
+      if (ensured.rows?.[0]) {
+        return { success: true, rows: [{ id: String(ensured.rows[0].id), customer_id: String(ensured.rows[0].id) }] };
+      }
+      return { success: false, error: 'عيّن عميل النقدية الافتراضي من إعدادات نقاط البيع' };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -9734,6 +9795,25 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 COALESCE(SUM(duration_minutes), 0)::int AS total_minutes
            FROM activities WHERE company_id = $1::uuid`,
       params: [session.user.companyId],
+    }),
+  });
+
+  // Phase-90: POS shift snapshots for close/checkout guards.
+  registerRpc('pos.getShiftForClose', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT id, status, cash_box_id, expected_amount, difference FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('pos.getOpenShiftForCheckout', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT id, cash_box_id, status, user_id FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3`,
+      params: [String(p.id), session.user.companyId, 'open'],
     }),
   });
 

@@ -423,6 +423,9 @@ export interface ElectronDB extends PreloadDB {
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getActiveShift(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getShiftForClose(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOpenShiftForCheckout(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveWalkInCustomer(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     openShift(payload: { cashBoxId: string; openingAmount: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     closeShift(payload: { id: string; countedAmount: number; notes?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getShiftsPaginated(payload: { page: number; pageSize: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

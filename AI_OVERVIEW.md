@@ -2892,6 +2892,29 @@ fixed across the deterministic layers:
   desktopRawSqlGate + sqlGuardCoverage 13 passed. Tool count
   unchanged: 295. Version `1.2.0`.
 
+## 5cm. Phase-90 POS probes migrated — pos/api.ts reaches ZERO (2026-12-22)
+
+- **Slice of pos/api.ts (10 → 0):** `postShiftDifferenceJe`'s
+  duplicate probe → `accounting.txByReference`;
+  `resolveWalkInCustomer` → transactional handler
+  `pos.resolveWalkInCustomer` (configured-default else CASH
+  find-or-create in ONE statement, same precedence);
+  `closeShift`'s snapshot → `pos.getShiftForClose`;
+  `checkout`'s open-shift probe → `pos.getOpenShiftForCheckout`.
+  Checkout/shift JE composition stays on the unified transaction
+  path (the module's documented doctrine — renderer-composed
+  statements through the guarded channel, PGlite exercising the
+  identical SQL). **`pos/api.ts` reaches ZERO desktop-reachable
+  raw statements** (ninth module file to fully clear).
+  Preload/adapter/e2e parity included. Ceiling 170 → 160.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: pos/api 23 passed (incl. the desktop open-shift refusal
+  case) · desktopRawSqlGate + channelWiringGate +
+  typedRpcSurfaceGate passed combined · sqlGuardCoverage 5 passed
+  after correcting `getOpenShiftForCheckout`'s declared paramCount
+  to its literal 3. Tool count unchanged: 295. Version `1.3.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
