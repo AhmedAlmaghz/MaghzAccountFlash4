@@ -2842,6 +2842,33 @@ fixed across the deterministic layers:
   (after the floor lowering — measured raw count now 1). Tool
   count unchanged: 295. Version `1.0.0`.
 
+## 5ck. Phase-88 postingService pre-flight reads typed-only (2026-12-22)
+
+- **Slice of core/services/postingService.ts (10 → 2):** The four
+  atomic posting functions' snapshot reads are now typed-RPC-only
+  on desktop — an unavailable accounting channel fails hard instead
+  of silently falling back to raw SQL (the ternary fallback pattern
+  could never be credited by the gate scanner and, worse, hid a
+  missing-channel failure as a raw query). The four near-identical
+  bodies now delegate to one shared `runPosting` continuation
+  (transaction → JE → compensate-on-failure verified by the shared
+  `compensate()` helper → audit) with per-document plans; the
+  fallback bodies keep the original raw reads + transactions.
+  The two remaining counted statements are `runPosting`'s and
+  `compensate()`'s internal transactions — retained by the module's
+  documented doctrine (renderer-composed statements through the
+  guarded internal-transaction channel; the compensation gap the
+  old comment described is closed for the undo leg by
+  `compensate()` verifying its result). Also fixed: a doc-comment
+  mention of the transaction call was being counted as a phantom
+  twelfth statement. Ceiling 189 → 181.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/blind→0/0 ·
+  `vite build` OK · `vitest`: postingService.compensation 6 passed ·
+  desktopRawSqlGate 8 passed (CEILING first pinned at 187 by
+  arithmetic slip; the sweep's verified 181 recorded) ·
+  sqlGuardCoverage passed. Tool count unchanged: 295.
+  Version `1.1.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

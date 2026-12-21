@@ -282,7 +282,13 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 198 -> 189 (Phase-87): CRM aggregates + page KPIs +
 // lead duplicate probe migrated to typed CRM RPCs — crm/api.ts
 // reaches ZERO and leaves the baseline.
-const CEILING = 189;
+// Lowered 189 -> 181 (Phase-88): postingService pre-flight reads are
+// typed-RPC-only on desktop behind a shared runPosting continuation;
+// the two remaining statements (runPosting's transaction + the
+// compensate helper's) stay by the module's documented doctrine —
+// renderer-composed statements through the guarded
+// internal-transaction channel, undo verified by compensate().
+const CEILING = 181;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -307,7 +313,7 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  */
 const BASELINE: Record<string, number> = {
 
-  'src/core/services/postingService.ts': 10,
+  'src/core/services/postingService.ts': 2,
   'src/modules/pos/api.ts': 10,
   'src/core/utils/valuation.ts': 9,
   'src/modules/accounting/reversal.ts': 9,
