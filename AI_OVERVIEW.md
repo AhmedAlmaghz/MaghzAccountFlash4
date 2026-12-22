@@ -3069,6 +3069,31 @@ fixed across the deterministic layers:
   sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
   Version `1.10.0`.
 
+## 5cu. Phase-98 analytics execution handler — queryEngine.ts reaches ZERO (2026-12-22)
+
+- **Slice of queryEngine.ts (4 → 0):** `executeAnalyticsQuery`'s
+  count/detail/totals statements ride ONE typed handler
+  `analytics.execute` on desktop. The SQL text is composed
+  renderer-side by `buildAnalyticsQueries` from the catalog
+  whitelist (identifiers validated, every value bound, company
+  pinned as $1 by construction) — the handler re-verifies
+  `params[0] === session company` on every statement and runs
+  each through the same guard + module authorization the raw
+  channel applies, so no new trust is granted to
+  renderer-composed SQL. `discoverViewColumns` resolves to the
+  static snapshot on desktop (the guard already denied catalog
+  reads there; the denied-query-plus-catch path becomes a direct
+  return). **`queryEngine.ts` reaches ZERO desktop-reachable raw
+  statements** (seventeenth module file to fully clear). Ceiling
+  108 → 104.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · shim evaluated-parse
+  OK (after fixing a missing surface brace in the shim block) ·
+  `vite build` OK · `vitest`: queryEngine 14 passed (incl. the
+  desktop handler case asserting the adapter is never touched) ·
+  desktopRawSqlGate + channelWiringGate + typedRpcSurfaceGate +
+  sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
+  Version `1.11.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

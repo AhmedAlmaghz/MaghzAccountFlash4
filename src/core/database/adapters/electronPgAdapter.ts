@@ -26,6 +26,9 @@ export interface ElectronDB extends PreloadDB {
     getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
     getProfitAnalysis(payload: { from: string; to: string }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
   };
+  analytics?: {
+    execute(payload: { detailSql: string; detailParams: unknown[]; countSql: string; countParams: unknown[]; totalsSql: string | null; totalsParams: unknown[] }): Promise<{ success: boolean; data?: { rows?: Record<string, unknown>[]; totalCount?: number; totalsRow?: Record<string, unknown> }; error?: string }>;
+  };
   valuation?: {
     getMethod(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     setMethod(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

@@ -3991,6 +3991,56 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-98: analytics.execute — the query engine's three built
+  // statements (count/detail/totals) executed main-side. The SQL is
+  // composed renderer-side by buildAnalyticsQueries from the
+  // catalog whitelist (identifiers validated, values bound), so the
+  // handler re-checks the tenant invariant (params[0] === session
+  // company on every statement) and runs each statement through
+  // the same guard + authorization the renderer's raw channel
+  // applies — no new trust for renderer-composed SQL.
+  ipcMain.handle('db:rpc:analytics.execute', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = String(session.user.companyId);
+    try {
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(pool, sql, params);
+      };
+      const checkTenant = (params) => {
+        if (!Array.isArray(params) || String(params[0] ?? '') !== companyId) {
+          throw new Error('Cross-company access denied');
+        }
+      };
+      checkTenant(p.countParams);
+      checkTenant(p.detailParams);
+      if (p.totalsSql) checkTenant(p.totalsParams);
+      const countRes = await run(String(p.countSql || ''), p.countParams);
+      if (!countRes.success) return { success: false, error: countRes.error || 'Query failed' };
+      const detailRes = await run(String(p.detailSql || ''), p.detailParams);
+      if (!detailRes.success) return { success: false, error: detailRes.error || 'Query failed' };
+      let totalsRow = {};
+      if (p.totalsSql) {
+        const totalsRes = await run(String(p.totalsSql), p.totalsParams);
+        if (!totalsRes.success) return { success: false, error: totalsRes.error || 'Query failed' };
+        totalsRow = totalsRes.rows?.[0] || {};
+      }
+      return {
+        success: true,
+        data: {
+          rows: detailRes.rows || [],
+          totalCount: Number(countRes.rows?.[0]?.__total ?? 0) || 0,
+          totalsRow,
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   // Phase-90: pos.resolveWalkInCustomer — configured default else the
   // conventional CASH customer, find-or-create in ONE statement (the
   // WHERE NOT EXISTS inside the statement is the race guard, exactly

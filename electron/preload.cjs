@@ -124,6 +124,9 @@ contextBridge.exposeInMainWorld('electronDB', {
     getDashboardData: (payload) => ipcRenderer.invoke('db:rpc:reports.getDashboardData', { ...payload, sessionToken }),
     getProfitAnalysis: (payload) => ipcRenderer.invoke('db:rpc:reports.getProfitAnalysis', { ...payload, sessionToken }),
   },
+  analytics: {
+    execute: (payload) => ipcRenderer.invoke('db:rpc:analytics.execute', { ...payload, sessionToken }),
+  },
   valuation: {
     getMethod: (payload) => ipcRenderer.invoke('db:rpc:valuation.getMethod', { ...payload, sessionToken }),
     setMethod: (payload) => ipcRenderer.invoke('db:rpc:valuation.setMethod', { ...payload, sessionToken }),

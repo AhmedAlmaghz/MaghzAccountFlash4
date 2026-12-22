@@ -314,7 +314,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 114 -> 108 (Phase-97): backup read/restore fallbacks sit
 // behind literal isElectronPg() guards and backup settings ride
 // typed core RPCs — backupService.ts reaches ZERO.
-const CEILING = 108;
+// Lowered 108 -> 104 (Phase-98): analytics execution rides one
+// typed handler (tenant params re-verified main-side); column
+// discovery resolves to the static snapshot on desktop —
+// queryEngine.ts reaches ZERO.
+const CEILING = 104;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -342,7 +346,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/core/analytics/queryEngine.ts': 4,
   'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,
   'src/core/api.ts': 4,
