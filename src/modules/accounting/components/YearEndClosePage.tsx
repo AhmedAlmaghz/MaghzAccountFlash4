@@ -9,6 +9,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { useToastStore } from '@/core/store/toastStore';
 import { Can } from '@/core/ui/components/PermissionGate';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { DEFAULT_LOCALE } from '@/core/utils/locale';
 import {
   getAccountingPeriods,
@@ -206,8 +207,7 @@ export const YearEndClosePage: React.FC = () => {
   };
 
   const handlePrint = () => {
-    const w = window.open('', '_blank');
-    if (!w || !preview) return;
+    if (!preview) return;
     const rows = (preview.lines || []).map((l, i) => `
       <tr>
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:center">${i + 1}</td>
@@ -216,16 +216,16 @@ export const YearEndClosePage: React.FC = () => {
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:left" dir="ltr">${l.debit.toFixed(2)}</td>
         <td style="padding:8px;border:1px solid #e2e8f0;text-align:left" dir="ltr">${l.credit.toFixed(2)}</td>
       </tr>`).join('');
-    w.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.yearEnd.reportTitle')} ${year}</title>
+    const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.yearEnd.reportTitle')} ${year}</title>
     <!-- local fonts only; no external Google Fonts -->
-    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}.tot{background:#f1f5f9;font-weight:bold}</style></head><body>
+    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}.tot{background:#f1f5f9;font-weight:bold}@media print{body{background:white;padding:0}}</style></head><body>
     <div class="page"><h2>${t('accounting.yearEnd.reportTitle')} ${year}</h2>
     <p><strong>${t('accounting.yearEnd.period')}:</strong> ${preview.startDate} — ${preview.endDate} &nbsp;•&nbsp; <strong>${t('accounting.yearEnd.status')}:</strong> ${isClosed ? t('accounting.yearEnd.closed') : t('accounting.yearEnd.open')}</p>
     <p><strong>${t('accounting.yearEnd.revenue')}:</strong> ${preview.revenue.toFixed(2)} &nbsp;•&nbsp; <strong>${t('accounting.yearEnd.expense')}:</strong> ${preview.expense.toFixed(2)} &nbsp;•&nbsp; <strong>${t('accounting.yearEnd.net')}:</strong> ${preview.net.toFixed(2)}</p>
     <table><thead><tr><th>#</th><th>${t('accounting.code')}</th><th>${t('accounting.yearEnd.account')}</th><th>${t('accounting.debit')}</th><th>${t('accounting.credit')}</th></tr></thead><tbody>${rows}</tbody></table>
     <p style="margin-top:16px;color:#64748b;font-size:12px">${new Date().toLocaleDateString(DEFAULT_LOCALE)} — ${activeCompany?.name || ''}</p>
-    </div><script>window.onload=()=>window.print()</script></body></html>`);
-    w.document.close();
+    </div></body></html>`;
+    printHtmlDocument(html, `year-end-${year}.pdf`);
   };
 
   const net = preview?.net || 0;

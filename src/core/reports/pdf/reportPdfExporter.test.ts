@@ -23,6 +23,7 @@ import {
   downloadBlob,
   exportReportToPdf,
   exportToPdfFromHtml,
+  isAndroidApp,
   isDesktopApp,
   printHtmlDocument,
   titleBlock,
@@ -51,6 +52,7 @@ describe('reportPdfExporter engine (universal PDF/report)', () => {
     vi.restoreAllMocks();
     delete (window as unknown as { electronEnv?: unknown }).electronEnv;
     delete (window as unknown as { electronDB?: unknown }).electronDB;
+    delete (window as unknown as { MaghzAndroid?: unknown }).MaghzAndroid;
     vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:mock'), revokeObjectURL: vi.fn() });
   });
 
@@ -108,6 +110,34 @@ describe('reportPdfExporter engine (universal PDF/report)', () => {
     expect(spy).not.toHaveBeenCalled();
     append.mockRestore();
     spy.mockRestore();
+  });
+
+  it('Android: printHtmlDocument hands the HTML to the native PrintManager bridge (no iframe/popup)', () => {
+    const printHtml = vi.fn();
+    (window as unknown as { MaghzAndroid?: unknown }).MaghzAndroid = { printHtml };
+    const append = vi.spyOn(document.body, 'appendChild');
+    const winOpen = vi.spyOn(window, 'open');
+
+    expect(isAndroidApp()).toBe(true);
+    printHtmlDocument('<p>تقرير أندرويد</p>', 'report.pdf');
+
+    expect(printHtml).toHaveBeenCalledWith('<p>تقرير أندرويد</p>', 'report.pdf');
+    const iframe = append.mock.calls.map(([n]) => n).find((n): n is HTMLIFrameElement => n instanceof HTMLIFrameElement);
+    expect(iframe).toBeUndefined();
+    expect(winOpen).not.toHaveBeenCalled();
+    append.mockRestore();
+    winOpen.mockRestore();
+  });
+
+  it('Android: exportReportToPdf uses the native bridge and reports success', async () => {
+    const printHtml = vi.fn();
+    (window as unknown as { MaghzAndroid?: unknown }).MaghzAndroid = { printHtml };
+
+    const res = await exportReportToPdf(makeSpec());
+
+    expect(res).toEqual({ success: true, filename: 'T-TEST.pdf' });
+    expect(printHtml).toHaveBeenCalledWith(expect.stringContaining('T-TEST'), 'T-TEST.pdf');
+    expect(pdfMocks.instance.save).not.toHaveBeenCalled();
   });
 
   it('cellMatrix maps spec rows → string rows', () => {

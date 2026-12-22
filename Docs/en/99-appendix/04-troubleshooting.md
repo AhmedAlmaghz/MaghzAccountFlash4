@@ -263,9 +263,9 @@ flowchart TD
     **Fix:** check the status of the invoices you added by hand. The difference is usually the value of a cancelled invoice or an unposted draft.
   </Accordion>
   <Accordion title="PDF export opens no file" icon="file-invoice">
-    **Cause:** the browser blocked the pop-up window, or the user expected an automatic download. The first export loads the export libraries, so it is slightly slower.
+    **Cause:** the old path relied on a pop-up window that a browser may block, or on an older Android build without the native print bridge.
 
-    **Fix:** allow pop-ups for the site, then export again. If the Arabic type looks poor in the PDF, try HTML or Excel — higher fidelity for Arabic.
+    **Fix:** on web, refresh the page and export again; on Android, update the app and export again — the native print dialog opens (printer or Save as PDF). If the Arabic type looks poor in the PDF, try HTML or Excel — higher fidelity for Arabic.
   </Accordion>
 </AccordionGroup>
 

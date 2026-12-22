@@ -11,6 +11,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { useToastStore } from '@/core/store/toastStore';
 import { Can } from '@/core/ui/components/PermissionGate';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { DEFAULT_LOCALE } from '@/core/utils/locale';
 import {
   fixedAssetsApi, computeTargetAccumulated, previewDisposal, estimateCatchUpOnReestimate, isFullyDepreciated,
@@ -394,8 +395,6 @@ export const FixedAssetsPage: React.FC = () => {
   };
 
   const handlePrint = async () => {
-    const w = window.open('', '_blank');
-    if (!w) return;
     const allRows = await loadAllFilteredRows();
     const rows = allRows.map((a, i) => `
       <tr>
@@ -409,15 +408,15 @@ export const FixedAssetsPage: React.FC = () => {
         <td style="padding:8px;border:1px solid #e2e8f0">${a.location}</td>
         <td style="padding:8px;border:1px solid #e2e8f0">${a.custodian}</td>
       </tr>`).join('');
-    w.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.fixedAssets.registerTitle')}</title>
+    const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('accounting.fixedAssets.registerTitle')}</title>
     <!-- local fonts only; no external Google Fonts -->
-    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:297mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}</style></head><body>
+    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:297mm;margin:0 auto;background:white;padding:32px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:12px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}@media print{body{background:white;padding:0}}</style></head><body>
     <div class="page"><h2>${t('accounting.fixedAssets.registerTitle')}</h2>
     <p><strong>${t('accounting.fixedAssets.count')}:</strong> ${total} &nbsp;•&nbsp; <strong>${t('accounting.fixedAssets.totalCost')}:</strong> ${kpis.cost.toFixed(2)} &nbsp;•&nbsp; <strong>${t('accounting.fixedAssets.totalNbv')}:</strong> ${kpis.nbv.toFixed(2)}</p>
     <table><thead><tr><th>#</th><th>${t('accounting.fixedAssets.code')}</th><th>${t('accounting.fixedAssets.name')}</th><th>${t('accounting.fixedAssets.purchaseDate')}</th><th>${t('accounting.fixedAssets.cost')}</th><th>${t('accounting.fixedAssets.accumulated')}</th><th>${t('accounting.fixedAssets.nbv')}</th><th>${t('accounting.fixedAssets.location')}</th><th>${t('accounting.fixedAssets.custodian')}</th></tr></thead><tbody>${rows}</tbody></table>
     <p style="margin-top:16px;color:#64748b;font-size:12px">${new Date().toLocaleDateString(DEFAULT_LOCALE)} — ${activeCompany?.name || ''}</p>
-    </div><script>window.onload=()=>window.print()</script></body></html>`);
-    w.document.close();
+    </div></body></html>`;
+    printHtmlDocument(html, `fixed-assets-${todayStr()}.pdf`);
   };
 
   return (

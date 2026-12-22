@@ -4,14 +4,18 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -48,16 +52,23 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progressBar;
+    private FrameLayout root;
     private ValueCallback<Uri[]> filePathCallback;
     /** Page request (camera / microphone) waiting for the OS permission dialog. */
     private PermissionRequest pendingPermissionRequest;
+    /**
+     * Offscreen WebViews that own documents handed to the system PrintManager.
+     * Kept alive until onDestroy because the print spooler paginates from the
+     * adapter after print() returns.
+     */
+    private final List<WebView> printViews = new ArrayList<>();
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(Color.WHITE);
 
         webView = new WebView(this);
@@ -162,6 +173,11 @@ public class MainActivity extends Activity {
             }
         });
 
+        // Native print bridge. Android WebView implements neither window.print()
+        // nor window.open() print popups, so the web bundle detects this bridge
+        // and hands us the standalone document HTML instead.
+        webView.addJavascriptInterface(new PrintBridge(), "MaghzAndroid");
+
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
@@ -169,6 +185,69 @@ public class MainActivity extends Activity {
         }
 
         setContentView(root);
+    }
+
+    /**
+     * JS bridge exposed as window.MaghzAndroid.
+     *
+     * Android WebView has no window.print() implementation and its popup
+     * windows are not printable; the old web print path (window.open + print)
+     * silently did nothing. The page now passes the generated HTML here and
+     * the native PrintManager shows the standard Android print dialog (real
+     * printers + "Save as PDF").
+     */
+    private final class PrintBridge {
+        @JavascriptInterface
+        public void printHtml(final String html, final String filename) {
+            runOnUiThread(() -> printHtmlOnDevice(html, filename));
+        }
+    }
+
+    private void printHtmlOnDevice(String html, String filename) {
+        if (html == null || html.trim().isEmpty()) {
+            return;
+        }
+        final String jobName = (filename == null || filename.trim().isEmpty())
+                ? "MaghzERP" : filename.trim();
+
+        WebView printView = new WebView(this);
+        WebSettings printSettings = printView.getSettings();
+        // Static document: JS is not needed and disabling it also prevents the
+        // legacy inline "window.print()" scripts from firing inside the adapter.
+        printSettings.setJavaScriptEnabled(false);
+        printSettings.setLoadsImagesAutomatically(true);
+        printSettings.setBlockNetworkImage(false);
+        printView.setBackgroundColor(Color.WHITE);
+        printView.setAlpha(0f);
+        printView.setFocusable(false);
+        printView.setClickable(false);
+        // MATCH_PARENT gives the print layout a real viewport; index 0 keeps it
+        // behind the visible app WebView so the user never sees it.
+        root.addView(printView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        printViews.add(printView);
+
+        printView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                try {
+                    PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                    if (printManager == null) {
+                        Toast.makeText(MainActivity.this, R.string.print_unavailable, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(jobName);
+                    printManager.print(jobName, adapter, null);
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this, R.string.print_failed, Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+
+        // Base URL keeps the document same-origin so relative assets and the
+        // company logo load exactly as they do in the web build.
+        printView.loadDataWithBaseURL(START_URL, html, "text/html", "UTF-8", null);
     }
 
     @Override
@@ -273,6 +352,17 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         // The WebView (and any page request it was waiting on) is going away.
         pendingPermissionRequest = null;
+        for (WebView printView : printViews) {
+            try {
+                if (printView.getParent() != null) {
+                    ((ViewGroup) printView.getParent()).removeView(printView);
+                }
+                printView.destroy();
+            } catch (Exception ignored) {
+                // Already detached by the system.
+            }
+        }
+        printViews.clear();
         if (webView != null) {
             webView.destroy();
         }

@@ -10,6 +10,7 @@ import { usePayrollRunsPaginated, useHrKpis } from '../hooks/useHr';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import type { PayrollLine, PayrollRun } from '../types';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -418,9 +419,7 @@ export const PayrollPage: React.FC = () => {
 };
 
 function handlePrintPayroll(payroll: { month: number; year: number; totalAmount: number; lines: PayrollLine[] }, formatCurrency: (value: number | string) => string, t: (key: string) => string) {
-  const printWindow = window.open('', '_blank');
-  if (!printWindow) return;
-  const rows = payroll.lines.map((l, i) => `
+ const rows = payroll.lines.map((l, i) => `
     <tr>
       <td style="padding:8px;border:1px solid #e2e8f0;text-align:center">${i + 1}</td>
       <td style="padding:8px;border:1px solid #e2e8f0">${l.employeeName}</td>
@@ -433,16 +432,14 @@ function handlePrintPayroll(payroll: { month: number; year: number; totalAmount:
   `).join('');
   const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('hr.payroll.printTitle')}</title>
   <!-- local fonts only; no external Google Fonts -->
-  <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}td{border:1px solid #e2e8f0}.total{font-weight:700;color:#1e40af;font-size:18px;text-align:left;margin-top:12px}</style></head><body>
+  <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}td{border:1px solid #e2e8f0}.total{font-weight:700;color:#1e40af;font-size:18px;text-align:left;margin-top:12px}@media print{body{background:white;padding:0}.page{box-shadow:none;border-radius:0}}</style></head><body>
   <div class="page"><h2>${t('hr.payroll.printTitle')}</h2>
   <p><strong>${t('hr.payroll.printMonthYear')}</strong> ${payroll.month}/${payroll.year}</p>
   <table><thead><tr><th>#</th><th>${t('hr.payroll.employee')}</th><th>${t('hr.payroll.baseSalary')}</th><th>${t('hr.payroll.allowances')}</th><th>${t('hr.payroll.deductions')}</th><th>${t('hr.payroll.overtime')}</th><th>${t('hr.payroll.netSalary')}</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="total">${t('hr.payroll.grandTotal')} ${formatCurrency(payroll.totalAmount)} ${t('common.currencyYer')}</div>
   <div style="margin-top:32px;text-align:center;font-size:12px;color:#94a3b8">${t('common.printFooter')}</div>
   </div></body></html>`;
-  printWindow.document.open();
-  printWindow.document.write(html);
-  printWindow.document.close();
+  printHtmlDocument(html, `payroll-${payroll.month}-${payroll.year}.pdf`);
 }
 
 export default PayrollPage;

@@ -1,4 +1,5 @@
 import type { PosShift, PosShiftSummary } from './types';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 
 /** Company fields the receipt templates render (subset of the store Company). */
 export interface PosPrintCompany {
@@ -9,9 +10,10 @@ export interface PosPrintCompany {
 }
 
 /**
- * POS receipt + Z-report printing — 80mm RTL templates via window.print
- * (the practical Electron path; thermalPrinter.printViaBrowser is the model).
- * Escape EVERYTHING user-provided to keep the print window inert.
+ * POS receipt + Z-report printing — 80mm RTL templates through the universal
+ * print pipeline (Electron printToPDF / Android PrintManager / browser print
+ * dialog). No window.open: Android WebView ignores popups and window.print().
+ * Escape EVERYTHING user-provided to keep the print document inert.
  */
 
 function esc(value: unknown): string {
@@ -38,19 +40,11 @@ const PRINT_CSS = `
   @media print { .no-print { display: none; } }
 `;
 
-function openPrintWindow(title: string, bodyHtml: string, t?: PosPrintT): boolean {
-  const win = window.open('', '_blank');
-  if (!win) return false;
-  const printLabel = t ? t('pos.receipt.printButton', { default: '🖨️ طباعة' }) : '🖨️ طباعة';
-  win.document.write(`<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${esc(title)}</title>
+function printReceiptHtml(title: string, bodyHtml: string): boolean {
+  const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${esc(title)}</title>
     <!-- local fonts only; no external Google Fonts -->
-    <style>${PRINT_CSS}</style></head><body>${bodyHtml}
-    <div class="center no-print" style="margin-top:8px">
-      <button onclick="window.print()">${printLabel}</button>
-    </div>
-    <script>window.onload = () => { window.print(); };</script>
-    </body></html>`);
-  win.document.close();
+    <style>${PRINT_CSS}</style></head><body>${bodyHtml}</body></html>`;
+  printHtmlDocument(html, `${title}.pdf`);
   return true;
 }
 
@@ -74,7 +68,7 @@ export interface PosReceiptData {
 
 export type PosPrintT = (key: string, params?: Record<string, string | number>) => string;
 
-/** Print a POS sale receipt (80mm). Returns false when popup blocked. */
+/** Print a POS sale receipt (80mm) through the universal print pipeline. */
 export function printPosReceipt(data: PosReceiptData, t?: PosPrintT): boolean {
   const T = (key: string, fallback: string): string =>
     t ? t(key, { default: fallback }) : fallback;
@@ -112,7 +106,7 @@ export function printPosReceipt(data: PosReceiptData, t?: PosPrintT): boolean {
     ${data.footer ? `<div class="center">${esc(data.footer)}</div>` : ''}
     <div class="center meta">${esc(data.company?.name || '')}</div>
   `;
-  return openPrintWindow(`${T('pos.receipt.docPrefix', 'إيصال')} ${data.invoiceNumber}`, body, t);
+  return printReceiptHtml(`${T('pos.receipt.docPrefix', 'إيصال')} ${data.invoiceNumber}`, body);
 }
 
 export interface PosZReportData {
@@ -122,7 +116,7 @@ export interface PosZReportData {
   fmtCurrency: (v: number) => string;
 }
 
-/** Print the shift Z-report (80mm). Returns false when popup blocked. */
+/** Print the shift Z-report (80mm) through the universal print pipeline. */
 export function printPosZReport(data: PosZReportData, t?: PosPrintT): boolean {
   const T = (key: string, fallback: string): string =>
     t ? t(key, { default: fallback }) : fallback;
@@ -154,5 +148,5 @@ export function printPosZReport(data: PosZReportData, t?: PosPrintT): boolean {
     <div class="row big bold"><span>${T('pos.receipt.difference', 'الفرق')} (${diffLabel})</span><span class="num">${c(diff)}</span></div>
     ${shift.notes ? `<div class="line"></div><div class="meta">${T('pos.receipt.notes', 'ملاحظات:')} ${esc(shift.notes)}</div>` : ''}
   `;
-  return openPrintWindow(T('pos.receipt.zDocTitle', 'تقرير Z'), body, t);
+  return printReceiptHtml(T('pos.receipt.zDocTitle', 'تقرير Z'), body);
 }

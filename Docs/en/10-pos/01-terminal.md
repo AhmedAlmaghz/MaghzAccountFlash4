@@ -196,13 +196,14 @@ otherwise payment is rejected with "Allowed discount account is not configured".
 ## The thermal receipt
 
 - **`POS-` numbering** with six zero-padded digits (`POS-000123`), fully independent of `INV-`.
-- An **80mm RTL template** through the print window, suitable for thermal printers.
+- An **80mm RTL template** through the unified print pipeline, suitable for thermal printers.
 - **Receipt content, in order:** company header with tax number, address, and phone ← receipt number, date, cashier, and customer ← lines with quantity × unit price ← subtotal before tax, discount, tax, and total ← cash/credit payment split and change ← custom footer from `pos.receiptFooter`.
 - **Auto-print** after payment is set by `pos.autoPrint`, with the last receipt reprintable at any time.
 
 <Warning>
-If the browser blocks pop-ups, nothing prints. Allow pop-ups for the application's site once, then use
-"Reprint last receipt".
+Printing needs no pop-ups: on desktop the app creates a PDF, in the Android app the native print dialog opens
+(real printer or Save as PDF), and in a browser a standalone receipt document is printed. If printing does not
+open on Android, update the app to a build that includes the native print bridge, then use "Reprint last receipt".
 </Warning>
 
 ---
@@ -241,7 +242,7 @@ not enter the entry — it is cash returned to the customer, not revenue.
 | "Insufficient stock" and the tile is disabled | The product's balance is zero and negative stock is off | Enable `pos.allowNegativeStock` or restock |
 | "Total mismatch: expected X, received Y" | A manual edit or a network fault | Reopen the payment dialog — the server recomputes |
 | "The shift was closed during payment" | A concurrent close from another device | Open a new shift and take the payment again |
-| The print window does not appear | A pop-up blocker | Allow pop-ups, then reprint |
+| The print dialog does not appear on Android | An older app build without the native print bridge | Update the Android app, then try again |
 | "Allowed discount account is not configured" | `default_discount_allowed` is blank and the cart carries a discount | Bind the discount account in Default Accounts |
 
 <AccordionGroup>

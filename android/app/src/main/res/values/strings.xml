@@ -3,4 +3,6 @@
     <string name="app_name">MaghzERP</string>
     <string name="cannot_open_link">لا يوجد تطبيق يمكنه فتح هذا الرابط</string>
     <string name="permission_denied_media">تم رفض إذن الكاميرا أو الميكروفون. لتشغيل الماسح الضوئي أو التسجيل الصوتي، فعّل إذن الكاميرا والميكروفون من إعدادات التطبيق.</string>
+    <string name="print_unavailable">خدمة الطباعة غير متاحة على هذا الجهاز</string>
+    <string name="print_failed">تعذّر تجهيز المستند للطباعة</string>
 </resources>
