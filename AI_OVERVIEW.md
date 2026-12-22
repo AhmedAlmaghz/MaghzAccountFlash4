@@ -2940,6 +2940,28 @@ fixed across the deterministic layers:
   wiring `valuation` into `getRPC()`). Tool count unchanged: 295.
   Version `1.4.0`.
 
+## 5co. Phase-92 reversal probes migrated — reversal.ts reaches ZERO (2026-12-22)
+
+- **Slice of reversal.ts (9 → 0):** `reverseTransaction`'s head +
+  legs ride ONE `accounting.getTransactionById` read on desktop
+  (check sequencing unchanged: status → fiscal gate → REV duplicate
+  probe via `accounting.txByReference` → empty-legs refusal);
+  `reverseSalesInvoice`/`reversePurchaseInvoice` remainder
+  quantities → `sales.getReturnedQuantities` /
+  `purchases.getReturnedQuantities`; `reverseVoucher` → new
+  `accounting.getVoucherById` (kind whitelist picks the table —
+  caller never supplies SQL), REV probe via `txByReference`, legs
+  via `accounting.getLegsByReference`, and the post-flip verify
+  re-reads the voucher row's status. Mirror-JE composition stays
+  on the unified transaction path. **`reversal.ts` reaches ZERO
+  desktop-reachable raw statements** (eleventh module file to fully
+  clear). Preload/adapter/e2e parity included. Ceiling 151 → 142.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: reversal 11 passed (incl. the desktop draft-refusal
+  case) · desktopRawSqlGate + channelWiringGate +
+  typedRpcSurfaceGate + sqlGuardCoverage 24 passed combined. Tool
+  count unchanged: 295. Version `1.5.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

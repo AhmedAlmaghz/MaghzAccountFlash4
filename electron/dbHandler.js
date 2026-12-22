@@ -6563,6 +6563,36 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-92: reversal probes — voucher row (kind picks the table from
+  // a whitelist, never caller SQL) and posted legs by JE reference.
+  registerRpc('accounting.getVoucherById', {
+    paramCount: 2,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.kind !== 'receipt' && p.kind !== 'payment') throw new Error('kind must be receipt or payment');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM ${p.kind === 'payment' ? 'payment_vouchers' : 'receipt_vouchers'} WHERE id = $1::uuid AND company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.getLegsByReference', {
+    paramCount: 2,
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, je.debit, je.credit, je.memo
+              FROM journal_entries je
+              JOIN transactions t ON t.id = je.transaction_id
+             WHERE t.company_id = $1::uuid AND t.reference = $2 AND t.status = 'posted'
+             ORDER BY je.id`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+  });
+
   registerRpc('accounting.clsLegs', {
     paramCount: 3,
     compose: (p, session) => ({
@@ -11050,6 +11080,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-92: posted returned base quantities per product for an
+  // invoice (reversal remainder computation).
+  registerRpc('sales.getReturnedQuantities', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT srl.product_id, COALESCE(SUM(COALESCE(NULLIF(srl.base_quantity, 0), srl.quantity)), 0) AS qty
+              FROM sales_return_lines srl
+              JOIN sales_returns sr ON sr.id = srl.return_id
+             WHERE sr.invoice_id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = 'posted'
+             GROUP BY srl.product_id`,
+      params: [String(p.invoiceId), session.user.companyId],
+    }),
+  });
+
   // sales.createReturn
   registerRpc('sales.createReturn', {
     compose: (p, session) => {
@@ -11643,6 +11688,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     validate: (p) => {
       if (!p.id) throw new Error('id required');
     },
+  });
+
+  // Phase-92: posted returned base quantities per product for an
+  // invoice (reversal remainder computation).
+  registerRpc('purchases.getReturnedQuantities', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT prl.product_id, COALESCE(SUM(COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity)), 0) AS qty
+              FROM purchase_return_lines prl
+              JOIN purchase_returns pr ON pr.id = prl.return_id
+             WHERE pr.invoice_id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = 'posted'
+             GROUP BY prl.product_id`,
+      params: [String(p.invoiceId), session.user.companyId],
+    }),
   });
 
   // Dashboard KPIs in ONE row (the fallback issues four parallel aggregates;

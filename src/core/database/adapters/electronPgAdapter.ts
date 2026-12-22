@@ -93,6 +93,8 @@ export interface ElectronDB extends PreloadDB {
     closePreviewRows(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Pre-write CLS probes (session company in the main process).
     txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getVoucherById(payload: { id: string; kind: 'receipt' | 'payment' }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLegsByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     clsLegs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     clsRefs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     annualPeriodStatus(payload: { year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -345,6 +347,7 @@ export interface ElectronDB extends PreloadDB {
     getReturns(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnsPaginated(payload: { page: number; pageSize: number; status?: string | null; customerId?: string | null; returnNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnedQuantities(payload: { invoiceId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createReturn(payload: { returnNumber: string; customerId: string; invoiceId?: string | null; date?: string | null; subtotal?: number; vatAmount?: number; totalAmount: number; reason?: string | null; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; lineTotal?: number }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateReturn(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
     deleteReturn(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -369,6 +372,7 @@ export interface ElectronDB extends PreloadDB {
     getReturns(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnsPaginated(payload: { page: number; pageSize: number; status?: string | null; supplierId?: string | null; returnNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnedQuantities(payload: { invoiceId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchasesKpis(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createSupplier(payload: { code: string; name: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getInvoiceLinesForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
