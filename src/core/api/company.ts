@@ -3,6 +3,7 @@ import { toDateString } from '@/core/utils/mapPgRow';
 import { safeUserId } from '@/core/utils/userIdValidator';
 import { validateInput, updateCompanySchema } from '@/core/utils/validation';
 import { useAppStore } from '@/core/store';
+import { translate } from '@/core/i18n/translate';
 import type { CompanyConfig } from '@/core/store/onboardingStore';
 import type { Company } from '@/modules/core/types';
 
@@ -162,6 +163,10 @@ export async function createCompany(
       [p.name, p.nameEn, p.currency, p.taxNumber, p.address, p.phone, p.email, p.logoUrl, p.dateFormat, p.decimalPlaces, p.calendar, p.fiscalYearStart],
     );
     if (result.success && result.rows?.[0]) return { success: true, id: String(result.rows[0].id) };
+    // Managed plans enforce limits.companies on the relay (Phase D).
+    if (result.errorCode === 'plan-limit-reached') {
+      return { success: false, error: translate('managed.limits.companiesReached') };
+    }
     return { success: false, error: result.error };
   } catch (e) {
     return { success: false, error: e instanceof Error ? e.message : String(e) };

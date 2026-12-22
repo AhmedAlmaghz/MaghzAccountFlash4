@@ -14,11 +14,13 @@ function hashPw(pw) {
   return `pbkdf2:100000:${salt}:${pbkdf2Sync(pw, salt, 100000, 32, 'sha256').toString('hex')}`;
 }
 
-function makeFake({ users = [] } = {}) {
+function makeFake({ users = [], counts = {} } = {}) {
   const log = [];
   const pool = {
     query: async (sql, params = []) => {
       log.push({ sql, params });
+      if (/count\(\*\).*FROM users/i.test(sql)) return { rows: [{ n: counts.users ?? 0 }] };
+      if (/count\(\*\).*FROM companies/i.test(sql)) return { rows: [{ n: counts.companies ?? 0 }] };
       if (/FROM users WHERE username/i.test(sql)) return { rows: users };
       if (/FROM roles WHERE name/i.test(sql)) return { rows: [] };
       return { rows: [{ id: 'row-1' }], rowCount: 1 };
@@ -54,8 +56,7 @@ function tenantCtx(overrides = {}) {
   };
 }
 
-function handlerWith({ fake = makeFake(), ctx = tenantCtx(), misconfigured = false, env = ENV } = {}) {
-  const targets = [];
+function handlerWith({ fake = makeFake(), ctx = tenantCtx(), misconfigured = false, env = ENV } = {}) {  const targets = [];
   const handler = createRelayHandler({
     env,
     pgPool: (parsed) => {
@@ -194,5 +195,121 @@ describe('relayHandler — managed mode gate', () => {
     expect(write.status).toBe(403);
     expect(write.body.code).toBe('forbidden-op');
     expect(String(write.body.error)).toMatch(/read-only/i);
+  });
+});
+
+describe('relayHandler — managed plan limits (Phase D)', () => {
+  const INSERT_USER = 'INSERT INTO users (company_id, username, role, is_active) VALUES ($1, $2, $3, true)';
+  const INSERT_COMPANY = 'INSERT INTO companies (name) SELECT $1 WHERE EXISTS (SELECT 1 FROM companies WHERE id = $2)';
+
+  it('rejects a user INSERT at the plan limit with 403 plan-limit-reached (no statement executed)', async () => {
+    const fake = makeFake({ counts: { users: 2 } });
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: { users: 2, companies: 5 } }) });
+    const r = await call(handler, {
+      action: 'query',
+      token: token(),
+      sql: INSERT_USER,
+      params: [CID, 'new-user', 'viewer'],
+    });
+    expect(r.status).toBe(403);
+    expect(r.body).toMatchObject({
+      success: false,
+      code: 'plan-limit-reached',
+      limit: 'users',
+      max: 2,
+      current: 2,
+    });
+    expect(fake.__log.some((q) => /INSERT INTO users/i.test(q.sql))).toBe(false);
+  });
+
+  it('allows the INSERT while the tenant is still under the limit', async () => {
+    const fake = makeFake({ counts: { users: 1 } });
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: { users: 2 } }) });
+    const r = await call(handler, {
+      action: 'query',
+      token: token(),
+      sql: INSERT_USER,
+      params: [CID, 'new-user', 'viewer'],
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.success).toBe(true);
+    expect(fake.__log.some((q) => /INSERT INTO users/i.test(q.sql))).toBe(true);
+  });
+
+  it('counts every INSERT in the batch (two inserts with one slot left is rejected)', async () => {
+    const fake = makeFake({ counts: { users: 1 } });
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: { users: 2 } }) });
+    const r = await call(handler, {
+      action: 'transaction',
+      token: token(),
+      queries: [
+        { sql: INSERT_USER, params: [CID, 'u1', 'viewer'] },
+        { sql: INSERT_USER, params: [CID, 'u2', 'viewer'] },
+      ],
+    });
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe('plan-limit-reached');
+    expect(fake.__log.some((q) => /INSERT INTO users/i.test(q.sql))).toBe(false);
+  });
+
+  it('enforces the companies limit inside a transaction and rolls back', async () => {
+    const fake = makeFake({ counts: { companies: 2 } });
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: { users: 10, companies: 2 } }) });
+    const r = await call(handler, {
+      action: 'transaction',
+      token: token(),
+      queries: [{ sql: INSERT_COMPANY, params: ['New Co', CID] }],
+    });
+    expect(r.status).toBe(403);
+    expect(r.body).toMatchObject({ code: 'plan-limit-reached', limit: 'companies', max: 2, current: 2 });
+    expect(fake.__log.some((q) => q.sql === 'ROLLBACK')).toBe(true);
+    expect(fake.__log.some((q) => /INSERT INTO companies/i.test(q.sql))).toBe(false);
+  });
+
+  it('does not apply limits when the plan omits them (or in self-hosted mode)', async () => {
+    const fake = makeFake({ counts: { users: 999 } });
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: {} }) });
+    const managed = await call(handler, {
+      action: 'query',
+      token: token(),
+      sql: INSERT_USER,
+      params: [CID, 'new-user', 'viewer'],
+    });
+    expect(managed.status).toBe(200);
+
+    // Self-hosted: no managed context at all → no limit check query runs.
+    const selfHosted = createRelayHandler({
+      env: ENV,
+      pgPool: () => fake,
+      dnsLookup: async () => ['93.184.216.34'],
+      readMigrations: async () => [],
+    });
+    fake.__log.length = 0;
+    const r = await selfHosted.handle({
+      method: 'POST',
+      body: { action: 'query', databaseUrl: DB_URL, token: token(), sql: INSERT_USER, params: [CID, 'u3', 'viewer'] },
+      headers: {},
+      clientIp: '1.1.1.1',
+    });
+    expect(r.status).toBe(200);
+    expect(fake.__log.some((q) => /count\(\*\)/i.test(q.sql))).toBe(false);
+  });
+
+  it('fails closed with 500 limit-check-failed when the count cannot run', async () => {
+    const fake = makeFake({ counts: { users: 0 } });
+    const originalQuery = fake.query;
+    fake.query = async (sql, params) => {
+      if (/count\(\*\)/i.test(sql)) throw new Error('permission denied');
+      return originalQuery(sql, params);
+    };
+    const { handler } = handlerWith({ fake, ctx: tenantCtx({ limits: { users: 5 } }) });
+    const r = await call(handler, {
+      action: 'query',
+      token: token(),
+      sql: INSERT_USER,
+      params: [CID, 'new-user', 'viewer'],
+    });
+    expect(r.status).toBe(500);
+    expect(r.body.code).toBe('limit-check-failed');
   });
 });

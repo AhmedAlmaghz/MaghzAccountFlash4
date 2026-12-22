@@ -10,6 +10,8 @@
  *   POST /internal/ai/commit               → settle actual usage / release
  *   POST /internal/usage                   → idempotent usage events (202)
  *   POST /internal/handoff/verify          → verify a signed SSO token once
+ *   POST /internal/jobs                    → queue a sandbox job (Phase D)
+ *   GET  /internal/jobs?jobId=&tenantId=   → job status for the owning tenant
  *
  * Authentication on every request:
  *   authorization: Bearer <PLATFORM_SERVICE_TOKEN>
@@ -113,6 +115,11 @@ export function createControlPlane({
   const usedNonces = new Set();
   const usageKeys = new Set();
   const usageEvents = [];
+  /** jobId → job; requestId → jobId (idempotent submit) */
+  const jobs = new Map();
+  const jobsByRequest = new Map();
+  const JOB_KIND_RE = /^[a-z][a-z0-9-]{1,39}$/;
+  const MAX_JOB_PAYLOAD_BYTES = 32 * 1024;
 
   function findTenantByHost(host) {
     const h = normalizeHost(host);
@@ -397,6 +404,92 @@ export function createControlPlane({
       return;
     }
 
+    // ── POST /internal/jobs ──────────────────────────────────────────────
+    // Queue a compute job (Vercel Sandbox / Workflow in a real platform).
+    // The reference implementation only records the job; a worker would
+    // flip its status/result. Gated by tenant status, features.sandboxJobs
+    // and limits.sandboxMinutes.
+    if (url.pathname === '/internal/jobs' && String(req.method || 'GET').toUpperCase() === 'POST') {
+      const tenant = byId.get(String(body.tenantId || ''));
+      if (!tenant) {
+        send(404, { ok: false, error: 'unknown_tenant' });
+        return;
+      }
+      const status = String(tenant.status || 'active');
+      if (status === 'suspended' || status === 'archived' || status === 'provisioning') {
+        send(403, { ok: false, error: { message: 'tenant is not active' } });
+        return;
+      }
+      if (!(tenant.features && tenant.features.sandboxJobs === true)) {
+        send(403, { ok: false, error: { message: 'sandbox jobs are not enabled on this plan' } });
+        return;
+      }
+      const maxMinutes = Number(tenant.limits && tenant.limits.sandboxMinutes) || 0;
+      if (maxMinutes <= 0) {
+        send(403, { ok: false, error: { message: 'sandbox minutes are not included in this plan' } });
+        return;
+      }
+      const requestId = String(body.requestId || '');
+      if (!requestId) {
+        send(400, { ok: false, error: { message: 'requestId is required' } });
+        return;
+      }
+      // Idempotent submit: the same requestId returns the original job.
+      const existingId = jobsByRequest.get(requestId);
+      if (existingId) {
+        const existing = jobs.get(existingId);
+        send(202, { ok: true, jobId: existing.id, status: existing.status });
+        return;
+      }
+      const kind = typeof body.kind === 'string' ? body.kind : '';
+      if (!JOB_KIND_RE.test(kind)) {
+        send(400, { ok: false, error: { message: 'invalid job kind' } });
+        return;
+      }
+      const estMinutes = Math.max(1, Math.ceil(Number(body.estMinutes) || 1));
+      if (estMinutes > maxMinutes) {
+        send(402, { ok: false, error: { message: 'job estimate exceeds sandbox minutes allowance' } });
+        return;
+      }
+      let payloadBytes = 0;
+      try { payloadBytes = Buffer.byteLength(JSON.stringify(body.payload ?? null), 'utf8'); } catch { payloadBytes = MAX_JOB_PAYLOAD_BYTES + 1; }
+      if (payloadBytes > MAX_JOB_PAYLOAD_BYTES) {
+        send(413, { ok: false, error: { message: 'job payload too large' } });
+        return;
+      }
+      const job = {
+        id: `job_${randomUUID()}`,
+        tenantId: tenant.id,
+        userId: typeof body.userId === 'string' ? body.userId : null,
+        companyId: typeof body.companyId === 'string' ? body.companyId : null,
+        kind,
+        estMinutes,
+        status: 'queued',
+        createdAt: now(),
+        startedAt: null,
+        finishedAt: null,
+        result: null,
+        error: null,
+      };
+      jobs.set(job.id, job);
+      jobsByRequest.set(requestId, job.id);
+      send(202, { ok: true, jobId: job.id, status: job.status });
+      return;
+    }
+
+    // ── GET /internal/jobs?jobId=&tenantId= ──────────────────────────────
+    if (url.pathname === '/internal/jobs' && String(req.method || 'GET').toUpperCase() === 'GET') {
+      const jobId = url.searchParams.get('jobId') || '';
+      const tenantId = url.searchParams.get('tenantId') || '';
+      const job = jobs.get(jobId);
+      if (!job || (tenantId && job.tenantId !== tenantId)) {
+        send(404, { ok: false, error: 'unknown_job' });
+        return;
+      }
+      send(200, { ok: true, job });
+      return;
+    }
+
     send(404, { ok: false, error: 'not_found' });
   }
 
@@ -409,6 +502,7 @@ export function createControlPlane({
       wallets: Object.fromEntries([...wallets].map(([id, w]) => [id, { ...w }])),
       reservations: Object.fromEntries([...reservations].map(([id, r]) => [id, { ...r }])),
       usageEvents: usageEvents.length,
+      jobs: Object.fromEntries([...jobs].map(([id, j]) => [id, { ...j }])),
     }),
   };
 }

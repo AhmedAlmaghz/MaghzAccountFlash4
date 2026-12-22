@@ -1,5 +1,6 @@
 import { getDbAdapter, getDbMode } from '@/core/database/adapters';
 import { mapRows } from '@/core/utils/mapPgRow';
+import { translate } from '@/core/i18n/translate';
 
 /**
  * Main-process auth bridge — authoritative ONLY when the desktop app runs
@@ -491,6 +492,11 @@ export const authApi = {
       );
       if (result.success && result.rows?.[0]) {
         return { success: true, id: (result.rows[0] as Record<string, unknown>).id as string };
+      }
+      // Managed plans enforce limits.users on the relay (Phase D); surface
+      // it as an upgrade hint instead of the raw English server sentence.
+      if (result.errorCode === 'plan-limit-reached') {
+        return { success: false, error: translate('managed.limits.usersReached') };
       }
       return { success: false, error: result.error || 'Username already exists' };
     } catch (e) {

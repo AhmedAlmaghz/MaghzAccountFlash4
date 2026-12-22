@@ -396,6 +396,8 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 | تأكيد AI | `POST /internal/ai/commit` `{ reservationId, requestId, usage: { promptTokens, completionTokens, model } }` | `{ ok, remainingUsd }` | يُستدعى مرة واحدة (أو تسجيل فشل) |
 | أحداث استخدام | `POST /internal/usage` `[{ tenantId, kind, qty, at, idempotencyKey }]` | `202` | دفعات كل 60 ثانية (اختياري v1) |
 | تحقق handoff | `POST /internal/handoff/verify` `{ token }` | `{ tenantId, email }` | لمرة واحدة (nonce) |
+| إنشاء مهمة | `POST /internal/jobs` `{ tenantId, userId, companyId, kind, estMinutes, payload, requestId }` | `202 { jobId, status }` أو `402/403/413` | Phase D؛ idempotent بـ `requestId`؛ يتطلب `features.sandboxJobs` و`limits.sandboxMinutes` |
+| حالة مهمة | `GET /internal/jobs?jobId=&tenantId=` | `{ job }` أو `404` | Phase D؛ تُعاد فقط لمستأجرها |
 
 **المصادقة بين التطبيق والمنصة:**
 - `Authorization: Bearer {PLATFORM_SERVICE_TOKEN}` + ترويسة `X-Maghz-Timestamp` + توقيع HMAC-SHA256 للجسم بمفتاح `PLATFORM_SERVICE_TOKEN` (أو مفتاح توقيع منفصل)، نافذة 5 دقائق لمنع الإعادة.
@@ -572,7 +574,7 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 | **A — الأساس** | ✅ مكتملة | `api/_lib/managed/{config,platformClient,tenantResolver,runtime}.js`، `api/runtime-config.ts`، `api/health.ts`، `api/_lib/relayHandler.js` (فرع managed)، `src/core/runtime/appMode.ts`، `src/main.tsx` |
 | **B — الذكاء الاصطناعي** | ✅ مكتملة | `api/_lib/managed/{aiGateway,aiProxy}.js`، `api/ai/chat/completions.ts`، `api/ai/models.ts`، `api/jev-systemone.ts` (فرع managed)، `src/modules/ai/api/browserBridge.ts`، `src/modules/ai/components/ManagedAiSettingsView.tsx` |
 | **C — النضج** | ✅ مكتملة | لافتات الحالة (`ManagedStatusBanner`)، صفحة «الاستضافة والخطة» (`HostingPage`)، إخفاء إعدادات DB/AI، **دخول سلس Handoff SSO**، **JEV مُدار + بطاقة اختبار**، **E2E managed**، **اختبار عقد المنصة**، **بوابة ثوابت ثابتة** |
-| **D — الحوسبة والحدود** | ⏳ لاحقاً | `/api/jobs` (Vercel Sandbox)، فرض حدود المستخدمين/الشركات على الخادم، تعدد المناطق |
+| **D — الحوسبة والحدود** | 🟡 جزئياً (الخادم) | فرض حدود المستخدمين/الشركات في الـ Relay، `POST/GET /api/jobs` خلف `features.sandboxJobs` + `limits.sandboxMinutes`، عقد `/internal/jobs` في مرجع المنصة — راجع 18.4 |
 
 ### 18.2 إضافات المرحلة C (هذا التسليم)
 
@@ -586,17 +588,33 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 | **اختبار العقد** | `api/_lib/managed/platformContract.test.js` | 20 اختباراً يشغّل خادم HTTP حقيقياً لمرجع المنصة مع `createPlatformClient`/`createTenantResolver` الفعليين: شكل السياق وقبوله في `normalizeContext`، الإيقاف = قراءة فقط، idempotency للـ authorize/commit، 402/403/400، الاستخدام 202 مع إزالة التكرار، handoff (صالح/منتهٍ/مُعاد/مستأجر خاطئ/مُعدَّل)، ورفض التوقيع/الترويسة/الطابع الزمني. |
 | **بوابة الثوابت** | `src/core/runtime/managed.static.test.ts` | 26 تأكيداً ثابتاً: لا أسرار خادم في `src/`، لا `VITE_*` لسر، لا استدعاء `/internal/*` من المتصفح، عدم إرسال `databaseUrl` في managed، `/api/runtime-config` بلا `dbUrl`، حظر `migrate`/`bootstrap-users`، عدم سقوط JEV إلى SDK المباشر، والتقاط رمز handoff قبل الرسم. |
 
-### 18.3 التحقق المُجرى
+### 18.3 إضافات المرحلة D (هذا التسليم)
 
-- `npx vitest run api/_lib/managed src/core/runtime src/modules/ai/jev src/modules/auth/handoff.test.ts` — كل الملفات تمر (يشمل 20 اختبار عقد + 26 بوابة ثابتة + 15 handoff خادم + 7 handoff عميل + 9 JEV مُدار + اختبارات aiProxy/tenantResolver/platformClient القائمة).
+| المكوّن | الملفات | الوصف |
+|---------|---------|-------|
+| **فرض حدود الخطة على الخادم** | `api/_lib/managed/limits.js`، `api/_lib/relayHandler.js`، `limits.test.js` | في الوضع المُدار يرفض الـ Relay أي `INSERT INTO users` / `INSERT INTO companies` يتجاوز `limits.users` / `limits.companies` بالرمز `403 plan-limit-reached` (`limit`, `max`, `current`). العدّ يتم داخل نفس المعاملة بعد `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE` (يمنع تسرّب طلبين متزامنين فوق الحد)، ويعمل على مساري `query` و`transaction`. غياب الحد = بلا حد، والاستضافة الذاتية لا تمرّ بهذا الفحص إطلاقاً. |
+| **رسالة ترقية في الواجهة** | `src/core/i18n/translate.ts`، `src/modules/auth/api.ts`، `src/core/api/company.ts`، `src/core/database/adapters/relayHttpAdapter.ts`، `managed.limits.*` | `translate()` غير-هوك للوحدات النقية؛ `relayHttpAdapter` يمرّر `code` إلى `errorCode`؛ `createUser`/`createCompany` يحوّلان `plan-limit-reached` إلى رسالة عربية/إنجليزية توجّه لصفحة «الاستضافة والخطة». |
+| **المهام الخلفية `/api/jobs`** | `api/_lib/managed/jobs.js` (+ `jobs.d.ts`)، `api/jobs.ts`، `vercel.json`، `jobs.test.js` | `POST /api/jobs` `{ kind, payload?, estMinutes?, requestId? }` يتحقق من الجلسة (JWT مربوط بقاعدة المستأجر)، حالة المستأجر (423/410/403)، `features.sandboxJobs === true` (وإلا `403 sandbox-disabled`)، الصلاحية حسب النوع (`ai-batch→ai.use`، `excel-import→inventory.create`، `report-export→reports.export`)، و`limits.sandboxMinutes` (وإلا `403 plan-limit-reached`)، ثم يستدعي المنصة ويعيد `202 { jobId, status }`. `GET /api/jobs?jobId=` يعيد حالة المهمة لمستأجرها فقط. المستأجر/المستخدم/الشركة تُؤخذ من الخادم لا من الجسم. |
+| **عقد المنصة للمهام** | `docs_dev/vercel-platform/control-plane/controlPlane.mjs`، `platformClient.js` | `POST /internal/jobs` (idempotent بـ `requestId`، رفض تجاوز الاستحقاق 402، حد حجم الحمولة 32KB → 413) و`GET /internal/jobs?jobId=&tenantId=` (404 لمستأجر آخر). |
+| **اختبار تكامل حقيقي** | `api/_lib/managed/relay.integration.test.js` | يشغّل Relay الحقيقي على PostgreSQL محلي بقاعدة مؤقتة تُنشأ وتُحذف تلقائياً: دخول PBKDF2 حقيقي → JWT → استعلامات/معاملات فعلية، عزل التوكن بين قواعد البيانات، حدود المستخدمين/الشركات على SQL حقيقي مع القفل، القراءة فقط للموقوف، 410/423، وحظر migrate/bootstrap/reset. يُتخطّى تلقائياً إذا لم يتوفر PostgreSQL. |
+| **تحديث اختبار العقد والبوابة** | `platformContract.test.js` (23 اختباراً)، `managed.static.test.ts` (28 تأكيداً) | تغطية `/internal/jobs` في العقد، وتثبيت حدود الخطة وبوابة المهام في البوابة الثابتة. |
+
+### 18.4 التحقق المُجرى
+
+- `npx vitest run api/_lib/managed src/core/runtime src/modules/ai/jev src/modules/auth/handoff.test.ts src/core/i18n/translate.test.ts` — كل الملفات تمر، بما فيها:
+  - `platformContract.test.js` — 23 اختباراً (سياق، محفظة، استخدام، handoff، توقيع، مهام).
+  - `relay.integration.test.js` — 8 اختبارات على PostgreSQL حقيقي.
+  - `jobs.test.js` — 13 اختباراً؛ `limits.test.js` — 8 اختبارات؛ `relayHandler.managed.test.js` — 16 اختباراً.
+  - `managed.static.test.ts` — 28 تأكيداً ثابتاً.
 - `npx tsc -b` — بلا أخطاء.
 - `npx eslint` على كل الملفات المعدَّلة/الجديدة — بلا ملاحظات.
 - `npm run check:gates` — يمر (ترميز، شيم، محرّرون).
-- `npx playwright test e2e/managed.spec.ts` — 11/11 ناجحة (على قاعدة مؤقتة تُنشأ بـ `DB_NAME=... node electron/resetDatabase.js --yes --force --admin-password admin1234` ثم تُحذف).
+- `npx playwright test e2e/managed.spec.ts` — 11/11 ناجحة (على قاعدة مؤقتة تُنشأ ثم تُحذف).
 - `npx playwright test e2e/01-auth.spec.ts` — 4/4 ناجحة (مسار الاستضافة الذاتية سليم).
 
-### 18.4 ما تبقّى (اختياري / مرحلة D)
+### 18.5 ما تبقّى
 
-1. **`relay.integration.test.js`**: Relay حقيقي + PostgreSQL اختباري + منصة وهمية (يُشغَّل في CI فقط عند توفر قاعدة).
-2. **Phase D**: `/api/jobs` عبر Vercel Sandbox للمهام الثقيلة، فرض حدود المستخدمين/الشركات على الخادم، تعدد المناطق، وربط منصة التحكم بقاعدة بيانات حقيقية بدل الحالة في الذاكرة.
-3. **الترحيل إلى الإنتاج**: رفع الفرع، ضبط متغيرات البيئة على مشروع التشغيل (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN`، `MANAGED_BASE_DOMAIN`، `VERCEL_OIDC_TOKEN`، `JEV_PLATFORM_KEY`، `MAGHZ_RELAY_SECRET`)، ونشر مشروع منصة التحكم المنفصل.
+1. **تنفيذ المهام فعلياً**: `/api/jobs` يسجّل المهمة في المنصة فقط؛ التنفيذ (Vercel Sandbox / Workflow) وواجهة تقدّم المهام في التطبيق مؤجّلان حتى تحديد أول نوع مهمة (استيراد Excel ضخم / دفعات AI طويلة / تقارير مجدولة).
+2. **منصة التحكم الحقيقية**: استبدال الحالة في الذاكرة بقاعدة بيانات (محافظ، حجوزات، أحداث استخدام، مهام)، وربط التزويد الآلي (Vercel API + Neon) بنفس العقد.
+3. **تعدد المناطق** وتوسيع حدود الخطة (مثل `limits.branches`) عند الحاجة.
+4. **الترحيل إلى الإنتاج**: رفع الفرع، ضبط متغيرات البيئة على مشروع التشغيل (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN`، `MANAGED_BASE_DOMAIN`، `VERCEL_OIDC_TOKEN`، `JEV_PLATFORM_KEY`، `MAGHZ_RELAY_SECRET`)، ونشر مشروع منصة التحكم المنفصل.

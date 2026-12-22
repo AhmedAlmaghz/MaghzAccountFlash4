@@ -86,5 +86,8 @@ export function createPlatformClient({
     aiCommit: (payload) => request('POST', '/internal/ai/commit', payload),
     reportUsage: (events) => request('POST', '/internal/usage', events),
     verifyHandoff: (token) => request('POST', '/internal/handoff/verify', { token }),
+    createJob: (payload) => request('POST', '/internal/jobs', payload),
+    getJob: ({ jobId, tenantId } = {}) =>
+      request('GET', `/internal/jobs?jobId=${encodeURIComponent(String(jobId || ''))}&tenantId=${encodeURIComponent(String(tenantId || ''))}`),
   };
 }

@@ -27,8 +27,8 @@ const TENANTS = [
     dbUrl: DB_URL,
     domains: ['erp.acme.example'],
     plan: { id: 'pro', name: 'Pro', renewsAt: '2030-02-01T00:00:00.000Z' },
-    features: { ai: true, jev: true, handoffSso: true },
-    limits: { users: 10, companies: 2, maxTokensPerRequest: 4096 },
+    features: { ai: true, jev: true, handoffSso: true, sandboxJobs: true },
+    limits: { users: 10, companies: 2, maxTokensPerRequest: 4096, sandboxMinutes: 30 },
     ai: { models: ['openai/gpt-4o-mini', 'anthropic/claude-3-5-haiku'], defaultModel: 'openai/gpt-4o-mini' },
     wallet: { allowanceUsd: 1, usedUsd: 0, periodEnd: '2030-02-01T00:00:00.000Z' },
     branding: { appName: 'Acme ERP' },
@@ -101,7 +101,7 @@ describe('platform contract — runtime context', () => {
       expect(res.status).toBe(200);
       expect(res.data.tenant.id).toBe('ten_acme');
       expect(res.data.dbUrl).toBe(DB_URL);
-      expect(res.data.features).toEqual({ ai: true, jev: true, handoffSso: true });
+      expect(res.data.features).toEqual({ ai: true, jev: true, handoffSso: true, sandboxJobs: true });
       expect(res.data.ai.defaultModel).toBe('openai/gpt-4o-mini');
       expect(res.data.usage.aiAllowanceUsd).toBe(1);
       expect(res.data.usage.aiUsedUsd).toBe(0);
@@ -359,5 +359,69 @@ describe('platform contract — request authentication', () => {
     const res = await rawCall('/internal/runtime/context?host=suspended.maghz.local', { timestamp, signature });
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('bad_signature');
+  });
+});
+
+describe('platform contract — sandbox jobs (Phase D)', () => {
+  it('queues a job idempotently per requestId and returns 202', async () => {
+    const first = await client.createJob({
+      tenantId: 'ten_acme', userId: 'u1', companyId: 'c1', kind: 'ai-batch', estMinutes: 5, requestId: 'job-req-1', payload: { batchId: 'b1' },
+    });
+    expect(first.ok).toBe(true);
+    expect(first.status).toBe(202);
+    expect(first.data.ok).toBe(true);
+    expect(first.data.jobId).toMatch(/^job_/);
+    expect(first.data.status).toBe('queued');
+
+    const retry = await client.createJob({
+      tenantId: 'ten_acme', userId: 'u1', companyId: 'c1', kind: 'ai-batch', estMinutes: 5, requestId: 'job-req-1', payload: { batchId: 'b1' },
+    });
+    expect(retry.status).toBe(202);
+    expect(retry.data.jobId).toBe(first.data.jobId);
+    expect(Object.keys(plane.inspect().jobs)).toHaveLength(1);
+
+    const job = plane.inspect().jobs[first.data.jobId];
+    expect(job).toMatchObject({ tenantId: 'ten_acme', userId: 'u1', companyId: 'c1', kind: 'ai-batch', estMinutes: 5, status: 'queued' });
+  });
+
+  it('rejects estimates above limits.sandboxMinutes (402) and tenants without the feature (403)', async () => {
+    const tooBig = await client.createJob({
+      tenantId: 'ten_acme', kind: 'ai-batch', estMinutes: 60, requestId: 'job-req-2',
+    });
+    expect(tooBig.ok).toBe(false);
+    expect(tooBig.status).toBe(402);
+
+    const noFeature = await client.createJob({
+      tenantId: 'ten_broke', kind: 'ai-batch', estMinutes: 1, requestId: 'job-req-3',
+    });
+    expect(noFeature.ok).toBe(false);
+    expect(noFeature.status).toBe(403);
+
+    const badKind = await client.createJob({
+      tenantId: 'ten_acme', kind: 'Not A Kind!', estMinutes: 1, requestId: 'job-req-4',
+    });
+    expect(badKind.status).toBe(400);
+
+    const noRequestId = await client.createJob({ tenantId: 'ten_acme', kind: 'ai-batch', estMinutes: 1 });
+    expect(noRequestId.status).toBe(400);
+  });
+
+  it('returns a job only to its owning tenant', async () => {
+    const created = await client.createJob({
+      tenantId: 'ten_acme', kind: 'report-export', estMinutes: 1, requestId: 'job-req-5', payload: { report: 'sales' },
+    });
+    expect(created.status).toBe(202);
+    const jobId = created.data.jobId;
+
+    const own = await client.getJob({ jobId, tenantId: 'ten_acme' });
+    expect(own.ok).toBe(true);
+    expect(own.data.job).toMatchObject({ id: jobId, kind: 'report-export', status: 'queued' });
+
+    const foreign = await client.getJob({ jobId, tenantId: 'ten_broke' });
+    expect(foreign.ok).toBe(false);
+    expect(foreign.status).toBe(404);
+
+    const missing = await client.getJob({ jobId: 'job_missing', tenantId: 'ten_acme' });
+    expect(missing.status).toBe(404);
   });
 });

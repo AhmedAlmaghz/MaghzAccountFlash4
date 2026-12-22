@@ -64,7 +64,7 @@ export const relayHttpAdapter: DbAdapter = {
     if (!u.ok) return { success: false, error: u.error };
     try {
       const r = await relayCall('query', { databaseUrl: u.url, sql: sqlText, params: params ?? [] });
-      if (!r.success) return { success: false, error: r.error, errorCode: r.errorCode };
+      if (!r.success) return { success: false, error: r.error, errorCode: r.errorCode ?? r.code };
       // `truncated` surfaces the relay's row cap so callers (e.g. backup
       // reads) can warn instead of silently producing incomplete data.
       return {
@@ -85,7 +85,7 @@ export const relayHttpAdapter: DbAdapter = {
         databaseUrl: u.url,
         queries: queries.map((q) => ({ sql: q.sql, params: q.params ?? [] })),
       });
-      if (!r.success) return { success: false, error: r.error, errorCode: r.errorCode };
+      if (!r.success) return { success: false, error: r.error, errorCode: r.errorCode ?? r.code };
       return {
         success: true,
         results: ((r.results ?? []).map((res) => {

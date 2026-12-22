@@ -35,6 +35,8 @@ MAGHZ_RELAY_SECRET=<32+ chars>
 | تأكيد AI | `POST /internal/ai/commit` `{ reservationId, requestId, tenantId, failed, usage, model }` | `200 { ok, remainingUsd, chargedUsd }` |
 | أحداث استخدام | `POST /internal/usage` `[{ tenantId, kind, qty, at, idempotencyKey }]` | `202 { ok, accepted }` |
 | تحقق handoff | `POST /internal/handoff/verify` `{ token }` | `200 { valid:true, tenantId, email }` أو `401` |
+| إنشاء مهمة | `POST /internal/jobs` `{ tenantId, userId, companyId, kind, estMinutes, payload, requestId }` | `202 { ok:true, jobId, status:'queued' }` أو `402/403/413` |
+| حالة مهمة | `GET /internal/jobs?jobId=&tenantId=` | `200 { ok:true, job }` أو `404 unknown_job` |
 
 ## المصادقة
 
@@ -62,7 +64,8 @@ x-maghz-signature: hex(HMAC-SHA256(serviceToken,
 
 ## الحالة والحدود
 
-- الحالة (المحافظ، الحجوزات، nonces، أحداث الاستخدام) في الذاكرة — استبدلها بقاعدة بيانات حقيقية في الإنتاج.
-- `authorize` و`commit` و`usage` كلها idempotent حسب `requestId` / `idempotencyKey`.
+- الحالة (المحافظ، الحجوزات، nonces، أحداث الاستخدام، المهام) في الذاكرة — استبدلها بقاعدة بيانات حقيقية في الإنتاج.
+- `authorize` و`commit` و`usage` وإنشاء المهام كلها idempotent حسب `requestId` / `idempotencyKey`.
+- المهام (`/internal/jobs`) تتطلب `features.sandboxJobs=true` و`limits.sandboxMinutes > 0`، وتُرفض إذا تجاوز `estMinutes` الاستحقاق (`402`). التنفيذ الفعلي (Sandbox/Workflow) خارج نطاق المرجع — المرجع يسجّل المهمة فقط.
 - الأسعار: `prices` لكل نموذج (دولار لكل 1000 توكن)، والافتراضي `defaultPricePer1kUsd`.
 - اختبار العقد: `api/_lib/managed/platformContract.test.js` يشغّل هذه الخدمة فعلياً مع `platformClient` الحقيقي.

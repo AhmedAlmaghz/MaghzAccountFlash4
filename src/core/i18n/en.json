@@ -5572,6 +5572,10 @@
       "readOnly": "Account is read-only — changes cannot be saved",
       "managedForbidden": "This action is managed by the platform",
       "clientUrlForbidden": "Sending a database URL is not allowed in managed mode"
+    },
+    "limits": {
+      "usersReached": "You have reached the user limit of your current plan. Upgrade from the Hosting & Plan page.",
+      "companiesReached": "You have reached the company limit of your current plan. Upgrade from the Hosting & Plan page."
     }
   }
 }

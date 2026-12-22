@@ -152,6 +152,7 @@ describe('managed static gate — server owns the secrets', () => {
       'api/ai/chat/completions.ts',
       'api/jev-systemone.ts',
       'api/auth/handoff.ts',
+      'api/jobs.ts',
     ]));
   });
 });
@@ -190,6 +191,22 @@ describe('managed static gate — relay rejects client URLs and platform-owned a
     expect(relay).toMatch(/managed-forbidden/);
     expect(relay).toMatch(/migrate/);
     expect(relay).toMatch(/bootstrap-users/);
+  });
+
+  it('enforces plan limits (users/companies) server-side in managed mode', () => {
+    expect(relay).toMatch(/managedLimitError/);
+    expect(relay).toMatch(/planLimitChecks/);
+    const limits = read('api/_lib/managed/limits.js');
+    expect(limits).toMatch(/plan-limit-reached/);
+    expect(limits).toMatch(/LIMIT_RESOURCES/);
+  });
+
+  it('background jobs are gated by features.sandboxJobs and limits.sandboxMinutes', () => {
+    const jobs = read('api/_lib/managed/jobs.js');
+    expect(jobs).toMatch(/features\.sandboxJobs === true/);
+    expect(jobs).toMatch(/limits\.sandboxMinutes/);
+    expect(jobs).toMatch(/sandbox-disabled/);
+    expect(jobs).toMatch(/tenantId: auth\.ctx\.tenant\.id/);
   });
 
   it('managed runtime is only wired when enabled (self-hosted untouched)', () => {
@@ -255,9 +272,12 @@ describe('managed static gate — files exist where expected', () => {
       'api/_lib/managed/aiGateway.js',
       'api/_lib/managed/aiProxy.js',
       'api/_lib/managed/handoff.js',
+      'api/_lib/managed/limits.js',
+      'api/_lib/managed/jobs.js',
       'api/runtime-config.ts',
       'api/health.ts',
       'api/auth/handoff.ts',
+      'api/jobs.ts',
       'api/ai/chat/completions.ts',
       'api/ai/models.ts',
     ]) {

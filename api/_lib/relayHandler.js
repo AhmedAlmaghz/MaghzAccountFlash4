@@ -46,6 +46,7 @@ import {
   tokenSecret,
 } from './relayAuth.js';
 import { hashPasswordNode, verifyPasswordNode } from './dbPasswords.js';
+import { planLimitChecks, planLimitError } from './managed/limits.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
@@ -418,6 +419,32 @@ function createRelayHandler(deps = {}) {
     else assertRelaySql(session, sql, params);
   }
 
+  /**
+   * Managed plan limits (Phase D): refuse an INSERT into users/companies that
+   * would take the tenant over `limits.users` / `limits.companies`. Runs on
+   * `executor` (the transaction client when one exists) so the count and the
+   * insert share a transaction; `lock` serializes concurrent limit checks.
+   * Returns a relay error envelope or null when the batch is allowed.
+   */
+  async function managedLimitError(executor, statements, managedCtx, { lock = false } = {}) {
+    if (!managedCtx) return null;
+    const checks = planLimitChecks({ statements, limits: managedCtx.limits });
+    for (const check of checks) {
+      let current = 0;
+      try {
+        if (lock) await executor.query(`LOCK TABLE ${check.table} IN SHARE ROW EXCLUSIVE MODE`);
+        const res = await executor.query(`SELECT count(*)::int AS n FROM ${check.table}`);
+        current = Number(res.rows?.[0]?.n ?? 0);
+      } catch {
+        return { status: 500, body: { success: false, code: 'limit-check-failed', error: 'plan limit check failed' } };
+      }
+      if (current + check.inserts > check.limit) {
+        return planLimitError({ ...check, current });
+      }
+    }
+    return null;
+  }
+
   async function actionQuery(body, managedCtx) {
     const raw = typeof body.databaseUrl === 'string' ? body.databaseUrl : '';
     let parsed;
@@ -442,6 +469,10 @@ function createRelayHandler(deps = {}) {
       guardFor(auth.kind, auth.session, sql, params, managedCtx);
     } catch (e) {
       return { status: 403, body: { success: false, code: 'forbidden-op', error: e.message } };
+    }
+    if (managedCtx) {
+      const limited = await managedLimitError(pool, [sql], managedCtx);
+      if (limited) return limited;
     }
     try {
       const res = await pool.query(`/*relay*/${sql}`, params);
@@ -489,6 +520,13 @@ function createRelayHandler(deps = {}) {
     if (!client) return { status: 502, body: { success: false, code: 'unreachable', error: 'database unreachable' } };
     try {
       await client.query('BEGIN');
+      if (managedCtx) {
+        const limited = await managedLimitError(client, queries.map((q) => q.sql), managedCtx, { lock: true });
+        if (limited) {
+          try { await client.query('ROLLBACK'); } catch { /* ignore */ }
+          return limited;
+        }
+      }
       const results = [];
       for (const q of queries) {
         const tag = `/*relay*/${q.sql}`;
