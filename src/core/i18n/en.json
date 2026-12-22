@@ -367,6 +367,7 @@
       "cashBoxes": "Cash & Treasuries",
       "costCenters": "Cost Centers",
       "database": "Database",
+      "hosting": "Hosting & plan",
       "payrollComponents": "Payroll Components",
       "users": "Users",
       "roles": "Roles",
@@ -5472,5 +5473,100 @@
     "invalidEmail": "Invalid email address",
     "invalidPhone": "Invalid phone number"
   },
-  "notes": "Notes"
+  "notes": "Notes",
+  "managed": {
+    "banner": {
+      "trialDaysLeft": "Free trial — {days} day(s) left",
+      "trial": "You are on the trial plan",
+      "pastDue": "Payment is past due — update your payment method to avoid suspension",
+      "readOnly": "Account is read-only — changes cannot be saved right now",
+      "suspended": "Subscription suspended — read-only access, writes are disabled",
+      "upgradeCta": "Manage subscription",
+      "hostingLink": "Plan & hosting"
+    },
+    "provisioning": {
+      "title": "Setting up your workspace",
+      "desc": "We are creating your database and preparing your account. This usually takes under a minute and the app will open automatically.",
+      "checking": "Checking provisioning status..."
+    },
+    "archived": {
+      "title": "Workspace archived",
+      "desc": "This account is no longer active and its data is unavailable. Contact support to restore it.",
+      "supportCta": "Contact support"
+    },
+    "status": {
+      "active": "Active",
+      "trialing": "Trialing",
+      "past_due": "Past due",
+      "suspended": "Suspended",
+      "archived": "Archived",
+      "provisioning": "Provisioning"
+    },
+    "hosting": {
+      "title": "Hosting & plan",
+      "subtitle": "Your plan, workspace status and AI usage — managed from the control console.",
+      "refresh": "Refresh",
+      "plan": "Plan",
+      "planDesc": "Current subscription details",
+      "planName": "Current plan",
+      "noPlan": "No plan",
+      "status": "Status",
+      "renewsAt": "Renews / ends",
+      "workspace": "Workspace",
+      "openConsole": "Manage subscription",
+      "support": "Support",
+      "aiCredits": "AI credits",
+      "aiCreditsDesc": "Remaining credit in the current cycle",
+      "usage": "Usage limits",
+      "usageDesc": "Limits applied to your plan",
+      "users": "Users",
+      "companies": "Companies",
+      "maxTokens": "Max tokens per request",
+      "data": "Data & backups",
+      "dataDesc": "Your database is fully managed — you can export a backup at any time.",
+      "exportBackup": "Export backup",
+      "backupPage": "Backup page",
+      "resetManagedByPlatform": "Data reset is performed from the control console only",
+      "exporting": "Preparing backup...",
+      "exportDone": "Backup downloaded",
+      "exportWarnings": "Exported with {count} warning(s)"
+    },
+    "ai": {
+      "title": "AI",
+      "subtitle": "Provider and keys are managed by the platform — pick a model and track your credit.",
+      "creditsTitle": "AI credits",
+      "creditsDesc": "Usage is deducted from your plan credit based on actual consumption",
+      "remainingOf": "remaining of {allowance} · used {used}",
+      "resetsAt": "Resets on {date}",
+      "exhausted": "AI credit exhausted — upgrade your plan or buy more credit",
+      "upgrade": "Upgrade plan / buy credit",
+      "modelTitle": "Default model",
+      "modelDesc": "Models available on your current plan",
+      "modelAllowList": "{count} model(s) available",
+      "noModels": "No models available",
+      "disabledForPlan": "AI is not enabled on your current plan",
+      "modelSaved": "Default model saved",
+      "saveFailed": "Could not save the model",
+      "gatewayTitle": "Gateway status",
+      "gatewayDesc": "Check that the AI gateway responds for your account",
+      "testGateway": "Test gateway",
+      "gatewayOk": "Gateway responds and models are available",
+      "gatewayFail": "Could not reach the gateway",
+      "sessionExpired": "Session expired — please sign in again"
+    },
+    "reset": {
+      "disabledTitle": "Data reset is unavailable",
+      "disabledDesc": "On managed hosting the database is operated by the platform. Contact support if you need your data reset."
+    },
+    "errors": {
+      "bootTitle": "Could not load runtime configuration",
+      "bootDesc": "We could not reach the hosting platform. Please try again in a moment.",
+      "platformUnavailable": "The hosting platform is temporarily unavailable — try again shortly",
+      "dataUnavailable": "Your workspace database is temporarily unavailable — try again shortly",
+      "tenantSuspended": "Subscription suspended — read-only access",
+      "readOnly": "Account is read-only — changes cannot be saved",
+      "managedForbidden": "This action is managed by the platform",
+      "clientUrlForbidden": "Sending a database URL is not allowed in managed mode"
+    }
+  }
 }

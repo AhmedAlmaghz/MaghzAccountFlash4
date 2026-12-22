@@ -26,8 +26,15 @@
  * same contract as the desktop _exec channel), SSRF net guards (private
  * targets denied in production), parameterized pg only, row/byte caps,
  * secret-redacting errors. No CORS headers: same-origin only.
+ *
+ * Managed mode (APP_MODE=managed): the database URL is resolved server-side
+ * from the tenant registry using the Host header — a client-supplied
+ * databaseUrl is rejected, migrate/bootstrap are platform-only, and
+ * suspended tenants are restricted to SELECTs. Self-hosted deployments keep
+ * the original contract unchanged.
  */
 import { createRelayHandler } from './_lib/relayHandler.js';
+import { createManagedRuntime } from './_lib/managed/runtime.js';
 
 type VercelReq = {
   method?: string;
@@ -39,7 +46,11 @@ type VercelRes = {
   setHeader: (k: string, v: string) => void;
 };
 
-const relay = createRelayHandler({ env: process.env });
+const runtime = createManagedRuntime({ env: process.env });
+const relay = createRelayHandler({
+  env: process.env,
+  managed: runtime.enabled ? runtime : null,
+});
 
 function readBody(req: VercelReq): unknown {
   const b = req.body;

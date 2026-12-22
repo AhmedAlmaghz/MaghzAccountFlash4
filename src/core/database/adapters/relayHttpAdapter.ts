@@ -5,6 +5,7 @@ import { neonHttpAdapter } from './neonHttpAdapter';
 import { classifyPgFailure, pgFailureMessage } from '@/core/utils/pgErrors';
 import { getActiveRemoteUrl } from '../connectionVault';
 import { relayCall } from '../relayClient';
+import { isManaged } from '@/core/runtime/appMode';
 
 /**
  * Relay HTTP Adapter — ANY Postgres provider for platforms without TCP
@@ -21,6 +22,9 @@ import { relayCall } from '../relayClient';
  */
 
 async function activeUrl(): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+  // Managed mode: the relay resolves the tenant database from the Host
+  // header. There is no device-side URL to look up — and none is sent.
+  if (isManaged()) return { ok: true, url: '' };
   const url = await getActiveRemoteUrl();
   if (!url) {
     return {
@@ -250,6 +254,13 @@ export const relayHttpAdapter: DbAdapter = {
 
   async updateConfig(config: { host?: string; port?: number | string; database?: string; user?: string; password?: string; databaseUrl?: string }) {
     try {
+      if (isManaged()) {
+        // The database is provisioned and owned by the platform — the
+        // device-side connection vault is locked in managed mode.
+        return config.databaseUrl
+          ? { success: false, error: 'managed-locked' }
+          : { success: true };
+      }
       if (config.databaseUrl) {
         // Relay binding is per-call from the vault — nothing to configure
         // locally. Persist so the connection survives reloads.

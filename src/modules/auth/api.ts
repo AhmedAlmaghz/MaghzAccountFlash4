@@ -220,12 +220,19 @@ export const authApi = {
         // the direct-adapter path when no relay serves this remote.
         try {
           const { isRelayRouteActive } = await import('@/core/database/adapters');
-          if (typeof isRelayRouteActive === 'function' && (await isRelayRouteActive())) {
-            const { getActiveRemoteUrl } = await import('@/core/database/connectionVault');
+          const { isManaged } = await import('@/core/runtime/appMode');
+          const managed = isManaged();
+          if (typeof isRelayRouteActive === 'function' && (managed || (await isRelayRouteActive()))) {
             const { relayLogin } = await import('@/core/database/relayClient');
-            const databaseUrl = await getActiveRemoteUrl();
-            if (databaseUrl) {
-              const routed = await relayLogin(databaseUrl, credentials.username, credentials.password);
+            // Managed mode: the server resolves the tenant database from the
+            // Host header — no device-side URL is read or sent.
+            let databaseUrl: string | null = null;
+            if (!managed) {
+              const { getActiveRemoteUrl } = await import('@/core/database/connectionVault');
+              databaseUrl = await getActiveRemoteUrl();
+            }
+            if (managed || databaseUrl) {
+              const routed = await relayLogin(databaseUrl ?? undefined, credentials.username, credentials.password);
               if (!routed.success || !routed.user) {
                 return { success: false, error: routed.error || 'اسم المستخدم أو كلمة المرور غير صحيحة' };
               }
@@ -235,7 +242,13 @@ export const authApi = {
               return { success: true, user: routed.user as User, permissions: (routed.permissions || []) as Permission[] };
             }
           }
-        } catch {
+        } catch (err) {
+          // Managed mode is fail-closed: never fall through to a local
+          // database (there is none) — surface the real reason instead.
+          const { isManaged } = await import('@/core/runtime/appMode');
+          if (isManaged()) {
+            return { success: false, error: err instanceof Error ? err.message : String(err) };
+          }
           /* relay unreachable — fall through to the direct-adapter path */
         }
         // Browser/PGlite fallback — verify against the users table directly.

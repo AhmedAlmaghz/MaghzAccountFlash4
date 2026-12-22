@@ -1,4 +1,6 @@
 import { getDbAdapter } from '@/core/database/adapters';
+import { getRelayToken } from '@/core/database/relayClient';
+import { getRuntimeContext, isManaged } from '@/core/runtime/appMode';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { decryptApiKey, encryptApiKey, isEncryptedEnvelope } from './keyVault';
@@ -206,6 +208,8 @@ async function readFallbackConfig(
   companyId: string,
   preloaded?: Record<string, string>,
 ): Promise<{ provider?: string; baseUrl?: string; model?: string; apiKey?: string }> {
+  // Managed hosting: a single platform-owned gateway — no second provider.
+  if (isManaged()) return {};
   const settings = preloaded ?? await readAiSettingsFast(companyId);
   const raw = settings[FALLBACK_KEY_SETTING] || null;
   let apiKey = '';
@@ -299,10 +303,73 @@ async function readAiSettings(companyId: string): Promise<Record<string, string>
   return map;
 }
 
+// ─── Managed hosting (platform-owned gateway) ───────────────────────────────
+// In managed mode the browser never sees a provider key or URL: calls go to
+// the same-origin OpenAI-compatible proxy (`/api/ai`) authenticated with the
+// relay session JWT, and the server forwards to Vercel AI Gateway with the
+// tenant's wallet. Only the default model is a device preference.
+
+const MANAGED_MODEL_PREF_KEY = 'maghz-managed-ai-model';
+
+function managedAiBaseUrl(): string {
+  const origin = typeof location !== 'undefined' && location.origin ? location.origin : 'http://localhost';
+  return `${origin}/api/ai`;
+}
+
+function managedAllowedModels(): string[] {
+  const models = getRuntimeContext()?.ai?.models;
+  return Array.isArray(models) ? models.filter((m): m is string => typeof m === 'string' && !!m) : [];
+}
+
+function managedSelectedModel(): string {
+  const ctx = getRuntimeContext();
+  const allowed = managedAllowedModels();
+  let stored: string | null = null;
+  try { stored = localStorage.getItem(MANAGED_MODEL_PREF_KEY); } catch { /* ignore */ }
+  if (stored && (allowed.length === 0 || allowed.includes(stored))) return stored;
+  if (ctx?.ai?.defaultModel) return ctx.ai.defaultModel;
+  return allowed[0] || '';
+}
+
+function managedAiSettings(): Record<string, string> {
+  const ctx = getRuntimeContext();
+  return {
+    [PROVIDER_SETTING]: 'managed',
+    [BASE_URL_SETTING]: managedAiBaseUrl(),
+    [MODEL_SETTING]: managedSelectedModel(),
+    [ENABLED_SETTING]: ctx?.features?.ai === false ? 'false' : 'true',
+    [PROMPT_CACHE_SETTING]: 'true',
+  };
+}
+
+async function managedListModels(): Promise<{ success: boolean; data?: string[]; error?: string }> {
+  const token = getRelayToken();
+  if (!token) return { success: false, error: 'انتهت الجلسة — سجّل الدخول مجدداً' };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${managedAiBaseUrl()}/models`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
+      return { success: false, error: body?.error?.message || `تعذّر جلب النماذج (${res.status})` };
+    }
+    const data = await res.json().catch(() => null);
+    return { success: true, data: extractModelIds(data) };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Settings read with a hard ceiling: a wedged local DB must surface an
  * honest error, never an eternal spinner with no chunks and no done. */
 const SETTINGS_TIMEOUT_MS = 15_000;
 async function readAiSettingsFast(companyId: string): Promise<Record<string, string>> {
+  if (isManaged()) return managedAiSettings();
   return await Promise.race([
     readAiSettings(companyId),
     new Promise<Record<string, string>>((_, reject) =>
@@ -367,7 +434,7 @@ function isValidMessages(messages: unknown): messages is LlmMessage[] {
 
 type StoredKeyState =
   | { key: null; storage: 'none' | 'foreign-envelope' }
-  | { key: string; storage: 'encrypted-device' | 'plaintext-legacy' };
+  | { key: string; storage: 'encrypted-device' | 'plaintext-legacy' | 'session' };
 
 /**
  * Resolve the stored API key to plaintext for a single provider call.
@@ -380,6 +447,11 @@ async function readApiKey(
   companyId: string,
   preloaded?: Record<string, string>,
 ): Promise<StoredKeyState> {
+  // Managed hosting: the bearer is the relay session JWT (never a provider key).
+  if (isManaged()) {
+    const token = getRelayToken();
+    return token ? { key: token, storage: 'session' } : { key: null, storage: 'none' };
+  }
   const settings = preloaded ?? await readAiSettingsFast(companyId);
   const raw = settings[KEY_SETTING] || null;
   if (!raw) return { key: null, storage: 'none' };
@@ -433,6 +505,7 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${opts.apiKey}`,
+        ...(isManaged() ? { 'X-Maghz-Mode': 'managed' } : {}),
       },
       body: JSON.stringify(body),
       signal: controller.signal,
@@ -449,6 +522,9 @@ async function callChatCompletion(opts: CallOptions): Promise<{ success: boolean
       const transientMsg = transientStatusMessage(res.status);
       if (transientMsg) return { success: false, error: transientMsg, status: res.status, retryAfterMs };
       const msg = data?.error?.message || data?.message || text?.slice(0, 300) || `HTTP ${res.status}`;
+      // Managed proxy errors (quota, suspended, session) are already
+      // user-facing Arabic sentences — surface them verbatim.
+      if (isManaged()) return { success: false, error: msg, status: res.status, retryAfterMs };
       return { success: false, error: `LLM provider error (${res.status}): ${msg}`, status: res.status, retryAfterMs };
     }
 
@@ -585,6 +661,7 @@ async function runStream(opts: CallOptions & { streamId?: string }): Promise<boo
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
+        ...(isManaged() ? { 'X-Maghz-Mode': 'managed' } : {}),
       },
       body: JSON.stringify(makeBody(model, baseUrl)),
       signal: controller.signal,
@@ -957,6 +1034,41 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError({ companyId }, ['ai.use', 'ai.settings']);
       if (authErr) return { success: false, error: authErr };
+      if (isManaged()) {
+        const ctx = getRuntimeContext();
+        const token = getRelayToken();
+        const usage = ctx?.usage;
+        return {
+          success: true,
+          data: {
+            provider: 'managed',
+            baseUrl: managedAiBaseUrl(),
+            model: managedSelectedModel(),
+            enabled: ctx?.features?.ai !== false,
+            hasApiKey: !!token,
+            maskedKey: null,
+            keySource: token ? 'managed' : null,
+            keyStorage: 'session',
+            browserDisabled: false,
+            tokenBudget: null,
+            promptCacheEnabled: true,
+            hasFallbackKey: false,
+            maskedFallbackKey: null,
+            fallbackProvider: null,
+            fallbackBaseUrl: null,
+            fallbackModel: null,
+            managed: true,
+            allowedModels: managedAllowedModels(),
+            usage: usage
+              ? {
+                  usedUsd: Number(usage.aiUsedUsd ?? 0),
+                  allowanceUsd: Number(usage.aiAllowanceUsd ?? 0),
+                  periodEnd: usage.periodEnd ?? null,
+                }
+              : null,
+          },
+        };
+      }
       const settings = await readAiSettingsFast(companyId);
       const { key: apiKey, storage } = await readApiKey(companyId, settings);
       const fallbackCfg = await readFallbackConfig(companyId, settings);
@@ -998,6 +1110,25 @@ export const browserAiBridge = {
       if (!companyId) return { success: false, error: 'companyId is required' };
       const authErr = bridgeAuthError({ companyId }, ['ai.settings', 'settings.edit']);
       if (authErr) return { success: false, error: authErr };
+      if (isManaged()) {
+        // Managed hosting: provider/key are platform-owned. Only the default
+        // model is a device preference, and only from the plan's allow-list.
+        const lockedKeys = [
+          'provider', 'baseUrl', 'apiKey', 'enabled', 'browserDisabled',
+          'fallbackProvider', 'fallbackBaseUrl', 'fallbackModel', 'fallbackApiKey',
+          'revokeKey', 'revokeFallbackKey',
+        ];
+        const touchesLocked = lockedKeys.some((k) => (payload as unknown as Record<string, unknown>)[k] !== undefined);
+        if (touchesLocked) return { success: false, error: 'managed-locked' };
+        if (typeof payload.model === 'string' && payload.model.trim()) {
+          const allowed = managedAllowedModels();
+          if (allowed.length > 0 && !allowed.includes(payload.model.trim())) {
+            return { success: false, error: 'النموذج غير متاح في خطتك الحالية' };
+          }
+          try { localStorage.setItem(MANAGED_MODEL_PREF_KEY, payload.model.trim()); } catch { /* ignore */ }
+        }
+        return { success: true };
+      }
       // Model names are FREE text (2026-12-13): no client-side gate — the
       // provider's own test ping is the only validator. (The B1 regex /
       // never-existed enforcement was removed by product decision.)
@@ -1077,6 +1208,7 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.settings', 'settings.edit']);
       if (authErr) return { success: false, error: authErr };
+      if (isManaged()) return managedListModels();
       const settings = await readAiSettingsFast(payload.companyId);
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const stored = await readApiKey(payload.companyId, settings);
@@ -1110,6 +1242,13 @@ export const browserAiBridge = {
     try {
       const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.settings', 'settings.edit']);
       if (authErr) return { success: false, error: authErr };
+      if (isManaged()) {
+        // Managed hosting: "test" means the gateway answers and lists models
+        // for this tenant's plan (no provider key exists in the browser).
+        const listed = await managedListModels();
+        if (!listed.success) return { success: false, error: listed.error };
+        return { success: true, data: { model: managedSelectedModel() } };
+      }
       const settings = await readAiSettingsFast(payload.companyId);
       if (isBrowserDisabled(settings)) return { success: false, error: BROWSER_DISABLED_ERROR };
       const baseUrl = payload.baseUrl || settings[BASE_URL_SETTING] || DEFAULT_BASE_URL;

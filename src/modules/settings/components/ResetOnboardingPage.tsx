@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { RefreshCcw, AlertTriangle, CheckCircle } from 'lucide-react';
+import { RefreshCcw, AlertTriangle, CheckCircle, Lock } from 'lucide-react';
 import { Card, Button, Can } from '@/core/ui/components';
 import { useOnboardingStore } from '@/core/store/onboardingStore';
 import { useAuthStore } from '@/modules/auth/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
+import { getRuntimeContext, isManaged } from '@/core/runtime/appMode';
 
 export const ResetOnboardingPage: React.FC = () => {
   const { t } = useTranslation();
@@ -13,6 +14,10 @@ export const ResetOnboardingPage: React.FC = () => {
   const [done, setDone] = useState(false);
 
   const isAdmin = user?.role === 'admin' || user?.role === 'super_admin';
+  // Managed hosting: data reset is a destructive platform operation — only
+  // available when the tenant's plan explicitly enables it (features.resetData).
+  const managed = isManaged();
+  const resetAllowed = !managed || getRuntimeContext()?.features?.resetData === true;
 
   const handleReset = () => {
     resetOnboarding();
@@ -28,6 +33,16 @@ export const ResetOnboardingPage: React.FC = () => {
         <AlertTriangle size={48} className="text-amber-500 mx-auto" />
         <h2 className="text-xl font-bold text-slate-900 dark:text-slate-50">{t('settings.reset.unauthorized')}</h2>
         <p className="text-slate-500 dark:text-slate-400">{t('settings.reset.unauthorizedDesc')}</p>
+      </div>
+    );
+  }
+
+  if (!resetAllowed) {
+    return (
+      <div className="text-center space-y-4 py-8">
+        <Lock size={48} className="text-zinc-400 mx-auto" />
+        <h2 className="text-xl font-bold text-slate-900 dark:text-slate-50">{t('managed.reset.disabledTitle')}</h2>
+        <p className="text-slate-500 dark:text-slate-400 max-w-md mx-auto">{t('managed.reset.disabledDesc')}</p>
       </div>
     );
   }

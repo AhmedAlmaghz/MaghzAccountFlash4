@@ -5,6 +5,7 @@ import {
   type PostgresDriver,
   type SavedConnectionMeta,
 } from './connection';
+import { isManaged } from '@/core/runtime/appMode';
 
 /**
  * Connection vault — where remote DATABASE_URLs live.
@@ -123,6 +124,9 @@ export interface SaveConnectionInput {
 export async function saveRemoteConnection(
   input: SaveConnectionInput,
 ): Promise<{ success: boolean; connection?: VaultConnectionMeta; error?: string; code?: string }> {
+  // Managed mode: the database is platform-owned; device-side connections
+  // are locked and never read or written.
+  if (isManaged()) return { success: false, error: 'managed-locked' };
   const name = (input.name || '').trim() || 'PostgreSQL';
   const parsed = parseDatabaseUrl(input.databaseUrl); // throws on invalid
   // Platform wall: browsers cannot open TCP — non-Neon remotes ride the
@@ -186,6 +190,7 @@ export async function saveRemoteConnection(
 }
 
 export async function deleteRemoteConnection(id: string): Promise<{ success: boolean; error?: string }> {
+  if (isManaged()) return { success: false, error: 'managed-locked' };
   const b = bridge();
   if (b?.remove) return b.remove({ id });
   const vault = readWebVault();
@@ -197,6 +202,7 @@ export async function deleteRemoteConnection(id: string): Promise<{ success: boo
 
 /** The secret URL for the active web connection (null on Electron — main holds it). */
 export async function getActiveRemoteUrl(): Promise<string | null> {
+  if (isManaged()) return null;
   if (bridge()) return null;
   const activeId = getStoredActiveRemoteId();
   if (!activeId) return null;

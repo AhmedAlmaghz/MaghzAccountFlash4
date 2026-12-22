@@ -13,11 +13,23 @@ import { Button } from '@/core/ui/components/Button';
 import { Card, CardTitle, CardDescription } from '@/core/ui/components/Card';
 import { Input } from '@/core/ui/components/Input';
 import { useToastStore } from '@/core/store/toastStore';
+import { isManaged } from '@/core/runtime/appMode';
+import ManagedAiSettingsView from './ManagedAiSettingsView';
 import { cn } from '@/core/utils';
 
 const PROVIDERS = PROVIDER_PRESETS.map((p) => ({ id: p.id, label: `ai.settings.presets.${p.id}`, baseUrl: p.baseUrl, defaultModel: p.defaultModel }));
 
+/**
+ * Managed hosting: the provider/key form is hidden entirely — a dedicated
+ * read-only plan view (wallet, allowed models, gateway check) is rendered
+ * instead. Self-hosted/desktop keep the full form below.
+ */
 export default function AiSettingsPage() {
+  if (isManaged()) return <ManagedAiSettingsView />;
+  return <SelfHostedAiSettingsPage />;
+}
+
+function SelfHostedAiSettingsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const company = useAppStore((s) => s.activeCompany);

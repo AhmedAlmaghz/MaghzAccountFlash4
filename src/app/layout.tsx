@@ -49,6 +49,8 @@ import { useSessionHeartbeat } from '@/core/hooks/useSessionHeartbeat';
 import { cn } from '@/core/utils';
 import type { Permission } from '@/modules/auth/types';
 import { SETTINGS_GROUPS, type SettingsGroupId } from './settingsGroups';
+import { getRuntimeContext, isManaged } from '@/core/runtime/appMode';
+import { ManagedStatusBanner } from '@/modules/settings/components/ManagedStatusBanner';
 
 const ChatWidget = React.lazy(() =>
   import('@/modules/ai/components/ChatWidget').then((m) => ({ default: m.ChatWidget }))
@@ -266,6 +268,7 @@ const menuItems: MenuItem[] = [
       { labelKey: 'sidebar.settings.roles', path: '/roles', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.auditLogs', path: '/audit-logs', group: 'system' as SettingsGroupId },
       { labelKey: 'softDelete.deletedDocuments', path: '/deleted-documents', group: 'system' as SettingsGroupId },
+      { labelKey: 'sidebar.settings.hosting', path: '/settings/hosting', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.database', path: '/settings/database', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.backup', path: '/settings/backup', group: 'system' as SettingsGroupId },
       { labelKey: 'sidebar.settings.reset', path: '/settings/reset', group: 'system' as SettingsGroupId },
@@ -327,12 +330,21 @@ function SidebarItem({ item, sidebarOpen, onNavigate }: { item: MenuItem; sideba
   const location = useLocation();
   const hasModuleAccess = useModuleAccess();
   const user = useAuthStore((state) => state.user);
-  const visibleChildren = React.useMemo(
-    () =>
-      (item.children ?? []).filter((c) => !c.permission || useAuthStore.getState().hasPermission(c.permission)),
+  const visibleChildren = React.useMemo(() => {
+    // Managed hosting: the database is platform-owned (no connection page),
+    // data reset only exists when the plan enables it, and the hosting/plan
+    // page replaces them. Self-hosted keeps every entry unchanged.
+    const managed = isManaged();
+    const resetAllowed = getRuntimeContext()?.features?.resetData === true;
+    return (item.children ?? []).filter((c) => {
+      if (c.permission && !useAuthStore.getState().hasPermission(c.permission)) return false;
+      if (c.path === '/settings/hosting') return managed;
+      if (managed && c.path === '/settings/database') return false;
+      if (managed && c.path === '/settings/reset' && !resetAllowed) return false;
+      return true;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [item.children, user]
-  );
+  }, [item.children, user]);
   const hasChildren = visibleChildren.length > 0;
   const isActive = location.pathname === item.path || location.pathname.startsWith(item.path + '/');
   const [isExpanded, setIsExpanded] = useState(isActive);
@@ -944,6 +956,7 @@ export const AppLayout = () => {
       <MobileDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden">
         <UpdateBanner />
+        <ManagedStatusBanner />
         <Header onOpenSearch={() => setPaletteOpen(true)} onOpenMenu={() => setDrawerOpen(true)} />
         <main
           className={

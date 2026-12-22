@@ -1,4 +1,17 @@
 import type { DbAdapter } from './types';
+import { isManaged } from '@/core/runtime/appMode';
+
+/**
+ * Managed data-plane error (managed mode only): the relay/tenant database is
+ * unreachable or the platform could not be asked. Never falls back to PGlite.
+ */
+export class ManagedDataUnavailableError extends Error {
+  code = 'managed-unavailable';
+  constructor(message: string) {
+    super(message);
+    this.name = 'ManagedDataUnavailableError';
+  }
+}
 
 /**
  * Database Adapter Factory
@@ -27,6 +40,9 @@ const DB_MODE_KEY = 'maghzaccount-db-mode';
 const DB_MODE_EXPLICIT_KEY = 'maghzaccount-db-mode-explicit';
 
 export function getDbMode(): DbMode {
+  // Managed hosting always uses the server-resolved relay — the local
+  // backend choice (PGlite/pg) is a self-hosted/desktop concept only.
+  if (isManaged()) return 'pg';
   try {
     const stored = localStorage.getItem(DB_MODE_KEY);
     if (stored === 'pglite' || stored === 'pg') return stored;
@@ -222,6 +238,26 @@ function resolveAutoMode(probe: { configured: boolean; reachable: boolean; db?: 
 async function acquireDbAdapter(): Promise<DbAdapter> {
   let mode = getDbMode();
 
+  // Managed hosting: the server resolves the tenant database from the Host
+  // header. Always the same-origin relay, never PGlite, never a vault URL,
+  // never a direct Neon connection (the browser never holds the URL).
+  if (isManaged()) {
+    const { isRelayAvailable } = await import('../relayClient');
+    const relay = await isRelayAvailable();
+    if (!relay.up) {
+      throw new ManagedDataUnavailableError('Managed relay is unavailable. Try again in a moment.');
+    }
+    const { relayHttpAdapter } = await import('./relayHttpAdapter');
+    const ping = await relayHttpAdapter.ping();
+    if (!ping.success) {
+      throw new ManagedDataUnavailableError(ping.message || 'Managed database is unreachable.');
+    }
+    adapter = relayHttpAdapter;
+    adapterMode = 'pg';
+    lastPingAt = Date.now();
+    return adapter;
+  }
+
   // E2E always uses the HTTP bridge — PGlite would create an empty
   // in-browser database with no seeded data (the e2e Vite config sets
   // VITE_E2E=1).
@@ -413,6 +449,7 @@ async function acquireDbAdapter(): Promise<DbAdapter> {
  */
 export async function isRelayRouteActive(): Promise<boolean> {
   try {
+    if (isManaged()) return true;
     if (getDbMode() !== 'pg' || isElectron()) return false;
     if (typeof window !== 'undefined' && (window as { electronDB?: { ping?: unknown } }).electronDB?.ping) return false;
     const { getActiveRemoteUrl } = await import('../connectionVault');

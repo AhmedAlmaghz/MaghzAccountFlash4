@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Navigate } from 'react-router-dom';
 import { Database, Server, HardDrive, CheckCircle, XCircle, RefreshCw, Save, Plus, Trash2, Eye, EyeOff, Globe, MonitorSmartphone } from 'lucide-react';
 import { Card, Button, Input, Can } from '@/core/ui/components';
 import { getDbAdapter, getDbMode, setDbModeExplicit, type DbMode, isElectron, getTransportMode, setTransportMode, type PgliteTransportMode } from '@/core/database/adapters';
@@ -20,6 +21,7 @@ import { resetSessionForDatabaseSwitch } from '@/modules/settings/dbSwitchSessio
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { useAuthStore } from '@/modules/auth/store';
+import { isManaged } from '@/core/runtime/appMode';
 
 /**
  * Database Settings Page — universal connections.
@@ -35,6 +37,12 @@ import { useAuthStore } from '@/modules/auth/store';
  * device storage on web (disclosed in the UI).
  */
 export const DatabaseSettingsPage: React.FC = () => {
+  // Managed hosting: the database is platform-owned — no connection form.
+  if (isManaged()) return <Navigate to="/settings/hosting" replace />;
+  return <SelfHostedDatabaseSettingsPage />;
+};
+
+const SelfHostedDatabaseSettingsPage: React.FC = () => {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
 

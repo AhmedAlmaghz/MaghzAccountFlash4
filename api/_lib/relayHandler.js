@@ -28,6 +28,7 @@
 
 import {
   assertRelaySql,
+  assertReadOnlySql,
   classifyRelayTarget,
   FORBIDDEN_STATEMENT_PATTERN,
 } from './relayGuard.js';
@@ -392,7 +393,7 @@ function createRelayHandler(deps = {}) {
    * statements under the reduced fresh guard. Populated databases demand a
    * valid token — never silently.
    */
-  async function sessionOrFresh(body, pool) {
+  async function sessionOrFresh(body, pool, managedCtx) {
     const token = typeof body.token === 'string' ? body.token : '';
     const raw = typeof body.databaseUrl === 'string' ? body.databaseUrl : '';
     let tokenError = 'login required';
@@ -401,17 +402,23 @@ function createRelayHandler(deps = {}) {
       if (checked.ok) return { kind: 'jwt', session: checked.session };
       tokenError = checked.error || tokenError;
     }
-    const setup = await freshSessionBypass(pool);
-    if (setup) return { kind: 'fresh', session: setup };
+    // Managed tenants are provisioned by the platform — a "fresh" database
+    // is never a client-driven setup window. Disabling the bypass keeps
+    // unauthenticated SQL out even if a tenant database is empty.
+    if (!managedCtx) {
+      const setup = await freshSessionBypass(pool);
+      if (setup) return { kind: 'fresh', session: setup };
+    }
     return { kind: 'denied', status: 401, body: { success: false, code: 'expired-token', error: tokenError } };
   }
 
-  function guardFor(kind, session, sql, params) {
+  function guardFor(kind, session, sql, params, managedCtx) {
+    if (managedCtx && managedCtx.readOnly) assertReadOnlySql(sql);
     if (kind === 'fresh') assertFreshSql(sql);
     else assertRelaySql(session, sql, params);
   }
 
-  async function actionQuery(body) {
+  async function actionQuery(body, managedCtx) {
     const raw = typeof body.databaseUrl === 'string' ? body.databaseUrl : '';
     let parsed;
     try {
@@ -427,12 +434,12 @@ function createRelayHandler(deps = {}) {
     } catch (e) {
       return { status: 500, body: { success: false, code: 'unavailable', error: 'relay pool unavailable' } };
     }
-    const auth = await sessionOrFresh(body, pool);
+    const auth = await sessionOrFresh(body, pool, managedCtx);
     if (auth.kind === 'denied') return { status: auth.status, body: auth.body };
     const sql = typeof body.sql === 'string' ? body.sql : '';
     const params = Array.isArray(body.params) ? body.params : [];
     try {
-      guardFor(auth.kind, auth.session, sql, params);
+      guardFor(auth.kind, auth.session, sql, params, managedCtx);
     } catch (e) {
       return { status: 403, body: { success: false, code: 'forbidden-op', error: e.message } };
     }
@@ -446,7 +453,7 @@ function createRelayHandler(deps = {}) {
     }
   }
 
-  async function actionTransaction(body) {
+  async function actionTransaction(body, managedCtx) {
     const raw = typeof body.databaseUrl === 'string' ? body.databaseUrl : '';
     let parsed;
     try {
@@ -466,14 +473,14 @@ function createRelayHandler(deps = {}) {
     } catch (e) {
       return { status: 500, body: { success: false, code: 'unavailable', error: 'relay pool unavailable' } };
     }
-    const auth = await sessionOrFresh(body, pool);
+    const auth = await sessionOrFresh(body, pool, managedCtx);
     if (auth.kind === 'denied') return { status: auth.status, body: auth.body };
     for (const q of queries) {
       if (!q || typeof q.sql !== 'string') {
         return { status: 400, body: { success: false, code: 'bad-request', error: 'each item needs { sql, params? }' } };
       }
       try {
-        guardFor(auth.kind, auth.session, q.sql, Array.isArray(q.params) ? q.params : []);
+        guardFor(auth.kind, auth.session, q.sql, Array.isArray(q.params) ? q.params : [], managedCtx);
       } catch (e) {
         return { status: 403, body: { success: false, code: 'forbidden-op', error: e.message } };
       }
@@ -720,13 +727,15 @@ function createRelayHandler(deps = {}) {
   }
 
   async function handle({ method, body, headers, clientIp }) {
-    const raw = body && typeof body === 'object' ? body : {};
+    let raw = body && typeof body === 'object' ? body : {};
     const upper = String(method || 'GET').toUpperCase();
+    const managed = deps.managed && deps.managed.enabled ? deps.managed : null;
     if (upper === 'GET') {
       return {
         status: 200,
         body: {
           ok: true, service: 'maghz-relay', version: RELAY_VERSION,
+          mode: managed ? 'managed' : 'selfhosted',
           privateTargetsAllowed: privateTargetsAllowed(env),
         },
       };
@@ -741,6 +750,43 @@ function createRelayHandler(deps = {}) {
     }
     const action = typeof raw.action === 'string' ? raw.action : '';
     const ip = clientIp || clientIpOf(headers, 'unknown');
+
+    // ── Managed mode: the platform — never the browser — chooses the
+    // database, the status and the write policy. Self-hosted requests skip
+    // this block entirely and keep the original contract byte-for-byte.
+    let managedCtx = null;
+    if (managed) {
+      if (managed.misconfigured) {
+        return { status: 503, body: { success: false, code: 'platform-unavailable', error: 'managed mode is not configured' } };
+      }
+      const host = headers && (headers.host || headers.Host);
+      const resolved = await managed.resolveHost(host);
+      if (!resolved || !resolved.ok) {
+        return {
+          status: (resolved && resolved.status) || 503,
+          body: { success: false, code: (resolved && resolved.code) || 'platform-unavailable', error: (resolved && resolved.error) || 'platform unavailable' },
+        };
+      }
+      managedCtx = resolved;
+      const status = resolved.tenant && resolved.tenant.status;
+      if (action === 'migrate' || action === 'bootstrap-users') {
+        return { status: 403, body: { success: false, code: 'managed-forbidden', error: 'action is managed by the platform' } };
+      }
+      if (action === 'reset' && !(resolved.features && resolved.features.resetData === true)) {
+        return { status: 403, body: { success: false, code: 'managed-forbidden', error: 'action is disabled for this tenant' } };
+      }
+      if (typeof raw.databaseUrl === 'string' && raw.databaseUrl.trim() !== '') {
+        return { status: 400, body: { success: false, code: 'managed-client-url-forbidden', error: 'client-supplied databaseUrl is not allowed in managed mode' } };
+      }
+      if (status === 'provisioning') {
+        return { status: 423, body: { success: false, code: 'tenant-provisioning', error: 'tenant is being provisioned' } };
+      }
+      if (status === 'archived') {
+        return { status: 410, body: { success: false, code: 'tenant-archived', error: 'tenant is archived' } };
+      }
+      raw = { ...raw, databaseUrl: resolved.dbUrl };
+    }
+
     if (action === 'pingdb') {
       if (!checkPingBudget(ip)) {
         return { status: 429, body: { success: false, code: 'rate-limited', error: 'too many checks — retry in a minute' } };
@@ -748,8 +794,8 @@ function createRelayHandler(deps = {}) {
       return actionPingdb(raw);
     }
     if (action === 'login') return actionLogin(raw, ip);
-    if (action === 'query') return actionQuery(raw);
-    if (action === 'transaction') return actionTransaction(raw);
+    if (action === 'query') return actionQuery(raw, managedCtx);
+    if (action === 'transaction') return actionTransaction(raw, managedCtx);
     if (action === 'migrate') return actionMigrate(raw);
     if (action === 'bootstrap-users') return actionBootstrapUsers(raw);
     if (action === 'reset') return actionReset(raw, ip);
