@@ -105,6 +105,26 @@ test.describe('managed — active tenant', () => {
     await expect(page.getByRole('heading', { name: 'الاستضافة والخطة' })).toBeVisible({ timeout: 20_000 });
   });
 
+  test('background jobs card submits a job and tracks it to completion', async ({ page }) => {
+    await loginManaged(page);
+    await page.goto('/settings/hosting');
+    await expect(page.getByText('المهام الخلفية').first()).toBeVisible({ timeout: 20_000 });
+    // Plan usage card shows the sandbox minutes allowance (30 on the Pro stub).
+    await expect(page.getByText('دقائق المهام الخلفية')).toBeVisible();
+    await expect(page.getByText('≤ 30')).toBeVisible();
+
+    await page.getByRole('combobox').first().selectOption('report-export');
+    await page.getByLabel('المدة المتوقعة (دقائق)').fill('2');
+    await page.getByRole('button', { name: /تشغيل المهمة/ }).click();
+
+    const row = page.getByTestId('managed-job-row').first();
+    await expect(row).toBeVisible({ timeout: 15_000 });
+    await expect(row.getByText('تصدير تقرير')).toBeVisible();
+    // The in-memory worker drains the queue: queued → running → completed.
+    await expect(row.getByText('مكتملة')).toBeVisible({ timeout: 20_000 });
+    await expect(row.getByText(/"simulated":true/)).toBeVisible();
+  });
+
   test('AI settings is the managed plan view — no key inputs, gateway and JEV testable', async ({ page }) => {
     await loginManaged(page);
     await page.goto('/settings/ai');

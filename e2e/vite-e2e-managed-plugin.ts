@@ -1,9 +1,14 @@
 import type { Plugin, ViteDevServer } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import http from 'node:http';
 import { Pool } from 'pg';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config as loadEnv } from 'dotenv';
+import { createControlPlane } from '../docs_dev/vercel-platform/control-plane/controlPlane.mjs';
+import { createMemoryStore } from '../docs_dev/vercel-platform/control-plane/store.mjs';
+import { createJobWorker, createDemoHandlers } from '../docs_dev/vercel-platform/control-plane/worker.mjs';
+import { createPlatformClient } from '../api/_lib/managed/platformClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +36,8 @@ const __dirname = path.dirname(__filename);
  *   GET  /api/ai/models             → plan model list
  *   POST /api/ai/chat/completions   → canned OpenAI-compatible completion
  *   POST /api/jev-systemone         → canned System One answer
+ *   GET/POST /api/jobs              → real jobs handler backed by an in-memory
+ *                                     control-plane store + demo worker
  *   GET  /api/health                → { ok, mode: 'managed' }
  */
 
@@ -38,6 +45,8 @@ const E2E_HEADER = 'x-e2e-managed';
 const RELAY_SECRET = 'e2e-managed-relay-secret-0123456789abcdef';
 const MANAGED_MODELS = ['openai/gpt-4o-mini', 'anthropic/claude-3-5-haiku'];
 const KNOWN_STATUSES = ['active', 'trialing', 'past_due', 'suspended', 'provisioning', 'archived'];
+/** Base URL used to verify relay tokens minted by the managed plugin DB stub. */
+const E2E_TENANT_DB_URL = 'postgres://maghz:e2e@127.0.0.1:5432/MaghzAccountFlash35';
 
 interface E2EPluginOptions {
   envPath?: string;
@@ -81,8 +90,8 @@ function buildContext(scenario: string) {
         renewsAt: '2030-02-01T00:00:00.000Z',
       },
     },
-    features: { ai: true, jev: true, handoffSso: true, resetData: false },
-    limits: { users: 10, companies: 2, maxTokensPerRequest: 4096 },
+    features: { ai: true, jev: true, handoffSso: true, resetData: false, sandboxJobs: true },
+    limits: { users: 10, companies: 2, maxTokensPerRequest: 4096, sandboxMinutes: 30 },
     ai: { models: MANAGED_MODELS, defaultModel: MANAGED_MODELS[0] },
     usage: { aiUsedUsd: 1.25, aiAllowanceUsd: 10, periodEnd: '2030-02-01T00:00:00.000Z' },
     branding: { appName: 'Maghz' },
@@ -166,6 +175,58 @@ export function e2eManagedStub(options: E2EPluginOptions = {}): Plugin {
         ALLOW_PRIVATE_DB: '1',
         MAGHZ_RELAY_SECRET: process.env.MAGHZ_RELAY_SECRET || RELAY_SECRET,
       };
+
+      // ── Managed jobs (E2E) ────────────────────────────────────────────
+      // The real `/api/jobs` handler is used end-to-end: an in-memory
+      // control-plane store holds the queued jobs, a demo worker drains
+      // them, and a local HTTP control plane signs/verifies the same HMAC
+      // contract a deployed platform would.
+      const JOBS_SERVICE_TOKEN = 'e2e-jobs-service-token-0123456789';
+      const JOBS_SIGNING_SECRET = 'e2e-jobs-signing-secret-0123456789';
+      const jobsStore = createMemoryStore({
+        tenants: [{
+          id: 'ten_e2e',
+          slug: 'e2e',
+          name: 'E2E Tenant',
+          status: 'active',
+          dbUrl: E2E_TENANT_DB_URL,
+          domains: [],
+          plan: { id: 'pro', name: 'Pro' },
+          features: { ai: true, jev: true, handoffSso: true, sandboxJobs: true },
+          limits: { users: 10, companies: 2, sandboxMinutes: 30 },
+          ai: { models: MANAGED_MODELS },
+          wallet: { allowanceUsd: 10, usedUsd: 0 },
+        }],
+      });
+      const jobsPlane = createControlPlane({
+        store: jobsStore,
+        serviceToken: JOBS_SERVICE_TOKEN,
+        signingSecret: JOBS_SIGNING_SECRET,
+        baseDomain: 'e2e.test',
+      });
+      const jobsServer = http.createServer((req, res) => {
+        void jobsPlane.handle(req, res);
+      });
+      await new Promise<void>((resolve) => jobsServer.listen(0, '127.0.0.1', () => resolve()));
+      const jobsPort = (jobsServer.address() as { port: number }).port;
+      const jobsEnv = {
+        ...relayEnv,
+        APP_MODE: 'managed',
+        PLATFORM_URL: `http://127.0.0.1:${jobsPort}`,
+        PLATFORM_SERVICE_TOKEN: JOBS_SERVICE_TOKEN,
+        MANAGED_BASE_DOMAIN: 'e2e.test',
+      };
+      const jobsWorker = createJobWorker({
+        store: jobsStore,
+        handlers: createDemoHandlers(),
+        pollMs: 30,
+      });
+      jobsWorker.start();
+      server.httpServer?.once('close', () => {
+        jobsWorker.stop();
+        jobsServer.close();
+      });
+
       const sharedPools = new Map<string, Pool>();
       const pgPool = (config: Record<string, unknown>) => {
         const key = JSON.stringify(config);
@@ -283,6 +344,29 @@ export function e2eManagedStub(options: E2EPluginOptions = {}): Plugin {
                 choices: [{ index: 0, message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
                 usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
               });
+              return;
+            }
+
+            if (pathname === '/api/jobs') {
+              const { createJobsHandler } = await import('../api/_lib/managed/jobs.js');
+              const runtime = buildTenantRuntime(scenario, dbUrl);
+              runtime.platform = createPlatformClient({ env: jobsEnv }) as never;
+              const jobs = createJobsHandler({ runtime, env: jobsEnv });
+              const body = req.method === 'POST' ? await readJsonBody(req) : undefined;
+              let status = 200;
+              let outBody: unknown = {};
+              const adapter = {
+                status(code: number) {
+                  status = code;
+                  return { json(b: unknown) { outBody = b; } };
+                },
+                setHeader(k: string, v: string) { res.setHeader(k, v); },
+              };
+              await jobs.handle(
+                { method: req.method, url: req.url, body, headers: req.headers as Record<string, string | string[] | undefined> },
+                adapter,
+              );
+              sendJson(res, status, outBody);
               return;
             }
 

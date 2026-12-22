@@ -5529,7 +5529,41 @@
       "resetManagedByPlatform": "Data reset is performed from the control console only",
       "exporting": "Preparing backup...",
       "exportDone": "Backup downloaded",
-      "exportWarnings": "Exported with {{count}} warning(s)"
+      "exportWarnings": "Exported with {{count}} warning(s)",
+      "sandboxMinutes": "Background job minutes"
+    },
+    "jobs": {
+      "title": "Background jobs",
+      "desc": "Run long work (AI batches, Excel import, report export) and track it to completion — executed on the hosting platform.",
+      "refresh": "Refresh statuses",
+      "kindLabel": "Job type",
+      "kind": {
+        "ai-batch": "AI batch",
+        "excel-import": "Excel import",
+        "report-export": "Report export"
+      },
+      "estLabel": "Estimated minutes",
+      "estimateNote": "Your plan allows up to {{minutes}} minute(s) per job",
+      "estInvalid": "Enter a duration between 1 and {{max}} minutes",
+      "payloadLabel": "Extra payload (optional JSON)",
+      "payloadInvalid": "Extra payload must be a valid JSON object",
+      "submit": "Run job",
+      "submitted": "Job submitted ({{id}}) and will start shortly",
+      "submitFailed": "Could not submit the job — try again",
+      "disabled": "Background jobs are not enabled on your current plan",
+      "empty": "No jobs yet — pick a type and run your first job.",
+      "listTitle": "Jobs ({{count}})",
+      "clearFinished": "Clear finished",
+      "remove": "Remove from list",
+      "result": "Result",
+      "finishedNoResult": "Job completed without a recorded result",
+      "status": {
+        "queued": "Queued",
+        "running": "Running",
+        "completed": "Completed",
+        "failed": "Failed",
+        "canceled": "Canceled"
+      }
     },
     "ai": {
       "title": "AI",

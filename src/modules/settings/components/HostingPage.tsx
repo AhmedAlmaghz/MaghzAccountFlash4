@@ -18,6 +18,7 @@ import { useAppStore } from '@/core/store';
 import { getRuntimeContext, isManaged } from '@/core/runtime/appMode';
 import { Card, CardTitle, CardDescription, Button } from '@/core/ui/components';
 import { SettingsHeader } from './SettingsHeader';
+import { ManagedJobsCard } from './ManagedJobsCard';
 import { useToastStore } from '@/core/store/toastStore';
 import { readBackupRows, downloadEnvelopeText } from '@/core/backup/backupService';
 
@@ -239,6 +240,14 @@ export const HostingPage: React.FC = () => {
                 {limits.maxTokensPerRequest ? limits.maxTokensPerRequest.toLocaleString() : '—'}
               </span>
             </div>
+            {limits.sandboxMinutes !== undefined && (
+              <div className="flex items-center justify-between">
+                <span className="text-zinc-500 dark:text-zinc-400">{t('managed.hosting.sandboxMinutes')}</span>
+                <span className="font-semibold text-zinc-900 dark:text-zinc-50" dir="ltr">
+                  {limits.sandboxMinutes ? `≤ ${limits.sandboxMinutes}` : '—'}
+                </span>
+              </div>
+            )}
           </div>
         </Card>
 
@@ -278,6 +287,8 @@ export const HostingPage: React.FC = () => {
           )}
         </Card>
       </div>
+
+      {ctx?.features?.sandboxJobs === true && <ManagedJobsCard />}
     </div>
   );
 };

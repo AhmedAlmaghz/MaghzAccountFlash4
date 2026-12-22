@@ -209,6 +209,16 @@ describe('managed static gate — relay rejects client URLs and platform-owned a
     expect(jobs).toMatch(/tenantId: auth\.ctx\.tenant\.id/);
   });
 
+  it('the in-app jobs UI is opt-in by plan and uses only the browser jobs client', () => {
+    const hosting = read('src/modules/settings/components/HostingPage.tsx');
+    expect(hosting).toMatch(/features\?\.sandboxJobs === true && <ManagedJobsCard/);
+    const card = read('src/modules/settings/components/ManagedJobsCard.tsx');
+    expect(card).toMatch(/from '@\/core\/runtime\/jobsClient'/);
+    expect(card).toMatch(/ctx\?\.features\?\.sandboxJobs !== true/);
+    expect(card).not.toContain('/api/jobs');
+    expect(card).not.toContain('/internal/');
+  });
+
   it('managed runtime is only wired when enabled (self-hosted untouched)', () => {
     const db = read('api/db.ts');
     expect(db).toMatch(/runtime\.enabled \? runtime : null/);
