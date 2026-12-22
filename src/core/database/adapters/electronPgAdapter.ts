@@ -467,6 +467,7 @@ export interface ElectronDB extends PreloadDB {
     createBranch(payload: { name: string; code?: string | null; address?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateBranch(payload: { id: string; name?: string | null; code?: string | null; address?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSettings(payload?: { category?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAppSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
     getDefaultAccountId(payload: { functionKey: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     findAccountByCode(payload: { code: string; namePatterns?: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     setSetting(payload: { key: string; value?: string | null; category?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

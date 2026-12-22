@@ -523,6 +523,7 @@ contextBridge.exposeInMainWorld('electronDB', {
     createBranch: (payload) => ipcRenderer.invoke('db:rpc:core.createBranch', { ...payload, sessionToken }),
     updateBranch: (payload) => ipcRenderer.invoke('db:rpc:core.updateBranch', { ...payload, sessionToken }),
     getSettings: (payload = {}) => ipcRenderer.invoke('db:rpc:core.getSettings', { ...payload, sessionToken }),
+    getAppSettings: (payload = {}) => ipcRenderer.invoke('db:rpc:core.getAppSettings', { ...payload, sessionToken }),
     findAccountByCode: (payload) => ipcRenderer.invoke('db:rpc:core.findAccountByCode', { ...payload, sessionToken }),
     setSetting: (payload) => ipcRenderer.invoke('db:rpc:core.setSetting', { ...payload, sessionToken }),
     deleteSetting: (payload) => ipcRenderer.invoke('db:rpc:core.deleteSetting', { ...payload, sessionToken }),

@@ -3924,6 +3924,37 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-94: core.getAppSettings — the seven read groups behind
+  // useSettings.readSettings in ONE call, SQL lifted verbatim;
+  // per-group failures degrade to empty rows exactly like the
+  // renderer's per-query success checks did.
+  ipcMain.handle('db:rpc:core.getAppSettings', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const companyId = session.user.companyId;
+    try {
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        const res = await execQuery(pool, sql, params);
+        return res && res.success ? res.rows || [] : [];
+      };
+      const taxCountryRows = await run(`SELECT key, value FROM settings WHERE company_id = $1 AND key = 'tax.country_code' LIMIT 1`, [companyId]);
+      const vatRows = await run(`SELECT vat_rate FROM vat_settings WHERE company_id = $1 AND is_active = true LIMIT 1`, [companyId]);
+      const currencyRows = await run(`SELECT is_default, code FROM currencies WHERE company_id = $1 AND is_active = true`, [companyId]);
+      const defaultAccountRows = await run(`SELECT function_key, account_id FROM default_accounts WHERE company_id = $1`, [companyId]);
+      const branchRows = await run(`SELECT id FROM branches WHERE company_id = $1 AND is_active = true ORDER BY created_at ASC LIMIT 1`, [companyId]);
+      const companyRows = await run(`SELECT date_format, decimal_places, calendar, fiscal_year_start FROM companies WHERE id = $1 LIMIT 1`, [companyId]);
+      const invoiceSettingRows = await run(`SELECT key, value FROM settings WHERE company_id = $1 AND key IN ('invoice.showDiscount', 'invoice.showVat', 'documents.showReference')`, [companyId]);
+      return {
+        success: true,
+        data: { taxCountryRows, vatRows, currencyRows, defaultAccountRows, branchRows, companyRows, invoiceSettingRows },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   // Phase-90: pos.resolveWalkInCustomer — configured default else the
   // conventional CASH customer, find-or-create in ONE statement (the
   // WHERE NOT EXISTS inside the statement is the race guard, exactly

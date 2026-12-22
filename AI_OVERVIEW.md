@@ -2983,6 +2983,29 @@ fixed across the deterministic layers:
   for this report; the gate suite + build cover the wiring). Tool
   count unchanged: 295. Version `1.6.0`.
 
+## 5cq. Phase-94 app-settings handler — useSettings.ts reaches ZERO (2026-12-22)
+
+- **Slice of useSettings.ts (7 → 0):** `readSettings`' seven reads
+  (country-code setting, active VAT rate, currencies, default
+  accounts, first branch, company formats, invoice display flags)
+  ride ONE typed handler `core.getAppSettings` on desktop — SQL
+  lifted verbatim, session company only, per-group failures
+  degrade to empty rows exactly like the renderer's per-query
+  success checks. Restructure: a shared `finish` tail maps the
+  row groups (country-profile VAT math extracted to a pure
+  helper used by both paths); the desktop branch sits at the
+  two-space indent the gate scanner segments on, returning
+  through `finish` before the fallback queries. **`useSettings.ts`
+  reaches ZERO desktop-reachable raw statements** (thirteenth
+  module file to fully clear). Preload/adapter/e2e parity
+  included. Ceiling 133 → 126.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · `vite build` OK ·
+  `vitest`: useSettings 1 passed (new desktop-branch hook test:
+  SA VAT 15%, default currency, accounts map, invoice flags) ·
+  desktopRawSqlGate + channelWiringGate + typedRpcSurfaceGate +
+  sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
+  Version `1.7.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

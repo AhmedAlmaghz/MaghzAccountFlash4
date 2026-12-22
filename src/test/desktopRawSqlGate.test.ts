@@ -303,7 +303,9 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 142 -> 133 (Phase-93): profit-analysis report's nine read
 // groups ride one typed reports handler — ProfitAnalysisReport.tsx
 // reaches ZERO.
-const CEILING = 133;
+// Lowered 133 -> 126 (Phase-94): app-settings reads ride one typed
+// core handler — useSettings.ts reaches ZERO.
+const CEILING = 126;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -331,7 +333,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/core/utils/useSettings.ts': 7,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
   'src/core/backup/backupService.ts': 6,
