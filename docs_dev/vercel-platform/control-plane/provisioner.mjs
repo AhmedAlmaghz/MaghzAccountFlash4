@@ -104,7 +104,7 @@ export function createProvisioner({
   }
 
   async function runProvision({ slug, plan, adminEmail, companyName, region: regionOverride }) {
-    const existing = plane.findTenantBySlug(slug);
+    const existing = await plane.findTenantBySlug(slug);
     if (existing && existing.status === 'active') {
       return { ok: true, alreadyActive: true, tenant: existing, run: getRun(existing.id) };
     }
@@ -112,7 +112,7 @@ export function createProvisioner({
     const created = { neonProjectId: null, vercelProjectId: null, tenantCreated: false };
     let tenant = existing;
     if (!tenant) {
-      tenant = plane.registerTenant({
+      tenant = await plane.registerTenant({
         id: newTenantId(),
         slug,
         name: companyName || slug,
@@ -127,7 +127,7 @@ export function createProvisioner({
       });
       created.tenantCreated = true;
     } else if (tenant.status === 'failed') {
-      plane.updateTenant(tenant.id, { status: 'provisioning' });
+      await plane.updateTenant(tenant.id, { status: 'provisioning' });
     }
 
     const run = {
@@ -234,7 +234,7 @@ export function createProvisioner({
 
       // ── 9. Activate ──
       await step('activate', async () => {
-        plane.updateTenant(tenant.id, {
+        await plane.updateTenant(tenant.id, {
           status: 'active',
           dbUrl,
           domains: plan.dedicated === true ? [`${slug}.${domainBase}`] : [],
@@ -249,13 +249,13 @@ export function createProvisioner({
 
       if (typeof notify === 'function') {
         await step('notify', async () => {
-          await notify({ tenant: plane.getTenant(tenant.id), adminEmail: adminEmail || null });
+          await notify({ tenant: await plane.getTenant(tenant.id), adminEmail: adminEmail || null });
         });
       }
 
       run.state = 'active';
       run.finishedAt = now();
-      return { ok: true, tenant: plane.getTenant(tenant.id), run };
+      return { ok: true, tenant: await plane.getTenant(tenant.id), run };
     } catch (err) {
       // ── Compensation, reverse order — only what THIS run created ──
       const compensate = async (name, fn) => {
@@ -272,11 +272,11 @@ export function createProvisioner({
       if (created.neonProjectId && neon && typeof neon.deleteProject === 'function') {
         await compensate('delete-neon-project', () => neon.deleteProject(created.neonProjectId));
       }
-      plane.updateTenant(tenant.id, { status: 'failed' });
+      await plane.updateTenant(tenant.id, { status: 'failed' });
       run.state = 'failed';
       run.error = { step: err && err.step ? err.step : 'unknown', message: err instanceof Error ? err.message : String(err) };
       run.finishedAt = now();
-      return { ok: false, state: 'failed', tenant: plane.getTenant(tenant.id), run, error: run.error };
+      return { ok: false, state: 'failed', tenant: await plane.getTenant(tenant.id), run, error: run.error };
     }
   }
 

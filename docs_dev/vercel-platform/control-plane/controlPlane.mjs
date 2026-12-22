@@ -1,7 +1,7 @@
 /**
  * Reference control plane for managed hosting — internal contract.
  *
- * This is the minimal, dependency-free implementation of the five internal
+ * This is the minimal, dependency-free implementation of the internal
  * endpoints the managed runtime calls (see docs_dev/vercel-platform/
  * APP-CHANGES.md §10). It is a REFERENCE for the real platform service:
  *
@@ -19,13 +19,15 @@
  *   x-maghz-signature: hex(HMAC-SHA256(serviceToken,
  *       METHOD + "\n" + pathWithQuery + "\n" + timestamp + "\n" + rawBody))
  *
- * State (wallets, reservations, nonces, usage) is in-memory: swap it for a
- * real database in production. The API shapes here are what the contract
- * test (api/_lib/managed/platformContract.test.js) pins against the app's
- * platform client.
+ * State lives in a store (`store.mjs`): `createMemoryStore` (in-process,
+ * synchronous — tests/demo) or `createPgStore` (PostgreSQL, transactional,
+ * shared across processes). The business logic here is identical for both;
+ * every store call is awaited, so the exported helpers return a value for
+ * the memory store and a Promise for the PG store.
  */
 
 import { createHmac, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
+import { createMemoryStore } from './store.mjs';
 
 const DEFAULT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const DEFAULT_PRICE_PER_1K_USD = 0.0005;
@@ -50,6 +52,10 @@ function safeEqual(a, b) {
 
 function roundUsd(n) {
   return Math.round((Number(n) || 0) * 1e6) / 1e6;
+}
+
+function isThenable(value) {
+  return value && typeof value.then === 'function';
 }
 
 function normalizeHost(host) {
@@ -77,6 +83,7 @@ async function readRawBody(req) {
 
 export function createControlPlane({
   tenants = [],
+  store = null,
   serviceToken,
   signingSecret,
   baseDomain = '',
@@ -91,119 +98,59 @@ export function createControlPlane({
   if (!signingSecret || String(signingSecret).length < 16) {
     throw new Error('signingSecret of at least 16 characters is required');
   }
+  if (store && (typeof store.getTenant !== 'function' || typeof store.authorizeHold !== 'function')) {
+    throw new Error('store must implement the control-plane store interface (see store.mjs)');
+  }
 
   const base = String(baseDomain || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
-  const byId = new Map(tenants.map((t) => [t.id, t]));
-  const bySlug = new Map(tenants.filter((t) => t.slug).map((t) => [t.slug, t]));
-  const byDomain = new Map();
-  for (const t of tenants) {
-    for (const d of t.domains || []) byDomain.set(String(d).trim().toLowerCase(), t);
-  }
-
-  const wallets = new Map();
-  for (const t of tenants) {
-    const w = t.wallet || {};
-    wallets.set(t.id, {
-      allowanceUsd: Number(w.allowanceUsd ?? 0),
-      usedUsd: Number(w.usedUsd ?? 0),
-      reservedUsd: 0,
-      periodEnd: w.periodEnd ?? null,
-    });
-  }
-
-  /** requestId → { reservationId, tenantId, amountUsd, status, result } */
-  const reservations = new Map();
-  const usedNonces = new Set();
-  const usageKeys = new Set();
-  const usageEvents = [];
-  /** jobId → job; requestId → jobId (idempotent submit) */
-  const jobs = new Map();
-  const jobsByRequest = new Map();
+  const activeStore = store || createMemoryStore({ tenants });
   const JOB_KIND_RE = /^[a-z][a-z0-9-]{1,39}$/;
   const MAX_JOB_PAYLOAD_BYTES = 32 * 1024;
 
+  function findByBaseDomain(h) {
+    if (!base || !h.endsWith(`.${base}`)) return null;
+    const slug = h.slice(0, -(base.length + 1));
+    if (!slug || slug.includes('.')) return null;
+    return activeStore.findTenantBySlug(slug);
+  }
+
+  /** Sync for the memory store, Promise for the PG store. */
   function findTenantByHost(host) {
     const h = normalizeHost(host);
     if (!h) return null;
-    if (byDomain.has(h)) return byDomain.get(h);
-    if (base && h.endsWith(`.${base}`)) {
-      const slug = h.slice(0, -(base.length + 1));
-      if (slug && !slug.includes('.')) return bySlug.get(slug) || null;
-    }
-    return null;
+    const direct = activeStore.findTenantByDomain(h);
+    if (isThenable(direct)) return direct.then((t) => t || findByBaseDomain(h));
+    return direct || findByBaseDomain(h);
   }
 
   function findTenantBySlug(slug) {
-    return bySlug.get(String(slug || '').trim().toLowerCase()) || null;
+    return activeStore.findTenantBySlug(String(slug || '').trim().toLowerCase());
   }
 
   /** Register a new tenant (used by the provisioner). Idempotency is the
    * caller's job; duplicate id or slug throws. */
   function registerTenant(tenant) {
     if (!tenant || typeof tenant !== 'object' || !tenant.id) throw new Error('tenant id is required');
-    if (byId.has(tenant.id)) throw new Error(`tenant already exists: ${tenant.id}`);
-    const slug = tenant.slug ? String(tenant.slug).trim().toLowerCase() : '';
-    if (slug && bySlug.has(slug)) throw new Error(`tenant slug already exists: ${slug}`);
-    byId.set(tenant.id, tenant);
-    if (slug) bySlug.set(slug, tenant);
-    for (const d of tenant.domains || []) byDomain.set(String(d).trim().toLowerCase(), tenant);
-    const w = tenant.wallet || {};
-    wallets.set(tenant.id, {
-      allowanceUsd: Number(w.allowanceUsd ?? 0),
-      usedUsd: Number(w.usedUsd ?? 0),
-      reservedUsd: 0,
-      periodEnd: w.periodEnd ?? null,
-    });
-    return tenant;
+    return activeStore.registerTenant(tenant);
   }
 
-  /** Patch a tenant in place (status transitions, dbUrl, plan changes). */
+  /** Patch a tenant (status transitions, dbUrl, plan changes). */
   function updateTenant(tenantId, patch = {}) {
-    const t = byId.get(String(tenantId || ''));
-    if (!t) return null;
-    if (patch.slug !== undefined) {
-      const nextSlug = String(patch.slug || '').trim().toLowerCase();
-      if (nextSlug && nextSlug !== t.slug) {
-        if (bySlug.has(nextSlug)) throw new Error(`tenant slug already exists: ${nextSlug}`);
-        if (t.slug) bySlug.delete(t.slug);
-        t.slug = nextSlug;
-        bySlug.set(nextSlug, t);
-      }
-    }
-    if (patch.domains !== undefined) {
-      for (const d of t.domains || []) byDomain.delete(String(d).trim().toLowerCase());
-      t.domains = Array.isArray(patch.domains) ? patch.domains : [];
-      for (const d of t.domains) byDomain.set(String(d).trim().toLowerCase(), t);
-    }
-    for (const [key, value] of Object.entries(patch)) {
-      if (key === 'slug' || key === 'domains' || key === 'id') continue;
-      t[key] = value;
-    }
-    if (patch.wallet !== undefined) {
-      const w = patch.wallet || {};
-      const prev = wallets.get(t.id) || { reservedUsd: 0 };
-      wallets.set(t.id, {
-        allowanceUsd: Number(w.allowanceUsd ?? prev.allowanceUsd ?? 0),
-        usedUsd: Number(w.usedUsd ?? prev.usedUsd ?? 0),
-        reservedUsd: prev.reservedUsd || 0,
-        periodEnd: w.periodEnd ?? prev.periodEnd ?? null,
-      });
-    }
-    return t;
+    return activeStore.updateTenant(String(tenantId || ''), patch || {});
   }
 
   function getTenant(tenantId) {
-    return byId.get(String(tenantId || '')) || null;
+    return activeStore.getTenant(String(tenantId || ''));
   }
 
-  function remainingOf(tenantId) {
-    const w = wallets.get(tenantId);
+  async function remainingOf(tenantId) {
+    const w = await activeStore.getWallet(tenantId);
     if (!w) return 0;
     return Math.max(0, roundUsd(w.allowanceUsd - w.usedUsd - w.reservedUsd));
   }
 
-  function usageOf(tenantId) {
-    const w = wallets.get(tenantId) || { allowanceUsd: 0, usedUsd: 0, periodEnd: null };
+  async function usageOf(tenantId) {
+    const w = (await activeStore.getWallet(tenantId)) || { allowanceUsd: 0, usedUsd: 0, periodEnd: null };
     return {
       aiUsedUsd: roundUsd(w.usedUsd),
       aiAllowanceUsd: roundUsd(w.allowanceUsd),
@@ -254,6 +201,7 @@ export function createControlPlane({
     return `${payload}.${sig}`;
   }
 
+  /** Sync result for the memory store, Promise for the PG store. */
   function verifyHandoffToken(token) {
     const parts = String(token || '').split('.');
     if (parts.length !== 2) return { ok: false };
@@ -270,10 +218,15 @@ export function createControlPlane({
       return { ok: false };
     }
     if (typeof data.exp !== 'number' || data.exp <= now()) return { ok: false };
-    if (!data.nonce || usedNonces.has(data.nonce)) return { ok: false };
-    if (!byId.has(data.tid)) return { ok: false };
-    usedNonces.add(data.nonce);
-    return { ok: true, tenantId: data.tid, email: data.email.trim().toLowerCase() };
+    if (!data.nonce) return { ok: false };
+    const email = data.email.trim().toLowerCase();
+    // Single-use: the store consumes the nonce atomically and only when the
+    // tenant exists, so a token cannot be replayed or forged for a ghost tenant.
+    const consumed = activeStore.consumeHandoffNonce(String(data.nonce), data.tid);
+    if (isThenable(consumed)) {
+      return consumed.then((ok) => (ok ? { ok: true, tenantId: data.tid, email } : { ok: false }));
+    }
+    return consumed ? { ok: true, tenantId: data.tid, email } : { ok: false };
   }
 
   async function handle(req, res) {
@@ -321,7 +274,7 @@ export function createControlPlane({
         send(405, { ok: false, error: 'method_not_allowed' });
         return;
       }
-      const tenant = findTenantByHost(url.searchParams.get('host'));
+      const tenant = await findTenantByHost(url.searchParams.get('host'));
       if (!tenant) {
         send(404, { ok: false, error: 'unknown_tenant' });
         return;
@@ -341,7 +294,7 @@ export function createControlPlane({
         features: tenant.features || {},
         limits: tenant.limits || {},
         ai: tenant.ai || {},
-        usage: usageOf(tenant.id),
+        usage: await usageOf(tenant.id),
         branding: tenant.branding || {},
         platform: tenant.platform || {},
       });
@@ -350,14 +303,14 @@ export function createControlPlane({
 
     // ── POST /internal/ai/authorize ──────────────────────────────────────
     if (url.pathname === '/internal/ai/authorize') {
-      const tenant = byId.get(String(body.tenantId || ''));
+      const tenant = await activeStore.getTenant(String(body.tenantId || ''));
       if (!tenant) {
         send(404, { allowed: false, error: { message: 'unknown tenant' } });
         return;
       }
       const status = String(tenant.status || 'active');
       if (status === 'suspended' || status === 'archived' || status === 'provisioning') {
-        send(403, { allowed: false, remainingUsd: remainingOf(tenant.id), error: { message: 'tenant is not active' } });
+        send(403, { allowed: false, remainingUsd: await remainingOf(tenant.id), error: { message: 'tenant is not active' } });
         return;
       }
       const requestId = String(body.requestId || '');
@@ -366,9 +319,9 @@ export function createControlPlane({
         return;
       }
       // Idempotent by requestId: a retried authorize returns the same hold.
-      const existing = reservations.get(requestId);
+      const existing = await activeStore.findReservation(requestId);
       if (existing) {
-        send(200, { allowed: true, remainingUsd: remainingOf(tenant.id), reservationId: existing.reservationId });
+        send(200, { allowed: true, remainingUsd: await remainingOf(tenant.id), reservationId: existing.reservationId });
         return;
       }
       const model = typeof body.model === 'string' ? body.model : '';
@@ -379,60 +332,50 @@ export function createControlPlane({
       }
       const estTokens = Math.max(1, Number(body.estTokens) || 1);
       const estimate = Math.max(0.000001, costOf(model, estTokens));
-      const wallet = wallets.get(tenant.id);
-      const available = wallet.allowanceUsd - wallet.usedUsd - wallet.reservedUsd;
-      if (estimate > available + 1e-9) {
+      const hold = await activeStore.authorizeHold({
+        requestId,
+        reservationId: `res_${randomUUID()}`,
+        tenantId: tenant.id,
+        amountUsd: estimate,
+      });
+      if (hold.outcome === 'existing') {
+        send(200, { allowed: true, remainingUsd: await remainingOf(tenant.id), reservationId: hold.reservationId });
+        return;
+      }
+      if (hold.outcome === 'insufficient') {
         send(402, {
           allowed: false,
-          remainingUsd: remainingOf(tenant.id),
+          remainingUsd: hold.remainingUsd,
           reservationId: null,
           error: { message: 'quota exceeded' },
         });
         return;
       }
-      wallet.reservedUsd = roundUsd(wallet.reservedUsd + estimate);
-      const reservationId = `res_${randomUUID()}`;
-      reservations.set(requestId, {
-        reservationId,
-        tenantId: tenant.id,
-        amountUsd: estimate,
-        status: 'held',
-        result: null,
-      });
-      send(200, { allowed: true, remainingUsd: remainingOf(tenant.id), reservationId });
+      send(200, { allowed: true, remainingUsd: hold.remainingUsd, reservationId: hold.reservationId });
       return;
     }
 
     // ── POST /internal/ai/commit ─────────────────────────────────────────
     if (url.pathname === '/internal/ai/commit') {
       const requestId = String(body.requestId || '');
-      const reservation = reservations.get(requestId);
-      if (!reservation) {
-        send(404, { ok: false, error: 'unknown_reservation' });
-        return;
-      }
-      // Idempotent: committing twice returns the first result, charges once.
-      if (reservation.status !== 'held') {
-        send(200, reservation.result);
-        return;
-      }
-      const wallet = wallets.get(reservation.tenantId);
-      wallet.reservedUsd = Math.max(0, roundUsd(wallet.reservedUsd - reservation.amountUsd));
       let chargedUsd = 0;
       if (!body.failed && body.usage && typeof body.usage === 'object') {
         const prompt = Math.max(0, Number(body.usage.promptTokens) || 0);
         const completion = Math.max(0, Number(body.usage.completionTokens) || 0);
         const total = prompt + completion > 0 ? prompt + completion : Math.max(0, Number(body.usage.totalTokens) || 0);
         chargedUsd = costOf(String(body.model || body.usage.model || ''), total);
-        wallet.usedUsd = roundUsd(wallet.usedUsd + chargedUsd);
       }
-      reservation.status = body.failed ? 'released' : 'committed';
-      reservation.result = {
-        ok: true,
-        remainingUsd: remainingOf(reservation.tenantId),
+      // Idempotent: committing twice returns the first result, charges once.
+      const settlement = await activeStore.settleReservation({
+        requestId,
+        failed: Boolean(body.failed),
         chargedUsd,
-      };
-      send(200, reservation.result);
+      });
+      if (settlement.outcome === 'unknown') {
+        send(404, { ok: false, error: 'unknown_reservation' });
+        return;
+      }
+      send(200, settlement.result);
       return;
     }
 
@@ -443,23 +386,14 @@ export function createControlPlane({
         send(400, { ok: false, error: 'events array is required' });
         return;
       }
-      let accepted = 0;
-      for (const event of events) {
-        const key = event && event.idempotencyKey ? String(event.idempotencyKey) : null;
-        if (key) {
-          if (usageKeys.has(key)) continue;
-          usageKeys.add(key);
-        }
-        usageEvents.push(event);
-        accepted += 1;
-      }
+      const accepted = await activeStore.recordUsage(events);
       send(202, { ok: true, accepted });
       return;
     }
 
     // ── POST /internal/handoff/verify ────────────────────────────────────
     if (url.pathname === '/internal/handoff/verify') {
-      const verified = verifyHandoffToken(body.token);
+      const verified = await verifyHandoffToken(body.token);
       if (!verified.ok) {
         send(401, { valid: false, error: 'invalid_token' });
         return;
@@ -474,7 +408,7 @@ export function createControlPlane({
     // flip its status/result. Gated by tenant status, features.sandboxJobs
     // and limits.sandboxMinutes.
     if (url.pathname === '/internal/jobs' && String(req.method || 'GET').toUpperCase() === 'POST') {
-      const tenant = byId.get(String(body.tenantId || ''));
+      const tenant = await activeStore.getTenant(String(body.tenantId || ''));
       if (!tenant) {
         send(404, { ok: false, error: 'unknown_tenant' });
         return;
@@ -499,9 +433,8 @@ export function createControlPlane({
         return;
       }
       // Idempotent submit: the same requestId returns the original job.
-      const existingId = jobsByRequest.get(requestId);
-      if (existingId) {
-        const existing = jobs.get(existingId);
+      const existing = await activeStore.findJobByRequest(requestId);
+      if (existing) {
         send(202, { ok: true, jobId: existing.id, status: existing.status });
         return;
       }
@@ -535,9 +468,9 @@ export function createControlPlane({
         result: null,
         error: null,
       };
-      jobs.set(job.id, job);
-      jobsByRequest.set(requestId, job.id);
-      send(202, { ok: true, jobId: job.id, status: job.status });
+      const created = await activeStore.createJob({ requestId, job, payload: body.payload ?? null });
+      const stored = created.existing || created.job;
+      send(202, { ok: true, jobId: stored.id, status: stored.status });
       return;
     }
 
@@ -545,8 +478,8 @@ export function createControlPlane({
     if (url.pathname === '/internal/jobs' && String(req.method || 'GET').toUpperCase() === 'GET') {
       const jobId = url.searchParams.get('jobId') || '';
       const tenantId = url.searchParams.get('tenantId') || '';
-      const job = jobs.get(jobId);
-      if (!job || (tenantId && job.tenantId !== tenantId)) {
+      const job = await activeStore.getJob(jobId, tenantId);
+      if (!job) {
         send(404, { ok: false, error: 'unknown_job' });
         return;
       }
@@ -561,20 +494,14 @@ export function createControlPlane({
     handle,
     createHandoffToken,
     verifyHandoffToken,
-    // Provisioner surface
+    // Provisioner surface (sync for the memory store, Promise for the PG store)
     registerTenant,
     updateTenant,
     getTenant,
     findTenantBySlug,
     findTenantByHost,
     // Test/diagnostics surface
-    inspect: () => ({
-      wallets: Object.fromEntries([...wallets].map(([id, w]) => [id, { ...w }])),
-      reservations: Object.fromEntries([...reservations].map(([id, r]) => [id, { ...r }])),
-      usageEvents: usageEvents.length,
-      jobs: Object.fromEntries([...jobs].map(([id, j]) => [id, { ...j }])),
-      tenants: Object.fromEntries([...byId].map(([id, t]) => [id, { ...t }])),
-    }),
+    inspect: () => activeStore.inspect(),
   };
 }
 

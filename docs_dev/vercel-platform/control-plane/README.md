@@ -13,6 +13,8 @@ CONTROL_PLANE_DEMO=1 DATABASE_URL=postgres://user:pass@localhost:5432/tenant \
 PORT=4010 node server.mjs
 ```
 
+للتخزين الدائم أضف `CONTROL_PLANE_DATABASE_URL=postgres://user:pass@localhost:5432/control_plane` (قاعدة مستقلة للمنصة، **ليست** قاعدة أي مستأجر) — يُطبَّق المخطط (`cp_*`) تلقائياً عند الإقلاع.
+
 ثم في مشروع التشغيل (بيئة التطوير):
 
 ```
@@ -64,11 +66,15 @@ x-maghz-signature: hex(HMAC-SHA256(serviceToken,
 
 ## الحالة والحدود
 
-- الحالة (المحافظ، الحجوزات، nonces، أحداث الاستخدام، المهام) في الذاكرة — استبدلها بقاعدة بيانات حقيقية في الإنتاج.
-- `authorize` و`commit` و`usage` وإنشاء المهام كلها idempotent حسب `requestId` / `idempotencyKey`.
+- **المخزن (store):** كل الحالة القابلة للتغيير (المستأجرون، المحافظ، الحجوزات، nonces، أحداث الاستخدام، المهام) خلف واجهة مخزن في `store.mjs`:
+  - `createMemoryStore({ tenants })` — متزامن، داخل العملية (الاختبارات والعرض المحلي). الحالة تُفقد عند إعادة التشغيل.
+  - `createPgStore({ pool })` — PostgreSQL عبر `pg.Pool`، معاملات ذرية: حجز الرصيد يستخدم `SELECT … FOR UPDATE` على صف المحفظة، والتكرار (idempotency) يعتمد على قيود `UNIQUE` (`request_id`، `idempotency_key`، `nonce`)، فتبقى الحالة بعد إعادة التشغيل وتكون الطلبات المتزامنة آمنة عبر العمليات. الجداول: `cp_tenants` (البيانات كاملة في `data` jsonb + أعمدة `slug`/`domains` للفهرسة)، `cp_wallets`، `cp_reservations`، `cp_usage_events`، `cp_handoff_nonces`، `cp_jobs` (تحفظ `payload` للمنفّذ). `ensureControlPlaneSchema(pool)` يطبّق DDL idempotent.
+  - `createControlPlane({ store })` يستخدم المخزن المُمرَّر أو ينشئ مخزن الذاكرة من `tenants`. منطق العمل (التسعير، التحقق، HMAC، توقيع handoff) واحد للحالتين، وكل استدعاءات المخزن تُنتظر (`await`)؛ لذلك الدوال المُصدَّرة من المنصة (`findTenantBySlug`/`findTenantByHost`/`getTenant`/`registerTenant`/`updateTenant`/`verifyHandoffToken`) تُرجع القيمة مباشرة مع مخزن الذاكرة و`Promise` مع PostgreSQL (و`provisioner.mjs` ينتظرها في الحالتين).
+- `authorize` و`commit` و`usage` وإنشاء المهام كلها idempotent حسب `requestId` / `idempotencyKey`، في الذاكرة وفي PostgreSQL.
 - المهام (`/internal/jobs`) تتطلب `features.sandboxJobs=true` و`limits.sandboxMinutes > 0`، وتُرفض إذا تجاوز `estMinutes` الاستحقاق (`402`). التنفيذ الفعلي (Sandbox/Workflow) خارج نطاق المرجع — المرجع يسجّل المهمة فقط.
 - الأسعار: `prices` لكل نموذج (دولار لكل 1000 توكن)، والافتراضي `defaultPricePer1kUsd`.
-- اختبار العقد: `api/_lib/managed/platformContract.test.js` يشغّل هذه الخدمة فعلياً مع `platformClient` الحقيقي.
+- اختبار العقد: `api/_lib/managed/platformContract.test.js` يشغّل هذه الخدمة فعلياً مع `platformClient` الحقيقي (مخزن الذاكرة).
+- اختبار المخازن: `api/_lib/managed/controlPlaneStore.test.js` — اختبارات مباشرة لمخزن الذاكرة + 7 اختبارات تكامل على PostgreSQL حقيقي (قاعدة مؤقتة تُنشأ وتُحذف): بقاء المستأجرين والفهارس بعد «إعادة التشغيل»، حجز/تسوية المحفظة عبر نسختين من المنصة، ذرّية الحجوزات المتزامنة (لا يتجاوز الحد)، إزالة تكرار الاستخدام وnonces الـ handoff، المهام، وتزويد كامل عبر `provisioner` (نجاح + فشل + استئناف). يُتخطّى تلقائياً إذا لم يتوفر PostgreSQL.
 
 ## التزويد الآلي (Provisioning Saga)
 
