@@ -300,7 +300,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 151 -> 142 (Phase-92): reversal probes (transaction head +
 // legs, voucher row, legs by reference, returned quantities, REV
 // duplicate probes) migrated to typed RPCs — reversal.ts reaches ZERO.
-const CEILING = 142;
+// Lowered 142 -> 133 (Phase-93): profit-analysis report's nine read
+// groups ride one typed reports handler — ProfitAnalysisReport.tsx
+// reaches ZERO.
+const CEILING = 133;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -327,7 +330,6 @@ const BASELINE: Record<string, number> = {
 
   'src/core/services/postingService.ts': 2,
 
-  'src/modules/reports/ProfitAnalysisReport.tsx': 9,
 
   'src/core/utils/useSettings.ts': 7,
   'src/modules/settings/components/CurrenciesPage.tsx': 6,

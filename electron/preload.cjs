@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('electronDB', {
   // to a fixed SQL statement and reuses the same auth/RBAC surface.
   reports: {
     getDashboardData: (payload) => ipcRenderer.invoke('db:rpc:reports.getDashboardData', { ...payload, sessionToken }),
+    getProfitAnalysis: (payload) => ipcRenderer.invoke('db:rpc:reports.getProfitAnalysis', { ...payload, sessionToken }),
   },
   valuation: {
     getMethod: (payload) => ipcRenderer.invoke('db:rpc:valuation.getMethod', { ...payload, sessionToken }),

@@ -3748,6 +3748,182 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-93: reports.getProfitAnalysis — the profit report's nine
+  // read groups in ONE main-process call, SQL lifted verbatim from
+  // ProfitAnalysisReport.computePeriod; assembly (currency
+  // breakdowns, expense categories, month labels) stays renderer-side.
+  ipcMain.handle('db:rpc:reports.getProfitAnalysis', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      for (const f of ['from', 'to']) {
+        if (!dayRe.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(pool, sql, params);
+      };
+      const params = [companyId, String(p.from), String(p.to)];
+      const revRes = await run(
+        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
+                COUNT(*) AS invoice_count
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL`,
+        params,
+      );
+      if (!revRes.success) return { success: false, error: revRes.error || 'Query failed' };
+      const revCurrRes = await run(
+        `SELECT currency_code, COALESCE(SUM(total_amount - vat_amount), 0) AS amount, COUNT(*) AS inv_count
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
+          GROUP BY currency_code`,
+        params,
+      );
+      if (!revCurrRes.success) return { success: false, error: revCurrRes.error || 'Query failed' };
+      const discountRes = await run(
+        `SELECT COALESCE(SUM(discount_amount), 0) AS discount
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL`,
+        params,
+      );
+      if (!discountRes.success) return { success: false, error: discountRes.error || 'Query failed' };
+      const discountCurrRes = await run(
+        `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
+          GROUP BY currency_code`,
+        params,
+      );
+      if (!discountCurrRes.success) return { success: false, error: discountCurrRes.error || 'Query failed' };
+      const cogsRes = await run(
+        `SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+           FROM sales_invoice_lines sil
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
+        params,
+      );
+      if (!cogsRes.success) return { success: false, error: cogsRes.error || 'Query failed' };
+      const cogsCurrRes = await run(
+        `SELECT si.currency_code, COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS amount
+           FROM sales_invoice_lines sil
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+          GROUP BY si.currency_code`,
+        params,
+      );
+      if (!cogsCurrRes.success) return { success: false, error: cogsCurrRes.error || 'Query failed' };
+      const expenseMovRes = await run(
+        `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS debits, COALESCE(SUM(je.credit), 0) AS credits
+           FROM journal_entries je
+           JOIN transactions t ON t.id = je.transaction_id
+           JOIN accounts a ON a.id = je.account_id
+          WHERE a.company_id = $1
+            AND a.type = 'expense'
+            AND t.status = 'posted' AND t.deleted_at IS NULL
+            AND t.date >= $2
+            AND t.date <= $3
+            AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+          GROUP BY je.account_id`,
+        params,
+      );
+      if (!expenseMovRes.success) return { success: false, error: expenseMovRes.error || 'Query failed' };
+      const productsRes = await run(
+        `SELECT p.id, p.name_ar,
+                COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity)), 0) AS qty_sold,
+                COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cost
+           FROM products p
+           JOIN sales_invoice_lines sil ON sil.product_id = p.id
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE p.company_id = $1
+            AND si.date >= $2
+            AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+          GROUP BY p.id, p.name_ar
+          HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
+          ORDER BY revenue DESC
+          LIMIT 10`,
+        params,
+      );
+      if (!productsRes.success) return { success: false, error: productsRes.error || 'Query failed' };
+      const monthlyRes = await run(
+        `WITH months AS (
+             SELECT to_char(d, 'YYYY-MM') AS ym
+               FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
+           ),
+           rev AS (
+             SELECT to_char(date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS revenue
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
+              GROUP BY 1
+           ),
+           cogs AS (
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           exp AS (
+             SELECT to_char(t.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(je.debit - je.credit), 0) AS exp
+               FROM journal_entries je
+               JOIN transactions t ON t.id = je.transaction_id
+               JOIN accounts a ON a.id = je.account_id
+              WHERE a.company_id = $1
+                AND a.type = 'expense'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
+                AND t.date >= $2
+                AND t.date <= $3
+                AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+              GROUP BY 1
+           )
+           SELECT months.ym,
+                  COALESCE(rev.revenue, 0) AS revenue,
+                  COALESCE(cogs.cogs, 0) AS cogs,
+                  COALESCE(exp.exp, 0) AS exp
+             FROM months
+             LEFT JOIN rev ON rev.ym = months.ym
+             LEFT JOIN cogs ON cogs.ym = months.ym
+             LEFT JOIN exp ON exp.ym = months.ym
+            ORDER BY months.ym`,
+        params,
+      );
+      if (!monthlyRes.success) return { success: false, error: monthlyRes.error || 'Query failed' };
+      return {
+        success: true,
+        data: {
+          revRow: revRes.rows?.[0] || {},
+          revByCurrencyRows: revCurrRes.rows || [],
+          discountRow: discountRes.rows?.[0] || {},
+          discountByCurrencyRows: discountCurrRes.rows || [],
+          cogsRow: cogsRes.rows?.[0] || {},
+          cogsByCurrencyRows: cogsCurrRes.rows || [],
+          expenseMovementRows: expenseMovRes.rows || [],
+          productRows: productsRes.rows || [],
+          monthlyRows: monthlyRes.rows || [],
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   // Phase-90: pos.resolveWalkInCustomer — configured default else the
   // conventional CASH customer, find-or-create in ONE statement (the
   // WHERE NOT EXISTS inside the statement is the race guard, exactly

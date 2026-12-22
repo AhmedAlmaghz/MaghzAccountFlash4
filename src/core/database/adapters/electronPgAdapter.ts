@@ -24,6 +24,7 @@ export interface ElectronDB extends PreloadDB {
   // the main process; the renderer never composes SQL.
   reports?: {
     getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
+    getProfitAnalysis(payload: { from: string; to: string }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
   };
   valuation?: {
     getMethod(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

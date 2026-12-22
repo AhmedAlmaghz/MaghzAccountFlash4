@@ -2962,6 +2962,27 @@ fixed across the deterministic layers:
   typedRpcSurfaceGate + sqlGuardCoverage 24 passed combined. Tool
   count unchanged: 295. Version `1.5.0`.
 
+## 5cp. Phase-93 profit analysis handler — ProfitAnalysisReport.tsx reaches ZERO (2026-12-22)
+
+- **Slice of ProfitAnalysisReport.tsx (9 → 0):** the report's
+  nine read groups (revenue/discount/COGS totals + by-currency
+  breakdowns, expense movements, top products, monthly series)
+  ride ONE typed handler `reports.getProfitAnalysis` on desktop —
+  SQL lifted verbatim from `computePeriod`, session company only,
+  main-side guard on every statement. The renderer restructures
+  around a shared `computeFromRows` tail (hoisted declaration:
+  desktop branch returns through it, fallback queries then return
+  through it too); currency breakdowns, expense categories and
+  month labels stay renderer-side. **`ProfitAnalysisReport.tsx`
+  reaches ZERO desktop-reachable raw statements** (twelfth module
+  file to fully clear). Preload/adapter/e2e parity included.
+  Ceiling 142 → 133.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · `vite build` OK ·
+  desktopRawSqlGate + channelWiringGate + typedRpcSurfaceGate +
+  sqlGuardCoverage 24 passed combined (no component test exists
+  for this report; the gate suite + build cover the wiring). Tool
+  count unchanged: 295. Version `1.6.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

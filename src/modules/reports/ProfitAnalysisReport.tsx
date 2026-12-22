@@ -4,7 +4,7 @@ import { Card, Button, Table, PageHeader } from '@/core/ui/components';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { CurrencyBreakdown } from '@/core/ui/components/CurrencyBreakdown';
 import { useAppStore } from '@/core/store';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { exportReportExcel, exportReportPdf, exportReportHtml, useReportBranding, type ReportColumnDef, type ReportSpec } from '@/core/reports';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, PieChart as RePieChart, Pie, Cell } from 'recharts';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -120,88 +120,226 @@ export const ProfitAnalysisReport: React.FC = () => {
         const range = buildDateRange(from, to, fiscalYearStart);
         const { from: fromD, to: toD } = range;
 
+        // Phase-93: all nine read groups ride ONE typed reports RPC on
+        // desktop (reports.getProfitAnalysis, SQL verbatim main-side);
+        // the fallback issues the same statements. Mapping below the
+        // fetch is shared by both paths.
         // Phase 2 (IAS 21): revenue in BASE currency, cancelled excluded.
         // (Previously: document-currency sums including cancelled invoices.)
-        const revResult = await adapter.query(
-          `SELECT COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue,
-                  COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
-                  COUNT(*) AS invoice_count
-             FROM sales_invoices
-            WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND ${POSTED_SALES}`,
-          [companyId, fromD, toD],
-        );
-        const revRow = (revResult.rows?.[0] || {}) as Record<string, unknown>;
+        let revRow: Record<string, unknown>;
+        let revByCurrencyRows: Record<string, unknown>[];
+        let discountRow: Record<string, unknown>;
+        let discountByCurrencyRows: Record<string, unknown>[];
+        let cogsRow: Record<string, unknown>;
+        let cogsByCurrencyRows: Record<string, unknown>[];
+        let expenseMovementRows: Record<string, unknown>[];
+        let prodsRaw: Record<string, unknown>[];
+        let monthlyRows: Record<string, unknown>[];
+        if (isElectronPg()) {
+          const surface = typeof window !== 'undefined' ? window.electronDB?.reports : undefined;
+          if (!surface?.getProfitAnalysis) throw new Error('RPC unavailable');
+          const res = await surface.getProfitAnalysis({ from: fromD, to: toD });
+          if (!res.success || !res.data) throw new Error(res.error || 'Failed to load profit analysis');
+          const d = res.data;
+          return computeFromRows({
+            revRow: (d.revRow || {}) as Record<string, unknown>,
+            revByCurrencyRows: (d.revByCurrencyRows || []) as Record<string, unknown>[],
+            discountRow: (d.discountRow || {}) as Record<string, unknown>,
+            discountByCurrencyRows: (d.discountByCurrencyRows || []) as Record<string, unknown>[],
+            cogsRow: (d.cogsRow || {}) as Record<string, unknown>,
+            cogsByCurrencyRows: (d.cogsByCurrencyRows || []) as Record<string, unknown>[],
+            expenseMovementRows: (d.expenseMovementRows || []) as Record<string, unknown>[],
+            prodsRaw: (d.productRows || []) as Record<string, unknown>[],
+            monthlyRows: (d.monthlyRows || []) as Record<string, unknown>[],
+          });
+        } else {
+          const revResult = await adapter.query(
+            `SELECT COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue,
+                    COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
+                    COUNT(*) AS invoice_count
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND ${POSTED_SALES}`,
+            [companyId, fromD, toD],
+          );
+          revRow = (revResult.rows?.[0] || {}) as Record<string, unknown>;
+
+          const revByCurrencyResult = await adapter.query(
+            `SELECT currency_code, COALESCE(SUM(total_amount - vat_amount), 0) AS amount, COUNT(*) AS inv_count
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND ${POSTED_SALES}
+              GROUP BY currency_code`,
+            [companyId, fromD, toD],
+          );
+          revByCurrencyRows = (revByCurrencyResult.rows || []) as Record<string, unknown>[];
+
+          // Discount aggregation — stored in sales_invoices.discount_amount (line + header), posted via JE discount legs
+          const discountResult = await adapter.query(
+            `SELECT COALESCE(SUM(discount_amount), 0) AS discount
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND ${POSTED_SALES}`,
+            [companyId, fromD, toD],
+          );
+          discountRow = (discountResult.rows?.[0] || {}) as Record<string, unknown>;
+          const discountByCurrencyResult = await adapter.query(
+            `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND ${POSTED_SALES}
+              GROUP BY currency_code`,
+            [companyId, fromD, toD],
+          );
+          discountByCurrencyRows = (discountByCurrencyResult.rows || []) as Record<string, unknown>[];
+
+          // Phase 1+2: TRUE COGS = posted sale lines at frozen posting-time
+          // cost (base units × unit_cost), in base currency by construction.
+          // (Previously: period purchases masquerading as COGS, in mixed
+          // currencies. Legacy lines with NULL unit_cost contribute 0.)
+          const cogsResult = await adapter.query(
+            `SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
+            [companyId, fromD, toD],
+          );
+          cogsRow = (cogsResult.rows?.[0] || {}) as Record<string, unknown>;
+
+          const cogsByCurrencyResult = await adapter.query(
+            `SELECT si.currency_code, COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS amount
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+              GROUP BY si.currency_code`,
+            [companyId, fromD, toD],
+          );
+          cogsByCurrencyRows = (cogsByCurrencyResult.rows || []) as Record<string, unknown>[];
+
+          const expenseMovementsResult = await adapter.query(
+            `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS debits, COALESCE(SUM(je.credit), 0) AS credits
+               FROM journal_entries je
+               JOIN transactions t ON t.id = je.transaction_id
+               JOIN accounts a ON a.id = je.account_id
+              WHERE a.company_id = $1
+                AND a.type = 'expense'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
+                AND t.date >= $2
+                AND t.date <= $3
+                ${NOT_COGS_ACCOUNT}
+              GROUP BY je.account_id`,
+            [companyId, fromD, toD],
+          );
+          expenseMovementRows = (expenseMovementsResult.rows || []) as Record<string, unknown>[];
+
+          // Phase 1+2: per-product revenue in base + TRUE posted cost from the
+          // frozen line unit_cost (one query, no cross-period purchase proxy).
+          const prodResult = await adapter.query(
+            `SELECT p.id, p.name_ar,
+                    COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS revenue,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity)), 0) AS qty_sold,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cost
+               FROM products p
+               JOIN sales_invoice_lines sil ON sil.product_id = p.id
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE p.company_id = $1
+                AND si.date >= $2
+                AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+              GROUP BY p.id, p.name_ar
+              HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
+              ORDER BY revenue DESC
+              LIMIT 10`,
+            [companyId, fromD, toD],
+          );
+          prodsRaw = (prodResult.rows || []) as Record<string, unknown>[];
+
+          const monthlyResult = await adapter.query(
+            `WITH months AS (
+               SELECT to_char(d, 'YYYY-MM') AS ym
+                 FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
+             ),
+             rev AS (
+               SELECT to_char(date, 'YYYY-MM') AS ym,
+                      COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue
+                 FROM sales_invoices
+                WHERE company_id = $1 AND date >= $2 AND date <= $3
+                  AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
+                GROUP BY 1
+             ),
+             cogs AS (
+               SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                      COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+                 FROM sales_invoice_lines sil
+                 JOIN sales_invoices si ON si.id = sil.invoice_id
+                WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                  AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+                GROUP BY 1
+             ),
+             exp AS (
+               SELECT to_char(t.date, 'YYYY-MM') AS ym,
+                      COALESCE(SUM(je.debit - je.credit), 0) AS exp
+                 FROM journal_entries je
+                 JOIN transactions t ON t.id = je.transaction_id
+                 JOIN accounts a ON a.id = je.account_id
+                WHERE a.company_id = $1
+                  AND a.type = 'expense'
+                  AND t.status = 'posted' AND t.deleted_at IS NULL
+                  AND t.date >= $2
+                  AND t.date <= $3
+                  ${NOT_COGS_ACCOUNT}
+                GROUP BY 1
+             )
+             SELECT months.ym,
+                    COALESCE(rev.revenue, 0) AS revenue,
+                    COALESCE(cogs.cogs, 0) AS cogs,
+                    COALESCE(exp.exp, 0) AS exp
+               FROM months
+               LEFT JOIN rev ON rev.ym = months.ym
+               LEFT JOIN cogs ON cogs.ym = months.ym
+               LEFT JOIN exp ON exp.ym = months.ym
+              ORDER BY months.ym`,
+            [companyId, fromD, toD],
+          );
+          monthlyRows = (monthlyResult.rows || []) as Record<string, unknown>[];
+        }
+        return computeFromRows({ revRow, revByCurrencyRows, discountRow, discountByCurrencyRows, cogsRow, cogsByCurrencyRows, expenseMovementRows, prodsRaw, monthlyRows });
+
+        // Shared assembly for both fetch paths (hoisted declaration —
+        // the desktop branch above returns through this same tail).
+        async function computeFromRows(f: {
+          revRow: Record<string, unknown>;
+          revByCurrencyRows: Record<string, unknown>[];
+          discountRow: Record<string, unknown>;
+          discountByCurrencyRows: Record<string, unknown>[];
+          cogsRow: Record<string, unknown>;
+          cogsByCurrencyRows: Record<string, unknown>[];
+          expenseMovementRows: Record<string, unknown>[];
+          prodsRaw: Record<string, unknown>[];
+          monthlyRows: Record<string, unknown>[];
+        }): Promise<PeriodData> {
+          const { revRow, revByCurrencyRows, discountRow, discountByCurrencyRows, cogsRow, cogsByCurrencyRows, expenseMovementRows, prodsRaw, monthlyRows } = f;
         const totalRevenue = toNumber(revRow.revenue);
-
-        const revByCurrencyResult = await adapter.query(
-          `SELECT currency_code, COALESCE(SUM(total_amount - vat_amount), 0) AS amount, COUNT(*) AS inv_count
-             FROM sales_invoices
-            WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND ${POSTED_SALES}
-            GROUP BY currency_code`,
-          [companyId, fromD, toD],
-        );
         const revBreakdown = buildCurrencyBreakdown(
-          ((revByCurrencyResult.rows || []) as Record<string, unknown>[]).map((r) => ({
+          revByCurrencyRows.map((r) => ({
             code: String(r.currency_code || YER_CODE),
             amount: toNumber(r.amount),
           })),
           activeCurrencies,
         );
-
-        // Discount aggregation — stored in sales_invoices.discount_amount (line + header), posted via JE discount legs
-        const discountResult = await adapter.query(
-          `SELECT COALESCE(SUM(discount_amount), 0) AS discount
-             FROM sales_invoices
-            WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND ${POSTED_SALES}`,
-          [companyId, fromD, toD],
-        );
-        const discountRow = (discountResult.rows?.[0] || {}) as Record<string, unknown>;
         const totalDiscount = toNumber(discountRow.discount);
-        const discountByCurrencyResult = await adapter.query(
-          `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
-             FROM sales_invoices
-            WHERE company_id = $1 AND date >= $2 AND date <= $3
-              AND ${POSTED_SALES}
-            GROUP BY currency_code`,
-          [companyId, fromD, toD],
-        );
         const discountBreakdown = buildCurrencyBreakdown(
-          ((discountByCurrencyResult.rows || []) as Record<string, unknown>[]).map((r) => ({
+          discountByCurrencyRows.map((r) => ({
             code: String(r.currency_code || YER_CODE),
             amount: toNumber(r.amount),
           })),
           activeCurrencies,
         );
-
-        // Phase 1+2: TRUE COGS = posted sale lines at frozen posting-time
-        // cost (base units × unit_cost), in base currency by construction.
-        // (Previously: period purchases masquerading as COGS, in mixed
-        // currencies. Legacy lines with NULL unit_cost contribute 0.)
-        const cogsResult = await adapter.query(
-          `SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
-             FROM sales_invoice_lines sil
-             JOIN sales_invoices si ON si.id = sil.invoice_id
-            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
-          [companyId, fromD, toD],
-        );
-        const cogsRow = (cogsResult.rows?.[0] || {}) as Record<string, unknown>;
         const totalCogs = toNumber(cogsRow.cogs);
-
-        const cogsByCurrencyResult = await adapter.query(
-          `SELECT si.currency_code, COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS amount
-             FROM sales_invoice_lines sil
-             JOIN sales_invoices si ON si.id = sil.invoice_id
-            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
-            GROUP BY si.currency_code`,
-          [companyId, fromD, toD],
-        );
         const cogsBreakdown = buildCurrencyBreakdown(
-          ((cogsByCurrencyResult.rows || []) as Record<string, unknown>[]).map((r) => ({
+          cogsByCurrencyRows.map((r) => ({
             code: String(r.currency_code || YER_CODE),
             amount: toNumber(r.amount),
           })),
@@ -217,22 +355,8 @@ export const ProfitAnalysisReport: React.FC = () => {
         );
         // Exclude COGS account: it's added separately as `totalCogs`.
         const expenseAccs = accounts.filter((a) => a.type === 'expense' && !cogsAccountIds.has(String(a.id || '')));
-        const expenseMovementsResult = await adapter.query(
-          `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS debits, COALESCE(SUM(je.credit), 0) AS credits
-             FROM journal_entries je
-             JOIN transactions t ON t.id = je.transaction_id
-             JOIN accounts a ON a.id = je.account_id
-            WHERE a.company_id = $1
-              AND a.type = 'expense'
-              AND t.status = 'posted' AND t.deleted_at IS NULL
-              AND t.date >= $2
-              AND t.date <= $3
-              ${NOT_COGS_ACCOUNT}
-            GROUP BY je.account_id`,
-          [companyId, fromD, toD],
-        );
         const movementByAccount = new Map<string, { debits: number; credits: number }>();
-        for (const r of (expenseMovementsResult.rows || []) as Record<string, unknown>[]) {
+        for (const r of expenseMovementRows) {
           movementByAccount.set(String(r.account_id), {
             debits: toNumber(r.debits),
             credits: toNumber(r.credits),
@@ -257,27 +381,6 @@ export const ProfitAnalysisReport: React.FC = () => {
           e.percent = totalExp > 0 ? Math.round((e.amount / totalExp) * 100) : 0;
         });
 
-        // Phase 1+2: per-product revenue in base + TRUE posted cost from the
-        // frozen line unit_cost (one query, no cross-period purchase proxy).
-        const prodResult = await adapter.query(
-          `SELECT p.id, p.name_ar,
-                  COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS revenue,
-                  COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity)), 0) AS qty_sold,
-                  COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cost
-             FROM products p
-             JOIN sales_invoice_lines sil ON sil.product_id = p.id
-             JOIN sales_invoices si ON si.id = sil.invoice_id
-            WHERE p.company_id = $1
-              AND si.date >= $2
-              AND si.date <= $3
-              AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
-            GROUP BY p.id, p.name_ar
-            HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
-            ORDER BY revenue DESC
-            LIMIT 10`,
-          [companyId, fromD, toD],
-        );
-        const prodsRaw = (prodResult.rows || []) as Record<string, unknown>[];
         const products: ProductProfit[] = prodsRaw.map((p) => {
           const revenue = toNumber(p.revenue);
           const cost = toNumber(p.cost);
@@ -291,54 +394,6 @@ export const ProfitAnalysisReport: React.FC = () => {
           };
         });
 
-        const monthlyResult = await adapter.query(
-          `WITH months AS (
-             SELECT to_char(d, 'YYYY-MM') AS ym
-               FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
-           ),
-           rev AS (
-             SELECT to_char(date, 'YYYY-MM') AS ym,
-                    COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue
-               FROM sales_invoices
-              WHERE company_id = $1 AND date >= $2 AND date <= $3
-                AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
-              GROUP BY 1
-           ),
-           cogs AS (
-             SELECT to_char(si.date, 'YYYY-MM') AS ym,
-                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
-               FROM sales_invoice_lines sil
-               JOIN sales_invoices si ON si.id = sil.invoice_id
-              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
-                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
-              GROUP BY 1
-           ),
-           exp AS (
-             SELECT to_char(t.date, 'YYYY-MM') AS ym,
-                    COALESCE(SUM(je.debit - je.credit), 0) AS exp
-               FROM journal_entries je
-               JOIN transactions t ON t.id = je.transaction_id
-               JOIN accounts a ON a.id = je.account_id
-              WHERE a.company_id = $1
-                AND a.type = 'expense'
-                AND t.status = 'posted' AND t.deleted_at IS NULL
-                AND t.date >= $2
-                AND t.date <= $3
-                ${NOT_COGS_ACCOUNT}
-              GROUP BY 1
-           )
-           SELECT months.ym,
-                  COALESCE(rev.revenue, 0) AS revenue,
-                  COALESCE(cogs.cogs, 0) AS cogs,
-                  COALESCE(exp.exp, 0) AS exp
-             FROM months
-             LEFT JOIN rev ON rev.ym = months.ym
-             LEFT JOIN cogs ON cogs.ym = months.ym
-             LEFT JOIN exp ON exp.ym = months.ym
-            ORDER BY months.ym`,
-          [companyId, fromD, toD],
-        );
-        const monthlyRows = (monthlyResult.rows || []) as Record<string, unknown>[];
         const monthlyProfit = monthlyRows.map((r) => {
           const revenue = toNumber(r.revenue);
           const cogs = toNumber(r.cogs);
@@ -368,6 +423,7 @@ export const ProfitAnalysisReport: React.FC = () => {
           discountBreakdown,
           cogsBreakdown,
         };
+        }
       };
 
       const current = await computePeriod(fromDate || undefined, toDate || undefined);
