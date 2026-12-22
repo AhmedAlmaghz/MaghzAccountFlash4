@@ -94,6 +94,7 @@ export function createControlPlane({
 
   const base = String(baseDomain || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
   const byId = new Map(tenants.map((t) => [t.id, t]));
+  const bySlug = new Map(tenants.filter((t) => t.slug).map((t) => [t.slug, t]));
   const byDomain = new Map();
   for (const t of tenants) {
     for (const d of t.domains || []) byDomain.set(String(d).trim().toLowerCase(), t);
@@ -127,9 +128,72 @@ export function createControlPlane({
     if (byDomain.has(h)) return byDomain.get(h);
     if (base && h.endsWith(`.${base}`)) {
       const slug = h.slice(0, -(base.length + 1));
-      if (slug && !slug.includes('.')) return tenants.find((t) => t.slug === slug) || null;
+      if (slug && !slug.includes('.')) return bySlug.get(slug) || null;
     }
     return null;
+  }
+
+  function findTenantBySlug(slug) {
+    return bySlug.get(String(slug || '').trim().toLowerCase()) || null;
+  }
+
+  /** Register a new tenant (used by the provisioner). Idempotency is the
+   * caller's job; duplicate id or slug throws. */
+  function registerTenant(tenant) {
+    if (!tenant || typeof tenant !== 'object' || !tenant.id) throw new Error('tenant id is required');
+    if (byId.has(tenant.id)) throw new Error(`tenant already exists: ${tenant.id}`);
+    const slug = tenant.slug ? String(tenant.slug).trim().toLowerCase() : '';
+    if (slug && bySlug.has(slug)) throw new Error(`tenant slug already exists: ${slug}`);
+    byId.set(tenant.id, tenant);
+    if (slug) bySlug.set(slug, tenant);
+    for (const d of tenant.domains || []) byDomain.set(String(d).trim().toLowerCase(), tenant);
+    const w = tenant.wallet || {};
+    wallets.set(tenant.id, {
+      allowanceUsd: Number(w.allowanceUsd ?? 0),
+      usedUsd: Number(w.usedUsd ?? 0),
+      reservedUsd: 0,
+      periodEnd: w.periodEnd ?? null,
+    });
+    return tenant;
+  }
+
+  /** Patch a tenant in place (status transitions, dbUrl, plan changes). */
+  function updateTenant(tenantId, patch = {}) {
+    const t = byId.get(String(tenantId || ''));
+    if (!t) return null;
+    if (patch.slug !== undefined) {
+      const nextSlug = String(patch.slug || '').trim().toLowerCase();
+      if (nextSlug && nextSlug !== t.slug) {
+        if (bySlug.has(nextSlug)) throw new Error(`tenant slug already exists: ${nextSlug}`);
+        if (t.slug) bySlug.delete(t.slug);
+        t.slug = nextSlug;
+        bySlug.set(nextSlug, t);
+      }
+    }
+    if (patch.domains !== undefined) {
+      for (const d of t.domains || []) byDomain.delete(String(d).trim().toLowerCase());
+      t.domains = Array.isArray(patch.domains) ? patch.domains : [];
+      for (const d of t.domains) byDomain.set(String(d).trim().toLowerCase(), t);
+    }
+    for (const [key, value] of Object.entries(patch)) {
+      if (key === 'slug' || key === 'domains' || key === 'id') continue;
+      t[key] = value;
+    }
+    if (patch.wallet !== undefined) {
+      const w = patch.wallet || {};
+      const prev = wallets.get(t.id) || { reservedUsd: 0 };
+      wallets.set(t.id, {
+        allowanceUsd: Number(w.allowanceUsd ?? prev.allowanceUsd ?? 0),
+        usedUsd: Number(w.usedUsd ?? prev.usedUsd ?? 0),
+        reservedUsd: prev.reservedUsd || 0,
+        periodEnd: w.periodEnd ?? prev.periodEnd ?? null,
+      });
+    }
+    return t;
+  }
+
+  function getTenant(tenantId) {
+    return byId.get(String(tenantId || '')) || null;
   }
 
   function remainingOf(tenantId) {
@@ -497,12 +561,19 @@ export function createControlPlane({
     handle,
     createHandoffToken,
     verifyHandoffToken,
+    // Provisioner surface
+    registerTenant,
+    updateTenant,
+    getTenant,
+    findTenantBySlug,
+    findTenantByHost,
     // Test/diagnostics surface
     inspect: () => ({
       wallets: Object.fromEntries([...wallets].map(([id, w]) => [id, { ...w }])),
       reservations: Object.fromEntries([...reservations].map(([id, r]) => [id, { ...r }])),
       usageEvents: usageEvents.length,
       jobs: Object.fromEntries([...jobs].map(([id, j]) => [id, { ...j }])),
+      tenants: Object.fromEntries([...byId].map(([id, t]) => [id, { ...t }])),
     }),
   };
 }

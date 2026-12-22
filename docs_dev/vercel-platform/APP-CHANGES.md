@@ -597,12 +597,14 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 | **المهام الخلفية `/api/jobs`** | `api/_lib/managed/jobs.js` (+ `jobs.d.ts`)، `api/jobs.ts`، `vercel.json`، `jobs.test.js` | `POST /api/jobs` `{ kind, payload?, estMinutes?, requestId? }` يتحقق من الجلسة (JWT مربوط بقاعدة المستأجر)، حالة المستأجر (423/410/403)، `features.sandboxJobs === true` (وإلا `403 sandbox-disabled`)، الصلاحية حسب النوع (`ai-batch→ai.use`، `excel-import→inventory.create`، `report-export→reports.export`)، و`limits.sandboxMinutes` (وإلا `403 plan-limit-reached`)، ثم يستدعي المنصة ويعيد `202 { jobId, status }`. `GET /api/jobs?jobId=` يعيد حالة المهمة لمستأجرها فقط. المستأجر/المستخدم/الشركة تُؤخذ من الخادم لا من الجسم. |
 | **عقد المنصة للمهام** | `docs_dev/vercel-platform/control-plane/controlPlane.mjs`، `platformClient.js` | `POST /internal/jobs` (idempotent بـ `requestId`، رفض تجاوز الاستحقاق 402، حد حجم الحمولة 32KB → 413) و`GET /internal/jobs?jobId=&tenantId=` (404 لمستأجر آخر). |
 | **اختبار تكامل حقيقي** | `api/_lib/managed/relay.integration.test.js` | يشغّل Relay الحقيقي على PostgreSQL محلي بقاعدة مؤقتة تُنشأ وتُحذف تلقائياً: دخول PBKDF2 حقيقي → JWT → استعلامات/معاملات فعلية، عزل التوكن بين قواعد البيانات، حدود المستخدمين/الشركات على SQL حقيقي مع القفل، القراءة فقط للموقوف، 410/423، وحظر migrate/bootstrap/reset. يُتخطّى تلقائياً إذا لم يتوفر PostgreSQL. |
+| **مرجع التزويد الآلي** | `docs_dev/vercel-platform/control-plane/provisioner.mjs`، `provisioner.test.js` | تنفيذ خطوات STUDY §6.2 بمحوّلات قابلة للحقن (Neon/Vercel/الترحيلات/الإشعار): الخطط المشتركة تنشئ قاعدة + ترحيلات + تسجيل فقط، والمخصصة تضيف مشروع Vercel + متغيرات بيئة (بلا `DATABASE_URL`) + نطاق + نشر بانتظار `READY` + ميزانية AI. Idempotent بالبحث بالاسم، تعويض عكسي عند الفشل (يحذف ما أنشأه التشغيل فقط)، استئناف المستأجر `failed`، دمج الطلبات المتزامنة، وإخفاء الأسرار من سجلات التشغيل. أُضيفت لمرجع المنصة `registerTenant/updateTenant/getTenant/findTenantBySlug/findTenantByHost`. |
 | **تحديث اختبار العقد والبوابة** | `platformContract.test.js` (23 اختباراً)، `managed.static.test.ts` (28 تأكيداً) | تغطية `/internal/jobs` في العقد، وتثبيت حدود الخطة وبوابة المهام في البوابة الثابتة. |
 
 ### 18.4 التحقق المُجرى
 
 - `npx vitest run api/_lib/managed src/core/runtime src/modules/ai/jev src/modules/auth/handoff.test.ts src/core/i18n/translate.test.ts` — كل الملفات تمر، بما فيها:
   - `platformContract.test.js` — 23 اختباراً (سياق، محفظة، استخدام، handoff، توقيع، مهام).
+  - `provisioner.test.js` — 13 اختباراً (تخطيط مشترك/مخصص، استئناف، تعويض، مهلة نشر، تزامن).
   - `relay.integration.test.js` — 8 اختبارات على PostgreSQL حقيقي.
   - `jobs.test.js` — 13 اختباراً؛ `limits.test.js` — 8 اختبارات؛ `relayHandler.managed.test.js` — 16 اختباراً.
   - `managed.static.test.ts` — 28 تأكيداً ثابتاً.
@@ -615,6 +617,6 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 ### 18.5 ما تبقّى
 
 1. **تنفيذ المهام فعلياً**: `/api/jobs` يسجّل المهمة في المنصة فقط؛ التنفيذ (Vercel Sandbox / Workflow) وواجهة تقدّم المهام في التطبيق مؤجّلان حتى تحديد أول نوع مهمة (استيراد Excel ضخم / دفعات AI طويلة / تقارير مجدولة).
-2. **منصة التحكم الحقيقية**: استبدال الحالة في الذاكرة بقاعدة بيانات (محافظ، حجوزات، أحداث استخدام، مهام)، وربط التزويد الآلي (Vercel API + Neon) بنفس العقد.
+2. **منصة التحكم الحقيقية**: استبدال الحالة في الذاكرة بقاعدة بيانات (محافظ، حجوزات، أحداث استخدام، مهام، مستأجرون)، وتنفيذ محوّلي `neon` و`vercel` الحقيقيين فوق Neon API و`@vercel/sdk` خلف واجهة المحوّلات الموثّقة في `control-plane/README.md` (المرجع الحالي يغطي التدفق كاملاً بمحوّلات وهمية).
 3. **تعدد المناطق** وتوسيع حدود الخطة (مثل `limits.branches`) عند الحاجة.
 4. **الترحيل إلى الإنتاج**: رفع الفرع، ضبط متغيرات البيئة على مشروع التشغيل (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN`، `MANAGED_BASE_DOMAIN`، `VERCEL_OIDC_TOKEN`، `JEV_PLATFORM_KEY`، `MAGHZ_RELAY_SECRET`)، ونشر مشروع منصة التحكم المنفصل.

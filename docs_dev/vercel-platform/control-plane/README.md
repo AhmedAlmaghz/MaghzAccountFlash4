@@ -69,3 +69,48 @@ x-maghz-signature: hex(HMAC-SHA256(serviceToken,
 - المهام (`/internal/jobs`) تتطلب `features.sandboxJobs=true` و`limits.sandboxMinutes > 0`، وتُرفض إذا تجاوز `estMinutes` الاستحقاق (`402`). التنفيذ الفعلي (Sandbox/Workflow) خارج نطاق المرجع — المرجع يسجّل المهمة فقط.
 - الأسعار: `prices` لكل نموذج (دولار لكل 1000 توكن)، والافتراضي `defaultPricePer1kUsd`.
 - اختبار العقد: `api/_lib/managed/platformContract.test.js` يشغّل هذه الخدمة فعلياً مع `platformClient` الحقيقي.
+
+## التزويد الآلي (Provisioning Saga)
+
+`provisioner.mjs` ينفّذ خطوات STUDY.md §6.2 مع محوّلات (adapters) تُمرَّر من الخارج — لا شبكة هنا:
+
+```js
+import { createControlPlane } from './controlPlane.mjs';
+import { createProvisioner } from './provisioner.mjs';
+
+const plane = createControlPlane({ tenants: [], serviceToken, signingSecret, baseDomain: 'maghz.app' });
+const provisioner = createProvisioner({
+  plane,
+  neon: neonAdapter,        // findProjectByName / createProject / deleteProject
+  vercel: vercelAdapter,    // findProjectByName / createProject / setEnv / addDomain / createDeployment / getDeployment / setAiBudget / deleteProject
+  migrate: async ({ databaseUrl, slug, adminEmail, companyName }) => { /* ترحيلات Drizzle + بذور */ },
+  notify: async ({ tenant, adminEmail }) => { /* بريد/Webhook */ },
+  baseDomain: 'maghz.app',
+  platformUrl: 'https://platform.maghz.app',
+  serviceToken,             // PLATFORM_SERVICE_TOKEN
+  relaySecret,              // MAGHZ_RELAY_SECRET (32+ حرفاً)
+});
+
+const result = await provisioner.provisionTenant({
+  slug: 'acme', companyName: 'Acme Trading', adminEmail: 'owner@acme.test',
+  plan: { id: 'business', name: 'Business', dedicated: true, aiAllowanceUsd: 50, limits, features, ai },
+});
+```
+
+**واجهة المحوّلات (تكفي لتنفيذها فوق `@vercel/sdk` وNeon API):**
+
+| المحوّل | الدوال المطلوبة |
+|---------|------------------|
+| `neon` | `findProjectByName(name)`، `createProject({ name, region }) → { id, databaseUrl }`، `deleteProject(id)` |
+| `vercel` | `findProjectByName(name)`، `createProject({ name, framework }) → { id, name }`، `setEnv(projectId, { key, value, type, target })`، `addDomain(projectId, domain)`، `createDeployment({ projectId, target }) → { id, readyState }`، `getDeployment(id)`، `setAiBudget({ projectId, limitUsd, refreshPeriod })`، `deleteProject(id)` |
+| `migrate` | `async ({ databaseUrl, tenantId, slug, adminEmail, companyName })` — يشغّل ملفات الترحيل المُجمّعة + بذور المدير |
+| `notify` | `async ({ tenant, adminEmail })` (اختياري) |
+
+**السلوك:**
+
+- **الخطط المشتركة** (`plan.dedicated !== true`): قاعدة بيانات + ترحيلات + تسجيل المستأجر فقط — يخدمها الـ Runtime المشترك عبر النطاق الشامل `*.baseDomain`، ولا تُنشأ مشاريع Vercel.
+- **الخطط المخصصة** (`dedicated: true`): تضيف مشروع Vercel (`maghz-<slug>`)، حقن متغيرات البيئة (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN` و`MAGHZ_RELAY_SECRET` كـ `sensitive`، `MANAGED_BASE_DOMAIN`، `TENANT_ID`/`TENANT_SLUG` — **ولا يُحقن `DATABASE_URL` أبداً** لأن الـ Runtime يحلّ قاعدة البيانات من المنصة)، إضافة النطاق، النشر مع الانتظار حتى `READY` (مهلة قابلة للضبط)، وميزانية AI للمشروع.
+- **Idempotency:** البحث بالاسم `maghz-<slug>` قبل الإنشاء، والاستئناف من مستأجر حالته `failed`، وطلب متزامن لنفس الـ slug يشترك في تشغيل واحد. المستأجر النشط يعيد `alreadyActive`.
+- **التعويض:** عند الفشل تُحذف الموارد التي أنشأها **هذا** التشغيل فقط بترتيب عكسي (مشروع Vercel ثم قاعدة Neon)، وتُسجَّل الحالة `failed` مع الخطوة والرسالة في `run`.
+- **الأسرار:** تفاصيل التشغيل (`run.steps`) لا تحتوي أي سر — الرابط مُخفى (`postgres://***@host/db`) وقيم المتغيرات لا تُسجَّل (المفاتيح فقط).
+- اختبار المرجع: `api/_lib/managed/provisioner.test.js` (13 اختباراً بمحوّلات وهمية: الخطتان، الاستئناف، التعويض، المهلة، التزامن).
