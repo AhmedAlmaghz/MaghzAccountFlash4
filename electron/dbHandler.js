@@ -3955,6 +3955,42 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-95: core.setDefaultCurrency — clear-then-set in ONE
+  // transaction (the renderer issued two sequential statements; a
+  // crash between them left the company with no default currency).
+  ipcMain.handle('db:rpc:core.setDefaultCurrency', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!UUID_RE.test(String(payload?.id || ''))) return { success: false, error: 'id must be a uuid' };
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const cleared = await run('UPDATE currencies SET is_default = false WHERE company_id = $1', [companyId]);
+      if (!cleared.success) throw new Error(cleared.error || 'Query failed');
+      const set = await run('UPDATE currencies SET is_default = true WHERE id = $1 AND company_id = $2', [String(payload.id), companyId]);
+      if (!set.success) throw new Error(set.error || 'Query failed');
+      await client.query('COMMIT');
+      began = false;
+      return { success: true };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   // Phase-90: pos.resolveWalkInCustomer — configured default else the
   // conventional CASH customer, find-or-create in ONE statement (the
   // WHERE NOT EXISTS inside the statement is the race guard, exactly
@@ -7024,6 +7060,27 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         String(p.id),
         session.user.companyId,
       ],
+    }),
+  });
+
+  // Phase-95: every currency of the session company incl. inactive
+  // rows (core.getCurrencies filters active-only for pickers; the
+  // settings page lists all).
+  registerRpc('core.getAllCurrencies', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: 'SELECT * FROM currencies WHERE company_id = $1',
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('core.deleteCurrency', {
+    permission: 'settings.edit',
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: 'DELETE FROM currencies WHERE id = $1 AND company_id = $2',
+      params: [String(p.id), session.user.companyId],
     }),
   });
 

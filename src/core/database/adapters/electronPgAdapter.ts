@@ -459,6 +459,9 @@ export interface ElectronDB extends PreloadDB {
     // and audit user_id from the session; the renderer payload carries only
     // the editable fields.
     getCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAllCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteCurrency(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    setDefaultCurrency(payload: { id: string }): Promise<{ success: boolean; error?: string }>;
     createCurrency(payload: { code: string; name: string; symbol?: string | null; exchangeRate?: number; isDefault?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateCurrency(payload: { id: string; code?: string | null; name?: string | null; symbol?: string | null; exchangeRate?: number | null; isDefault?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getVatSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

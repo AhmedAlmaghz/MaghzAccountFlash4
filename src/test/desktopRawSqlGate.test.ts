@@ -305,7 +305,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // reaches ZERO.
 // Lowered 133 -> 126 (Phase-94): app-settings reads ride one typed
 // core handler — useSettings.ts reaches ZERO.
-const CEILING = 126;
+// Lowered 126 -> 120 (Phase-95): currency settings page reads/writes
+// (list incl. inactive, create/update, atomic set-default, delete)
+// migrated to typed core RPCs — CurrenciesPage.tsx reaches ZERO.
+const CEILING = 120;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -333,7 +336,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/modules/settings/components/CurrenciesPage.tsx': 6,
   'src/modules/settings/components/VatSettingsPage.tsx': 6,
   'src/core/backup/backupService.ts': 6,
   'src/core/analytics/queryEngine.ts': 4,

@@ -3006,6 +3006,26 @@ fixed across the deterministic layers:
   sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
   Version `1.7.0`.
 
+## 5cr. Phase-95 currency settings migrated — CurrenciesPage.tsx reaches ZERO (2026-12-22)
+
+- **Slice of CurrenciesPage.tsx (6 → 0):** list (incl. inactive
+  rows — `core.getCurrencies` is active-only for pickers) →
+  `core.getAllCurrencies`; create/update →
+  `core.createCurrency`/`core.updateCurrency` (session company +
+  `settings.edit` main-side); delete → `core.deleteCurrency`;
+  set-default → transactional handler `core.setDefaultCurrency`
+  (clear-then-set in ONE transaction — the renderer issued two
+  sequential statements). The `: React.FC` annotation is dropped
+  so the component itself is a scanner head covering the loader
+  (the annotation blocked the declaration pattern). Audit logging
+  stays renderer-side. **`CurrenciesPage.tsx` reaches ZERO
+  desktop-reachable raw statements** (fourteenth module file to
+  fully clear). Ceiling 126 → 120.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · `vite build` OK ·
+  desktopRawSqlGate + channelWiringGate + typedRpcSurfaceGate +
+  sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
+  Version `1.8.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
