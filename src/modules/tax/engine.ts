@@ -24,10 +24,6 @@ function taxRpc(): NonNullable<NonNullable<Window['electronDB']>['tax']> | null 
   return (typeof window !== 'undefined' && window.electronDB?.tax) || null;
 }
 
-function rpcPath(provided?: Queryable): boolean {
-  return !provided && isElectronPg() && taxRpc() !== null;
-}
-
 export const TAX_COUNTRY_KEY = 'tax.country_code';
 export const TAX_TIMEZONE_KEY = 'tax.timezone';
 
@@ -40,21 +36,9 @@ export interface CompanyTaxContext {
 
 /** Load the company's tax context (settings keys; safe YE fallback). */
 export async function getCompanyTaxContext(companyId: string, db?: Queryable): Promise<CompanyTaxContext> {
-  let countryCode = DEFAULT_COUNTRY_CODE;
-  let timezone = '';
-  try {
-    let rows: Record<string, unknown>[] = [];
-    if (rpcPath(db)) {
-      const res = (await taxRpc()!.getContext({ keys: [TAX_COUNTRY_KEY, TAX_TIMEZONE_KEY] })) as RpcEnvelope;
-      if (res.success) rows = res.rows || [];
-    } else {
-      const adapter = db || ((await getDbAdapter()) as Queryable);
-      const res = await adapter.query<{ key: string; value: string }>(
-        `SELECT key, value FROM settings WHERE company_id = $1 AND key IN ($2, $3)`,
-        [companyId, TAX_COUNTRY_KEY, TAX_TIMEZONE_KEY]
-      );
-      if (res.success) rows = (res.rows || []) as Record<string, unknown>[];
-    }
+  const finish = (rows: Record<string, unknown>[]): CompanyTaxContext => {
+    let countryCode = DEFAULT_COUNTRY_CODE;
+    let timezone = '';
     for (const r of rows) {
       if (String(r.key) === TAX_COUNTRY_KEY && String(r.value || '').trim()) {
         countryCode = String(r.value).trim().toUpperCase();
@@ -63,11 +47,25 @@ export async function getCompanyTaxContext(companyId: string, db?: Queryable): P
         timezone = String(r.value).trim();
       }
     }
+    const profile = getCountryProfile(countryCode);
+    return { companyId, countryCode: profile.countryCode, timezone: timezone || profile.timezone, profile };
+  };
+  try {
+    // Phase-89: guard inlined (was rpcPath()) so the gate credits it.
+    if (!db && isElectronPg() && taxRpc()) {
+      const res = (await taxRpc()!.getContext({ keys: [TAX_COUNTRY_KEY, TAX_TIMEZONE_KEY] })) as RpcEnvelope;
+      return finish(res.success ? (res.rows || []) : []);
+    }
+    const adapter = db || ((await getDbAdapter()) as Queryable);
+    const res = await adapter.query<{ key: string; value: string }>(
+      `SELECT key, value FROM settings WHERE company_id = $1 AND key IN ($2, $3)`,
+      [companyId, TAX_COUNTRY_KEY, TAX_TIMEZONE_KEY]
+    );
+    return finish(res.success ? ((res.rows || []) as Record<string, unknown>[]) : []);
   } catch {
     /* settings read must never crash posting */
+    return finish([]);
   }
-  const profile = getCountryProfile(countryCode);
-  return { companyId, countryCode: profile.countryCode, timezone: timezone || profile.timezone, profile };
 }
 
 /** Persist country + timezone (settings upsert). */
@@ -83,7 +81,7 @@ export async function setCompanyTaxContext(
       { key: TAX_COUNTRY_KEY, value: profile.countryCode },
       { key: TAX_TIMEZONE_KEY, value: timezone || profile.timezone },
     ];
-    if (rpcPath(db)) {
+    if (!db && isElectronPg() && taxRpc()) {
       const res = (await taxRpc()!.setContext({ entries })) as RpcEnvelope;
       if (!res.success) return { success: false, error: res.error };
       return { success: true };
@@ -155,26 +153,7 @@ export async function assertPeriodOpen(
     error,
   });
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return blocked('Posting date is required');
-  try {
-    let rows: Record<string, unknown>[] = [];
-    let failure: string | undefined;
-    if (rpcPath(db)) {
-      const res = (await taxRpc()!.findPeriod({ date: day })) as RpcEnvelope;
-      if (!res.success) failure = res.error;
-      else rows = res.rows || [];
-    } else {
-      const adapter = db || ((await getDbAdapter()) as Queryable);
-      const res = await adapter.query(
-        `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
-           FROM tax_periods
-          WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
-          ORDER BY CASE WHEN status IN ('closed', 'filed') THEN 0 WHEN status = 'open' THEN 2 ELSE 1 END,
-                   end_date DESC LIMIT 1`,
-        [companyId, day]
-      );
-      if (!res.success) failure = res.error;
-      else rows = (res.rows || []) as Record<string, unknown>[];
-    }
+  const finish = (rows: Record<string, unknown>[], failure?: string): { open: true } | { open: false; period: TaxPeriod; error?: string } => {
     if (failure) return blocked(failure || 'Tax period lookup failed');
     const row = rows[0];
     if (!row) return { open: true };
@@ -198,6 +177,24 @@ export async function assertPeriodOpen(
     }
     if (status !== 'open') return blocked('Unknown tax period status');
     return { open: true };
+  };
+  try {
+    // Phase-89: guard inlined so the gate credits the desktop RPC path.
+    if (!db && isElectronPg() && taxRpc()) {
+      const res = (await taxRpc()!.findPeriod({ date: day })) as RpcEnvelope;
+      if (!res.success) return blocked(res.error || 'Tax period lookup failed');
+      return finish(res.rows || [], undefined);
+    }
+    const adapter = db || ((await getDbAdapter()) as Queryable);
+    const res = await adapter.query(
+      `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
+           FROM tax_periods
+          WHERE company_id = $1::uuid AND start_date <= $2::date AND end_date >= $2::date
+          ORDER BY CASE WHEN status IN ('closed', 'filed') THEN 0 WHEN status = 'open' THEN 2 ELSE 1 END,
+                   end_date DESC LIMIT 1`,
+      [companyId, day]
+    );
+    return finish(res.success ? ((res.rows || []) as Record<string, unknown>[]) : [], res.success ? undefined : res.error);
   } catch (error) {
     return blocked(error instanceof Error ? error.message : 'Tax period lookup failed');
   }
@@ -232,7 +229,7 @@ export async function openTaxPeriod(
     }
     if (end < start) return { success: false, error: 'endDate must be on or after startDate' };
     let id: string | undefined;
-    if (rpcPath(db)) {
+    if (!db && isElectronPg() && taxRpc()) {
       const res = (await taxRpc()!.openPeriod({
         countryCode: input.countryCode,
         periodType: input.periodType,
@@ -240,8 +237,9 @@ export async function openTaxPeriod(
         endDate: end,
       })) as RpcEnvelope;
       if (!res.success) return { success: false, error: res.error };
-      id = res.rows?.[0] ? String(res.rows[0].id) : undefined;
-    } else {
+      return { success: true, id: res.rows?.[0] ? String(res.rows[0].id) : undefined };
+    }
+    {
       const adapter = db || ((await getDbAdapter()) as Queryable);
       const overlap = await adapter.query(
         `SELECT id FROM tax_periods
@@ -274,7 +272,7 @@ export async function setTaxPeriodStatus(
   db?: Queryable
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    if (rpcPath(db)) {
+    if (!db && isElectronPg() && taxRpc()) {
       const res = (await taxRpc()!.setPeriodStatus({ periodId, status })) as RpcEnvelope;
       if (!res.success) return { success: false, error: res.error };
       return { success: true };
@@ -322,22 +320,7 @@ export async function setTaxPeriodStatus(
 /** List tax periods (newest first). */
 export async function listTaxPeriods(companyId: string, db?: Queryable): Promise<TaxPeriod[]> {
   try {
-    let rows: Record<string, unknown>[] = [];
-    if (rpcPath(db)) {
-      const res = (await taxRpc()!.listPeriods({})) as RpcEnvelope;
-      if (!res.success) return [];
-      rows = res.rows || [];
-    } else {
-      const adapter = db || ((await getDbAdapter()) as Queryable);
-      const res = await adapter.query(
-        `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
-           FROM tax_periods WHERE company_id = $1::uuid ORDER BY end_date DESC`,
-        [companyId]
-      );
-      if (!res.success) return [];
-      rows = (res.rows || []) as Record<string, unknown>[];
-    }
-    return rows.map((r) => ({
+    const finish = (rows: Record<string, unknown>[]): TaxPeriod[] => rows.map((r) => ({
       id: String(r.id),
       companyId: String(r.company_id),
       countryCode: String(r.country_code || ''),
@@ -347,6 +330,20 @@ export async function listTaxPeriods(companyId: string, db?: Queryable): Promise
       status: String(r.status || 'open') as TaxPeriod['status'],
       filedAt: r.filed_at ? String(r.filed_at) : null,
     }));
+    // Phase-89: guard inlined so the gate credits the desktop RPC path.
+    if (!db && isElectronPg() && taxRpc()) {
+      const res = (await taxRpc()!.listPeriods({})) as RpcEnvelope;
+      if (!res.success) return [];
+      return finish(res.rows || []);
+    }
+    const adapter = db || ((await getDbAdapter()) as Queryable);
+    const res = await adapter.query(
+      `SELECT id, company_id, country_code, period_type, start_date, end_date, status, filed_at
+         FROM tax_periods WHERE company_id = $1::uuid ORDER BY end_date DESC`,
+      [companyId]
+    );
+    if (!res.success) return [];
+    return finish((res.rows || []) as Record<string, unknown>[]);
   } catch {
     return [];
   }
@@ -379,32 +376,8 @@ export async function computeVatReturn(
     }
     // Output VAT net of return reversals: returns debit the same account.
     // Both accounts in one grouped statement — the fallback issued two.
-    let legRows: Record<string, unknown>[] = [];
-    if (rpcPath(db)) {
-      const res = (await taxRpc()!.vatLegs({
-        outputAccountId: outId,
-        inputAccountId: inId,
-        startDate: period.startDate,
-        endDate: period.endDate,
-      })) as RpcEnvelope;
-      if (!res.success) throw new Error(res.error || 'VAT return query failed');
-      legRows = res.rows || [];
-    } else {
-      const adapter = db || ((await getDbAdapter()) as Queryable);
-      const res = await adapter.query(
-        `SELECT je.account_id, COALESCE(SUM(je.credit), 0) AS cr, COALESCE(SUM(je.debit), 0) AS dr,
-                COUNT(*)::int AS cnt
-           FROM journal_entries je
-           JOIN transactions t ON t.id = je.transaction_id
-          WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
-            AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
-            AND t.reference NOT LIKE 'VATSET-%'
-          GROUP BY je.account_id`,
-        [companyId, outId, inId, period.startDate, period.endDate]
-      );
-      if (!res.success) throw new Error(res.error || 'VAT return query failed');
-      legRows = (res.rows || []) as Record<string, unknown>[];
-    }
+    // Phase-89: guard inlined; finish() is the shared tail.
+    const finish = async (legRows: Record<string, unknown>[]) => {
     const legOf = (accountId: string) =>
       legRows.find((r) => String(r.account_id) === String(accountId)) || {};
     const outRow = legOf(outId);
@@ -435,6 +408,31 @@ export async function computeVatReturn(
         inputLegs: Number(inRow.cnt) || 0,
       },
     };
+    };
+    if (!db && isElectronPg() && taxRpc()) {
+      const res = (await taxRpc()!.vatLegs({
+        outputAccountId: outId,
+        inputAccountId: inId,
+        startDate: period.startDate,
+        endDate: period.endDate,
+      })) as RpcEnvelope;
+      if (!res.success) throw new Error(res.error || 'VAT return query failed');
+      return finish(res.rows || []);
+    }
+    const adapter = db || ((await getDbAdapter()) as Queryable);
+    const res = await adapter.query(
+      `SELECT je.account_id, COALESCE(SUM(je.credit), 0) AS cr, COALESCE(SUM(je.debit), 0) AS dr,
+              COUNT(*)::int AS cnt
+         FROM journal_entries je
+         JOIN transactions t ON t.id = je.transaction_id
+        WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
+          AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
+          AND t.reference NOT LIKE 'VATSET-%'
+        GROUP BY je.account_id`,
+      [companyId, outId, inId, period.startDate, period.endDate]
+    );
+    if (!res.success) throw new Error(res.error || 'VAT return query failed');
+    return finish((res.rows || []) as Record<string, unknown>[]);
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -530,14 +528,23 @@ export async function postVatSettlement(
     if (offset < 0.005) {
       return { success: true, data: { ...base, direction: 'none', amount: base.amount } };
     }
-    const adapter = db || ((await getDbAdapter()) as Queryable);
-    const dup = await adapter.query(
-      `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-      [companyId, reference]
-    );
-    if (!dup.success) return { success: false, error: dup.error };
-    if (dup.rows?.length) {
-      return { success: true, data: { ...base, alreadyPosted: true } };
+    // Phase-89: duplicate probe via accounting.txByReference on desktop.
+    if (!db && isElectronPg() && (typeof window !== 'undefined' ? window.electronDB?.accounting?.txByReference : undefined)) {
+      const res = (await window.electronDB!.accounting!.txByReference!({ reference })) as RpcEnvelope;
+      if (!res.success) return { success: false, error: res.error };
+      if (res.rows?.length) {
+        return { success: true, data: { ...base, alreadyPosted: true } };
+      }
+    } else {
+      const adapter = db || ((await getDbAdapter()) as Queryable);
+      const dup = await adapter.query(
+        `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+        [companyId, reference]
+      );
+      if (!dup.success) return { success: false, error: dup.error };
+      if (dup.rows?.length) {
+        return { success: true, data: { ...base, alreadyPosted: true } };
+      }
     }
     const { getDefaultAccountId } = await import('@/core/utils/journalEntryGenerator');
     const [outId, inId] = await Promise.all([

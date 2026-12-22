@@ -54,12 +54,21 @@ async function postShiftDifferenceJe(
     const diff = Math.round((Number(difference) || 0) * 100) / 100;
     if (Math.abs(diff) < 0.005) return { success: true, jeReference: null };
     const jeReference = `POS-DIFF-${String(shiftId).slice(0, 8).toUpperCase()}`;
-    const dup = await adapter.query(
-      `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
-      [companyId, jeReference]
-    );
-    if (!dup.success) return { success: false, jeReference: null, error: dup.error };
-    if (dup.rows?.length) return { success: true, jeReference };
+    // Phase-90: idempotency probe via accounting.txByReference on desktop.
+    if (isElectronPg()) {
+      const surface = typeof window !== 'undefined' ? window.electronDB?.accounting : undefined;
+      if (!surface?.txByReference) return { success: false, jeReference: null, error: 'RPC unavailable' };
+      const res = await surface.txByReference({ reference: jeReference });
+      if (!res.success) return { success: false, jeReference: null, error: res.error };
+      if (res.rows?.length) return { success: true, jeReference };
+    } else {
+      const dup = await adapter.query(
+        `SELECT id FROM transactions WHERE company_id = $1::uuid AND reference = $2 LIMIT 1`,
+        [companyId, jeReference]
+      );
+      if (!dup.success) return { success: false, jeReference: null, error: dup.error };
+      if (dup.rows?.length) return { success: true, jeReference };
+    }
     let boxAccount: string | null = null;
     if (cashBoxId) {
       boxAccount = await getCashBoxGLAccountId(companyId, cashBoxId);
@@ -106,6 +115,16 @@ async function resolveWalkInCustomer(
   adapter: DbAdapter
 ): Promise<{ success: boolean; customerId?: string; error?: string }> {
   try {
+    // Phase-90: typed find-or-create on desktop (same precedence:
+    // configured live default wins, else the CASH customer).
+    if (isElectronPg()) {
+      const surface = typeof window !== 'undefined' ? window.electronDB?.pos : undefined;
+      if (!surface?.resolveWalkInCustomer) return { success: false, error: 'RPC unavailable' };
+      const res = await surface.resolveWalkInCustomer({});
+      if (!res.success) return { success: false, error: res.error };
+      const cid = res.rows?.[0]?.customer_id ?? res.rows?.[0]?.id;
+      return cid ? { success: true, customerId: String(cid) } : { success: false, error: 'عيّن عميل النقدية الافتراضي من إعدادات نقاط البيع' };
+    }
     const setting = await adapter.query(
       `SELECT value FROM settings WHERE company_id = $1::uuid AND key = 'pos.defaultWalkInCustomerId'`,
       [companyId]
@@ -483,12 +502,22 @@ export const posApi = {
       }
       // Heal: an already-closed shift whose difference never got its JE
       // (earlier JE failure) posts it now instead of erroring.
-      const cur = await adapter.query(
-        `SELECT id, status, cash_box_id, expected_amount, difference FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid`,
-        [shiftId, companyId]
-      );
-      if (!cur.success) return { success: false, error: cur.error };
-      const curRow = cur.rows?.[0] as Record<string, unknown> | undefined;
+      // Phase-90: shift snapshot via typed RPC on desktop.
+      let curRow: Record<string, unknown> | undefined;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.pos : undefined;
+        if (!surface?.getShiftForClose) return { success: false, error: 'RPC unavailable' };
+        const r = await surface.getShiftForClose({ id: shiftId });
+        if (!r.success) return { success: false, error: r.error };
+        curRow = r.rows?.[0] as Record<string, unknown> | undefined;
+      } else {
+        const cur = await adapter.query(
+          `SELECT id, status, cash_box_id, expected_amount, difference FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid`,
+          [shiftId, companyId]
+        );
+        if (!cur.success) return { success: false, error: cur.error };
+        curRow = cur.rows?.[0] as Record<string, unknown> | undefined;
+      }
       if (curRow && String(curRow.status) === 'closed') {
         const healed = await postShiftDifferenceJe(
           adapter, companyId, shiftId,
@@ -682,11 +711,21 @@ export const posApi = {
       const adapter = await getDbAdapter();
 
       // The shift must be open and owned by the company (and the cashier).
-      const shiftRes = await adapter.query(
-        'SELECT id, cash_box_id, status, user_id FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3',
-        [input.shiftId, input.companyId, 'open']
-      );
-      if (!shiftRes.success || !shiftRes.rows?.[0]) {
+      // Phase-90: open-shift probe via typed RPC on desktop.
+      let shiftRow: Record<string, unknown> | undefined;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.pos : undefined;
+        if (!surface?.getOpenShiftForCheckout) return { success: false, error: 'RPC unavailable' };
+        const r = await surface.getOpenShiftForCheckout({ id: input.shiftId });
+        shiftRow = r.success ? (r.rows?.[0] as Record<string, unknown> | undefined) : undefined;
+      } else {
+        const shiftRes = await adapter.query(
+          'SELECT id, cash_box_id, status, user_id FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3',
+          [input.shiftId, input.companyId, 'open']
+        );
+        shiftRow = shiftRes.success && shiftRes.rows?.[0] ? (shiftRes.rows[0] as Record<string, unknown>) : undefined;
+      }
+      if (!shiftRow) {
         return { success: false, error: 'No open shift for this checkout — open a shift first.' };
       }
 

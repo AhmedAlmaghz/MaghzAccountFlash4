@@ -3748,6 +3748,360 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }
   });
 
+  // Phase-93: reports.getProfitAnalysis — the profit report's nine
+  // read groups in ONE main-process call, SQL lifted verbatim from
+  // ProfitAnalysisReport.computePeriod; assembly (currency
+  // breakdowns, expense categories, month labels) stays renderer-side.
+  ipcMain.handle('db:rpc:reports.getProfitAnalysis', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = session.user.companyId;
+    try {
+      const dayRe = /^\d{4}-\d{2}-\d{2}$/;
+      for (const f of ['from', 'to']) {
+        if (!dayRe.test(String(p[f] || ''))) throw new Error(`${f} must be YYYY-MM-DD`);
+      }
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(pool, sql, params);
+      };
+      const params = [companyId, String(p.from), String(p.to)];
+      const revRes = await run(
+        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
+                COUNT(*) AS invoice_count
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL`,
+        params,
+      );
+      if (!revRes.success) return { success: false, error: revRes.error || 'Query failed' };
+      const revCurrRes = await run(
+        `SELECT currency_code, COALESCE(SUM(total_amount - vat_amount), 0) AS amount, COUNT(*) AS inv_count
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
+          GROUP BY currency_code`,
+        params,
+      );
+      if (!revCurrRes.success) return { success: false, error: revCurrRes.error || 'Query failed' };
+      const discountRes = await run(
+        `SELECT COALESCE(SUM(discount_amount), 0) AS discount
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL`,
+        params,
+      );
+      if (!discountRes.success) return { success: false, error: discountRes.error || 'Query failed' };
+      const discountCurrRes = await run(
+        `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
+           FROM sales_invoices
+          WHERE company_id = $1 AND date >= $2 AND date <= $3
+            AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
+          GROUP BY currency_code`,
+        params,
+      );
+      if (!discountCurrRes.success) return { success: false, error: discountCurrRes.error || 'Query failed' };
+      const cogsRes = await run(
+        `SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+           FROM sales_invoice_lines sil
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
+        params,
+      );
+      if (!cogsRes.success) return { success: false, error: cogsRes.error || 'Query failed' };
+      const cogsCurrRes = await run(
+        `SELECT si.currency_code, COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS amount
+           FROM sales_invoice_lines sil
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+          GROUP BY si.currency_code`,
+        params,
+      );
+      if (!cogsCurrRes.success) return { success: false, error: cogsCurrRes.error || 'Query failed' };
+      const expenseMovRes = await run(
+        `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS debits, COALESCE(SUM(je.credit), 0) AS credits
+           FROM journal_entries je
+           JOIN transactions t ON t.id = je.transaction_id
+           JOIN accounts a ON a.id = je.account_id
+          WHERE a.company_id = $1
+            AND a.type = 'expense'
+            AND t.status = 'posted' AND t.deleted_at IS NULL
+            AND t.date >= $2
+            AND t.date <= $3
+            AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+          GROUP BY je.account_id`,
+        params,
+      );
+      if (!expenseMovRes.success) return { success: false, error: expenseMovRes.error || 'Query failed' };
+      const productsRes = await run(
+        `SELECT p.id, p.name_ar,
+                COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS revenue,
+                COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity)), 0) AS qty_sold,
+                COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cost
+           FROM products p
+           JOIN sales_invoice_lines sil ON sil.product_id = p.id
+           JOIN sales_invoices si ON si.id = sil.invoice_id
+          WHERE p.company_id = $1
+            AND si.date >= $2
+            AND si.date <= $3
+            AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+          GROUP BY p.id, p.name_ar
+          HAVING SUM(COALESCE(sil.base_currency_line_total, sil.line_total)) > 0
+          ORDER BY revenue DESC
+          LIMIT 10`,
+        params,
+      );
+      if (!productsRes.success) return { success: false, error: productsRes.error || 'Query failed' };
+      const monthlyRes = await run(
+        `WITH months AS (
+             SELECT to_char(d, 'YYYY-MM') AS ym
+               FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
+           ),
+           rev AS (
+             SELECT to_char(date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS revenue
+               FROM sales_invoices
+              WHERE company_id = $1 AND date >= $2 AND date <= $3
+                AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
+              GROUP BY 1
+           ),
+           cogs AS (
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           exp AS (
+             SELECT to_char(t.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(je.debit - je.credit), 0) AS exp
+               FROM journal_entries je
+               JOIN transactions t ON t.id = je.transaction_id
+               JOIN accounts a ON a.id = je.account_id
+              WHERE a.company_id = $1
+                AND a.type = 'expense'
+                AND t.status = 'posted' AND t.deleted_at IS NULL
+                AND t.date >= $2
+                AND t.date <= $3
+                AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+              GROUP BY 1
+           )
+           SELECT months.ym,
+                  COALESCE(rev.revenue, 0) AS revenue,
+                  COALESCE(cogs.cogs, 0) AS cogs,
+                  COALESCE(exp.exp, 0) AS exp
+             FROM months
+             LEFT JOIN rev ON rev.ym = months.ym
+             LEFT JOIN cogs ON cogs.ym = months.ym
+             LEFT JOIN exp ON exp.ym = months.ym
+            ORDER BY months.ym`,
+        params,
+      );
+      if (!monthlyRes.success) return { success: false, error: monthlyRes.error || 'Query failed' };
+      return {
+        success: true,
+        data: {
+          revRow: revRes.rows?.[0] || {},
+          revByCurrencyRows: revCurrRes.rows || [],
+          discountRow: discountRes.rows?.[0] || {},
+          discountByCurrencyRows: discountCurrRes.rows || [],
+          cogsRow: cogsRes.rows?.[0] || {},
+          cogsByCurrencyRows: cogsCurrRes.rows || [],
+          expenseMovementRows: expenseMovRes.rows || [],
+          productRows: productsRes.rows || [],
+          monthlyRows: monthlyRes.rows || [],
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Phase-94: core.getAppSettings — the seven read groups behind
+  // useSettings.readSettings in ONE call, SQL lifted verbatim;
+  // per-group failures degrade to empty rows exactly like the
+  // renderer's per-query success checks did.
+  ipcMain.handle('db:rpc:core.getAppSettings', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const companyId = session.user.companyId;
+    try {
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        const res = await execQuery(pool, sql, params);
+        return res && res.success ? res.rows || [] : [];
+      };
+      const taxCountryRows = await run(`SELECT key, value FROM settings WHERE company_id = $1 AND key = 'tax.country_code' LIMIT 1`, [companyId]);
+      const vatRows = await run(`SELECT vat_rate FROM vat_settings WHERE company_id = $1 AND is_active = true LIMIT 1`, [companyId]);
+      const currencyRows = await run(`SELECT is_default, code FROM currencies WHERE company_id = $1 AND is_active = true`, [companyId]);
+      const defaultAccountRows = await run(`SELECT function_key, account_id FROM default_accounts WHERE company_id = $1`, [companyId]);
+      const branchRows = await run(`SELECT id FROM branches WHERE company_id = $1 AND is_active = true ORDER BY created_at ASC LIMIT 1`, [companyId]);
+      const companyRows = await run(`SELECT date_format, decimal_places, calendar, fiscal_year_start FROM companies WHERE id = $1 LIMIT 1`, [companyId]);
+      const invoiceSettingRows = await run(`SELECT key, value FROM settings WHERE company_id = $1 AND key IN ('invoice.showDiscount', 'invoice.showVat', 'documents.showReference')`, [companyId]);
+      return {
+        success: true,
+        data: { taxCountryRows, vatRows, currencyRows, defaultAccountRows, branchRows, companyRows, invoiceSettingRows },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Phase-95: core.setDefaultCurrency — clear-then-set in ONE
+  // transaction (the renderer issued two sequential statements; a
+  // crash between them left the company with no default currency).
+  ipcMain.handle('db:rpc:core.setDefaultCurrency', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!UUID_RE.test(String(payload?.id || ''))) return { success: false, error: 'id must be a uuid' };
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const cleared = await run('UPDATE currencies SET is_default = false WHERE company_id = $1', [companyId]);
+      if (!cleared.success) throw new Error(cleared.error || 'Query failed');
+      const set = await run('UPDATE currencies SET is_default = true WHERE id = $1 AND company_id = $2', [String(payload.id), companyId]);
+      if (!set.success) throw new Error(set.error || 'Query failed');
+      await client.query('COMMIT');
+      began = false;
+      return { success: true };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
+  // Phase-98: analytics.execute — the query engine's three built
+  // statements (count/detail/totals) executed main-side. The SQL is
+  // composed renderer-side by buildAnalyticsQueries from the
+  // catalog whitelist (identifiers validated, values bound), so the
+  // handler re-checks the tenant invariant (params[0] === session
+  // company on every statement) and runs each statement through
+  // the same guard + authorization the renderer's raw channel
+  // applies — no new trust for renderer-composed SQL.
+  ipcMain.handle('db:rpc:analytics.execute', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const companyId = String(session.user.companyId);
+    try {
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(pool, sql, params);
+      };
+      const checkTenant = (params) => {
+        if (!Array.isArray(params) || String(params[0] ?? '') !== companyId) {
+          throw new Error('Cross-company access denied');
+        }
+      };
+      checkTenant(p.countParams);
+      checkTenant(p.detailParams);
+      if (p.totalsSql) checkTenant(p.totalsParams);
+      const countRes = await run(String(p.countSql || ''), p.countParams);
+      if (!countRes.success) return { success: false, error: countRes.error || 'Query failed' };
+      const detailRes = await run(String(p.detailSql || ''), p.detailParams);
+      if (!detailRes.success) return { success: false, error: detailRes.error || 'Query failed' };
+      let totalsRow = {};
+      if (p.totalsSql) {
+        const totalsRes = await run(String(p.totalsSql), p.totalsParams);
+        if (!totalsRes.success) return { success: false, error: totalsRes.error || 'Query failed' };
+        totalsRow = totalsRes.rows?.[0] || {};
+      }
+      return {
+        success: true,
+        data: {
+          rows: detailRes.rows || [],
+          totalCount: Number(countRes.rows?.[0]?.__total ?? 0) || 0,
+          totalsRow,
+        },
+      };
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  // Phase-90: pos.resolveWalkInCustomer — configured default else the
+  // conventional CASH customer, find-or-create in ONE statement (the
+  // WHERE NOT EXISTS inside the statement is the race guard, exactly
+  // as the renderer composed it). Session company only.
+  ipcMain.handle('db:rpc:pos.resolveWalkInCustomer', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload?.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    const companyId = session.user.companyId;
+    let client;
+    let began = false;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      began = true;
+      const run = async (sql, params) => {
+        if (!isSqlAllowed(sql)) throw new Error('SQL operation not permitted');
+        assertSqlAuthorized(session, sql, params, { rawSql: true });
+        return execQuery(client, sql, params);
+      };
+      const setting = await run(
+        `SELECT value FROM settings WHERE company_id = $1::uuid AND key = 'pos.defaultWalkInCustomerId'`,
+        [companyId],
+      );
+      const configured = setting.success ? String((setting.rows?.[0] && setting.rows[0].value) || '').trim() : '';
+      if (configured && UUID_RE.test(configured)) {
+        const live = await run(
+          `SELECT id FROM customers WHERE id = $1::uuid AND company_id = $2::uuid AND is_active = true`,
+          [configured, companyId],
+        );
+        if (live.success && live.rows?.[0]) {
+          await client.query('COMMIT');
+          began = false;
+          return { success: true, rows: [{ id: String(live.rows[0].id), customer_id: String(live.rows[0].id) }] };
+        }
+      }
+      const ensured = await run(
+        `WITH sel AS (SELECT id FROM customers WHERE company_id = $1::uuid AND code = 'CASH' LIMIT 1),
+              ins AS (INSERT INTO customers (company_id, code, name, is_active)
+                      SELECT $1::uuid, 'CASH', 'عملاء النقدية', true
+                       WHERE NOT EXISTS (SELECT 1 FROM sel)
+                       RETURNING id)
+         SELECT id FROM ins UNION ALL SELECT id FROM sel LIMIT 1`,
+        [companyId],
+      );
+      await client.query('COMMIT');
+      began = false;
+      if (!ensured.success) return { success: false, error: ensured.error };
+      if (ensured.rows?.[0]) {
+        return { success: true, rows: [{ id: String(ensured.rows[0].id), customer_id: String(ensured.rows[0].id) }] };
+      }
+      return { success: false, error: 'عيّن عميل النقدية الافتراضي من إعدادات نقاط البيع' };
+    } catch (err) {
+      if (began) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
+      return { success: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      client?.release();
+    }
+  });
+
   ipcMain.handle('db:rpc:accounting.createReceiptVoucher', async (event, payload = {}) => {
     const session = getSession(event.sender.id, payload?.sessionToken);
     if (!session) return { success: false, error: 'Authentication required' };
@@ -6502,6 +6856,36 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-92: reversal probes — voucher row (kind picks the table from
+  // a whitelist, never caller SQL) and posted legs by JE reference.
+  registerRpc('accounting.getVoucherById', {
+    paramCount: 2,
+    validate: (p) => {
+      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
+      if (p.kind !== 'receipt' && p.kind !== 'payment') throw new Error('kind must be receipt or payment');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT * FROM ${p.kind === 'payment' ? 'payment_vouchers' : 'receipt_vouchers'} WHERE id = $1::uuid AND company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('accounting.getLegsByReference', {
+    paramCount: 2,
+    validate: (p) => {
+      const r = String(p.reference || '');
+      if (!r || r.length > 200) throw new Error('reference must be a short string');
+    },
+    compose: (p, session) => ({
+      sql: `SELECT je.account_id, je.debit, je.credit, je.memo
+              FROM journal_entries je
+              JOIN transactions t ON t.id = je.transaction_id
+             WHERE t.company_id = $1::uuid AND t.reference = $2 AND t.status = 'posted'
+             ORDER BY je.id`,
+      params: [session.user.companyId, String(p.reference || '')],
+    }),
+  });
+
   registerRpc('accounting.clsLegs', {
     paramCount: 3,
     compose: (p, session) => ({
@@ -6729,6 +7113,27 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-95: every currency of the session company incl. inactive
+  // rows (core.getCurrencies filters active-only for pickers; the
+  // settings page lists all).
+  registerRpc('core.getAllCurrencies', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: 'SELECT * FROM currencies WHERE company_id = $1',
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('core.deleteCurrency', {
+    permission: 'settings.edit',
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: 'DELETE FROM currencies WHERE id = $1 AND company_id = $2',
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   // core.getVatSettings
   registerRpc('core.getVatSettings', {
     paramCount: 1,
@@ -6756,6 +7161,60 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         String(p.id),
         session.user.companyId,
       ],
+    }),
+  });
+
+  // Phase-96: VAT settings page rows (core.getVatSettings is the
+  // single-row picker read; the page lists/creates/updates/deletes).
+  registerRpc('core.getAllVatSettings', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: 'SELECT * FROM vat_settings WHERE company_id = $1',
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('core.updateVatSettingRow', {
+    permission: 'settings.edit',
+    paramCount: 6,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `UPDATE vat_settings SET name = $1, vat_rate = $2, account_id = $3, is_active = $4, updated_at = NOW() WHERE id = $5 AND company_id = $6`,
+      params: [
+        p.name ?? null,
+        p.rate ?? null,
+        p.accountId ?? null,
+        p.isActive ?? null,
+        String(p.id),
+        session.user.companyId,
+      ],
+    }),
+  });
+
+  registerRpc('core.insertVatSettingRow', {
+    permission: 'settings.edit',
+    paramCount: 6,
+    validate: (p) => { if (!p.name) throw new Error('name required'); },
+    compose: (p, session) => ({
+      sql: `INSERT INTO vat_settings (id, company_id, name, vat_rate, account_id, is_active, updated_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+      params: [
+        randomUUID(),
+        session.user.companyId,
+        String(p.name),
+        p.rate ?? null,
+        p.accountId ?? null,
+        p.isActive ?? null,
+      ],
+    }),
+  });
+
+  registerRpc('core.deleteVatSetting', {
+    permission: 'settings.edit',
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: 'DELETE FROM vat_settings WHERE id = $1 AND company_id = $2',
+      params: [String(p.id), session.user.companyId],
     }),
   });
 
@@ -9737,6 +10196,159 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-90: POS shift snapshots for close/checkout guards.
+  registerRpc('pos.getShiftForClose', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT id, status, cash_box_id, expected_amount, difference FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid`,
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
+  registerRpc('pos.getOpenShiftForCheckout', {
+    paramCount: 3,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT id, cash_box_id, status, user_id FROM pos_shifts WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3`,
+      params: [String(p.id), session.user.companyId, 'open'],
+    }),
+  });
+
+  // Phase-91: valuation reads (settings method, product costs, FIFO
+  // layers, stock balances, richest warehouse, opening layers).
+  registerRpc('valuation.getMethod', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT value FROM settings WHERE company_id = $1 AND key = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.key || 'inventory.valuation_method')],
+    }),
+  });
+
+  registerRpc('valuation.setMethod', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.key || typeof p.key !== 'string') throw new Error('key required');
+      if (!p.value || typeof p.value !== 'string') throw new Error('value required');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO settings (company_id, key, value, category)
+            VALUES ($1::uuid, $2, $3, 'inventory')
+            ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      params: [session.user.companyId, String(p.key), String(p.value)],
+    }),
+  });
+
+  registerRpc('valuation.getProductCosts', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT id, COALESCE(cost_price, 0) AS cost_price, standard_cost, COALESCE(name_ar, '') AS name_ar
+                FROM products WHERE company_id = $1 AND id IN (${placeholders})`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getOldestLayerCosts', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT DISTINCT ON (product_id) product_id, unit_cost
+                FROM inventory_layers
+               WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
+               ORDER BY product_id, received_date ASC, created_at ASC`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getOpenLayers', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT id, product_id, qty_remaining, unit_cost
+                FROM inventory_layers
+               WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
+               ORDER BY product_id, received_date ASC, created_at ASC`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getFirstWarehouse', {
+    paramCount: 1,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at LIMIT 1`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('valuation.getRichestWarehouse', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(
+               (SELECT warehouse_id FROM stock WHERE product_id = $2::uuid AND company_id = $1::uuid ORDER BY quantity DESC LIMIT 1),
+               (SELECT id FROM warehouses WHERE company_id = $1::uuid ORDER BY created_at LIMIT 1)
+             ) AS warehouse_id`,
+      params: [session.user.companyId, String(p.productId)],
+    }),
+  });
+
+  registerRpc('valuation.getStockBalances', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT product_id, COALESCE(SUM(quantity), 0) AS q FROM stock
+               WHERE company_id = $1 AND product_id IN (${placeholders}) GROUP BY product_id`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.ensureOpeningLayers', {
+    paramCount: 2,
+    validate: (p) => { if (!p.asOfDate || typeof p.asOfDate !== 'string') throw new Error('asOfDate required'); },
+    compose: (p, session) => ({
+      sql: `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref)
+            SELECT s.company_id, s.product_id, s.warehouse_id, s.quantity, COALESCE(NULLIF(p.cost_price, 0), 0), $2::date, 'OPENING-METHOD-CHANGE'
+              FROM stock s
+              JOIN products p ON p.id = s.product_id
+             WHERE s.company_id = $1::uuid AND s.quantity > 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM inventory_layers l
+                  WHERE l.company_id = s.company_id AND l.product_id = s.product_id
+               )
+            RETURNING id`,
+      params: [session.user.companyId, String(p.asOfDate)],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({
@@ -10836,6 +11448,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // Phase-92: posted returned base quantities per product for an
+  // invoice (reversal remainder computation).
+  registerRpc('sales.getReturnedQuantities', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT srl.product_id, COALESCE(SUM(COALESCE(NULLIF(srl.base_quantity, 0), srl.quantity)), 0) AS qty
+              FROM sales_return_lines srl
+              JOIN sales_returns sr ON sr.id = srl.return_id
+             WHERE sr.invoice_id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = 'posted'
+             GROUP BY srl.product_id`,
+      params: [String(p.invoiceId), session.user.companyId],
+    }),
+  });
+
   // sales.createReturn
   registerRpc('sales.createReturn', {
     compose: (p, session) => {
@@ -11429,6 +12056,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     validate: (p) => {
       if (!p.id) throw new Error('id required');
     },
+  });
+
+  // Phase-92: posted returned base quantities per product for an
+  // invoice (reversal remainder computation).
+  registerRpc('purchases.getReturnedQuantities', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.invoiceId || ''))) throw new Error('invoiceId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT prl.product_id, COALESCE(SUM(COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity)), 0) AS qty
+              FROM purchase_return_lines prl
+              JOIN purchase_returns pr ON pr.id = prl.return_id
+             WHERE pr.invoice_id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = 'posted'
+             GROUP BY prl.product_id`,
+      params: [String(p.invoiceId), session.user.companyId],
+    }),
   });
 
   // Dashboard KPIs in ONE row (the fallback issues four parallel aggregates;

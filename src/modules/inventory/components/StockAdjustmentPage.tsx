@@ -18,6 +18,7 @@ import { useTranslation } from '@/core/i18n/useTranslation';
 import { logAudit } from '@/core/utils/auditLogger';
 import { useToastStore } from '@/core/store/toastStore';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { useDocumentSequence } from '@/core/utils/useDocumentSequence';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { toDateString } from '@/core/utils/mapPgRow';
@@ -245,9 +246,8 @@ ${adjustment.reason ? `<p><b>${escapeHtml(t('inventory.reason'))}:</b> ${escapeH
   <div><span>${escapeHtml(t('inventory.adjustment.totalDifference'))}</span><b>${totals.difference > 0 ? '+' : ''}${formatNumber(totals.difference)}</b></div>
   <div><span>${escapeHtml(t('inventory.adjustment.netVariance'))}</span><b>${formatCurrency(totals.netVarianceValue)}</b></div>
 </div>
-<script>window.print()</script></body></html>`;
-  const w = window.open('', '_blank');
-  if (w) { w.document.write(html); w.document.close(); }
+</body></html>`;
+  printHtmlDocument(html, `stock-adjustment-${adjustment.adjustmentNumber || adjustment.id}.pdf`);
 }
 
 export const StockAdjustmentPage: React.FC = () => {
@@ -701,9 +701,8 @@ export const StockAdjustmentPage: React.FC = () => {
 <style>body{font-family:'Cairo',sans-serif;padding:24px;color:#1e293b}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#4f46e5;color:#fff;padding:10px 12px;border:1px solid #4f46e5}td{border:1px solid #e2e8f0;padding:8px 12px}tr:nth-child(even){background:#f8fafc}.header{text-align:center;margin-bottom:16px}.header h1{font-size:18px;font-weight:700;color:#4f46e5}</style>
 </head><body><div class="header"><h1>${t('inventory.adjustments')}</h1><p>${activeCompany?.name || ''}</p></div>
 <table><thead><tr><th>${t('inventory.date')}</th><th>${t('inventory.adjustment.number')}</th><th>${t('inventory.productName')}</th><th>${t('inventory.warehouse.label')}</th><th>${t('inventory.systemQty')}</th><th>${t('inventory.actualQty')}</th><th>${t('inventory.difference')}</th><th>${t('inventory.costPrice')}</th><th>${t('inventory.reason')}</th><th>${t('inventory.status')}</th></tr></thead>
-<tbody>${filtered.map((a) => `<tr><td>${formatDate(a.date)}</td><td>${a.adjustmentNumber || '-'}</td><td>${a.productName || a.productId || ''}</td><td>${a.warehouseName || a.warehouseId || ''}</td><td>${a.systemQty}</td><td>${a.actualQty}</td><td>${a.difference > 0 ? '+' : ''}${a.difference}</td><td>${a.unitCost ?? ''}</td><td>${a.reason || '-'}</td><td>${a.status}</td></tr>`).join('')}</tbody></table><script>window.print()</script></body></html>`;
-    const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); }
+<tbody>${filtered.map((a) => `<tr><td>${formatDate(a.date)}</td><td>${a.adjustmentNumber || '-'}</td><td>${a.productName || a.productId || ''}</td><td>${a.warehouseName || a.warehouseId || ''}</td><td>${a.systemQty}</td><td>${a.actualQty}</td><td>${a.difference > 0 ? '+' : ''}${a.difference}</td><td>${a.unitCost ?? ''}</td><td>${a.reason || '-'}</td><td>${a.status}</td></tr>`).join('')}</tbody></table></body></html>`;
+    printHtmlDocument(html, `stock-adjustments-${today()}.pdf`);
   };
 
   const handlePrintPreview = () => {

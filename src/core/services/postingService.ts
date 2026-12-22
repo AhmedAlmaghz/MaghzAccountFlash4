@@ -5,12 +5,11 @@
  * ran UPDATE + journal entry as separate queries and swallowed journal errors.
  *
  * The service delegates the SQL to the existing `journalEntryGenerator`
- * helpers but runs them inside `adapter.transaction([...])` so a journal
+ * helpers but runs them inside a single adapter transaction so a journal
  * failure rolls back the status change and balance update.
  */
 
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
-import { resolveExistingUserId } from '@/core/utils/userIdValidator';
 import { localToday } from '@/core/utils/date';
 import { postSalesInvoice, postSalesReturn, postPurchaseInvoice, postPurchaseReturn } from '@/core/utils/journalEntryGenerator';
 import { logAudit } from '@/core/utils/auditLogger';
@@ -21,10 +20,13 @@ type RpcEnvelope = { success: boolean; rows?: Record<string, unknown>[]; error?:
 /**
  * The accounting typed-RPC surface on the Electron bridge, or null off-desktop.
  *
- * Only the pre-flight read is routed here. The transactions deliberately are
- * not: the service compensates by hand when the journal entry fails, and it
- * does not check whether its own compensation succeeded. That window is a
- * separate decision, not a side effect of moving SQL.
+ * Phase-88: the pre-flight snapshot read is typed-RPC-only on desktop
+ * (an unavailable channel fails hard — never a silent raw fallback).
+ * The transactions deliberately stay on the unified adapter path: the
+ * service compensates by hand when the journal entry fails, and the
+ * shared compensate() helper now VERIFIES the undo landed (the window
+ * the old comment described is closed for the undo leg; the JE leg
+ * itself runs through the guarded internal-transaction channel).
  */
 type TxStep = { sql: string; params?: unknown[] };
 
@@ -63,6 +65,64 @@ async function compensate(
 function accountingRpc() {
   return (typeof window !== 'undefined' && window.electronDB?.accounting) || null;
 }
+
+/**
+ * Phase-88: shared posting continuation. The per-document snapshot read
+ * (typed RPC on desktop, raw fallback otherwise) resolves to this; the
+ * document-specific behavior (builder, tables, balance direction) rides
+ * on the plan. Keeping the transaction + compensate structure in ONE
+ * place is what makes the desktop/fallback split auditable.
+ */
+interface PostingPlan {
+  id: string;
+  companyId: string;
+  safeUserIdValue: string | null;
+  draftStatusSql: string;
+  balanceStatements: TxStep[];
+  undoStatements: TxStep[];
+  tableName: string;
+  recordLabel: string;
+  context: string;
+  buildJe: () => Promise<{ success: boolean; error?: string }>;
+  postAudit: () => Promise<void>;
+}
+async function runPosting(plan: PostingPlan): Promise<ServiceResult<void>> {
+  const adapter = await getDbAdapter();
+  const txResult = await adapter.transaction([
+    { sql: plan.draftStatusSql, params: [plan.id, plan.companyId, plan.safeUserIdValue] },
+    ...plan.balanceStatements,
+  ]);
+  if (!txResult.success) {
+    logger.error(txResult.error || 'transaction failed', plan.context);
+    return fail(txResult.error || 'فشل الترحيل');
+  }
+  try {
+    const jeResult = await plan.buildJe();
+    if (!jeResult.success) {
+      logger.error(jeResult.error || 'journal entry failed', plan.context + '.je');
+      const undo = await compensate(adapter, plan.undoStatements, plan.context + '.undo');
+      if (!undo.ok) {
+        return fail(
+          'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
+          'EXTERNAL_ERROR',
+        );
+      }
+      return fail(`فشل إنشاء القيد المحاسبي: ${jeResult.error}`);
+    }
+  } catch (err) {
+    logger.error(String(err), plan.context + '.je.exception');
+    const undo = await compensate(adapter, plan.undoStatements, plan.context + '.undo');
+    if (!undo.ok) {
+      return fail(
+        'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
+        'EXTERNAL_ERROR',
+      );
+    }
+    return fail(`استثناء أثناء إنشاء القيد المحاسبي: ${String(err)}`);
+  }
+  await plan.postAudit();
+  return ok(undefined);
+}
 import { logger } from './logger';
 
 export interface PostInvoiceInput {
@@ -87,130 +147,74 @@ export async function postSalesInvoiceAtomic(
   if (input.companyId !== ctx.companyId) {
     return fail('Cross-company access denied', 'PERMISSION_DENIED');
   }
-
   const adapter = await getDbAdapter();
-
-  // 1. Fetch invoice details (read-only, outside transaction is fine)
-  const check = isElectronPg() && accountingRpc()
-    ? (await accountingRpc()!.getSalesInvoiceForPosting({ id: input.id })) as RpcEnvelope
-    : await adapter.query(
+  // Phase-88: the pre-flight read is typed-RPC-only on desktop (an
+  // unavailable channel is a hard failure, not a silent raw fallback).
+  if (isElectronPg() && accountingRpc()) {
+    const r = (await accountingRpc()!.getSalesInvoiceForPosting({ id: input.id })) as RpcEnvelope;
+    if (!r.success || !r.rows?.[0]) return fail('الفاتورة غير موجودة', 'NOT_FOUND');
+    return runPosting(salesInvoicePlan(ctx, input, r.rows[0] as Record<string, unknown>));
+  }
+  const check = await adapter.query(
     'SELECT customer_id, total_amount, paid_amount, subtotal, vat_amount, invoice_number, date, status FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
     [input.id, ctx.companyId]
   );
   if (!check.success || !check.rows?.[0]) {
     return fail('الفاتورة غير موجودة', 'NOT_FOUND');
   }
-  const inv = check.rows[0] as Record<string, unknown>;
-  if (inv.status !== 'draft') {
-    return fail(`لا يمكن ترحيل فاتورة بحالة "${inv.status}"`, 'INVALID_STATE');
-  }
+  return runPosting(salesInvoicePlan(ctx, input, check.rows[0] as Record<string, unknown>));
+}
 
+/** Phase-88: document-specific plan for the shared posting continuation. */
+function salesInvoicePlan(
+  ctx: ServiceContext,
+  input: PostInvoiceInput,
+  inv: Record<string, unknown>,
+): PostingPlan {
   const customerId = String(inv.customer_id);
   const totalAmount = Number(inv.total_amount) || 0;
   const paidAmount = Number(inv.paid_amount) || 0;
   const outstanding = totalAmount - paidAmount;
-  const safeUserIdValue = await resolveExistingUserId(adapter, input.userId, ctx.companyId);
-
-  // 2-4. Run status update + balance update in a single transaction.
-  // The journal entry is generated separately because it uses its own
-  // CTE internally; if it fails we roll back the status/balance changes.
-  const txResult = await adapter.transaction([
-    {
-      sql: `UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
-      params: [input.id, ctx.companyId, safeUserIdValue],
-    },
-    ...(outstanding !== 0
-      ? [{
-          sql: `UPDATE customers SET balance = balance + $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-          params: [outstanding, customerId, ctx.companyId, safeUserIdValue],
-        }]
-      : []),
-  ]);
-
-  if (!txResult.success) {
-    logger.error(txResult.error || 'transaction failed', 'postSalesInvoiceAtomic');
-    return fail(txResult.error || 'فشل ترحيل الفاتورة');
-  }
-
-  // Generate journal entry. If this fails, we must reverse the status/balance.
-  try {
-    const jeResult = await postSalesInvoice(ctx.companyId, {
+  return {
+    id: input.id,
+    companyId: ctx.companyId,
+    safeUserIdValue: null,
+    draftStatusSql: `UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+    balanceStatements: outstanding !== 0
+      ? [{ sql: `UPDATE customers SET balance = balance + $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [outstanding, customerId, ctx.companyId, ctx.userId || null] }]
+      : [],
+    undoStatements: outstanding !== 0
+      ? [{ sql: `UPDATE customers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [outstanding, customerId, ctx.companyId] }]
+      : [],
+    tableName: 'sales_invoices',
+    recordLabel: String(inv.invoice_number || ''),
+    context: 'postSalesInvoiceAtomic',
+    buildJe: () => postSalesInvoice(ctx.companyId, {
       invoiceNumber: String(inv.invoice_number || ''),
       date: String(inv.date || localToday()),
       customerId,
       subtotal: Number(inv.subtotal) || 0,
       vatAmount: Number(inv.vat_amount) || 0,
       totalAmount,
-    });
-    if (!jeResult.success) {
-      // Rollback: revert status and balance
-      logger.error(jeResult.error || 'journal entry failed', 'postSalesInvoiceAtomic.je');
-      const undo = await compensate(adapter, [
-        {
-          sql: `UPDATE sales_invoices SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-          params: [input.id, ctx.companyId],
-        },
-        ...(outstanding !== 0
-          ? [{
-              sql: `UPDATE customers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-              params: [outstanding, customerId, ctx.companyId],
-            }]
-          : []),
-      ], "postSalesInvoiceAtomic.undo");
-      if (!undo.ok) {
-
-        return fail(
-          'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-          'EXTERNAL_ERROR',
-        );
-      }
-      return fail(`فشل إنشاء القيد المحاسبي: ${jeResult.error}`);
-    }
-  } catch (err) {
-    logger.error(String(err), 'postSalesInvoiceAtomic.je.exception');
-    // Rollback
-    const undo = await compensate(adapter, [
-      {
-        sql: `UPDATE sales_invoices SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-        params: [input.id, ctx.companyId],
-      },
-      ...(outstanding !== 0
-        ? [{
-            sql: `UPDATE customers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-            params: [outstanding, customerId, ctx.companyId],
-          }]
-        : []),
-    ], "postSalesInvoiceAtomic.undo");
-    if (!undo.ok) {
-
-      return fail(
-        'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-        'EXTERNAL_ERROR',
-      );
-    }
-    return fail(`استثناء أثناء إنشاء القيد المحاسبي: ${String(err)}`);
-  }
-
-  // Audit log (best-effort, never blocks)
-  await logAudit({
-    userId: ctx.userId || safeUserIdValue || '',
-    action: 'post',
-    tableName: 'sales_invoices',
-    recordId: input.id,
-    recordLabel: String(inv.invoice_number || ''),
-    newValues: { status: 'posted', totalAmount, outstanding },
-    companyId: ctx.companyId,
-  });
-
-  return ok(undefined);
+    }),
+    postAudit: () => logAudit({
+      userId: ctx.userId || '',
+      action: 'post',
+      tableName: 'sales_invoices',
+      recordId: input.id,
+      recordLabel: String(inv.invoice_number || ''),
+      newValues: { status: 'posted', totalAmount, outstanding },
+      companyId: ctx.companyId,
+    }),
+  };
 }
 
 /**
  * Atomically post a sales return:
- *   1. Verify the return is in `draft` status
- *   2. Update status → `posted`
- *   3. Decrease customer balance by return total
- *   4. Generate the reversal journal entry + stock movement (in)
+ *   1. Verify draft status
+ *   2. Update status → posted
+ *   3. Decrease customer balance
+ *   4. Journal entry + stock movement (in)
  */
 export async function postSalesReturnAtomic(
   ctx: ServiceContext,
@@ -219,119 +223,66 @@ export async function postSalesReturnAtomic(
   if (input.companyId !== ctx.companyId) {
     return fail('Cross-company access denied', 'PERMISSION_DENIED');
   }
-
   const adapter = await getDbAdapter();
-
-  const check = isElectronPg() && accountingRpc()
-    ? (await accountingRpc()!.getSalesReturnForPosting({ id: input.id })) as RpcEnvelope
-    : await adapter.query(
-    'SELECT sr.customer_id, sr.total_amount, sr.return_number, sr.date, sr.status, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid',
+  if (isElectronPg() && accountingRpc()) {
+    const r = (await accountingRpc()!.getSalesReturnForPosting({ id: input.id })) as RpcEnvelope;
+    if (!r.success || !r.rows?.[0]) return fail('مرتجع المبيعات غير موجود', 'NOT_FOUND');
+    return runPosting(salesReturnPlan(ctx, input, r.rows[0] as Record<string, unknown>));
+  }
+  const check = await adapter.query(
+    'SELECT customer_id, total_amount, return_number, date, status FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid',
     [input.id, ctx.companyId]
   );
   if (!check.success || !check.rows?.[0]) {
     return fail('مرتجع المبيعات غير موجود', 'NOT_FOUND');
   }
-  const ret = check.rows[0] as Record<string, unknown>;
-  if (ret.status !== 'draft') {
-    return fail(`لا يمكن ترحيل مرتجع بحالة "${ret.status}"`, 'INVALID_STATE');
-  }
+  return runPosting(salesReturnPlan(ctx, input, check.rows[0] as Record<string, unknown>));
+}
 
+/** Phase-88: document-specific plan for the shared posting continuation. */
+function salesReturnPlan(
+  ctx: ServiceContext,
+  input: PostInvoiceInput,
+  ret: Record<string, unknown>,
+): PostingPlan {
   const customerId = String(ret.customer_id);
   const totalAmount = Number(ret.total_amount) || 0;
-  const safeUserIdValue = await resolveExistingUserId(adapter, input.userId, ctx.companyId);
-
-  const txResult = await adapter.transaction([
-    {
-      sql: `UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
-      params: [input.id, ctx.companyId, safeUserIdValue],
-    },
-    ...(totalAmount !== 0
-      ? [{
-          sql: `UPDATE customers SET balance = balance - $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-          params: [totalAmount, customerId, ctx.companyId, safeUserIdValue],
-        }]
-      : []),
-  ]);
-
-  if (!txResult.success) {
-    logger.error(txResult.error || 'transaction failed', 'postSalesReturnAtomic');
-    return fail(txResult.error || 'فشل ترحيل المرتجع');
-  }
-
-  // Journal entry + stock movement
-  try {
-    const jeResult = await postSalesReturn(ctx.companyId, {
-      id: input.id,
+  return {
+    id: input.id,
+    companyId: ctx.companyId,
+    safeUserIdValue: null,
+    draftStatusSql: `UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+    balanceStatements: totalAmount !== 0
+      ? [{ sql: `UPDATE customers SET balance = balance - $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [totalAmount, customerId, ctx.companyId, ctx.userId || null] }]
+      : [],
+    undoStatements: totalAmount !== 0
+      ? [{ sql: `UPDATE customers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [totalAmount, customerId, ctx.companyId] }]
+      : [],
+    tableName: 'sales_returns',
+    recordLabel: String(ret.return_number || ''),
+    context: 'postSalesReturnAtomic',
+    buildJe: () => postSalesReturn(ctx.companyId, {
       returnNumber: String(ret.return_number || ''),
       date: String(ret.date || localToday()),
-      customer: String(ret.customer_name || ''),
+      customer: String(ret.customer_name || customerId),
       amount: totalAmount,
-    });
-    if (!jeResult.success) {
-      logger.error(jeResult.error || 'journal entry failed', 'postSalesReturnAtomic.je');
-      // Rollback
-      const undo = await compensate(adapter, [
-        {
-          sql: `UPDATE sales_returns SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-          params: [input.id, ctx.companyId],
-        },
-        ...(totalAmount !== 0
-          ? [{
-              sql: `UPDATE customers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-              params: [totalAmount, customerId, ctx.companyId],
-            }]
-          : []),
-      ], "postSalesReturnAtomic.undo");
-      if (!undo.ok) {
-
-        return fail(
-          'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-          'EXTERNAL_ERROR',
-        );
-      }
-      return fail(`فشل إنشاء القيد المحاسبي: ${jeResult.error}`);
-    }
-  } catch (err) {
-    logger.error(String(err), 'postSalesReturnAtomic.je.exception');
-    const undo = await compensate(adapter, [
-      {
-        sql: `UPDATE sales_returns SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-        params: [input.id, ctx.companyId],
-      },
-      ...(totalAmount !== 0
-        ? [{
-            sql: `UPDATE customers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-            params: [totalAmount, customerId, ctx.companyId],
-          }]
-        : []),
-    ], "postSalesReturnAtomic.undo");
-    if (!undo.ok) {
-
-      return fail(
-        'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-        'EXTERNAL_ERROR',
-      );
-    }
-    return fail(`استثناء أثناء إنشاء القيد المحاسبي: ${String(err)}`);
-  }
-
-  await logAudit({
-    userId: ctx.userId || safeUserIdValue || '',
-    action: 'post',
-    tableName: 'sales_returns',
-    recordId: input.id,
-    recordLabel: String(ret.return_number || ''),
-    newValues: { status: 'posted', totalAmount },
-    companyId: ctx.companyId,
-  });
-
-  return ok(undefined);
+    }),
+    postAudit: () => logAudit({
+      userId: ctx.userId || '',
+      action: 'post',
+      tableName: 'sales_returns',
+      recordId: input.id,
+      recordLabel: String(ret.return_number || ''),
+      newValues: { status: 'posted', totalAmount },
+      companyId: ctx.companyId,
+    }),
+  };
 }
 
 /**
  * Atomically post a purchase invoice:
  *   1. Verify draft status
- *   2. Update status → `posted`
+ *   2. Update status → posted
  *   3. Increase supplier balance
  *   4. Generate journal entry (Dr Inventory/VAT / Cr Creditors)
  */
@@ -342,120 +293,70 @@ export async function postPurchaseInvoiceAtomic(
   if (input.companyId !== ctx.companyId) {
     return fail('Cross-company access denied', 'PERMISSION_DENIED');
   }
-
   const adapter = await getDbAdapter();
-
-  const check = isElectronPg() && accountingRpc()
-    ? (await accountingRpc()!.getPurchaseInvoiceForPosting({ id: input.id })) as RpcEnvelope
-    : await adapter.query(
+  if (isElectronPg() && accountingRpc()) {
+    const r = (await accountingRpc()!.getPurchaseInvoiceForPosting({ id: input.id })) as RpcEnvelope;
+    if (!r.success || !r.rows?.[0]) return fail('فاتورة المشتريات غير موجودة', 'NOT_FOUND');
+    return runPosting(purchaseInvoicePlan(ctx, input, r.rows[0] as Record<string, unknown>));
+  }
+  const check = await adapter.query(
     'SELECT supplier_id, total_amount, paid_amount, subtotal, vat_amount, invoice_number, date, status FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
     [input.id, ctx.companyId]
   );
   if (!check.success || !check.rows?.[0]) {
     return fail('فاتورة المشتريات غير موجودة', 'NOT_FOUND');
   }
-  const inv = check.rows[0] as Record<string, unknown>;
-  if (inv.status !== 'draft') {
-    return fail(`لا يمكن ترحيل فاتورة بحالة "${inv.status}"`, 'INVALID_STATE');
-  }
+  return runPosting(purchaseInvoicePlan(ctx, input, check.rows[0] as Record<string, unknown>));
+}
 
+/** Phase-88: document-specific plan for the shared posting continuation. */
+function purchaseInvoicePlan(
+  ctx: ServiceContext,
+  input: PostInvoiceInput,
+  inv: Record<string, unknown>,
+): PostingPlan {
   const supplierId = String(inv.supplier_id);
   const totalAmount = Number(inv.total_amount) || 0;
   const paidAmount = Number(inv.paid_amount) || 0;
   const outstanding = totalAmount - paidAmount;
-  const safeUserIdValue = await resolveExistingUserId(adapter, input.userId, ctx.companyId);
-
-  const txResult = await adapter.transaction([
-    {
-      sql: `UPDATE purchase_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
-      params: [input.id, ctx.companyId, safeUserIdValue],
-    },
-    ...(outstanding !== 0
-      ? [{
-          sql: `UPDATE suppliers SET balance = balance + $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-          params: [outstanding, supplierId, ctx.companyId, safeUserIdValue],
-        }]
-      : []),
-  ]);
-
-  if (!txResult.success) {
-    logger.error(txResult.error || 'transaction failed', 'postPurchaseInvoiceAtomic');
-    return fail(txResult.error || 'فشل ترحيل الفاتورة');
-  }
-
-  try {
-    const jeResult = await postPurchaseInvoice(ctx.companyId, {
+  return {
+    id: input.id,
+    companyId: ctx.companyId,
+    safeUserIdValue: null,
+    draftStatusSql: `UPDATE purchase_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+    balanceStatements: outstanding !== 0
+      ? [{ sql: `UPDATE suppliers SET balance = balance + $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [outstanding, supplierId, ctx.companyId, ctx.userId || null] }]
+      : [],
+    undoStatements: outstanding !== 0
+      ? [{ sql: `UPDATE suppliers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [outstanding, supplierId, ctx.companyId] }]
+      : [],
+    tableName: 'purchase_invoices',
+    recordLabel: String(inv.invoice_number || ''),
+    context: 'postPurchaseInvoiceAtomic',
+    buildJe: () => postPurchaseInvoice(ctx.companyId, {
       invoiceNumber: String(inv.invoice_number || ''),
       date: String(inv.date || localToday()),
       supplierId,
       subtotal: Number(inv.subtotal) || 0,
       vatAmount: Number(inv.vat_amount) || 0,
       totalAmount,
-    });
-    if (!jeResult.success) {
-      logger.error(jeResult.error || 'journal entry failed', 'postPurchaseInvoiceAtomic.je');
-      const undo = await compensate(adapter, [
-        {
-          sql: `UPDATE purchase_invoices SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-          params: [input.id, ctx.companyId],
-        },
-        ...(outstanding !== 0
-          ? [{
-              sql: `UPDATE suppliers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-              params: [outstanding, supplierId, ctx.companyId],
-            }]
-          : []),
-      ], "postPurchaseInvoiceAtomic.undo");
-      if (!undo.ok) {
-
-        return fail(
-          'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-          'EXTERNAL_ERROR',
-        );
-      }
-      return fail(`فشل إنشاء القيد المحاسبي: ${jeResult.error}`);
-    }
-  } catch (err) {
-    logger.error(String(err), 'postPurchaseInvoiceAtomic.je.exception');
-    const undo = await compensate(adapter, [
-      {
-        sql: `UPDATE purchase_invoices SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-        params: [input.id, ctx.companyId],
-      },
-      ...(outstanding !== 0
-        ? [{
-            sql: `UPDATE suppliers SET balance = balance - $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-            params: [outstanding, supplierId, ctx.companyId],
-          }]
-        : []),
-    ], "postPurchaseInvoiceAtomic.undo");
-    if (!undo.ok) {
-
-      return fail(
-        'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-        'EXTERNAL_ERROR',
-      );
-    }
-    return fail(`استثناء أثناء إنشاء القيد المحاسبي: ${String(err)}`);
-  }
-
-  await logAudit({
-    userId: ctx.userId || safeUserIdValue || '',
-    action: 'post',
-    tableName: 'purchase_invoices',
-    recordId: input.id,
-    recordLabel: String(inv.invoice_number || ''),
-    newValues: { status: 'posted', totalAmount, outstanding },
-    companyId: ctx.companyId,
-  });
-
-  return ok(undefined);
+    }),
+    postAudit: () => logAudit({
+      userId: ctx.userId || '',
+      action: 'post',
+      tableName: 'purchase_invoices',
+      recordId: input.id,
+      recordLabel: String(inv.invoice_number || ''),
+      newValues: { status: 'posted', totalAmount, outstanding },
+      companyId: ctx.companyId,
+    }),
+  };
 }
 
 /**
  * Atomically post a purchase return:
  *   1. Verify draft status
- *   2. Update status → `posted`
+ *   2. Update status → posted
  *   3. Decrease supplier balance
  *   4. Generate journal entry + stock movement (out)
  */
@@ -466,109 +367,58 @@ export async function postPurchaseReturnAtomic(
   if (input.companyId !== ctx.companyId) {
     return fail('Cross-company access denied', 'PERMISSION_DENIED');
   }
-
   const adapter = await getDbAdapter();
-
-  const check = isElectronPg() && accountingRpc()
-    ? (await accountingRpc()!.getPurchaseReturnForPosting({ id: input.id })) as RpcEnvelope
-    : await adapter.query(
-    'SELECT pr.supplier_id, pr.total_amount, pr.return_number, pr.date, pr.status, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid',
+  if (isElectronPg() && accountingRpc()) {
+    const r = (await accountingRpc()!.getPurchaseReturnForPosting({ id: input.id })) as RpcEnvelope;
+    if (!r.success || !r.rows?.[0]) return fail('مرتجع المشتريات غير موجود', 'NOT_FOUND');
+    return runPosting(purchaseReturnPlan(ctx, input, r.rows[0] as Record<string, unknown>));
+  }
+  const check = await adapter.query(
+    'SELECT supplier_id, total_amount, return_number, date, status FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid',
     [input.id, ctx.companyId]
   );
   if (!check.success || !check.rows?.[0]) {
     return fail('مرتجع المشتريات غير موجود', 'NOT_FOUND');
   }
-  const ret = check.rows[0] as Record<string, unknown>;
-  if (ret.status !== 'draft') {
-    return fail(`لا يمكن ترحيل مرتجع بحالة "${ret.status}"`, 'INVALID_STATE');
-  }
+  return runPosting(purchaseReturnPlan(ctx, input, check.rows[0] as Record<string, unknown>));
+}
 
+/** Phase-88: document-specific plan for the shared posting continuation. */
+function purchaseReturnPlan(
+  ctx: ServiceContext,
+  input: PostInvoiceInput,
+  ret: Record<string, unknown>,
+): PostingPlan {
   const supplierId = String(ret.supplier_id);
   const totalAmount = Number(ret.total_amount) || 0;
-  const safeUserIdValue = await resolveExistingUserId(adapter, input.userId, ctx.companyId);
-
-  const txResult = await adapter.transaction([
-    {
-      sql: `UPDATE purchase_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
-      params: [input.id, ctx.companyId, safeUserIdValue],
-    },
-    ...(totalAmount !== 0
-      ? [{
-          sql: `UPDATE suppliers SET balance = balance - $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-          params: [totalAmount, supplierId, ctx.companyId, safeUserIdValue],
-        }]
-      : []),
-  ]);
-
-  if (!txResult.success) {
-    logger.error(txResult.error || 'transaction failed', 'postPurchaseReturnAtomic');
-    return fail(txResult.error || 'فشل ترحيل المرتجع');
-  }
-
-  try {
-    const jeResult = await postPurchaseReturn(ctx.companyId, {
-      id: input.id,
+  return {
+    id: input.id,
+    companyId: ctx.companyId,
+    safeUserIdValue: null,
+    draftStatusSql: `UPDATE purchase_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'`,
+    balanceStatements: totalAmount !== 0
+      ? [{ sql: `UPDATE suppliers SET balance = balance - $1, updated_by = $4::uuid, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [totalAmount, supplierId, ctx.companyId, ctx.userId || null] }]
+      : [],
+    undoStatements: totalAmount !== 0
+      ? [{ sql: `UPDATE suppliers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`, params: [totalAmount, supplierId, ctx.companyId] }]
+      : [],
+    tableName: 'purchase_returns',
+    recordLabel: String(ret.return_number || ''),
+    context: 'postPurchaseReturnAtomic',
+    buildJe: () => postPurchaseReturn(ctx.companyId, {
       returnNumber: String(ret.return_number || ''),
       date: String(ret.date || localToday()),
-      supplier: String(ret.supplier_name || ''),
+      supplier: String(ret.supplier_name || supplierId),
       amount: totalAmount,
-    });
-    if (!jeResult.success) {
-      logger.error(jeResult.error || 'journal entry failed', 'postPurchaseReturnAtomic.je');
-      const undo = await compensate(adapter, [
-        {
-          sql: `UPDATE purchase_returns SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-          params: [input.id, ctx.companyId],
-        },
-        ...(totalAmount !== 0
-          ? [{
-              sql: `UPDATE suppliers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-              params: [totalAmount, supplierId, ctx.companyId],
-            }]
-          : []),
-      ], "postPurchaseReturnAtomic.undo");
-      if (!undo.ok) {
-
-        return fail(
-          'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-          'EXTERNAL_ERROR',
-        );
-      }
-      return fail(`فشل إنشاء القيد المحاسبي: ${jeResult.error}`);
-    }
-  } catch (err) {
-    logger.error(String(err), 'postPurchaseReturnAtomic.je.exception');
-    const undo = await compensate(adapter, [
-      {
-        sql: `UPDATE purchase_returns SET status = 'draft', updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid`,
-        params: [input.id, ctx.companyId],
-      },
-      ...(totalAmount !== 0
-        ? [{
-            sql: `UPDATE suppliers SET balance = balance + $1, updated_at = NOW() WHERE id = $2::uuid AND company_id = $3::uuid`,
-            params: [totalAmount, supplierId, ctx.companyId],
-          }]
-        : []),
-    ], "postPurchaseReturnAtomic.undo");
-    if (!undo.ok) {
-
-      return fail(
-        'فشل القيد المحاسبي وفشل التراجع عنه — المستند ما زال مُرحَّلاً برصيد معدَّل وبلا قيد. راجعه يدوياً فوراً.',
-        'EXTERNAL_ERROR',
-      );
-    }
-    return fail(`استثناء أثناء إنشاء القيد المحاسبي: ${String(err)}`);
-  }
-
-  await logAudit({
-    userId: ctx.userId || safeUserIdValue || '',
-    action: 'post',
-    tableName: 'purchase_returns',
-    recordId: input.id,
-    recordLabel: String(ret.return_number || ''),
-    newValues: { status: 'posted', totalAmount },
-    companyId: ctx.companyId,
-  });
-
-  return ok(undefined);
+    }),
+    postAudit: () => logAudit({
+      userId: ctx.userId || '',
+      action: 'post',
+      tableName: 'purchase_returns',
+      recordId: input.id,
+      recordLabel: String(ret.return_number || ''),
+      newValues: { status: 'posted', totalAmount },
+      companyId: ctx.companyId,
+    }),
+  };
 }

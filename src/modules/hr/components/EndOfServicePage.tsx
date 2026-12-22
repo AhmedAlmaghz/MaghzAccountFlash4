@@ -6,6 +6,7 @@ import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { CashBoxSelect } from '@/core/ui/components/smart/fields/CashBoxSelect';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { useAppStore } from '@/core/store';
 import { hrApi } from '../api';
 import { useEndOfServicesPaginated, useEmployees, useHrKpis } from '../hooks/useHr';
@@ -138,12 +139,8 @@ export const EndOfServicePage: React.FC = () => {
   };
 
   const handlePrint = (item: EndOfService) => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
     const html = generateEosPrintHtml(item, formatCurrency, t);
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHtmlDocument(html, `end-of-service-${item.id}.pdf`);
   };
 
   const handleExportExcel = async () => {

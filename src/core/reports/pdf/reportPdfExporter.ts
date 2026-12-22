@@ -27,6 +27,21 @@ export function isDesktopApp(): boolean {
   return typeof window !== 'undefined' && !!(window as unknown as { electronEnv?: { isElectron?: boolean } }).electronEnv?.isElectron;
 }
 
+interface AndroidPrintBridge {
+  printHtml(html: string, filename: string): void;
+}
+
+function androidPrintBridge(): AndroidPrintBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { MaghzAndroid?: { printHtml?: unknown } }).MaghzAndroid;
+  return bridge && typeof bridge.printHtml === 'function' ? (bridge as AndroidPrintBridge) : null;
+}
+
+/** True inside the Android WebView shell, where window.print()/window.open() are unavailable. */
+export function isAndroidApp(): boolean {
+  return androidPrintBridge() !== null;
+}
+
 function electronPdfBridge():
   | ((payload: { html: string; filename: string }) => Promise<{ success: boolean; pdf?: string; error?: string }>)
   | null {
@@ -119,6 +134,19 @@ export async function printReportDocument(spec: ReportSpec): Promise<void> {
  * mobile "Save as PDF" produces a correctly shaped RTL PDF).
  */
 export function printHtmlInBrowser(html: string, filename: string): void {
+  // Android WebView has no window.print() implementation and ignores popups.
+  // Hand the standalone document to the native PrintManager bridge instead
+  // (system print dialog → real printer or "Save as PDF").
+  const android = androidPrintBridge();
+  if (android) {
+    try {
+      android.printHtml(html, filename);
+      return;
+    } catch {
+      // Bridge failed — fall through to the iframe renderer.
+    }
+  }
+
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.title = filename;

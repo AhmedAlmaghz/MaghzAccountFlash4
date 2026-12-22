@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Coins, Plus, Pencil, Trash2, Save, Star, RefreshCw } from 'lucide-react';
 import { Card, Button, Input, Table, ConfirmDialog, Can, PageHeader } from '@/core/ui/components';
 import { useAppStore } from '@/core/store';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useAuthStore } from '@/modules/auth/store';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { logAudit } from '@/core/utils/auditLogger';
 import { localToday } from '@/core/utils/date';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -20,7 +20,7 @@ interface Currency {
   isActive: boolean;
 }
 
-export const CurrenciesPage: React.FC = () => {
+export const CurrenciesPage = () => {
   const { t } = useTranslation();
   const addToast = useToastStore((s) => s.addToast);
   const activeCompany = useAppStore((state) => state.activeCompany);
@@ -72,10 +72,21 @@ export const CurrenciesPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
     try {
-      const adapter = await getDbAdapter();
-      const result = await adapter.query<{ id: string; code: string; name: string; symbol: string; exchange_rate: string | number; is_default: boolean; is_active: boolean }>(`SELECT * FROM currencies WHERE company_id = $1`, [activeCompany.id]);
-      if (result.success && result.rows) {
-        setCurrencies(result.rows.map((row) => ({
+      // Phase-95: typed all-currencies read on desktop (incl. inactive).
+      type CurrencyRow = { id: string; code: string; name: string; symbol: string; exchange_rate: string | number; is_default: boolean; is_active: boolean };
+      let rows: CurrencyRow[] | undefined;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.getAllCurrencies) return;
+        const res = await surface.getAllCurrencies({});
+        if (res.success && res.rows) rows = res.rows as unknown as CurrencyRow[];
+      } else {
+        const adapter = await getDbAdapter();
+        const result = await adapter.query<CurrencyRow>(`SELECT * FROM currencies WHERE company_id = $1`, [activeCompany.id]);
+        if (result.success && result.rows) rows = result.rows;
+      }
+      if (rows) {
+        setCurrencies(rows.map((row) => ({
           id: row.id,
           code: row.code,
           name: row.name,
@@ -105,18 +116,49 @@ export const CurrenciesPage: React.FC = () => {
     }
     setIsSaving(true);
     try {
-      const adapter = await getDbAdapter();
-      
-      if (editingId) {
-        await adapter.query(
-          `UPDATE currencies SET code = $1, name = $2, symbol = $3, exchange_rate = $4, is_active = $5 WHERE id = $6 AND company_id = $7`,
-          [formData.code, formData.name, formData.symbol, formData.exchangeRate, formData.isActive, editingId, activeCompany.id]
-        );
+      // Phase-95: typed create/update on desktop (session company +
+      // settings.edit permission enforced main-side).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.createCurrency || !surface?.updateCurrency) {
+          addToast('error', t('settings.currencies.saveError'));
+          return;
+        }
+        const res = editingId
+          ? await surface.updateCurrency({
+              id: editingId,
+              code: formData.code ?? null,
+              name: formData.name ?? null,
+              symbol: formData.symbol ?? null,
+              exchangeRate: formData.exchangeRate ?? null,
+              isDefault: Boolean(formData.isDefault),
+              isActive: formData.isActive ?? null,
+            })
+          : await surface.createCurrency({
+              code: formData.code,
+              name: formData.name,
+              symbol: formData.symbol ?? null,
+              exchangeRate: formData.exchangeRate ?? 0,
+              isDefault: false,
+            });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.currencies.saveError'));
+          return;
+        }
       } else {
-        await adapter.query(
-          `INSERT INTO currencies (id, company_id, code, name, symbol, exchange_rate, is_default, is_active, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-          [crypto.randomUUID(), activeCompany.id, formData.code, formData.name, formData.symbol, formData.exchangeRate, false, formData.isActive, new Date().toISOString()]
-        );
+        const adapter = await getDbAdapter();
+
+        if (editingId) {
+          await adapter.query(
+            `UPDATE currencies SET code = $1, name = $2, symbol = $3, exchange_rate = $4, is_active = $5 WHERE id = $6 AND company_id = $7`,
+            [formData.code, formData.name, formData.symbol, formData.exchangeRate, formData.isActive, editingId, activeCompany.id]
+          );
+        } else {
+          await adapter.query(
+            `INSERT INTO currencies (id, company_id, code, name, symbol, exchange_rate, is_default, is_active, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [crypto.randomUUID(), activeCompany.id, formData.code, formData.name, formData.symbol, formData.exchangeRate, false, formData.isActive, new Date().toISOString()]
+          );
+        }
       }
 
       await logAudit({
@@ -141,9 +183,23 @@ export const CurrenciesPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setIsSaving(true);
     try {
-      const adapter = await getDbAdapter();
-      await adapter.query(`UPDATE currencies SET is_default = false WHERE company_id = $1`, [activeCompany.id]);
-      await adapter.query(`UPDATE currencies SET is_default = true WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      // Phase-95: atomic clear-then-set on desktop (one transaction).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.setDefaultCurrency) {
+          addToast('error', t('settings.currencies.saveError'));
+          return;
+        }
+        const res = await surface.setDefaultCurrency({ id });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.currencies.saveError'));
+          return;
+        }
+      } else {
+        const adapter = await getDbAdapter();
+        await adapter.query(`UPDATE currencies SET is_default = false WHERE company_id = $1`, [activeCompany.id]);
+        await adapter.query(`UPDATE currencies SET is_default = true WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      }
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,
@@ -166,8 +222,22 @@ export const CurrenciesPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setIsSaving(true);
     try {
-      const adapter = await getDbAdapter();
-      await adapter.query(`DELETE FROM currencies WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      // Phase-95: typed delete on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.deleteCurrency) {
+          addToast('error', t('settings.currencies.deleteError'));
+          return;
+        }
+        const res = await surface.deleteCurrency({ id });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.currencies.deleteError'));
+          return;
+        }
+      } else {
+        const adapter = await getDbAdapter();
+        await adapter.query(`DELETE FROM currencies WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      }
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,

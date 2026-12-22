@@ -11,6 +11,7 @@ import { useAppStore } from '@/core/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { localToday } from '@/core/utils/date';
 import type { InventoryTransaction } from '../types';
@@ -142,12 +143,11 @@ export const InventoryTransactionsPage: React.FC = () => {
 
   const handlePrint = () => {
     const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('inventory.transactions.title')}</title>
-<style>body{font-family:'Cairo',sans-serif;padding:24px;color:#1e293b}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#4f46e5;color:#fff;padding:10px 12px;border:1px solid #4f46e5}td{border:1px solid #e2e8f0;padding:8px 12px}tr:nth-child(even){background:#f8fafc}.header{text-align:center;margin-bottom:16px}.header h1{font-size:18px;font-weight:700;color:#4f46e5}</style>
+<style>body{font-family:'Cairo',sans-serif;padding:24px;color:#1e293b}table{width:100%;border-collapse:collapse;font-size:13px}th{background:#4f46e5;color:#fff;padding:10px 12px;border:1px solid #4f46e5}td{border:1px solid #e2e8f0;padding:8px 12px}tr:nth-child(even){background:#f8fafc}.header{text-align:center;margin-bottom:16px}.header h1{font-size:18px;font-weight:700;color:#4f46e5}@media print{body{padding:0}}</style>
 </head><body><div class="header"><h1>${t('inventory.transactions.title')}</h1><p>${activeCompany?.name || ''}</p></div>
 <table><thead><tr><th>${t('inventory.date')}</th><th>${t('inventory.type')}</th><th>${t('inventory.productName')}</th><th>${t('inventory.warehouse.label')}</th><th>${t('inventory.quantity')}</th><th>${t('inventory.reference')}</th></tr></thead>
-<tbody>${filtered.map((tx) => `<tr><td>${tx.date}</td><td>${t(TYPE_CONFIG[tx.type]?.label || tx.type)}</td><td>${tx.productName || tx.productId}</td><td>${tx.warehouseName || tx.warehouseId}</td><td>${tx.quantity}</td><td>${tx.reference || '-'}</td></tr>`).join('')}</tbody></table><script>window.print()</script></body></html>`;
-    const w = window.open('', '_blank');
-    if (w) { w.document.write(html); w.document.close(); }
+<tbody>${filtered.map((tx) => `<tr><td>${tx.date}</td><td>${t(TYPE_CONFIG[tx.type]?.label || tx.type)}</td><td>${tx.productName || tx.productId}</td><td>${tx.warehouseName || tx.warehouseId}</td><td>${tx.quantity}</td><td>${tx.reference || '-'}</td></tr>`).join('')}</tbody></table></body></html>`;
+    printHtmlDocument(html, `inventory-transactions-${localToday()}.pdf`);
   };
 
   return (

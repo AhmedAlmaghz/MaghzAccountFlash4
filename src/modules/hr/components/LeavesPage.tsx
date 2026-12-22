@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/core/ui/components/ConfirmDialog';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import { useAppStore } from '@/core/store';
 import { useLeavesPaginated, useEmployees, useLeaveBalances, useHrKpis } from '../hooks/useHr';
 import { computeLeaveDays } from '../payrollEngine';
@@ -162,8 +163,6 @@ export const LeavesPage: React.FC = () => {
   };
 
   const handlePrint = async () => {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
     const allRows = await fetchAllLeaves();
     const rows = allRows.map((l, i) => `
       <tr>
@@ -178,16 +177,14 @@ export const LeavesPage: React.FC = () => {
     `).join('');
     const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>${t('hr.leaves.reportTitle')}</title>
     <!-- local fonts only; no external Google Fonts -->
-    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}td{border:1px solid #e2e8f0}</style></head><body>
+    <style>body{font-family:'Cairo',sans-serif;background:#f8fafc;padding:24px}.page{max-width:210mm;margin:0 auto;background:white;padding:32px;box-shadow:0 4px 6px rgba(0,0,0,0.1);border-radius:8px}h2{color:#1e40af;border-bottom:2px solid #1e40af;padding-bottom:8px}table{width:100%;border-collapse:collapse;font-size:13px;margin-top:16px}th{background:#1e40af;color:white;padding:10px;border:1px solid #1e40af}td{border:1px solid #e2e8f0}@media print{body{background:white;padding:0}.page{box-shadow:none;border-radius:0}}</style></head><body>
     <div class="page"><h2>${t('hr.leaves.reportTitle')}</h2>
     <p><strong>${t('hr.leaves.reportDate')}:</strong> ${new Date().toLocaleDateString(DEFAULT_LOCALE)}</p>
     <p><strong>${t('hr.leaves.totalCount')}</strong> ${allRows.length}</p>
     <table><thead><tr><th>#</th><th>${t('hr.leaves.employee')}</th><th>${t('hr.leaves.leaveType')}</th><th>${t('hr.leaves.from')}</th><th>${t('hr.leaves.to')}</th><th>${t('hr.leaves.days')}</th><th>${t('hr.leaves.status')}</th></tr></thead><tbody>${rows}</tbody></table>
     <div style="margin-top:32px;text-align:center;font-size:12px;color:#94a3b8">${t('common.printReportFooter')}</div>
     </div></body></html>`;
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHtmlDocument(html, `leaves-${new Date().toISOString().split('T')[0]}.pdf`);
   };
 
   const columns = [

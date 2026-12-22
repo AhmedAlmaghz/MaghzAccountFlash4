@@ -15,6 +15,7 @@ import { getNextDocumentNumber } from '@/core/api';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 import type { BOM, BOMLine } from '../types';
 
 export const BomPage: React.FC = () => {
@@ -106,12 +107,8 @@ export const BomPage: React.FC = () => {
 
   const handlePrint = () => {
     if (!viewing) return;
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
     const html = generateBomPrintHtml(viewing.bom, viewing.lines, formatCurrency, t);
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHtmlDocument(html, `bom-${viewing.bom.id}.pdf`);
   };
 
   const columns = [

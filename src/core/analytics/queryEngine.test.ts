@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('@/core/database/adapters', () => ({
+  isElectronPg: vi.fn(() => false),
+}));
 import { ANALYTICS_CATALOG, getAnalyticsView, mergeDiscoveredColumns } from './catalog';
 import { buildAnalyticsQueries, discoverViewColumns, executeAnalyticsQuery } from './queryEngine';
+import { isElectronPg } from '@/core/database/adapters';
 import type { AnalyticsQuerySpec, CatalogColumn } from './types';
 
 const COMPANY = '11111111-1111-1111-1111-111111111111';
@@ -112,6 +117,35 @@ describe('executeAnalyticsQuery', () => {
     const adapter = { query: vi.fn(async () => ({ success: false, error: 'boom' })) };
     await expect(executeAnalyticsQuery(adapter, { view: 'v_sales_invoices_full', columns: ['invoice_number'] }, COMPANY, cols))
       .rejects.toThrowError(/boom/);
+  });
+
+  it('desktop branch rides analytics.execute and never touches the adapter (Phase-98)', async () => {
+    const adapter = { query: vi.fn(async () => ({ success: true, rows: [] })) };
+    const execute = vi.fn(async () => ({
+      success: true,
+      data: { rows: [{ invoice_number: 'INV-9', total_amount: '77' }], totalCount: 7, totalsRow: { total_amount: '539' } },
+    }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { analytics: { execute } },
+    });
+    try {
+      const res = await executeAnalyticsQuery(adapter, {
+        view: 'v_sales_invoices_full', columns: ['invoice_number'],
+        measures: [{ column: 'total_amount', agg: 'sum' }],
+      }, COMPANY, cols);
+      expect(res.totalCount).toBe(7);
+      expect(res.rows).toHaveLength(1);
+      expect(res.totals.total_amount).toBe(539);
+      expect(adapter.query).not.toHaveBeenCalled();
+      const payload = execute.mock.calls[0][0] as unknown as { detailParams: unknown[]; countParams: unknown[] };
+      expect(payload.detailParams[0]).toBe(COMPANY);
+      expect(payload.countParams[0]).toBe(COMPANY);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 
   it('falls back to the static column snapshot for fully-discovered views', async () => {

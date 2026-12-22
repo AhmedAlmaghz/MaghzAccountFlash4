@@ -31,7 +31,7 @@ vi.mock('@/core/api', () => ({
 // these tests verify the full atomic checkout batch end-to-end.
 
 import { posApi } from './api';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { clearUserIdCache } from '@/core/utils/userIdValidator';
 import { runTransaction } from '@/core/database/tx';
 import type { PosCheckoutInput } from './types';
@@ -795,5 +795,35 @@ describe('posApi.getReceipt scopes the product join to the company (defense in d
     // a line ever pointed at a foreign product (broken FK discipline).
     expect(q.sql).toContain('p.company_id = $2::uuid');
     expect(q.params).toEqual([SHIFT_ID, COMPANY_ID]);
+  });
+});
+
+describe('posApi desktop probes (Phase-90)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('checkout: open-shift probe via getOpenShiftForCheckout RPC refuses before any write', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const getOpenShiftForCheckout = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { pos: { getOpenShiftForCheckout } },
+    });
+    try {
+      const res = await posApi.checkout({
+        companyId: COMPANY_ID, shiftId: SHIFT_ID, customerId: '',
+        lines: [{ productId: PRODUCT_ID, quantity: 1, unitPrice: 10 }],
+        totalAmount: 10, paidAmount: 10, creditAmount: 0, paymentMethod: 'cash',
+      } as never);
+      expect(res.success).toBe(false);
+      expect(res.error).toContain('No open shift');
+      expect(getOpenShiftForCheckout).toHaveBeenCalledWith({ id: SHIFT_ID });
+      const rawCalls = (adapter.query.mock.calls as unknown[][]).map((c) => String(c[0]));
+      expect(rawCalls.some((s) => s.includes('FROM pos_shifts'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });

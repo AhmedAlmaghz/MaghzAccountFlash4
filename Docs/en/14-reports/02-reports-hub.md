@@ -289,7 +289,7 @@ missing card means a missing permission, not a fault in the hub.
 | "You do not have permission to view this page" | Your role lacks `reports.view` | Ask for it on the Roles page |
 | The builder card is not visible | Your role lacks `reports.custom` | Request the custom reports permission |
 | The export buttons are disabled | Your role lacks `reports.export` | Request the export permission |
-| The PDF export does not open | The browser blocked the popup | Allow popups and try again |
+| The PDF export does not open | A pop-up blocker in an old browser, or an old Android build | Refresh the page on web; update the app on Android |
 | A customer statement is empty although invoices exist | The statement shows unpaid, non-cancelled balances only | Check the payments and the invoice status |
 | The count in the badge is below 30 | Some permissions are not granted to your role | This is correct behaviour; see the permissions matrix |
 | Count differences do not appear | No posted count adjustments in the period | Check Inventory ← Adjustments |

@@ -1,11 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Receipt, Plus, Pencil, Trash2, Save } from 'lucide-react';
 import { Card, Button, Input, Table, ConfirmDialog, Can, PageHeader } from '@/core/ui/components';
 import { AccountSelect } from '@/core/ui/components/smart';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { logAudit } from '@/core/utils/auditLogger';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useToastStore } from '@/core/store/toastStore';
@@ -20,7 +20,7 @@ interface VatType {
   isActive: boolean;
 }
 
-export const VatSettingsPage: React.FC = () => {
+export const VatSettingsPage = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const addToast = useToastStore((s) => s.addToast);
@@ -43,13 +43,24 @@ export const VatSettingsPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
     try {
-      const adapter = await getDbAdapter();
-      const result = await adapter.query<{ id: string; name?: string; vat_rate: string | number; account_id: string; is_active: boolean }>(
-        `SELECT * FROM vat_settings WHERE company_id = $1`,
-        [activeCompany.id]
-      );
-      if (result.success && result.rows) {
-        setVatTypes(result.rows.map((row) => ({
+      // Phase-96: typed all-rows read on desktop.
+      type VatRow = { id: string; name?: string; vat_rate: string | number; account_id: string; is_active: boolean };
+      let rows: VatRow[] | undefined;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.getAllVatSettings) return;
+        const res = await surface.getAllVatSettings({});
+        if (res.success && res.rows) rows = res.rows as unknown as VatRow[];
+      } else {
+        const adapter = await getDbAdapter();
+        const result = await adapter.query<VatRow>(
+          `SELECT * FROM vat_settings WHERE company_id = $1`,
+          [activeCompany.id]
+        );
+        if (result.success && result.rows) rows = result.rows;
+      }
+      if (rows) {
+        setVatTypes(rows.map((row) => ({
           id: row.id,
           name: row.name || t('settings.vat.defaultName'),
           rate: Number(row.vat_rate),
@@ -70,13 +81,24 @@ export const VatSettingsPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setInvoiceSettingsLoading(true);
     try {
-      const adapter = await getDbAdapter();
-      const result = await adapter.query<{ key: string; value: string }>(
-        `SELECT key, value FROM settings WHERE company_id = $1 AND key IN ('invoice.showDiscount', 'invoice.showVat', 'documents.showReference')`,
-        [activeCompany.id]
-      );
-      if (result.success && result.rows) {
-        for (const row of result.rows) {
+      // Phase-96: all-settings read on desktop, filtered to the
+      // three invoice keys in JS (same applied values).
+      let rows: Array<{ key: string; value: string }> | undefined;
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.getSettings) return;
+        const res = await surface.getSettings({});
+        if (res.success && res.rows) rows = res.rows as unknown as Array<{ key: string; value: string }>;
+      } else {
+        const adapter = await getDbAdapter();
+        const result = await adapter.query<{ key: string; value: string }>(
+          `SELECT key, value FROM settings WHERE company_id = $1 AND key IN ('invoice.showDiscount', 'invoice.showVat', 'documents.showReference')`,
+          [activeCompany.id]
+        );
+        if (result.success && result.rows) rows = result.rows;
+      }
+      if (rows) {
+        for (const row of rows) {
           if (row.key === 'invoice.showDiscount') setInvoiceShowDiscount(row.value === 'true');
           if (row.key === 'invoice.showVat') setInvoiceShowVat(row.value === 'true');
           if (row.key === 'documents.showReference') setShowReference(row.value === 'true');
@@ -107,12 +129,26 @@ export const VatSettingsPage: React.FC = () => {
   const saveInvoiceSetting = async (key: string, value: boolean) => {
     if (!activeCompany?.id) return;
     try {
-      const adapter = await getDbAdapter();
-      await adapter.query(
-        `INSERT INTO settings (id, company_id, key, value, category) VALUES ($1, $2, $3, $4, 'invoice')
-         ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-        [crypto.randomUUID(), activeCompany.id, key, String(value)]
-      );
+      // Phase-96: typed settings upsert on desktop (same conflict path).
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.setSetting) {
+          addToast('error', t('settings.vat.saveError'));
+          return;
+        }
+        const res = await surface.setSetting({ key, value: String(value), category: 'invoice' });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.vat.saveError'));
+          return;
+        }
+      } else {
+        const adapter = await getDbAdapter();
+        await adapter.query(
+          `INSERT INTO settings (id, company_id, key, value, category) VALUES ($1, $2, $3, $4, 'invoice')
+           ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+          [crypto.randomUUID(), activeCompany.id, key, String(value)]
+        );
+      }
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,
@@ -139,18 +175,45 @@ export const VatSettingsPage: React.FC = () => {
     }
     setIsSaving(true);
     try {
-      const adapter = await getDbAdapter();
-      
-      if (editingId) {
-        await adapter.query(
-          `UPDATE vat_settings SET name = $1, vat_rate = $2, account_id = $3, is_active = $4, updated_at = NOW() WHERE id = $5 AND company_id = $6`,
-          [formData.name, formData.rate, formData.accountId, formData.isActive, editingId, activeCompany.id]
-        );
+      // Phase-96: typed create/update on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.updateVatSettingRow || !surface?.insertVatSettingRow) {
+          addToast('error', t('settings.vat.saveError'));
+          return;
+        }
+        const res = editingId
+          ? await surface.updateVatSettingRow({
+              id: editingId,
+              name: formData.name ?? null,
+              rate: formData.rate ?? null,
+              accountId: formData.accountId ?? null,
+              isActive: formData.isActive ?? null,
+            })
+          : await surface.insertVatSettingRow({
+              name: formData.name,
+              rate: formData.rate ?? null,
+              accountId: formData.accountId ?? null,
+              isActive: formData.isActive ?? null,
+            });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.vat.saveError'));
+          return;
+        }
       } else {
-        await adapter.query(
-          `INSERT INTO vat_settings (id, company_id, name, vat_rate, account_id, is_active, updated_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
-          [crypto.randomUUID(), activeCompany.id, formData.name, formData.rate, formData.accountId, formData.isActive]
-        );
+        const adapter = await getDbAdapter();
+
+        if (editingId) {
+          await adapter.query(
+            `UPDATE vat_settings SET name = $1, vat_rate = $2, account_id = $3, is_active = $4, updated_at = NOW() WHERE id = $5 AND company_id = $6`,
+            [formData.name, formData.rate, formData.accountId, formData.isActive, editingId, activeCompany.id]
+          );
+        } else {
+          await adapter.query(
+            `INSERT INTO vat_settings (id, company_id, name, vat_rate, account_id, is_active, updated_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+            [crypto.randomUUID(), activeCompany.id, formData.name, formData.rate, formData.accountId, formData.isActive]
+          );
+        }
       }
 
       await logAudit({
@@ -178,8 +241,22 @@ export const VatSettingsPage: React.FC = () => {
     if (!activeCompany?.id) return;
     setIsSaving(true);
     try {
-      const adapter = await getDbAdapter();
-      await adapter.query(`DELETE FROM vat_settings WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      // Phase-96: typed delete on desktop.
+      if (isElectronPg()) {
+        const surface = typeof window !== 'undefined' ? window.electronDB?.core : undefined;
+        if (!surface?.deleteVatSetting) {
+          addToast('error', t('settings.vat.deleteError'));
+          return;
+        }
+        const res = await surface.deleteVatSetting({ id });
+        if (!res.success) {
+          addToast('error', res.error || t('settings.vat.deleteError'));
+          return;
+        }
+      } else {
+        const adapter = await getDbAdapter();
+        await adapter.query(`DELETE FROM vat_settings WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      }
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,

@@ -282,7 +282,43 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 198 -> 189 (Phase-87): CRM aggregates + page KPIs +
 // lead duplicate probe migrated to typed CRM RPCs — crm/api.ts
 // reaches ZERO and leaves the baseline.
-const CEILING = 189;
+// Lowered 189 -> 181 (Phase-88): postingService pre-flight reads are
+// typed-RPC-only on desktop behind a shared runPosting continuation;
+// the two remaining statements (runPosting's transaction + the
+// compensate helper's) stay by the module's documented doctrine —
+// renderer-composed statements through the guarded
+// internal-transaction channel, undo verified by compensate().
+// Lowered 181 -> 170 (Phase-89): tax engine guards inlined
+// (rpcPath helper retired) behind literal isElectronPg() branches —
+// tax/engine.ts reaches ZERO and leaves the baseline.
+// Lowered 170 -> 160 (Phase-90): POS shift snapshots, walk-in
+// customer resolution and the shift-difference idempotency probe
+// migrated to typed RPCs — pos/api.ts reaches ZERO.
+// Lowered 160 -> 151 (Phase-91): valuation reads (method, product
+// costs, FIFO layers, stock balances, warehouses, opening layers)
+// migrated to typed RPCs — valuation.ts reaches ZERO.
+// Lowered 151 -> 142 (Phase-92): reversal probes (transaction head +
+// legs, voucher row, legs by reference, returned quantities, REV
+// duplicate probes) migrated to typed RPCs — reversal.ts reaches ZERO.
+// Lowered 142 -> 133 (Phase-93): profit-analysis report's nine read
+// groups ride one typed reports handler — ProfitAnalysisReport.tsx
+// reaches ZERO.
+// Lowered 133 -> 126 (Phase-94): app-settings reads ride one typed
+// core handler — useSettings.ts reaches ZERO.
+// Lowered 126 -> 120 (Phase-95): currency settings page reads/writes
+// (list incl. inactive, create/update, atomic set-default, delete)
+// migrated to typed core RPCs — CurrenciesPage.tsx reaches ZERO.
+// Lowered 120 -> 114 (Phase-96): VAT settings page (list, invoice
+// display settings load/save, create/update/delete) migrated to
+// typed core RPCs — VatSettingsPage.tsx reaches ZERO.
+// Lowered 114 -> 108 (Phase-97): backup read/restore fallbacks sit
+// behind literal isElectronPg() guards and backup settings ride
+// typed core RPCs — backupService.ts reaches ZERO.
+// Lowered 108 -> 104 (Phase-98): analytics execution rides one
+// typed handler (tenant params re-verified main-side); column
+// discovery resolves to the static snapshot on desktop —
+// queryEngine.ts reaches ZERO.
+const CEILING = 104;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -307,17 +343,9 @@ const GUARD_RE = /(isElectronPg\s*\(\s*\)|mainAuthBridge\s*\(\s*\))/;
  */
 const BASELINE: Record<string, number> = {
 
-  'src/core/services/postingService.ts': 10,
-  'src/modules/pos/api.ts': 10,
-  'src/core/utils/valuation.ts': 9,
-  'src/modules/accounting/reversal.ts': 9,
-  'src/modules/reports/ProfitAnalysisReport.tsx': 9,
-  'src/modules/tax/engine.ts': 11,
-  'src/core/utils/useSettings.ts': 7,
-  'src/modules/settings/components/CurrenciesPage.tsx': 6,
-  'src/modules/settings/components/VatSettingsPage.tsx': 6,
-  'src/core/backup/backupService.ts': 6,
-  'src/core/analytics/queryEngine.ts': 4,
+  'src/core/services/postingService.ts': 2,
+
+
   'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,
   'src/core/api.ts': 4,

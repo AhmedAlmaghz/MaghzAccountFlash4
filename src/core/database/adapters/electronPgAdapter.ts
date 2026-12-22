@@ -24,6 +24,21 @@ export interface ElectronDB extends PreloadDB {
   // the main process; the renderer never composes SQL.
   reports?: {
     getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
+    getProfitAnalysis(payload: { from: string; to: string }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
+  };
+  analytics?: {
+    execute(payload: { detailSql: string; detailParams: unknown[]; countSql: string; countParams: unknown[]; totalsSql: string | null; totalsParams: unknown[] }): Promise<{ success: boolean; data?: { rows?: Record<string, unknown>[]; totalCount?: number; totalsRow?: Record<string, unknown> }; error?: string }>;
+  };
+  valuation?: {
+    getMethod(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    setMethod(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getProductCosts(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOldestLayerCosts(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOpenLayers(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getFirstWarehouse(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getRichestWarehouse(payload: { productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getStockBalances(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    ensureOpeningLayers(payload: { asOfDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
   };
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -82,6 +97,8 @@ export interface ElectronDB extends PreloadDB {
     closePreviewRows(payload: { startDate: string; endDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     // Pre-write CLS probes (session company in the main process).
     txByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getVoucherById(payload: { id: string; kind: 'receipt' | 'payment' }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getLegsByReference(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     clsLegs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     clsRefs(payload: { reference: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     annualPeriodStatus(payload: { year: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -334,6 +351,7 @@ export interface ElectronDB extends PreloadDB {
     getReturns(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnsPaginated(payload: { page: number; pageSize: number; status?: string | null; customerId?: string | null; returnNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnedQuantities(payload: { invoiceId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createReturn(payload: { returnNumber: string; customerId: string; invoiceId?: string | null; date?: string | null; subtotal?: number; vatAmount?: number; totalAmount: number; reason?: string | null; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; lineTotal?: number }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateReturn(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
     deleteReturn(payload: { id: string; reason?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -358,6 +376,7 @@ export interface ElectronDB extends PreloadDB {
     getReturns(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnsPaginated(payload: { page: number; pageSize: number; status?: string | null; supplierId?: string | null; returnNumber?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getReturnById(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getReturnedQuantities(payload: { invoiceId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getPurchasesKpis(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createSupplier(payload: { code: string; name: string; phone?: string | null; email?: string | null; address?: string | null; taxNumber?: string | null; balance?: number; isActive?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getInvoiceLinesForPosting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -423,6 +442,9 @@ export interface ElectronDB extends PreloadDB {
   pos?: {
     getProducts(payload?: { search?: string; limit?: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getActiveShift(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getShiftForClose(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOpenShiftForCheckout(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    resolveWalkInCustomer(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     openShift(payload: { cashBoxId: string; openingAmount: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     closeShift(payload: { id: string; countedAmount: number; notes?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getShiftsPaginated(payload: { page: number; pageSize: number }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -440,14 +462,22 @@ export interface ElectronDB extends PreloadDB {
     // and audit user_id from the session; the renderer payload carries only
     // the editable fields.
     getCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAllCurrencies(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteCurrency(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    setDefaultCurrency(payload: { id: string }): Promise<{ success: boolean; error?: string }>;
     createCurrency(payload: { code: string; name: string; symbol?: string | null; exchangeRate?: number; isDefault?: boolean }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateCurrency(payload: { id: string; code?: string | null; name?: string | null; symbol?: string | null; exchangeRate?: number | null; isDefault?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getVatSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateVatSettings(payload: { id: string; vatRate?: number | null; vatNumber?: string | null; isInclusive?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAllVatSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateVatSettingRow(payload: { id: string; name?: string | null; rate?: number | null; accountId?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    insertVatSettingRow(payload: { name: string; rate?: number | null; accountId?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteVatSetting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBranches(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createBranch(payload: { name: string; code?: string | null; address?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateBranch(payload: { id: string; name?: string | null; code?: string | null; address?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getSettings(payload?: { category?: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAppSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
     getDefaultAccountId(payload: { functionKey: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     findAccountByCode(payload: { code: string; namePatterns?: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     setSetting(payload: { key: string; value?: string | null; category?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -626,8 +656,9 @@ function getRPC(): ElectronRpcSurface {
     const audit = db.audit;
     const purchases = db.purchases;
     const core = db.core;
-    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core) {
-      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core)');
+    const valuation = db.valuation;
+    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core || !valuation) {
+      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core/valuation)');
     }
     // Wrap each surface SEPARATELY and only then merge them.
     //
@@ -650,6 +681,7 @@ function getRPC(): ElectronRpcSurface {
       ...withFailureClassification(purchases),
       ...withFailureClassification(audit),
       ...withFailureClassification(core),
+      ...withFailureClassification(valuation),
     } as ElectronRpcSurface;
   }
   throw new Error('electronDB not available');

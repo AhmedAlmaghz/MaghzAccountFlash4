@@ -2,6 +2,8 @@
  * Thermal Printer Integration
  * Supports: ESC/POS commands via Web Serial API or Electron IPC
  */
+import { escapeHtml } from '@/core/utils/html';
+import { printHtmlDocument } from '@/core/reports/pdf/reportPdfExporter';
 
 export interface PrintJob {
   type: 'invoice' | 'receipt' | 'report';
@@ -173,9 +175,6 @@ class ThermalPrinter {
   }
 
   private printViaBrowser(job: PrintJob) {
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) return;
-    
     const html = `
       <!DOCTYPE html>
       <html dir="rtl">
@@ -185,26 +184,25 @@ class ThermalPrinter {
           body { font-family: 'Cairo', sans-serif; font-size: 12pt; width: 80mm; margin: 0 auto; }
           .center { text-align: center; }
           .right { text-align: right; }
+          .left { text-align: left; }
           .bold { font-weight: bold; }
           .line { border-bottom: 1px dashed #000; margin: 4px 0; }
+          @media print { .no-print { display: none; } }
         </style>
       </head>
       <body>
-        ${job.title ? `<h2 class="center bold">${job.title}</h2>` : ''}
+        ${job.title ? `<h2 class="center bold">${escapeHtml(job.title)}</h2>` : ''}
         ${job.lines.map(line => `
           <div class="${line.align || 'right'} ${line.bold ? 'bold' : ''}" style="font-size: ${line.size === 'wide' || line.size === 'tall' ? '1.3em' : '1em'}">
-            ${line.text}
+            ${escapeHtml(line.text)}
           </div>
           ${line.lineAfter ? '<div class="line"></div>' : ''}
         `).join('')}
         ${job.qrCode ? `<div class="center"><img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(job.qrCode)}" /></div>` : ''}
-        <script>window.onload = () => { window.print(); window.close(); }</script>
       </body>
       </html>
     `;
-    
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printHtmlDocument(html, 'thermal-receipt.pdf');
   }
 }
 

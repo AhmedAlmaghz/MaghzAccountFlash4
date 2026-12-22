@@ -27,7 +27,7 @@ vi.mock('@/core/api', () => ({
   getNextDocumentNumber: vi.fn(),
 }));
 
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import { salesApi } from '@/modules/sales/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import { getNextDocumentNumber } from '@/core/api';
@@ -328,5 +328,32 @@ describe('reverseVoucher', () => {
     const dup = await reverseVoucher(COMPANY_ID, VOUCHER_ID, 'receipt', { reason: 'second reversal attempt' }, USER_ID);
     expect(dup.success).toBe(false);
     expect((dup as { error: string }).error).toMatch(/already reversed/);
+  });
+});
+
+describe('reverseVoucher desktop RPC branch (Phase-92)', () => {
+  beforeEach(() => { vi.clearAllMocks(); });
+
+  it('draft voucher via accounting.getVoucherById refuses before any write probe', async () => {
+    const getVoucherById = vi.fn(async () => ({
+      success: true,
+      rows: [{ id: VOUCHER_ID, status: 'draft', voucher_number: 'RV-1', amount: 100, amount_applied: 0 }],
+    }));
+    const txByReference = vi.fn(async () => ({ success: true, rows: [] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { accounting: { getVoucherById, txByReference } },
+    });
+    try {
+      const res = await reverseVoucher(COMPANY_ID, VOUCHER_ID, 'receipt', { reason: 'desktop draft check' }, USER_ID);
+      expect(res.success).toBe(false);
+      if (!res.success) expect(res.error).toMatch(/Only posted vouchers/);
+      expect(getVoucherById).toHaveBeenCalledWith({ id: VOUCHER_ID, kind: 'receipt' });
+      expect(txByReference).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });

@@ -1,4 +1,5 @@
 import type { DbAdapter } from '@/core/database/adapters/types';
+import { isElectronPg } from '@/core/database/adapters';
 import { getAnalyticsView, getStaticViewColumns, mergeDiscoveredColumns } from './catalog';
 import {
   AnalyticsQueryError,
@@ -74,6 +75,14 @@ export async function discoverViewColumns(
 ): Promise<CatalogColumn[]> {
   const entry = getAnalyticsView(viewName);
   if (!entry) throw new AnalyticsQueryError('UNKNOWN_VIEW', `منظر غير معروف: ${viewName}`);
+  // Phase-98: desktop guard blocks catalog reads, so discovery
+  // resolves to the static snapshot (the try below did the same
+  // via a denied query + catch).
+  if (isElectronPg()) {
+    const staticCols = getStaticViewColumns(entry);
+    if (staticCols.length === 0) throw new AnalyticsQueryError('VIEW_NOT_FOUND', `المنظر غير موجود في قاعدة البيانات: ${viewName} (هل طُبّق migration 0019/0020؟)`);
+    return staticCols;
+  }
   try {
     const res = await adapter.query<{ column_name: string; data_type: string }>(
       `SELECT column_name, data_type FROM information_schema.columns
@@ -241,26 +250,55 @@ export async function executeAnalyticsQuery(
   const page = Math.max(1, Math.floor(spec.page ?? 1));
   const pageSize = Math.min(500, Math.max(1, Math.floor(spec.pageSize ?? 50)));
 
-  const countRes = await adapter.query<{ __total: number | string }>(built.countSql, built.countParams);
-  if (!countRes.success) throw new AnalyticsQueryError('QUERY_FAILED', countRes.error || 'فشل عدّ النتائج');
-  const detailRes = await adapter.query<Record<string, unknown>>(built.detailSql, built.detailParams);
-  if (!detailRes.success) throw new AnalyticsQueryError('QUERY_FAILED', detailRes.error || 'فشل جلب البيانات');
-
-  const totals: Record<string, number> = {};
-  if (built.totalsSql) {
-    const tRes = await adapter.query<Record<string, unknown>>(built.totalsSql, built.totalsParams);
-    if (!tRes.success) throw new AnalyticsQueryError('QUERY_FAILED', tRes.error || 'فشل حساب المجاميع');
-    const row = tRes.rows?.[0] ?? {};
-    for (const [k, v] of Object.entries(row)) totals[k] = Number(v) || 0;
+  // Phase-98: typed handler on desktop — the main process
+  // re-verifies params[0] === session company and authorizes
+  // every built statement before executing.
+  if (isElectronPg()) {
+    const surface = typeof window !== 'undefined' ? window.electronDB?.analytics : undefined;
+    if (!surface?.execute) throw new AnalyticsQueryError('QUERY_FAILED', 'RPC unavailable');
+    const res = await surface.execute({
+      detailSql: built.detailSql,
+      detailParams: built.detailParams,
+      countSql: built.countSql,
+      countParams: built.countParams,
+      totalsSql: built.totalsSql,
+      totalsParams: built.totalsParams,
+    });
+    if (!res.success || !res.data) throw new AnalyticsQueryError('QUERY_FAILED', res.error || 'فشل تنفيذ الاستعلام');
+    const totals: Record<string, number> = {};
+    for (const [k, v] of Object.entries(res.data.totalsRow || {})) totals[k] = Number(v) || 0;
+    return {
+      view: entry.name,
+      rows: (res.data.rows ?? []) as Record<string, unknown>[],
+      outputColumns: built.outputColumns,
+      totalCount: Number(res.data.totalCount ?? 0) || 0,
+      totals,
+      page,
+      pageSize,
+    };
   }
+  {
+    const countRes = await adapter.query<{ __total: number | string }>(built.countSql, built.countParams);
+    if (!countRes.success) throw new AnalyticsQueryError('QUERY_FAILED', countRes.error || 'فشل عدّ النتائج');
+    const detailRes = await adapter.query<Record<string, unknown>>(built.detailSql, built.detailParams);
+    if (!detailRes.success) throw new AnalyticsQueryError('QUERY_FAILED', detailRes.error || 'فشل جلب البيانات');
 
-  return {
-    view: entry.name,
-    rows: detailRes.rows ?? [],
-    outputColumns: built.outputColumns,
-    totalCount: Number(countRes.rows?.[0]?.__total ?? 0) || 0,
-    totals,
-    page,
-    pageSize,
-  };
+    const totals: Record<string, number> = {};
+    if (built.totalsSql) {
+      const tRes = await adapter.query<Record<string, unknown>>(built.totalsSql, built.totalsParams);
+      if (!tRes.success) throw new AnalyticsQueryError('QUERY_FAILED', tRes.error || 'فشل حساب المجاميع');
+      const row = tRes.rows?.[0] ?? {};
+      for (const [k, v] of Object.entries(row)) totals[k] = Number(v) || 0;
+    }
+
+    return {
+      view: entry.name,
+      rows: detailRes.rows ?? [],
+      outputColumns: built.outputColumns,
+      totalCount: Number(countRes.rows?.[0]?.__total ?? 0) || 0,
+      totals,
+      page,
+      pageSize,
+    };
+  }
 }
