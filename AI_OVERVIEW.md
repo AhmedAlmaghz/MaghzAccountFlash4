@@ -3026,6 +3026,27 @@ fixed across the deterministic layers:
   sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
   Version `1.8.0`.
 
+## 5cs. Phase-96 VAT settings migrated — VatSettingsPage.tsx reaches ZERO (2026-12-22)
+
+- **Slice of VatSettingsPage.tsx (6 → 0):** list →
+  `core.getAllVatSettings` (all rows; the picker read is
+  single-row); invoice display settings load reuses
+  `core.getSettings` (filtering the three keys in JS) and save
+  reuses `core.setSetting` category 'invoice' (same conflict
+  path); create/update/delete → new `core.insertVatSettingRow` /
+  `core.updateVatSettingRow` / `core.deleteVatSetting` with the
+  page's verbatim SQL (id generated main-side on insert), all
+  `settings.edit`-gated. Desktop write failures now surface the
+  RPC error instead of auditing a false success. The `: React.FC`
+  annotation is dropped (scanner head, as Phase-95).
+  **`VatSettingsPage.tsx` reaches ZERO desktop-reachable raw
+  statements** (fifteenth module file to fully clear). Ceiling
+  120 → 114.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 · `node --check` on dbHandler/preload OK · `vite build` OK ·
+  desktopRawSqlGate + channelWiringGate + typedRpcSurfaceGate +
+  sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
+  Version `1.9.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s

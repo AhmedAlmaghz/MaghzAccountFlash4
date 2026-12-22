@@ -466,6 +466,10 @@ export interface ElectronDB extends PreloadDB {
     updateCurrency(payload: { id: string; code?: string | null; name?: string | null; symbol?: string | null; exchangeRate?: number | null; isDefault?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getVatSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateVatSettings(payload: { id: string; vatRate?: number | null; vatNumber?: string | null; isInclusive?: boolean | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getAllVatSettings(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    updateVatSettingRow(payload: { id: string; name?: string | null; rate?: number | null; accountId?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    insertVatSettingRow(payload: { name: string; rate?: number | null; accountId?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    deleteVatSetting(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     getBranches(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     createBranch(payload: { name: string; code?: string | null; address?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateBranch(payload: { id: string; name?: string | null; code?: string | null; address?: string | null; isActive?: boolean | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;

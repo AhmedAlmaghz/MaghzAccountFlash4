@@ -7114,6 +7114,60 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-96: VAT settings page rows (core.getVatSettings is the
+  // single-row picker read; the page lists/creates/updates/deletes).
+  registerRpc('core.getAllVatSettings', {
+    paramCount: 1,
+    compose: (_p, session) => ({
+      sql: 'SELECT * FROM vat_settings WHERE company_id = $1',
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('core.updateVatSettingRow', {
+    permission: 'settings.edit',
+    paramCount: 6,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `UPDATE vat_settings SET name = $1, vat_rate = $2, account_id = $3, is_active = $4, updated_at = NOW() WHERE id = $5 AND company_id = $6`,
+      params: [
+        p.name ?? null,
+        p.rate ?? null,
+        p.accountId ?? null,
+        p.isActive ?? null,
+        String(p.id),
+        session.user.companyId,
+      ],
+    }),
+  });
+
+  registerRpc('core.insertVatSettingRow', {
+    permission: 'settings.edit',
+    paramCount: 6,
+    validate: (p) => { if (!p.name) throw new Error('name required'); },
+    compose: (p, session) => ({
+      sql: `INSERT INTO vat_settings (id, company_id, name, vat_rate, account_id, is_active, updated_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())`,
+      params: [
+        randomUUID(),
+        session.user.companyId,
+        String(p.name),
+        p.rate ?? null,
+        p.accountId ?? null,
+        p.isActive ?? null,
+      ],
+    }),
+  });
+
+  registerRpc('core.deleteVatSetting', {
+    permission: 'settings.edit',
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
+    compose: (p, session) => ({
+      sql: 'DELETE FROM vat_settings WHERE id = $1 AND company_id = $2',
+      params: [String(p.id), session.user.companyId],
+    }),
+  });
+
   // core.getBranches
   registerRpc('core.getBranches', {
     paramCount: 1,

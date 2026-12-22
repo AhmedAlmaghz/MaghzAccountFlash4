@@ -308,7 +308,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 126 -> 120 (Phase-95): currency settings page reads/writes
 // (list incl. inactive, create/update, atomic set-default, delete)
 // migrated to typed core RPCs — CurrenciesPage.tsx reaches ZERO.
-const CEILING = 120;
+// Lowered 120 -> 114 (Phase-96): VAT settings page (list, invoice
+// display settings load/save, create/update/delete) migrated to
+// typed core RPCs — VatSettingsPage.tsx reaches ZERO.
+const CEILING = 114;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -336,7 +339,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/modules/settings/components/VatSettingsPage.tsx': 6,
   'src/core/backup/backupService.ts': 6,
   'src/core/analytics/queryEngine.ts': 4,
   'src/core/database/adapters/remoteSchema.ts': 5,
