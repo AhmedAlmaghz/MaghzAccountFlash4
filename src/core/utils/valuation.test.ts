@@ -1,4 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('@/core/database/adapters', () => ({
+  getDbAdapter: vi.fn(),
+  isElectronPg: vi.fn(() => false),
+}));
 import {
   roundCost,
   roundMoney,
@@ -11,8 +16,10 @@ import {
   getValuationMethod,
   setValuationMethod,
   resolveSaleUnitCosts,
+  resolveRichestWarehouse,
   DEFAULT_VALUATION_METHOD,
 } from './valuation';
+import { isElectronPg } from '@/core/database/adapters';
 
 // Minimal in-memory query stub — valuation functions only need { query }.
 function stubDb(tables: {
@@ -245,5 +252,26 @@ describe('statement builders', () => {
     expect(stmts).toHaveLength(1);
     expect(stmts[0].sql).toMatch(/WHERE id = \$2::uuid AND company_id = \$3::uuid/);
     expect(stmts[0].params).toEqual([110, 'p1', 'c1']);
+  });
+});
+
+describe('valuation desktop RPC branches (Phase-91)', () => {
+  it('getValuationMethod + resolveRichestWarehouse ride typed RPCs, never the adapter', async () => {
+    const getMethod = vi.fn(async () => ({ success: true, rows: [{ value: 'fifo' }] }));
+    const getRichestWarehouse = vi.fn(async () => ({ success: true, rows: [{ warehouse_id: 'w-rich' }] }));
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { valuation: { getMethod, getRichestWarehouse } },
+    });
+    try {
+      await expect(getValuationMethod('c1')).resolves.toBe('fifo');
+      expect(getMethod).toHaveBeenCalledWith({ key: 'inventory.valuation_method' });
+      await expect(resolveRichestWarehouse('c1', 'p1')).resolves.toBe('w-rich');
+      expect(getRichestWarehouse).toHaveBeenCalledWith({ productId: 'p1' });
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
   });
 });

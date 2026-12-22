@@ -123,6 +123,17 @@ contextBridge.exposeInMainWorld('electronDB', {
   reports: {
     getDashboardData: (payload) => ipcRenderer.invoke('db:rpc:reports.getDashboardData', { ...payload, sessionToken }),
   },
+  valuation: {
+    getMethod: (payload) => ipcRenderer.invoke('db:rpc:valuation.getMethod', { ...payload, sessionToken }),
+    setMethod: (payload) => ipcRenderer.invoke('db:rpc:valuation.setMethod', { ...payload, sessionToken }),
+    getProductCosts: (payload) => ipcRenderer.invoke('db:rpc:valuation.getProductCosts', { ...payload, sessionToken }),
+    getOldestLayerCosts: (payload) => ipcRenderer.invoke('db:rpc:valuation.getOldestLayerCosts', { ...payload, sessionToken }),
+    getOpenLayers: (payload) => ipcRenderer.invoke('db:rpc:valuation.getOpenLayers', { ...payload, sessionToken }),
+    getFirstWarehouse: (payload) => ipcRenderer.invoke('db:rpc:valuation.getFirstWarehouse', { ...payload, sessionToken }),
+    getRichestWarehouse: (payload) => ipcRenderer.invoke('db:rpc:valuation.getRichestWarehouse', { ...payload, sessionToken }),
+    getStockBalances: (payload) => ipcRenderer.invoke('db:rpc:valuation.getStockBalances', { ...payload, sessionToken }),
+    ensureOpeningLayers: (payload) => ipcRenderer.invoke('db:rpc:valuation.ensureOpeningLayers', { ...payload, sessionToken }),
+  },
   accounting: {
     getAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.getAccounts', { ...payload, sessionToken }),
     searchAccounts: (payload) => ipcRenderer.invoke('db:rpc:accounting.searchAccounts', { ...payload, sessionToken }),

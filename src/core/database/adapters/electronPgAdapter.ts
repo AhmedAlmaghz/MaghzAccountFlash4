@@ -25,6 +25,17 @@ export interface ElectronDB extends PreloadDB {
   reports?: {
     getDashboardData(payload: { from: string; to: string; trendFrom: string; monthly: boolean }): Promise<{ success: boolean; data?: Record<string, unknown>; error?: string }>;
   };
+  valuation?: {
+    getMethod(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    setMethod(payload: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getProductCosts(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOldestLayerCosts(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getOpenLayers(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getFirstWarehouse(payload?: Record<string, unknown>): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getRichestWarehouse(payload: { productId: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    getStockBalances(payload: { productIds: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    ensureOpeningLayers(payload: { asOfDate: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+  };
   accounting?: {
     getAccounts(payload?: { ownedByUserId?: string | null }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     searchAccounts(payload: { tokens: string[] }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
@@ -629,8 +640,9 @@ function getRPC(): ElectronRpcSurface {
     const audit = db.audit;
     const purchases = db.purchases;
     const core = db.core;
-    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core) {
-      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core)');
+    const valuation = db.valuation;
+    if (!acc || !inv || !ctc || !crm || !mfg || !hr || !sales || !pos || !tax || !assets || !purchases || !audit || !core || !valuation) {
+      throw new Error('electronDB typed RPC surface not available (accounting/inventory/contacts/crm/manufacturing/hr/sales/pos/tax/assets/purchases/audit/core/valuation)');
     }
     // Wrap each surface SEPARATELY and only then merge them.
     //
@@ -653,6 +665,7 @@ function getRPC(): ElectronRpcSurface {
       ...withFailureClassification(purchases),
       ...withFailureClassification(audit),
       ...withFailureClassification(core),
+      ...withFailureClassification(valuation),
     } as ElectronRpcSurface;
   }
   throw new Error('electronDB not available');

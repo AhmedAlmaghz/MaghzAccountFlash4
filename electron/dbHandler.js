@@ -9817,6 +9817,140 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
+  // Phase-91: valuation reads (settings method, product costs, FIFO
+  // layers, stock balances, richest warehouse, opening layers).
+  registerRpc('valuation.getMethod', {
+    paramCount: 2,
+    compose: (p, session) => ({
+      sql: `SELECT value FROM settings WHERE company_id = $1 AND key = $2 LIMIT 1`,
+      params: [session.user.companyId, String(p.key || 'inventory.valuation_method')],
+    }),
+  });
+
+  registerRpc('valuation.setMethod', {
+    paramCount: 3,
+    validate: (p) => {
+      if (!p.key || typeof p.key !== 'string') throw new Error('key required');
+      if (!p.value || typeof p.value !== 'string') throw new Error('value required');
+    },
+    compose: (p, session) => ({
+      sql: `INSERT INTO settings (company_id, key, value, category)
+            VALUES ($1::uuid, $2, $3, 'inventory')
+            ON CONFLICT (company_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+      params: [session.user.companyId, String(p.key), String(p.value)],
+    }),
+  });
+
+  registerRpc('valuation.getProductCosts', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT id, COALESCE(cost_price, 0) AS cost_price, standard_cost, COALESCE(name_ar, '') AS name_ar
+                FROM products WHERE company_id = $1 AND id IN (${placeholders})`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getOldestLayerCosts', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT DISTINCT ON (product_id) product_id, unit_cost
+                FROM inventory_layers
+               WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
+               ORDER BY product_id, received_date ASC, created_at ASC`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getOpenLayers', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT id, product_id, qty_remaining, unit_cost
+                FROM inventory_layers
+               WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
+               ORDER BY product_id, received_date ASC, created_at ASC`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.getFirstWarehouse', {
+    paramCount: 1,
+    compose: (p, session) => ({
+      sql: `SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at LIMIT 1`,
+      params: [session.user.companyId],
+    }),
+  });
+
+  registerRpc('valuation.getRichestWarehouse', {
+    paramCount: 2,
+    validate: (p) => { if (!UUID_RE.test(String(p.productId || ''))) throw new Error('productId must be a uuid'); },
+    compose: (p, session) => ({
+      sql: `SELECT COALESCE(
+               (SELECT warehouse_id FROM stock WHERE product_id = $2::uuid AND company_id = $1::uuid ORDER BY quantity DESC LIMIT 1),
+               (SELECT id FROM warehouses WHERE company_id = $1::uuid ORDER BY created_at LIMIT 1)
+             ) AS warehouse_id`,
+      params: [session.user.companyId, String(p.productId)],
+    }),
+  });
+
+  registerRpc('valuation.getStockBalances', {
+    paramCount: null,
+    validate: (p) => {
+      const ids = Array.isArray(p.productIds) ? p.productIds : null;
+      if (!ids || ids.length > 10000 || ids.some((id) => !UUID_RE.test(String(id)))) throw new Error('productIds must be uuids');
+    },
+    compose: (p, session) => {
+      const ids = p.productIds.map(String);
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      return {
+        sql: `SELECT product_id, COALESCE(SUM(quantity), 0) AS q FROM stock
+               WHERE company_id = $1 AND product_id IN (${placeholders}) GROUP BY product_id`,
+        params: [session.user.companyId, ...ids],
+      };
+    },
+  });
+
+  registerRpc('valuation.ensureOpeningLayers', {
+    paramCount: 2,
+    validate: (p) => { if (!p.asOfDate || typeof p.asOfDate !== 'string') throw new Error('asOfDate required'); },
+    compose: (p, session) => ({
+      sql: `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref)
+            SELECT s.company_id, s.product_id, s.warehouse_id, s.quantity, COALESCE(NULLIF(p.cost_price, 0), 0), $2::date, 'OPENING-METHOD-CHANGE'
+              FROM stock s
+              JOIN products p ON p.id = s.product_id
+             WHERE s.company_id = $1::uuid AND s.quantity > 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM inventory_layers l
+                  WHERE l.company_id = s.company_id AND l.product_id = s.product_id
+               )
+            RETURNING id`,
+      params: [session.user.companyId, String(p.asOfDate)],
+    }),
+  });
+
   registerRpc('hr.getHrKpis', {
     paramCount: 1,
     compose: (_p, session) => ({

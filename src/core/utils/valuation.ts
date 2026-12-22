@@ -20,7 +20,7 @@
  * Design rule: costing functions READ, statement builders WRITE — the
  * caller composes both into ONE atomic transaction.
  */
-import { getDbAdapter } from '@/core/database/adapters';
+import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 import type { DbAdapter } from '@/core/database/adapters/types';
 import type { TxStatement } from '@/core/database/tx';
 
@@ -32,6 +32,13 @@ export const VALUATION_SETTING_KEY = 'inventory.valuation_method';
 
 type Queryable = Pick<DbAdapter, 'query'>;
 
+type RpcEnvelopeV = { success: boolean; rows?: Record<string, unknown>[]; error?: string };
+
+/** Phase-91: typed valuation surface on the Electron bridge, or null. */
+function valuationSurface() {
+  return (typeof window !== 'undefined' && window.electronDB?.valuation) || null;
+}
+
 async function getAdapterOrThrow(db?: Queryable) {
   if (db) return db;
   return (await getDbAdapter()) as Queryable;
@@ -39,6 +46,17 @@ async function getAdapterOrThrow(db?: Queryable) {
 
 /** Company valuation method (settings key; safe default when unset/invalid). */
 export async function getValuationMethod(companyId: string, db?: Queryable): Promise<ValuationMethod> {
+  // Phase-91: typed read on desktop (db injection still wins for tests).
+  if (!db && isElectronPg() && valuationSurface()) {
+    try {
+      const res = (await valuationSurface()!.getMethod({ key: VALUATION_SETTING_KEY })) as RpcEnvelopeV;
+      const v = String(res.rows?.[0]?.value || '').trim().toLowerCase();
+      if ((VALUATION_METHODS as string[]).includes(v)) return v as ValuationMethod;
+    } catch {
+      /* fall through to default — valuation must never crash posting */
+    }
+    return DEFAULT_VALUATION_METHOD;
+  }
   try {
     const adapter = await getAdapterOrThrow(db);
     const res = await adapter.query<{ value: string }>(
@@ -60,6 +78,16 @@ export async function setValuationMethod(
   db?: Queryable
 ): Promise<{ success: boolean; error?: string }> {
   if (!VALUATION_METHODS.includes(method)) return { success: false, error: 'Invalid valuation method' };
+  // Phase-91: typed upsert on desktop.
+  if (!db && isElectronPg() && valuationSurface()) {
+    try {
+      const res = (await valuationSurface()!.setMethod({ key: VALUATION_SETTING_KEY, value: method })) as RpcEnvelopeV;
+      if (!res.success) return { success: false, error: res.error || 'Database query failed' };
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  }
   try {
     const adapter = await getAdapterOrThrow(db);
     const res = await adapter.query(
@@ -108,6 +136,21 @@ export async function getProductCostMap(
   const map = new Map<string, { costPrice: number; standardCost: number | null; name: string }>();
   const ids = [...new Set(productIds)].filter(Boolean);
   if (ids.length === 0) return map;
+  // Phase-91: typed cost read on desktop.
+  if (!db && isElectronPg() && valuationSurface()) {
+    const res = (await valuationSurface()!.getProductCosts({ productIds: ids })) as RpcEnvelopeV;
+    if (!res.success) throw new Error(res.error || 'Failed to load product costs');
+    for (const r of (res.rows || []) as Record<string, unknown>[]) {
+      const pid = String(r.id);
+      const std = r.standard_cost === null || r.standard_cost === undefined ? null : Number(r.standard_cost);
+      map.set(pid, {
+        costPrice: Number(r.cost_price) || 0,
+        standardCost: std !== null && std > 0 ? std : null,
+        name: String(r.name_ar || pid),
+      });
+    }
+    return map;
+  }
   const adapter = await getAdapterOrThrow(db);
   const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
   const res = await adapter.query(
@@ -140,11 +183,26 @@ export async function resolveSaleUnitCosts(
 ): Promise<{ success: true; method: ValuationMethod; costs: Map<string, number> } | { success: false; error: string }> {
   try {
     const adapter = await getAdapterOrThrow(db);
-    const method = await getValuationMethod(companyId, adapter);
+    // Phase-91: on desktop the method/costs resolve through their own
+    // typed branches (no adapter threaded) so reads stay off raw SQL.
+    const method = await getValuationMethod(companyId, db ? adapter : undefined);
     const costs = new Map<string, number>();
-    const products = await getProductCostMap(companyId, items.map((i) => i.productId), adapter);
+    const products = await getProductCostMap(companyId, items.map((i) => i.productId), db ? adapter : undefined);
     if (method === 'fifo') {
       const ids = [...new Set(items.map((i) => i.productId))].filter(Boolean);
+      if (!db && isElectronPg() && valuationSurface()) {
+        const res = (await valuationSurface()!.getOldestLayerCosts({ productIds: ids })) as RpcEnvelopeV;
+        if (!res.success) return { success: false, error: res.error || 'Failed to load cost layers' };
+        const oldest = new Map<string, number>();
+        for (const r of (res.rows || []) as Record<string, unknown>[]) {
+          oldest.set(String(r.product_id), Number(r.unit_cost) || 0);
+        }
+        for (const it of items) {
+          const p = products.get(it.productId);
+          costs.set(it.productId, oldest.get(it.productId) ?? p?.costPrice ?? 0);
+        }
+        return { success: true, method, costs };
+      }
       if (ids.length > 0) {
         const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
         const layers = await adapter.query(
@@ -204,26 +262,10 @@ export async function allocateFifoOutflow(
   | { success: false; error: string }
 > {
   try {
-    const adapter = await getAdapterOrThrow(db);
     const ids = [...new Set(items.map((i) => i.productId))].filter(Boolean);
-    const byProduct = new Map<string, Array<{ id: string; qty: number; cost: number }>>();
-    if (ids.length > 0) {
-      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
-      const res = await adapter.query(
-        `SELECT id, product_id, qty_remaining, unit_cost
-           FROM inventory_layers
-          WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
-          ORDER BY product_id, received_date ASC, created_at ASC`,
-        [companyId, ...ids]
-      );
-      if (!res.success) return { success: false, error: res.error || 'Database query failed' };
-      for (const r of (res.rows || []) as Record<string, unknown>[]) {
-        const pid = String(r.product_id);
-        const arr = byProduct.get(pid) || [];
-        arr.push({ id: String(r.id), qty: Number(r.qty_remaining) || 0, cost: Number(r.unit_cost) || 0 });
-        byProduct.set(pid, arr);
-      }
-    }
+    const finish = (
+      byProduct: Map<string, Array<{ id: string; qty: number; cost: number }>>
+    ): { success: true; consumptions: FifoConsumption[]; total: number; shortfall: number } | { success: false; error: string } => {
     const consumptions: FifoConsumption[] = [];
     let total = 0;
     let shortfall = 0;
@@ -256,6 +298,40 @@ export async function allocateFifoOutflow(
       }
     }
     return { success: true, consumptions, total: roundMoney(total), shortfall };
+    };
+    // Phase-91: open layers via typed RPC on desktop.
+    if (!db && isElectronPg() && valuationSurface()) {
+      const res = (await valuationSurface()!.getOpenLayers({ productIds: ids })) as RpcEnvelopeV;
+      if (!res.success) return { success: false, error: res.error || 'Database query failed' };
+      const byProduct = new Map<string, Array<{ id: string; qty: number; cost: number }>>();
+      for (const r of (res.rows || []) as Record<string, unknown>[]) {
+        const pid = String(r.product_id);
+        const arr = byProduct.get(pid) || [];
+        arr.push({ id: String(r.id), qty: Number(r.qty_remaining) || 0, cost: Number(r.unit_cost) || 0 });
+        byProduct.set(pid, arr);
+      }
+      return finish(byProduct);
+    }
+    const adapter = await getAdapterOrThrow(db);
+    const byProduct = new Map<string, Array<{ id: string; qty: number; cost: number }>>();
+    if (ids.length > 0) {
+      const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
+      const res = await adapter.query(
+        `SELECT id, product_id, qty_remaining, unit_cost
+           FROM inventory_layers
+          WHERE company_id = $1 AND product_id IN (${placeholders}) AND qty_remaining > 0
+          ORDER BY product_id, received_date ASC, created_at ASC`,
+        [companyId, ...ids]
+      );
+      if (!res.success) return { success: false, error: res.error || 'Database query failed' };
+      for (const r of (res.rows || []) as Record<string, unknown>[]) {
+        const pid = String(r.product_id);
+        const arr = byProduct.get(pid) || [];
+        arr.push({ id: String(r.id), qty: Number(r.qty_remaining) || 0, cost: Number(r.unit_cost) || 0 });
+        byProduct.set(pid, arr);
+      }
+    }
+    return finish(byProduct);
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -308,6 +384,13 @@ export function buildPurchaseLayerStatements(
 
 /** First warehouse of the company (matches the purchase inflow rule). */
 export async function resolveFirstWarehouse(companyId: string, db?: Queryable): Promise<string | null> {
+  // Phase-91: typed read on desktop.
+  if (!db && isElectronPg() && valuationSurface()) {
+    const res = (await valuationSurface()!.getFirstWarehouse({})) as RpcEnvelopeV;
+    if (!res.success) throw new Error(res.error || 'Failed to resolve warehouse');
+    const id = res.rows?.[0]?.id;
+    return id ? String(id) : null;
+  }
   const adapter = await getAdapterOrThrow(db);
   const res = await adapter.query<{ id: string }>(
     `SELECT id FROM warehouses WHERE company_id = $1 ORDER BY created_at LIMIT 1`,
@@ -324,6 +407,13 @@ export async function resolveRichestWarehouse(
   productId: string,
   db?: Queryable
 ): Promise<string | null> {
+  // Phase-91: typed read on desktop.
+  if (!db && isElectronPg() && valuationSurface()) {
+    const res = (await valuationSurface()!.getRichestWarehouse({ productId })) as RpcEnvelopeV;
+    if (!res.success) throw new Error(res.error || 'Failed to resolve warehouse');
+    const id = res.rows?.[0]?.warehouse_id;
+    return id ? String(id) : null;
+  }
   const adapter = await getAdapterOrThrow(db);
   const res = await adapter.query<{ warehouse_id: string }>(
     `SELECT COALESCE(
@@ -353,7 +443,6 @@ export async function computePurchaseAverages(
   db?: Queryable
 ): Promise<{ success: true; updates: AverageUpdate[] } | { success: false; error: string }> {
   try {
-    const adapter = await getAdapterOrThrow(db);
     const byProduct = new Map<string, { qty: number; cost: number }>();
     for (const l of lines) {
       const qty = Math.max(0, Number(l.baseQty) || 0);
@@ -366,6 +455,33 @@ export async function computePurchaseAverages(
     }
     const ids = [...byProduct.keys()];
     if (ids.length === 0) return { success: true, updates: [] };
+    const finishAverages = (
+      onHand: Map<string, number>,
+      costs: Map<string, { costPrice: number; standardCost: number | null; name: string }>
+    ): { success: true; updates: AverageUpdate[] } => {
+      const updates: AverageUpdate[] = [];
+      for (const [pid, add] of byProduct) {
+        const oldQty = onHand.get(pid) ?? 0;
+        const oldAvg = costs.get(pid)?.costPrice ?? 0;
+        const denom = roundCost(oldQty + add.qty);
+        if (denom <= 0) continue;
+        updates.push({ productId: pid, newCost: roundCost((oldQty * oldAvg + add.cost) / denom) });
+      }
+      return { success: true, updates };
+    };
+    // Phase-91: stock balances via typed RPC on desktop; cost map then
+    // resolves through its own typed branch (adapter not threaded).
+    if (!db && isElectronPg() && valuationSurface()) {
+      const stockRes = (await valuationSurface()!.getStockBalances({ productIds: ids })) as RpcEnvelopeV;
+      if (!stockRes.success) return { success: false, error: stockRes.error || 'Failed to load stock balances' };
+      const onHand = new Map<string, number>();
+      for (const r of (stockRes.rows || []) as Record<string, unknown>[]) {
+        onHand.set(String(r.product_id), Math.max(0, Number(r.q) || 0));
+      }
+      const costs = await getProductCostMap(companyId, ids);
+      return finishAverages(onHand, costs);
+    }
+    const adapter = await getAdapterOrThrow(db);
     const placeholders = ids.map((_, i) => `$${i + 2}::uuid`).join(', ');
     const stockRes = await adapter.query(
       `SELECT product_id, COALESCE(SUM(quantity), 0) AS q FROM stock
@@ -378,15 +494,7 @@ export async function computePurchaseAverages(
       onHand.set(String(r.product_id), Math.max(0, Number(r.q) || 0));
     }
     const costs = await getProductCostMap(companyId, ids, adapter);
-    const updates: AverageUpdate[] = [];
-    for (const [pid, add] of byProduct) {
-      const oldQty = onHand.get(pid) ?? 0;
-      const oldAvg = costs.get(pid)?.costPrice ?? 0;
-      const denom = roundCost(oldQty + add.qty);
-      if (denom <= 0) continue;
-      updates.push({ productId: pid, newCost: roundCost((oldQty * oldAvg + add.cost) / denom) });
-    }
-    return { success: true, updates };
+    return finishAverages(onHand, costs);
   } catch (e) {
     return { success: false, error: String(e) };
   }
@@ -412,6 +520,12 @@ export async function ensureFifoOpeningLayers(
   db?: Queryable
 ): Promise<{ success: true; created: number } | { success: false; error: string }> {
   try {
+    // Phase-91: opening-layer seeding via typed RPC on desktop.
+    if (!db && isElectronPg() && valuationSurface()) {
+      const res = (await valuationSurface()!.ensureOpeningLayers({ asOfDate })) as RpcEnvelopeV;
+      if (!res.success) return { success: false, error: res.error || 'Database query failed' };
+      return { success: true, created: res.rows?.length || 0 };
+    }
     const adapter = await getAdapterOrThrow(db);
     const res = await adapter.query(
       `INSERT INTO inventory_layers (company_id, product_id, warehouse_id, qty_remaining, unit_cost, received_date, source_ref)

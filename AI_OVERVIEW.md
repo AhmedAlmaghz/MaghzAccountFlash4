@@ -2915,6 +2915,31 @@ fixed across the deterministic layers:
   after correcting `getOpenShiftForCheckout`'s declared paramCount
   to its literal 3. Tool count unchanged: 295. Version `1.3.0`.
 
+## 5cn. Phase-91 valuation reads migrated — valuation.ts reaches ZERO (2026-12-22)
+
+- **Slice of valuation.ts (9 → 0):** every costing read now rides a
+  typed `valuation.*` RPC on desktop (db-injection still wins, so
+  the stub-adapter tests exercise the fallback unchanged):
+  `getMethod`/`setMethod` (settings upsert), `getProductCosts`,
+  `getOldestLayerCosts`, `getOpenLayers` (shared `finish`
+  continuation in `allocateFifoOutflow`), `getFirstWarehouse`,
+  `getRichestWarehouse` (one COALESCE statement),
+  `getStockBalances` (shared `finishAverages` continuation,
+  cost map threaded as undefined so it takes its own RPC branch)
+  and `ensureOpeningLayers`. The new surface is wired through
+  preload, the ElectronDB type, `getRPC()` (read + require +
+  spread, per typedRpcSurfaceGate) and the e2e shim.
+  **`valuation.ts` reaches ZERO desktop-reachable raw statements**
+  (tenth module file to fully clear). Ceiling 160 → 151.
+- **Verification:** `tsc -b` 0 (after annotating
+  `allocateFifoOutflow`'s finish return type) · `eslint` (changed
+  files) 0/0 · `node --check` on dbHandler/preload OK · `vite
+  build` OK · `vitest`: valuation 19 passed (incl. the desktop
+  RPC-branch case) · desktopRawSqlGate + channelWiringGate +
+  typedRpcSurfaceGate + sqlGuardCoverage 24 passed combined (after
+  wiring `valuation` into `getRPC()`). Tool count unchanged: 295.
+  Version `1.4.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
