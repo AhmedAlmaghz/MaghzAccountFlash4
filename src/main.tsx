@@ -11,12 +11,14 @@ import { useAppStore } from './core/store';
 import { useOnboardingStore } from './core/store/onboardingStore';
 import { getDbAdapter } from './core/database/adapters';
 import { initAuth, useAuthStore } from './modules/auth/store';
+import { applyHandoffFromUrl } from './modules/auth/handoff';
 import { AlertTriangle, HardDrive, RefreshCw } from 'lucide-react';
 import { Button, ErrorBoundary } from './core/ui/components';
 import { useTranslation } from './core/i18n/useTranslation';
 import { setDbModeExplicit } from './core/database/adapters';
 import { isEmptyDatabaseResult } from './app/emptyDb';
 import { ensureRuntimeContext, isManaged, managedTenantStatus } from './core/runtime/appMode';
+import { getRelayToken } from './core/database/relayClient';
 
 // Direction/language are owned by the app store (imported above): the saved
 // preference wins, otherwise the device language detected at first run (see
@@ -178,6 +180,26 @@ function App() {
     return () => { cancelled = true; };
   }, [runtimeAttempt]);
 
+  // Managed handoff SSO: the platform console redirects to
+  // `/?handoff=<signed-token>`; exchange it for a relay session once the
+  // runtime context is known (the token is stripped from the URL first and
+  // is single-use, so the StrictMode double-run is harmless).
+  useEffect(() => {
+    if (runtimePhase !== 'ready') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await applyHandoffFromUrl();
+        if (!cancelled && result.applied && !result.success) {
+          console.warn('[handoff] sign-in failed:', result.error);
+        }
+      } catch {
+        /* never block boot on handoff */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [runtimePhase]);
+
   // Provisioning: poll the runtime context every 3s until the workspace is
   // ready (or archived). The context lives in module memory, so bump a tick
   // to re-render with the fresh status.
@@ -264,7 +286,16 @@ function App() {
           if (isManaged()) {
             // Managed: a blank tenant database means provisioning has not
             // completed. NEVER open the local onboarding wizard here.
-            if (!cancelled) setManagedEmpty(true);
+            //
+            // Pre-login there is no relay session yet, so the relay refuses
+            // tenant reads and the relay adapter reports "No company found"
+            // for ANY failure — that is not an empty tenant. Only an
+            // authenticated session seeing no company proves provisioning
+            // is still incomplete; otherwise let the router show the login
+            // screen (the post-login hydration loads the company).
+            if (getRelayToken()) {
+              if (!cancelled) setManagedEmpty(true);
+            }
             return;
           }
           // Reachable but EMPTY database (fresh Neon/pg with schema, no rows)

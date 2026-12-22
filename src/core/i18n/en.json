@@ -5476,7 +5476,7 @@
   "notes": "Notes",
   "managed": {
     "banner": {
-      "trialDaysLeft": "Free trial — {days} day(s) left",
+      "trialDaysLeft": "Free trial — {{days}} day(s) left",
       "trial": "You are on the trial plan",
       "pastDue": "Payment is past due — update your payment method to avoid suspension",
       "readOnly": "Account is read-only — changes cannot be saved right now",
@@ -5529,20 +5529,20 @@
       "resetManagedByPlatform": "Data reset is performed from the control console only",
       "exporting": "Preparing backup...",
       "exportDone": "Backup downloaded",
-      "exportWarnings": "Exported with {count} warning(s)"
+      "exportWarnings": "Exported with {{count}} warning(s)"
     },
     "ai": {
       "title": "AI",
       "subtitle": "Provider and keys are managed by the platform — pick a model and track your credit.",
       "creditsTitle": "AI credits",
       "creditsDesc": "Usage is deducted from your plan credit based on actual consumption",
-      "remainingOf": "remaining of {allowance} · used {used}",
-      "resetsAt": "Resets on {date}",
+      "remainingOf": "remaining of {{allowance}} · used {{used}}",
+      "resetsAt": "Resets on {{date}}",
       "exhausted": "AI credit exhausted — upgrade your plan or buy more credit",
       "upgrade": "Upgrade plan / buy credit",
       "modelTitle": "Default model",
       "modelDesc": "Models available on your current plan",
-      "modelAllowList": "{count} model(s) available",
+      "modelAllowList": "{{count}} model(s) available",
       "noModels": "No models available",
       "disabledForPlan": "AI is not enabled on your current plan",
       "modelSaved": "Default model saved",
@@ -5552,7 +5552,12 @@
       "testGateway": "Test gateway",
       "gatewayOk": "Gateway responds and models are available",
       "gatewayFail": "Could not reach the gateway",
-      "sessionExpired": "Session expired — please sign in again"
+      "sessionExpired": "Session expired — please sign in again",
+      "jevTitle": "JEV Assistant (TypeSafe)",
+      "jevDesc": "The smart routing engine is fully platform-managed — no private key needed, and its usage is deducted from your AI credit.",
+      "jevTest": "Test JEV",
+      "jevOk": "JEV is working (model: {{model}}, {{ms}}ms)",
+      "jevFail": "Could not reach JEV"
     },
     "reset": {
       "disabledTitle": "Data reset is unavailable",

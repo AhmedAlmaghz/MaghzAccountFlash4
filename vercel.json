@@ -3,7 +3,9 @@
   "functions": {
     "api/db.ts": { "maxDuration": 60 },
     "api/ai/chat/completions.ts": { "maxDuration": 300 },
-    "api/runtime-config.ts": { "maxDuration": 10 }
+    "api/runtime-config.ts": { "maxDuration": 10 },
+    "api/jev-systemone.ts": { "maxDuration": 30 },
+    "api/auth/handoff.ts": { "maxDuration": 15 }
   },
   "rewrites": [
     {

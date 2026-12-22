@@ -15,6 +15,8 @@ import {
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useAppStore } from '@/core/store';
 import { aiApi } from '../api';
+import { jevHealthCheck } from '../jev/jevClient';
+import { getLastJevError } from '../jev/jevMetrics';
 import { getRuntimeContext } from '@/core/runtime/appMode';
 import type { AiPublicConfig } from '../types';
 import { Button } from '@/core/ui/components/Button';
@@ -43,6 +45,8 @@ export default function ManagedAiSettingsView() {
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [jevTesting, setJevTesting] = useState(false);
+  const [jevResult, setJevResult] = useState<{ ok: boolean; message: string } | null>(null);
 
   const load = useCallback(async () => {
     if (!company?.id) { setLoading(false); return; }
@@ -73,6 +77,7 @@ export default function ManagedAiSettingsView() {
   const remainingUsd = Math.max(0, allowanceUsd - usedUsd);
   const pct = allowanceUsd > 0 ? Math.min(100, Math.round((usedUsd / allowanceUsd) * 100)) : 0;
   const aiEnabled = ctx?.features?.ai !== false && config?.enabled !== false;
+  const jevEnabled = ctx?.features?.jev === true && ctx?.features?.ai !== false;
   const consoleUrl = ctx?.platform?.consoleUrl;
   const periodEnd = usage?.periodEnd ? new Date(usage.periodEnd).toLocaleDateString() : null;
 
@@ -103,6 +108,26 @@ export default function ManagedAiSettingsView() {
         : { ok: false, message: res.error || t('managed.ai.gatewayFail') });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleJevTest = async () => {
+    if (!company?.id) return;
+    setJevTesting(true);
+    setJevResult(null);
+    try {
+      const res = await jevHealthCheck(company.id);
+      if (res.ok) {
+        setJevResult({
+          ok: true,
+          message: t('managed.ai.jevOk', { model: res.model || 'jev', ms: res.latencyMs ?? 0 }),
+        });
+      } else {
+        const lastError = getLastJevError()?.error;
+        setJevResult({ ok: false, message: lastError || res.error || t('managed.ai.jevFail') });
+      }
+    } finally {
+      setJevTesting(false);
     }
   };
 
@@ -232,6 +257,35 @@ export default function ManagedAiSettingsView() {
           )}
         </div>
       </Card>
+
+      {jevEnabled && (
+        <Card>
+          <CardTitle className="flex items-center gap-2">
+            <Sparkles size={18} className="text-violet-600" />
+            {t('managed.ai.jevTitle')}
+          </CardTitle>
+          <CardDescription className="mt-1">{t('managed.ai.jevDesc')}</CardDescription>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleJevTest()}
+              isLoading={jevTesting}
+              leftIcon={<RefreshCw size={14} />}
+            >
+              {t('managed.ai.jevTest')}
+            </Button>
+            {jevResult && (
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-medium ${jevResult.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}
+              >
+                {jevResult.ok ? <CheckCircle2 size={14} /> : <WifiOff size={14} />}
+                {jevResult.message}
+              </span>
+            )}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

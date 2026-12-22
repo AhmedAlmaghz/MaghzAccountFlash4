@@ -4,7 +4,7 @@
 >
 > **الهدف:** تمكين التطبيق من العمل داخل منصة الاستضافة المُدارة الموصوفة في دراسة `STUDY.md`: المستأجر يُحلّ من النطاق، قاعدة البيانات تُحدَّد من الخادم، رصيد الذكاء الاصطناعي يُدار من المنصة، والحالة/الخطة تُطبَّق على الواجهة والخادم — مع الحفاظ على توافق كامل مع من يستضيف التطبيق في استضافته الخاصة.
 >
-> **تاريخ الخطة:** 22 ديسمبر 2026 · **الحالة:** خطة تصوّرية — لم يُعدَّل أي ملف من التطبيق.
+> **تاريخ الخطة:** 22 ديسمبر 2026 · **الحالة:** مُنفَّذة على الفرع `Managed-dev` (المراحل A–C + مرجع منصة التحكم) — التفاصيل في القسم 18.
 
 ---
 
@@ -28,6 +28,7 @@
 15. [ما يجب تجنّبه](#15-ما-يجب-تجنّبه)
 16. [قرارات مطلوبة قبل البدء](#16-قرارات-مطلوبة-قبل-البدء)
 17. [مراجع داخلية](#17-مراجع-داخلية)
+18. [حالة التنفيذ على الفرع Managed-dev](#18-حالة-التنفيذ-على-الفرع-managed-dev)
 
 ---
 
@@ -557,3 +558,45 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 - الإعدادات: `src/modules/settings/components/DatabaseSettingsPage.tsx`، `ResetOnboardingPage.tsx`، `AboutPage.tsx`، `src/app/layout.tsx`، `src/app/router.tsx`
 - النشر: `vercel.json`، `vite.config.ts`
 - التوثيق الخارجي: توثيق Vercel for Platforms وAI Gateway وSandbox وNeon (روابط في القسم 20 من `STUDY.md`)
+
+---
+
+## 18. حالة التنفيذ على الفرع Managed-dev
+
+> آخر تحديث: 22 ديسمبر 2026 — الفرع `Managed-dev`، والاستضافة الذاتية وسطح المكتب لم يُمسّا (كل الفروق خلف `isManaged()` أو `APP_MODE=managed`).
+
+### 18.1 المراحل المكتملة
+
+| المرحلة | الحالة | أبرز الملفات |
+|---------|--------|--------------|
+| **A — الأساس** | ✅ مكتملة | `api/_lib/managed/{config,platformClient,tenantResolver,runtime}.js`، `api/runtime-config.ts`، `api/health.ts`، `api/_lib/relayHandler.js` (فرع managed)، `src/core/runtime/appMode.ts`، `src/main.tsx` |
+| **B — الذكاء الاصطناعي** | ✅ مكتملة | `api/_lib/managed/{aiGateway,aiProxy}.js`، `api/ai/chat/completions.ts`، `api/ai/models.ts`، `api/jev-systemone.ts` (فرع managed)، `src/modules/ai/api/browserBridge.ts`، `src/modules/ai/components/ManagedAiSettingsView.tsx` |
+| **C — النضج** | ✅ مكتملة | لافتات الحالة (`ManagedStatusBanner`)، صفحة «الاستضافة والخطة» (`HostingPage`)، إخفاء إعدادات DB/AI، **دخول سلس Handoff SSO**، **JEV مُدار + بطاقة اختبار**، **E2E managed**، **اختبار عقد المنصة**، **بوابة ثوابت ثابتة** |
+| **D — الحوسبة والحدود** | ⏳ لاحقاً | `/api/jobs` (Vercel Sandbox)، فرض حدود المستخدمين/الشركات على الخادم، تعدد المناطق |
+
+### 18.2 إضافات المرحلة C (هذا التسليم)
+
+| المكوّن | الملفات | الوصف |
+|---------|---------|-------|
+| **Handoff SSO — الخادم** | `api/_lib/managed/handoff.js` (+ `handoff.d.ts`)، `api/auth/handoff.ts` | `POST /api/auth/handoff` يتحقق من رمز موقّع أحادي الاستخدام عبر `platform.verifyHandoff`، **ويربطه بمستأجر الـ Host** (رمز مستأجر آخر = 401)، ثم يبحث عن المستخدم النشط بالبريد ويُصدر JWT للـ Relay بنفس عقد الدخول العادي. الحالات: 423 تجهيز، 410 مؤرشف، 403 الخطة لا تتضمن `handoffSso`، 401 رمز غير صالح/مستخدم غير موجود. |
+| **Handoff SSO — العميل** | `src/modules/auth/handoff.ts`، `src/main.tsx`، `src/modules/auth/components/LoginPage.tsx` | التقاط الرمز من `?handoff=` **عند تحميل الوحدة قبل تركيب الـ Router** (حتى لا يفقده تحويل `ProtectedRoute` إلى `/login`)، ثم إزالته من الرابط فوراً (`history.replaceState`). التبادل يتم فقط في `managed` ومع `features.handoffSso === true`. إصلاح بوابة الإقلاع: شاشة «قيد التجهيز» لا تظهر قبل تسجيل الدخول (لا Relay Token بعد). |
+| **JEV مُدار** | `src/modules/ai/jev/jevConfig.ts`، `jevClient.ts`، `ManagedAiSettingsView.tsx`، `jevManaged.test.ts` | لا مفاتيح في المتصفح: `apiKey` = JWT الـ Relay، والخادم يستبدله بـ `JEV_PLATFORM_KEY`. تعطيل `setJevSetting` في managed (`managed-locked`). **ممنوع السقوط إلى SDK المباشر** عند فشل الـ Relay. بطاقة «مساعد JEV (TypeSafe)» في إعدادات AI تظهر فقط عند `features.jev === true` مع زر اختبار. |
+| **E2E managed** | `e2e/managed.spec.ts`، `e2e/vite-e2e-managed-plugin.ts`، `vite.e2e.config.ts` | 11 اختباراً على الـ Relay و`handoff` الحقيقيين مع منصة وهمية تُفعَّل بترويسة `x-e2e-managed` وكوكي `e2e_managed` (تُلغي شيم `window.electronAuth` كي يسلك الدخول مسار الـ Relay). تغطي: التجهيز/الأرشفة/تعذّر المنصة، الدخول، صفحة الاستضافة، إعادة توجيه `settings/database`، إعدادات AI (رصيد، بلا حقول مفاتيح، اختبار البوابة، اختبار JEV)، handoff صالح/غير صالح، لافتة الإيقاف، والتجربة المجانية. |
+| **مرجع منصة التحكم** | `docs_dev/vercel-platform/control-plane/{controlPlane.mjs,server.mjs,README.md}` | تنفيذ مرجعي بلا تبعيات للنقاط الخمس الداخلية (§10): التحقق من التوقيع HMAC ونافذة 5 دقائق، سياق المستأجر، محفظة hold/settle، idempotency، أحداث استخدام 202، ورموز handoff أحادية الاستخدام. يعمل محلياً: `node docs_dev/vercel-platform/control-plane/server.mjs`. |
+| **اختبار العقد** | `api/_lib/managed/platformContract.test.js` | 20 اختباراً يشغّل خادم HTTP حقيقياً لمرجع المنصة مع `createPlatformClient`/`createTenantResolver` الفعليين: شكل السياق وقبوله في `normalizeContext`، الإيقاف = قراءة فقط، idempotency للـ authorize/commit، 402/403/400، الاستخدام 202 مع إزالة التكرار، handoff (صالح/منتهٍ/مُعاد/مستأجر خاطئ/مُعدَّل)، ورفض التوقيع/الترويسة/الطابع الزمني. |
+| **بوابة الثوابت** | `src/core/runtime/managed.static.test.ts` | 26 تأكيداً ثابتاً: لا أسرار خادم في `src/`، لا `VITE_*` لسر، لا استدعاء `/internal/*` من المتصفح، عدم إرسال `databaseUrl` في managed، `/api/runtime-config` بلا `dbUrl`، حظر `migrate`/`bootstrap-users`، عدم سقوط JEV إلى SDK المباشر، والتقاط رمز handoff قبل الرسم. |
+
+### 18.3 التحقق المُجرى
+
+- `npx vitest run api/_lib/managed src/core/runtime src/modules/ai/jev src/modules/auth/handoff.test.ts` — كل الملفات تمر (يشمل 20 اختبار عقد + 26 بوابة ثابتة + 15 handoff خادم + 7 handoff عميل + 9 JEV مُدار + اختبارات aiProxy/tenantResolver/platformClient القائمة).
+- `npx tsc -b` — بلا أخطاء.
+- `npx eslint` على كل الملفات المعدَّلة/الجديدة — بلا ملاحظات.
+- `npm run check:gates` — يمر (ترميز، شيم، محرّرون).
+- `npx playwright test e2e/managed.spec.ts` — 11/11 ناجحة (على قاعدة مؤقتة تُنشأ بـ `DB_NAME=... node electron/resetDatabase.js --yes --force --admin-password admin1234` ثم تُحذف).
+- `npx playwright test e2e/01-auth.spec.ts` — 4/4 ناجحة (مسار الاستضافة الذاتية سليم).
+
+### 18.4 ما تبقّى (اختياري / مرحلة D)
+
+1. **`relay.integration.test.js`**: Relay حقيقي + PostgreSQL اختباري + منصة وهمية (يُشغَّل في CI فقط عند توفر قاعدة).
+2. **Phase D**: `/api/jobs` عبر Vercel Sandbox للمهام الثقيلة، فرض حدود المستخدمين/الشركات على الخادم، تعدد المناطق، وربط منصة التحكم بقاعدة بيانات حقيقية بدل الحالة في الذاكرة.
+3. **الترحيل إلى الإنتاج**: رفع الفرع، ضبط متغيرات البيئة على مشروع التشغيل (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN`، `MANAGED_BASE_DOMAIN`، `VERCEL_OIDC_TOKEN`، `JEV_PLATFORM_KEY`، `MAGHZ_RELAY_SECRET`)، ونشر مشروع منصة التحكم المنفصل.
