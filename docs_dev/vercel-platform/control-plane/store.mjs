@@ -11,7 +11,8 @@
  *   AI holds    findReservation / authorizeHold / settleReservation
  *   usage       recordUsage (idempotent by idempotencyKey)
  *   handoff     consumeHandoffNonce (single-use nonce, tenant must exist)
- *   jobs        findJobByRequest / createJob / getJob
+ *   jobs        findJobByRequest / createJob / getJob /
+ *               claimNextJob / completeJob
  *   diagnostics inspect
  *
  * Two implementations are provided:
@@ -76,6 +77,8 @@ export function createMemoryStore({ tenants = [] } = {}) {
   const usageEvents = [];
   const jobs = new Map();
   const jobsByRequest = new Map();
+  /** jobId → payload (kept out of the public job shape; only the worker sees it) */
+  const jobPayloads = new Map();
 
   function indexTenant(t) {
     byId.set(t.id, t);
@@ -213,11 +216,12 @@ export function createMemoryStore({ tenants = [] } = {}) {
     return id ? jobs.get(id) || null : null;
   }
 
-  function createJob({ requestId, job }) {
+  function createJob({ requestId, job, payload = null }) {
     const existing = findJobByRequest(requestId);
     if (existing) return { existing };
     jobs.set(job.id, job);
     jobsByRequest.set(requestId, job.id);
+    jobPayloads.set(job.id, payload ?? null);
     return { job };
   }
 
@@ -225,6 +229,31 @@ export function createMemoryStore({ tenants = [] } = {}) {
     const job = jobs.get(jobId);
     if (!job || (tenantId && job.tenantId !== tenantId)) return null;
     return job;
+  }
+
+  /** Claim the oldest queued job (FIFO by insertion) and mark it running. */
+  function claimNextJob({ now = Date.now() } = {}) {
+    for (const job of jobs.values()) {
+      if (job.status !== 'queued') continue;
+      job.status = 'running';
+      job.startedAt = now;
+      return { ...job, payload: jobPayloads.get(job.id) ?? null };
+    }
+    return null;
+  }
+
+  /** Finish a running job. Returns the updated job, or null if it is not running. */
+  function completeJob(jobId, { status, result = null, error = null, finishedAt = Date.now() } = {}) {
+    const job = jobs.get(String(jobId || ''));
+    if (!job || job.status !== 'running') return null;
+    if (status !== 'completed' && status !== 'failed' && status !== 'canceled') {
+      throw new Error(`invalid job status: ${status}`);
+    }
+    job.status = status;
+    job.result = result ?? null;
+    job.error = error ?? null;
+    job.finishedAt = finishedAt;
+    return { ...job };
   }
 
   function inspect() {
@@ -253,6 +282,8 @@ export function createMemoryStore({ tenants = [] } = {}) {
     findJobByRequest,
     createJob,
     getJob,
+    claimNextJob,
+    completeJob,
     inspect,
   };
 }
@@ -704,6 +735,42 @@ export function createPgStore({ pool } = {}) {
     return res.rowCount > 0 ? mapJobRow(res.rows[0]) : null;
   }
 
+  /**
+   * Claim the oldest queued job atomically. `FOR UPDATE SKIP LOCKED` makes
+   * concurrent workers (separate processes included) claim different jobs
+   * without blocking or double-processing.
+   */
+  async function claimNextJob({ now = Date.now() } = {}) {
+    const res = await pool.query(
+      `UPDATE cp_jobs SET status = 'running', started_at = $1
+       WHERE id = (
+         SELECT id FROM cp_jobs
+         WHERE status = 'queued'
+         ORDER BY created_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING *`,
+      [toIsoOrNull(now)],
+    );
+    if (res.rowCount === 0) return null;
+    return { ...mapJobRow(res.rows[0]), payload: res.rows[0].payload ?? null };
+  }
+
+  /** Finish a running job. Returns the updated job, or null if it is not running. */
+  async function completeJob(jobId, { status, result = null, error = null, finishedAt = Date.now() } = {}) {
+    if (status !== 'completed' && status !== 'failed' && status !== 'canceled') {
+      throw new Error(`invalid job status: ${status}`);
+    }
+    const res = await pool.query(
+      `UPDATE cp_jobs SET status = $2, result = $3::jsonb, error = $4, finished_at = $5
+       WHERE id = $1 AND status = 'running'
+       RETURNING *`,
+      [String(jobId || ''), status, JSON.stringify(result ?? null), error ?? null, toIsoOrNull(finishedAt)],
+    );
+    return res.rowCount > 0 ? mapJobRow(res.rows[0]) : null;
+  }
+
   async function inspect() {
     const [tenantsRes, walletsRes, reservationsRes, usageRes, jobsRes] = await Promise.all([
       pool.query('SELECT id, data FROM cp_tenants'),
@@ -743,6 +810,8 @@ export function createPgStore({ pool } = {}) {
     findJobByRequest,
     createJob,
     getJob,
+    claimNextJob,
+    completeJob,
     inspect,
   };
 }

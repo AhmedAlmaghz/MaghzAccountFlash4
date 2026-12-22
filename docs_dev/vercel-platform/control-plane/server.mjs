@@ -13,11 +13,17 @@
  * or CONTROL_PLANE_DEMO=1 to load a demo tenant with a local database URL
  * from DATABASE_URL. With a PostgreSQL store, seed tenants are inserted only
  * when they do not exist yet.
+ *
+ * Job worker (demo only):
+ *   CONTROL_PLANE_WORKER=1 starts the background worker that drains
+ *   `/internal/jobs` using `createDemoHandlers()` (jobs complete immediately
+ *   with `{ simulated: true }`). Supply real handlers in production.
  */
 
 import http from 'node:http';
 import { createControlPlane } from './controlPlane.mjs';
-import { createPgStore, ensureControlPlaneSchema } from './store.mjs';
+import { createMemoryStore, createPgStore, ensureControlPlaneSchema } from './store.mjs';
+import { createJobWorker, createDemoHandlers } from './worker.mjs';
 
 const port = Number(process.env.PORT || 4010);
 const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
@@ -53,7 +59,7 @@ function loadTenants() {
 }
 
 const seedTenants = loadTenants();
-let store = null;
+let store;
 let pool = null;
 if (process.env.CONTROL_PLANE_DATABASE_URL) {
   const pg = (await import('pg')).default;
@@ -61,10 +67,11 @@ if (process.env.CONTROL_PLANE_DATABASE_URL) {
   await ensureControlPlaneSchema(pool);
   store = createPgStore({ pool });
   console.log('[control-plane] state store: PostgreSQL');
+} else {
+  store = createMemoryStore({ tenants: seedTenants });
 }
 
 const controlPlane = createControlPlane({
-  tenants: seedTenants,
   store,
   serviceToken,
   signingSecret,
@@ -72,7 +79,7 @@ const controlPlane = createControlPlane({
 });
 
 // With a persistent store, seed tenants only fill in what is missing.
-if (store) {
+if (store.kind === 'postgres') {
   for (const tenant of seedTenants) {
     const existing = await controlPlane.getTenant(tenant.id);
     if (existing) continue;
@@ -82,6 +89,18 @@ if (store) {
       console.error('[control-plane] seed tenant failed:', err && err.message ? err.message : err);
     }
   }
+}
+
+let worker = null;
+if (process.env.CONTROL_PLANE_WORKER === '1') {
+  worker = createJobWorker({
+    store,
+    handlers: createDemoHandlers(),
+    pollMs: Number(process.env.CONTROL_PLANE_WORKER_POLL_MS || 1000),
+    concurrency: Number(process.env.CONTROL_PLANE_WORKER_CONCURRENCY || 1),
+  });
+  worker.start();
+  console.log('[control-plane] job worker started (demo handlers)');
 }
 
 const server = http.createServer((req, res) => {
@@ -99,10 +118,18 @@ server.listen(port, '127.0.0.1', () => {
   console.log(`[control-plane] listening on http://127.0.0.1:${port} (base domain: ${baseDomain})`);
 });
 
-const shutdown = () => {
-  server.close(() => {
-    if (pool) pool.end().finally(() => process.exit(0));
-    else process.exit(0);
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (worker) {
+    try { await worker.stop(); } catch { /* ignore */ }
+  }
+  server.close(async () => {
+    if (pool) {
+      try { await pool.end(); } catch { /* ignore */ }
+    }
+    process.exit(0);
   });
 };
 process.on('SIGINT', shutdown);

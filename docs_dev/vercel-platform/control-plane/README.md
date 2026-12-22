@@ -71,10 +71,11 @@ x-maghz-signature: hex(HMAC-SHA256(serviceToken,
   - `createPgStore({ pool })` — PostgreSQL عبر `pg.Pool`، معاملات ذرية: حجز الرصيد يستخدم `SELECT … FOR UPDATE` على صف المحفظة، والتكرار (idempotency) يعتمد على قيود `UNIQUE` (`request_id`، `idempotency_key`، `nonce`)، فتبقى الحالة بعد إعادة التشغيل وتكون الطلبات المتزامنة آمنة عبر العمليات. الجداول: `cp_tenants` (البيانات كاملة في `data` jsonb + أعمدة `slug`/`domains` للفهرسة)، `cp_wallets`، `cp_reservations`، `cp_usage_events`، `cp_handoff_nonces`، `cp_jobs` (تحفظ `payload` للمنفّذ). `ensureControlPlaneSchema(pool)` يطبّق DDL idempotent.
   - `createControlPlane({ store })` يستخدم المخزن المُمرَّر أو ينشئ مخزن الذاكرة من `tenants`. منطق العمل (التسعير، التحقق، HMAC، توقيع handoff) واحد للحالتين، وكل استدعاءات المخزن تُنتظر (`await`)؛ لذلك الدوال المُصدَّرة من المنصة (`findTenantBySlug`/`findTenantByHost`/`getTenant`/`registerTenant`/`updateTenant`/`verifyHandoffToken`) تُرجع القيمة مباشرة مع مخزن الذاكرة و`Promise` مع PostgreSQL (و`provisioner.mjs` ينتظرها في الحالتين).
 - `authorize` و`commit` و`usage` وإنشاء المهام كلها idempotent حسب `requestId` / `idempotencyKey`، في الذاكرة وفي PostgreSQL.
-- المهام (`/internal/jobs`) تتطلب `features.sandboxJobs=true` و`limits.sandboxMinutes > 0`، وتُرفض إذا تجاوز `estMinutes` الاستحقاق (`402`). التنفيذ الفعلي (Sandbox/Workflow) خارج نطاق المرجع — المرجع يسجّل المهمة فقط.
+- **المهام (`/internal/jobs`)**: التسجيل يتم عبر `createJob`، والتنفيذ عبر عامل المهام في `worker.mjs` (القسم التالي). تتطلب `features.sandboxJobs=true` و`limits.sandboxMinutes > 0`، وتُرفض إذا تجاوز `estMinutes` الاستحقاق (`402`).
 - الأسعار: `prices` لكل نموذج (دولار لكل 1000 توكن)، والافتراضي `defaultPricePer1kUsd`.
 - اختبار العقد: `api/_lib/managed/platformContract.test.js` يشغّل هذه الخدمة فعلياً مع `platformClient` الحقيقي (مخزن الذاكرة).
 - اختبار المخازن: `api/_lib/managed/controlPlaneStore.test.js` — اختبارات مباشرة لمخزن الذاكرة + 7 اختبارات تكامل على PostgreSQL حقيقي (قاعدة مؤقتة تُنشأ وتُحذف): بقاء المستأجرين والفهارس بعد «إعادة التشغيل»، حجز/تسوية المحفظة عبر نسختين من المنصة، ذرّية الحجوزات المتزامنة (لا يتجاوز الحد)، إزالة تكرار الاستخدام وnonces الـ handoff، المهام، وتزويد كامل عبر `provisioner` (نجاح + فشل + استئناف). يُتخطّى تلقائياً إذا لم يتوفر PostgreSQL.
+- اختبار العامل: `api/_lib/managed/jobWorker.test.js` (9 اختبارات — الذاكرة + PostgreSQL حقيقي)، انظر قسم «عامل المهام» أدناه.
 
 ## التزويد الآلي (Provisioning Saga)
 
@@ -151,4 +152,38 @@ const vercel = createVercelAdapter({
 - **البيئة المطلوبة في الإنتاج:** `NEON_API_KEY`، `VERCEL_TOKEN`، `VERCEL_TEAM_ID` (اختياري `NEON_ORG_ID`). تبقى في بيئة خدمة التزويد فقط ولا تُسجَّل — التوكنات تُرسَل في ترويسة `Authorization: Bearer` ولا تظهر في رسائل الأخطاء (الحالة + رسالة المزوّد فقط).
 - **`deploymentSpec`:** جسم `POST /v13/deployments` يتطلب مصدراً (مثل `gitSource` أو `files`)؛ يُمرَّر عبر هذا الخيار ويُدمج مع `{ project, target, name }` التي يبنيها المحوّل. بدونه سيرفض Vercel النشر.
 - **المهلات:** مهلة كل طلب `timeoutMs` (15 ثانية افتراضياً، عبر `AbortController`)، ومهلة انتظار عمليات Neon `operationTimeoutMs` (دقيقتان) مع فحص كل `operationPollMs` (ثانية).
-- **الاختبار:** `api/_lib/managed/adapters.test.js` (11 اختباراً) يشغّل المحوّلين فوق ناقل HTTP وهمي (يُسجّل كل طلب ويتحقق من الترويسات والجسم والاستعلام)، ويتضمن اختباراً شاملاً يشغّل `provisioner` الحقيقي مع المحوّلين الحقيقيين ويتحقق من تسلسل الطلبات ومفاتيح البيئة المحقونة (لا `DATABASE_URL`).
+- **الاختبار:** `api/_lib/managed/adapters.test.js` (11 اختباراً) يشغّل المحوّليَن فوق ناقل HTTP وهمي (يُسجّل كل طلب ويتحقق من الترويسات والجسم والاستعلام)، ويتضمن اختباراً شاملاً يشغّل `provisioner` الحقيقي مع المحوّليَن الحقيقيين ويتحقق من تسلسل الطلبات ومفاتيح البيئة المحقونة (لا `DATABASE_URL`).
+
+## عامل المهام (Job Worker) — `worker.mjs`
+
+`/internal/jobs` يسجّل المهمة بحالة `queued` فقط؛ `worker.mjs` ينفّذها:
+
+```
+claimNextJob (queued → running) → handlers[kind](job) → completeJob (completed | failed)
+```
+
+```js
+import { createJobWorker } from './worker.mjs';
+import { createPgStore } from './store.mjs';
+
+const worker = createJobWorker({
+  store: createPgStore({ pool }),
+  handlers: {
+    'excel-import': async (job) => { /* تنفيذ فعلي (Vercel Sandbox/Workflow) */ return { rows: 120 }; },
+    'ai-batch': async (job) => { /* ... */ },
+    'report-export': async (job) => { /* ... */ },
+  },
+  timeoutMs: 5 * 60 * 1000,   // مهلة كل مهمة → failed عند التجاوز
+  concurrency: 2,             // عدد المهام المتزامنة في الدورة
+  pollMs: 1000,
+  onEvent: (event) => { /* job-claimed / job-completed / job-failed / worker-error */ },
+});
+worker.start();               // حلقة استقصاء مستمرة
+// أو بدون حلقة: await worker.runOnce() / await worker.drain({ max })
+```
+
+- **المقاول (handler)** يستلم المهمة كاملة بما فيها `payload` (المخزون يحفظ `payload` ولا يعيده في `getJob`)، ويُعيد النتيجة (تُخزَّن في `job.result`). غياب المقاول، أو رمي خطأ، أو تجاوز المهلة → `failed` مع الرسالة في `job.error`، ولا تبقى أي مهمة `running` معلّقة. الاستماع للأحداث (`onEvent`) لا يمكن أن يُسقط العامل حتى لو رمى مستمع خطأ.
+- **الذرّية:** في PostgreSQL يتم الحجز بعبارة واحدة `UPDATE … WHERE id = (SELECT … WHERE status='queued' ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *` — عدة عمّال (حتى في عمليات مختلفة) يتقاسمون الطابور بلا تكرار ولا تعطيل. `completeJob` يشترط `status='running'` (محاولة إكمال ثانية تُرجع `null`) ويرفض الحالات غير المعروفة.
+- **`start()/stop()`:** حلقة استقصاء آمنة التكرار (`start` ثانية أثناء التشغيل لا تفعل شيئاً)؛ `stop()` يوقف الاستقصاء وينتظر انتهاء الدورة الجارية. `runOnce()` و`drain({ max })` للاستدعاء من Cron أو الاختبارات.
+- **`createDemoHandlers()`:** مقاولات فورية بلا آثار جانبية (`{ simulated: true, … }`) لعارض الخدمة المحلي فقط: `CONTROL_PLANE_WORKER=1 node server.mjs` يبدأ العامل بها (مع `CONTROL_PLANE_WORKER_POLL_MS` و`CONTROL_PLANE_WORKER_CONCURRENCY`). في الإنتاج استبدلها بمقاولات حقيقية (Vercel Sandbox / Workflow).
+- **الاختبار:** `api/_lib/managed/jobWorker.test.js` (9 اختبارات): دورة الحياة والترتيب والمقاول المفقود والخطأ والمهلة و`start/stop` ومسار HTTP مع مخزن الذاكرة، و3 اختبارات على PostgreSQL حقيقي (قاعدة مؤقتة): 6 مهام عبر عاملين متزامنين تُنفَّذ كل واحدة مرة واحدة بالضبط، تخطّي صف مقفول بـ `FOR UPDATE SKIP LOCKED`، وبقاء النتائج/الفشل عبر نسخ المنصة مع منع الإكمال المزدوج.
