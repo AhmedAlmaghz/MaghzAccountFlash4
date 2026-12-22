@@ -210,7 +210,7 @@ export function createProvisioner({
         });
 
         await step('deploy', async () => {
-          const dep = await vercel.createDeployment({ projectId: project.id, target: 'production' });
+          const dep = await vercel.createDeployment({ projectId: project.id, name: project.name, target: 'production' });
           const deadline = now() + deployTimeoutMs;
           let state = dep;
           for (;;) {

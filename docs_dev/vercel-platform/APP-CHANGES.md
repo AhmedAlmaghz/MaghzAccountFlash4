@@ -599,12 +599,14 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 | **اختبار تكامل حقيقي** | `api/_lib/managed/relay.integration.test.js` | يشغّل Relay الحقيقي على PostgreSQL محلي بقاعدة مؤقتة تُنشأ وتُحذف تلقائياً: دخول PBKDF2 حقيقي → JWT → استعلامات/معاملات فعلية، عزل التوكن بين قواعد البيانات، حدود المستخدمين/الشركات على SQL حقيقي مع القفل، القراءة فقط للموقوف، 410/423، وحظر migrate/bootstrap/reset. يُتخطّى تلقائياً إذا لم يتوفر PostgreSQL. |
 | **مرجع التزويد الآلي** | `docs_dev/vercel-platform/control-plane/provisioner.mjs`، `provisioner.test.js` | تنفيذ خطوات STUDY §6.2 بمحوّلات قابلة للحقن (Neon/Vercel/الترحيلات/الإشعار): الخطط المشتركة تنشئ قاعدة + ترحيلات + تسجيل فقط، والمخصصة تضيف مشروع Vercel + متغيرات بيئة (بلا `DATABASE_URL`) + نطاق + نشر بانتظار `READY` + ميزانية AI. Idempotent بالبحث بالاسم، تعويض عكسي عند الفشل (يحذف ما أنشأه التشغيل فقط)، استئناف المستأجر `failed`، دمج الطلبات المتزامنة، وإخفاء الأسرار من سجلات التشغيل. أُضيفت لمرجع المنصة `registerTenant/updateTenant/getTenant/findTenantBySlug/findTenantByHost`. |
 | **تحديث اختبار العقد والبوابة** | `platformContract.test.js` (23 اختباراً)، `managed.static.test.ts` (28 تأكيداً) | تغطية `/internal/jobs` في العقد، وتثبيت حدود الخطة وبوابة المهام في البوابة الثابتة. |
+| **محوّلات HTTP الحقيقية (Neon + Vercel)** | `docs_dev/vercel-platform/control-plane/adapters.mjs`، `api/_lib/managed/adapters.test.js`، `provisioner.mjs` | `createNeonAdapter` فوق Neon API v2 (`GET /projects` بمطابقة اسم تامة، `POST /projects` ثم انتظار `GET /operations/{id}` حتى `finished`، `DELETE /projects/{id}`) و`createVercelAdapter` فوق Vercel REST (`GET /v9/projects/{name}` مع 404 = غير موجود، `POST /v11/projects`، `POST /v10/projects/{id}/env?upsert=true` مع فشل عند `failed`، `POST /v10/projects/{id}/domains`، `POST /v13/deployments` بدمج `deploymentSpec`، `GET /v13/deployments/{id}`، `PUT /ai-gateway/budgets`، `DELETE /v9/projects/{id}`). `teamId` في الاستعلام، توكنات Bearer لا تُسجَّل، مهلة لكل طلب (`AbortController`) ومهلة لعمليات Neon، و`fetchImpl` قابل للحقن. `provisioner` يمرّر `name: project.name` للنشر. الاختبار (11 اختباراً) يشغّل المحوّلين فوق ناقل HTTP وهمي، بما فيه تدفق تزويد كامل بالمحوّلين الحقيقيين يثبّت تسلسل الطلبات ومفاتيح البيئة (بلا `DATABASE_URL`). |
 
 ### 18.4 التحقق المُجرى
 
 - `npx vitest run api/_lib/managed src/core/runtime src/modules/ai/jev src/modules/auth/handoff.test.ts src/core/i18n/translate.test.ts` — كل الملفات تمر، بما فيها:
   - `platformContract.test.js` — 23 اختباراً (سياق، محفظة، استخدام، handoff، توقيع، مهام).
   - `provisioner.test.js` — 13 اختباراً (تخطيط مشترك/مخصص، استئناف، تعويض، مهلة نشر، تزامن).
+  - `adapters.test.js` — 11 اختباراً (محوّل Neon، محوّل Vercel، وتدفق تزويد كامل فوق HTTP وهمي).
   - `relay.integration.test.js` — 8 اختبارات على PostgreSQL حقيقي.
   - `jobs.test.js` — 13 اختباراً؛ `limits.test.js` — 8 اختبارات؛ `relayHandler.managed.test.js` — 16 اختباراً.
   - `managed.static.test.ts` — 28 تأكيداً ثابتاً.
@@ -617,6 +619,6 @@ managed.errors.platformUnavailable / tenantSuspended / readOnly / managedForbidd
 ### 18.5 ما تبقّى
 
 1. **تنفيذ المهام فعلياً**: `/api/jobs` يسجّل المهمة في المنصة فقط؛ التنفيذ (Vercel Sandbox / Workflow) وواجهة تقدّم المهام في التطبيق مؤجّلان حتى تحديد أول نوع مهمة (استيراد Excel ضخم / دفعات AI طويلة / تقارير مجدولة).
-2. **منصة التحكم الحقيقية**: استبدال الحالة في الذاكرة بقاعدة بيانات (محافظ، حجوزات، أحداث استخدام، مهام، مستأجرون)، وتنفيذ محوّلي `neon` و`vercel` الحقيقيين فوق Neon API و`@vercel/sdk` خلف واجهة المحوّلات الموثّقة في `control-plane/README.md` (المرجع الحالي يغطي التدفق كاملاً بمحوّلات وهمية).
+2. **منصة التحكم الحقيقية**: استبدال الحالة في الذاكرة بقاعدة بيانات (محافظ، حجوزات، أحداث استخدام، مهام، مستأجرون). محوّلا `neon` و`vercel` الحقيقيان أصبحا جاهزين في `control-plane/adapters.mjs` (يتطلبان `NEON_API_KEY`، `VERCEL_TOKEN`، `VERCEL_TEAM_ID` و`deploymentSpec` للنشر) ومختبَران دون شبكة؛ يبقى تشغيلهما فعلياً على حساب حقيقي ببيانات اعتماد، وربط خدمة التزويد بمصدر أحداث (طابور/Webhook) وواجهة متابعة حالة التزويد للمستخدم.
 3. **تعدد المناطق** وتوسيع حدود الخطة (مثل `limits.branches`) عند الحاجة.
 4. **الترحيل إلى الإنتاج**: رفع الفرع، ضبط متغيرات البيئة على مشروع التشغيل (`APP_MODE=managed`، `PLATFORM_URL`، `PLATFORM_SERVICE_TOKEN`، `MANAGED_BASE_DOMAIN`، `VERCEL_OIDC_TOKEN`، `JEV_PLATFORM_KEY`، `MAGHZ_RELAY_SECRET`)، ونشر مشروع منصة التحكم المنفصل.

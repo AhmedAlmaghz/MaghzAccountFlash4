@@ -102,7 +102,7 @@ const result = await provisioner.provisionTenant({
 | المحوّل | الدوال المطلوبة |
 |---------|------------------|
 | `neon` | `findProjectByName(name)`، `createProject({ name, region }) → { id, databaseUrl }`، `deleteProject(id)` |
-| `vercel` | `findProjectByName(name)`، `createProject({ name, framework }) → { id, name }`، `setEnv(projectId, { key, value, type, target })`، `addDomain(projectId, domain)`، `createDeployment({ projectId, target }) → { id, readyState }`، `getDeployment(id)`، `setAiBudget({ projectId, limitUsd, refreshPeriod })`، `deleteProject(id)` |
+| `vercel` | `findProjectByName(name)`، `createProject({ name, framework }) → { id, name }`، `setEnv(projectId, { key, value, type, target })`، `addDomain(projectId, domain)`، `createDeployment({ projectId, target, name }) → { id, readyState }`، `getDeployment(id)`، `setAiBudget({ projectId, limitUsd, refreshPeriod })`، `deleteProject(id)` |
 | `migrate` | `async ({ databaseUrl, tenantId, slug, adminEmail, companyName })` — يشغّل ملفات الترحيل المُجمّعة + بذور المدير |
 | `notify` | `async ({ tenant, adminEmail })` (اختياري) |
 
@@ -114,3 +114,35 @@ const result = await provisioner.provisionTenant({
 - **التعويض:** عند الفشل تُحذف الموارد التي أنشأها **هذا** التشغيل فقط بترتيب عكسي (مشروع Vercel ثم قاعدة Neon)، وتُسجَّل الحالة `failed` مع الخطوة والرسالة في `run`.
 - **الأسرار:** تفاصيل التشغيل (`run.steps`) لا تحتوي أي سر — الرابط مُخفى (`postgres://***@host/db`) وقيم المتغيرات لا تُسجَّل (المفاتيح فقط).
 - اختبار المرجع: `api/_lib/managed/provisioner.test.js` (13 اختباراً بمحوّلات وهمية: الخطتان، الاستئناف، التعويض، المهلة، التزامن).
+
+### محوّلات HTTP الحقيقية — `adapters.mjs`
+
+`adapters.mjs` ينفّذ واجهة المحوّلات أعلاه فوق **Neon API v2** و**Vercel REST** مباشرةً عبر `fetch` (بلا اعتماديات خارجية، و`fetchImpl` قابل للحقن للاختبار دون شبكة):
+
+```js
+import { createNeonAdapter, createVercelAdapter } from './adapters.mjs';
+
+const neon = createNeonAdapter({
+  apiKey: process.env.NEON_API_KEY,
+  orgId: process.env.NEON_ORG_ID,          // اختياري
+  pgVersion: 17,                           // اختياري (الافتراضي 17)
+});
+
+const vercel = createVercelAdapter({
+  token: process.env.VERCEL_TOKEN,
+  teamId: process.env.VERCEL_TEAM_ID,      // فريق الاستضافة المُدارة (Pro)
+  deploymentSpec: {                        // جسم النشر فوق { project, target, name }
+    gitSource: { type: 'github', repoId: 42, ref: 'main' },
+  },
+});
+```
+
+| المحوّل | نقاط النهاية المستخدمة | ملاحظات |
+|---------|------------------------|---------|
+| `neon` | `GET /projects?search=&limit=100[&org_id=]`، `POST /projects`، `GET /operations/{id}`، `DELETE /projects/{id}` | مطابقة الاسم **تامة** (يتجاهل النتائج الجزئية)؛ `createProject` ينتظر انتهاء كل العمليات (`finished`) قبل إرجاع `databaseUrl` كي يتمكن الترحيل من الاتصال؛ الحذف يتجاهل 404. |
+| `vercel` | `GET /v9/projects/{name}`، `POST /v11/projects`، `POST /v10/projects/{id}/env?upsert=true`، `POST /v10/projects/{id}/domains`، `POST /v13/deployments`، `GET /v13/deployments/{id}`، `PUT /ai-gateway/budgets`، `DELETE /v9/projects/{id}` | `teamId` يُمرَّر في سلسلة الاستعلام عند ضبطه؛ `setEnv` يفشل إذا أعاد Vercel أي عنصر في `failed`؛ `findProjectByName` يعتبر 404 = غير موجود؛ الحذف يتجاهل 404. |
+
+- **البيئة المطلوبة في الإنتاج:** `NEON_API_KEY`، `VERCEL_TOKEN`، `VERCEL_TEAM_ID` (اختياري `NEON_ORG_ID`). تبقى في بيئة خدمة التزويد فقط ولا تُسجَّل — التوكنات تُرسَل في ترويسة `Authorization: Bearer` ولا تظهر في رسائل الأخطاء (الحالة + رسالة المزوّد فقط).
+- **`deploymentSpec`:** جسم `POST /v13/deployments` يتطلب مصدراً (مثل `gitSource` أو `files`)؛ يُمرَّر عبر هذا الخيار ويُدمج مع `{ project, target, name }` التي يبنيها المحوّل. بدونه سيرفض Vercel النشر.
+- **المهلات:** مهلة كل طلب `timeoutMs` (15 ثانية افتراضياً، عبر `AbortController`)، ومهلة انتظار عمليات Neon `operationTimeoutMs` (دقيقتان) مع فحص كل `operationPollMs` (ثانية).
+- **الاختبار:** `api/_lib/managed/adapters.test.js` (11 اختباراً) يشغّل المحوّلين فوق ناقل HTTP وهمي (يُسجّل كل طلب ويتحقق من الترويسات والجسم والاستعلام)، ويتضمن اختباراً شاملاً يشغّل `provisioner` الحقيقي مع المحوّلين الحقيقيين ويتحقق من تسلسل الطلبات ومفاتيح البيئة المحقونة (لا `DATABASE_URL`).
