@@ -14,16 +14,24 @@
  * from DATABASE_URL. With a PostgreSQL store, seed tenants are inserted only
  * when they do not exist yet.
  *
- * Job worker (demo only):
+ * Job worker:
  *   CONTROL_PLANE_WORKER=1 starts the background worker that drains
- *   `/internal/jobs` using `createDemoHandlers()` (jobs complete immediately
- *   with `{ simulated: true }`). Supply real handlers in production.
+ *   `/internal/jobs`. Handlers are selected by `CONTROL_PLANE_JOB_HANDLERS`:
+ *     demo (default) — `createDemoHandlers()` completes instantly with
+ *                      `{ simulated: true }` for local development.
+ *     sandbox        — `createSandboxHandlers()` executes each job inside a
+ *                      Vercel Sandbox microVM (`@vercel/sandbox`, OIDC or
+ *                      VERCEL_TOKEN). Restricted egress, no DB secrets,
+ *                      `stop()` usage returned for metering.
+ *   Optional tuning: CONTROL_PLANE_SANDBOX_IMAGE, CONTROL_PLANE_SANDBOX_REGION,
+ *   CONTROL_PLANE_SANDBOX_MAX_VCPUS, CONTROL_PLANE_SANDBOX_MAX_SESSION_MS.
  */
 
 import http from 'node:http';
 import { createControlPlane } from './controlPlane.mjs';
 import { createMemoryStore, createPgStore, ensureControlPlaneSchema } from './store.mjs';
 import { createJobWorker, createDemoHandlers } from './worker.mjs';
+import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mjs';
 
 const port = Number(process.env.PORT || 4010);
 const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
@@ -93,14 +101,27 @@ if (store.kind === 'postgres') {
 
 let worker = null;
 if (process.env.CONTROL_PLANE_WORKER === '1') {
+  const mode = String(process.env.CONTROL_PLANE_JOB_HANDLERS || 'demo').toLowerCase();
+  let handlers;
+  if (mode === 'sandbox') {
+    handlers = createSandboxHandlers({
+      createSandbox: createVercelSandboxAdapter().createSandbox,
+      ...(process.env.CONTROL_PLANE_SANDBOX_IMAGE ? { image: process.env.CONTROL_PLANE_SANDBOX_IMAGE } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_REGION ? { region: process.env.CONTROL_PLANE_SANDBOX_REGION } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS ? { maxVcpus: Number(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS) } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_MAX_SESSION_MS ? { maxSessionMs: Number(process.env.CONTROL_PLANE_SANDBOX_MAX_SESSION_MS) } : {}),
+    });
+  } else {
+    handlers = createDemoHandlers();
+  }
   worker = createJobWorker({
     store,
-    handlers: createDemoHandlers(),
+    handlers,
     pollMs: Number(process.env.CONTROL_PLANE_WORKER_POLL_MS || 1000),
     concurrency: Number(process.env.CONTROL_PLANE_WORKER_CONCURRENCY || 1),
   });
   worker.start();
-  console.log('[control-plane] job worker started (demo handlers)');
+  console.log(`[control-plane] job worker started (${mode === 'sandbox' ? 'Vercel Sandbox' : 'demo'} handlers)`);
 }
 
 const server = http.createServer((req, res) => {

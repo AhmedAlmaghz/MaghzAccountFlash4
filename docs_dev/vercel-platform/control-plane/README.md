@@ -188,3 +188,20 @@ worker.start();               // حلقة استقصاء مستمرة
 - **`createDemoHandlers()`:** مقاولات فورية بلا آثار جانبية (`{ simulated: true, … }`) لعارض الخدمة المحلي فقط: `CONTROL_PLANE_WORKER=1 node server.mjs` يبدأ العامل بها (مع `CONTROL_PLANE_WORKER_POLL_MS` و`CONTROL_PLANE_WORKER_CONCURRENCY`). في الإنتاج استبدلها بمقاولات حقيقية (Vercel Sandbox / Workflow).
 - **واجهة التطبيق:** بطاقة «المهام الخلفية» في `src/modules/settings/components/ManagedJobsCard.tsx` (تظهر في صفحة «الاستضافة والخطة» عند `features.sandboxJobs === true`) تستخدم `jobsClient.ts` لإرسال المهام وتتبّع حالتها حتى الاكتمال؛ `e2e/vite-e2e-managed-plugin.ts` يشغّل `createJobsHandler` الحقيقي أمام منصة محلية موقّعة وعامل بـ `createDemoHandlers()` لاختبار المسار كاملاً.
 - **الاختبار:** `api/_lib/managed/jobWorker.test.js` (9 اختبارات): دورة الحياة والترتيب والمقاول المفقود والخطأ والمهلة و`start/stop` ومسار HTTP مع مخزن الذاكرة، و3 اختبارات على PostgreSQL حقيقي (قاعدة مؤقتة): 6 مهام عبر عاملين متزامنين تُنفَّذ كل واحدة مرة واحدة بالضبط، تخطّي صف مقفول بـ `FOR UPDATE SKIP LOCKED`، وبقاء النتائج/الفشل عبر نسخ المنصة مع منع الإكمال المزدوج.
+
+## مقاولات التنفيذ الحقيقية (Vercel Sandbox) — `handlers.mjs`
+
+بدلاً من `createDemoHandlers()`، يوفّر `handlers.mjs` مقاولات حقيقية تنفّذ كل نوع مهمة داخل microVM معزول عبر `@vercel/sandbox` (المُحمّل كلياً عند الطلب، فلا يعتمد عليه المرجع وقت البناء):
+
+```js
+import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mjs';
+const handlers = createSandboxHandlers({
+  createSandbox: createVercelSandboxAdapter().createSandbox,
+  maxVcpus: 4, maxSessionMs: 15 * 60 * 1000, image: 'vercel/sandbox/universal:latest',
+});
+```
+
+- **التشغيل:** `CONTROL_PLANE_WORKER=1 CONTROL_PLANE_JOB_HANDLERS=sandbox node server.mjs` (التحويلات الاختيارية: `CONTROL_PLANE_SANDBOX_IMAGE`، `CONTROL_PLANE_SANDBOX_REGION`، `CONTROL_PLANE_SANDBOX_MAX_VCPUS`، `CONTROL_PLANE_SANDBOX_MAX_SESSION_MS`). المصادقة عبر Vercel OIDC تلقائياً في الإنتاج أو `VERCEL_TOKEN` محلياً؛ `@vercel/sandbox` يُثبَّت عند نشر خدمة المنصة فقط.
+- **الأمان والتكلفة:** لا يُمرَّر أي رابط قاعدة بيانات أو مفتاح إلى الـ Sandbox؛ `networkPolicy` مقيدة (`deny-all` لاستيراد Excel وتصدير التقارير، و`{ allow: ['ai-gateway.vercel.sh'] }` لدفعات AI ببيانات اعتماد Vercel المُدارة)؛ `persistent: false` فلا تُحفظ Snapshots؛ مدة الجلسة من `estMinutes` بسقف `maxSessionMs`، و`vcpus` بسقف `maxVcpus`؛ و`stop()` يُستدعى دائماً في `finally` لإنهاء الفوترة، وتُعاد `activeCpuDurationMs` و`networkTransfer` في `job.result.usage` لاحتساب استحقاق دقائق الحوسبة.
+- **سكربتات المشغّل:** ثابتة وموثوقة (لا تُبنى من بيانات المستأجر): تُكتب بيانات المستأجر إلى `input.json` وتُقرأ وقت التشغيل. `ai-batch` يستدعي AI Gateway على عناصر `items` (≤200)، `excel-import` يتحقق من `rows` مقابل `required` (≤20,000 صف)، و`report-export` يولّد CSV/JSON/HTML (بحد 2MB). مدخلات غير صالحة أو خروج بصيغة غير صحيحة أو `exitCode ≠ 0` → `failed` برسالة مقتطعة، ولا تبقى جلسة مفتوحة.
+- **الاختبار:** `api/_lib/managed/sandboxHandlers.test.js` (10 اختبارات): محوّل `@vercel/sandbox` بمحقون، تنفيذ سكربتات المشغّل الحقيقية بـ Node (استيراد Excel، تصدير بثلاث صيغ، دفعة AI أمام بوابة محلية)، سقف المدة/vCPU وعدم تسريب الأسرار، رفض المدخلات قبل إنشاء الجلسة، `exitCode` ومخرجات غير صالحة مع إيقاف آمن، وتكامل كامل مع `createJobWorker` وحفظ النتيجة.
