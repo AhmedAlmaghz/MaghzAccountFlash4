@@ -311,7 +311,10 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // Lowered 120 -> 114 (Phase-96): VAT settings page (list, invoice
 // display settings load/save, create/update/delete) migrated to
 // typed core RPCs — VatSettingsPage.tsx reaches ZERO.
-const CEILING = 114;
+// Lowered 114 -> 108 (Phase-97): backup read/restore fallbacks sit
+// behind literal isElectronPg() guards and backup settings ride
+// typed core RPCs — backupService.ts reaches ZERO.
+const CEILING = 108;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -339,7 +342,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/core/backup/backupService.ts': 6,
   'src/core/analytics/queryEngine.ts': 4,
   'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,
