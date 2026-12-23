@@ -1,4 +1,5 @@
 import type { DbAdapter } from './types';
+import { isElectronPg } from './index';
 import { getBundledMigrations, MIGRATION_TRACKING_TABLE } from './pgliteAdapter';
 import { splitMigrationStatements } from '@root/api/_lib/dbCore.js';
 
@@ -63,6 +64,12 @@ export async function wakeRemoteDatabase(
   adapter: Pick<DbAdapter, 'query'>,
   delays: number[] = WAKE_UP_DELAYS_MS,
 ): Promise<{ success: boolean; error?: string }> {
+  // Phase-99: renderer-side schema replay is a remote/web path only
+  // (the Neon adapter is selected exclusively off-desktop); on the
+  // desktop transport the main process owns the schema.
+  if (isElectronPg()) {
+    return { success: false, error: 'Remote schema wake-up is not available on the desktop transport (main process owns the schema)' };
+  }
   try {
     const r = await queryWithWakeRetry(() => adapter.query('SELECT 1'), delays);
     // queryWithWakeRetry RETURNS non-retryable failures (it only throws
@@ -91,6 +98,11 @@ export async function ensureRemoteSchema(
   onProgress?: (applied: number, total: number, name: string) => void,
   wakeDelays: number[] = WAKE_UP_DELAYS_MS,
 ): Promise<{ success: boolean; applied: number; error?: string }> {
+  // Phase-99: see wakeRemoteDatabase — never replay DDL over the
+  // desktop renderer channel.
+  if (isElectronPg()) {
+    return { success: false, applied: 0, error: 'Remote schema replay is not available on the desktop transport (main process owns the schema)' };
+  }
   try {
     const wake = await wakeRemoteDatabase(adapter, wakeDelays);
     if (!wake.success) {
