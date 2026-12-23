@@ -318,7 +318,11 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // typed handler (tenant params re-verified main-side); column
 // discovery resolves to the static snapshot on desktop —
 // queryEngine.ts reaches ZERO.
-const CEILING = 104;
+// Lowered 104 -> 99 (Phase-99): remote-schema replay/wake guarded
+// off the desktop transport (main process owns the schema there;
+// the Neon adapter is selected only off-desktop) —
+// remoteSchema.ts reaches ZERO.
+const CEILING = 99;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -346,7 +350,6 @@ const BASELINE: Record<string, number> = {
   'src/core/services/postingService.ts': 2,
 
 
-  'src/core/database/adapters/remoteSchema.ts': 5,
   'src/core/utils/stockPolicy.ts': 4,
   'src/core/api.ts': 4,
   'src/core/utils/openingBalance.ts': 4,
