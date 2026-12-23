@@ -13,6 +13,8 @@
  * the Neon HTTP driver sends its credentials per request.
  */
 
+import { isManaged } from '@/core/runtime/appMode';
+
 export interface RelayLoginResult {
   success: boolean;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -141,14 +143,26 @@ export function getRelayCompanyId(): string | null {
   }
 }
 
-export async function relayLogin(databaseUrl: string, username: string, password: string): Promise<RelayLoginResult> {
+export async function relayLogin(
+  databaseUrl: string | undefined,
+  username: string,
+  password: string,
+): Promise<RelayLoginResult> {
   try {
+    // Managed mode: the server resolves the tenant database from the Host
+    // header — the browser never holds (or sends) a DATABASE_URL.
+    const managed = isManaged();
+    const payload: Record<string, unknown> = { action: 'login', username, password };
+    if (!managed && databaseUrl) payload.databaseUrl = databaseUrl;
     const { status, body } = await fetchJson(
       relayUrl(),
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'login', databaseUrl, username, password }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(managed ? { 'X-Maghz-Mode': 'managed' } : {}),
+        },
+        body: JSON.stringify(payload),
       },
     );
     const record = (body ?? {}) as Record<string, unknown>;
@@ -193,16 +207,25 @@ export async function relayCall(
   payload: Record<string, unknown>,
 ): Promise<RelayCallResult> {
   try {
+    const managed = isManaged();
     const token = action === 'pingdb' ? undefined : getRelayToken();
-    const { body } = await fetchJson(
+    // Managed mode: never forward a client databaseUrl — the relay resolves
+    // the tenant from the Host header and rejects client-supplied URLs.
+    const body: Record<string, unknown> = { action, ...payload };
+    if (managed) delete body.databaseUrl;
+    if (token) body.token = token;
+    const { body: responseBody } = await fetchJson(
       relayUrl(),
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, ...payload, ...(token ? { token } : {}) }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(managed ? { 'X-Maghz-Mode': 'managed' } : {}),
+        },
+        body: JSON.stringify(body),
       },
     );
-    const record = (body ?? {}) as Record<string, unknown>;
+    const record = (responseBody ?? {}) as Record<string, unknown>;
     if (record.code === 'expired-token') clearRelayToken();
     return {
       success: record.success === true,

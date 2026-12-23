@@ -17,6 +17,8 @@
  */
 
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
+import { getRuntimeContext, isManaged } from '@/core/runtime/appMode';
+import { getRelayToken } from '@/core/database/relayClient';
 
 export const JEV_DEFAULT_MODEL = 'jev-latest';
 export const JEV_DEFAULT_BASE_URL = 'https://api.typesafe.ai';
@@ -84,6 +86,23 @@ async function readJevSettingsRaw(companyId: string): Promise<Map<string, string
  * Never throws.
  */
 export async function getJevConfig(companyId: string): Promise<JevConfig> {
+  // Managed hosting: JEV is platform-owned. The client never stores or
+  // decrypts a TypeSafe key — it presents the relay session JWT to
+  // /api/jev-systemone and the server swaps it for JEV_PLATFORM_KEY after
+  // checking `features.jev` and authorizing wallet spend. No settings read.
+  if (isManaged()) {
+    const features = getRuntimeContext()?.features ?? {};
+    const enabled = features.jev === true && features.ai !== false;
+    return {
+      enabled,
+      apiKey: getRelayToken(),
+      routerEnabled: enabled,
+      guardEnabled: enabled,
+      model: JEV_DEFAULT_MODEL,
+      baseUrl: JEV_DEFAULT_BASE_URL,
+    };
+  }
+
   const raw = await readJevSettingsRaw(companyId);
 
   // apiKey may be encrypted envelope — try decrypt via keyVault
@@ -156,6 +175,10 @@ export async function setJevSetting(
   key: string,
   value: string | null,
 ): Promise<{ success: boolean; error?: string }> {
+  if (isManaged()) {
+    // Platform-managed JEV keys cannot be set or revoked from the tenant UI.
+    return { success: false, error: 'managed-locked' };
+  }
   try {
     // Encrypt apiKey before storing in browser mode
     let storedValue = value;

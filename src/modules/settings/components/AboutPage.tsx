@@ -83,7 +83,7 @@ export const AboutPage: React.FC = () => {
             <ExternalLink size={14} /> GitHub Releases
           </a>
           <span className="text-slate-300">·</span>
-          <a href="https://maghz-account.vercel.app/version.json" target="_blank" rel="noopener noreferrer" className="text-sm text-primary-600 hover:underline">
+          <a href="/version.json" target="_blank" rel="noopener noreferrer" className="text-sm text-primary-600 hover:underline">
             version.json
           </a>
         </div>

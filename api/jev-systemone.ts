@@ -14,7 +14,18 @@
  * Security: allowlisted upstream host only (api.typesafe.ai + optional
  * JEV_ALLOWED_HOSTS), key comes per-request over HTTPS and is never stored
  * or logged, 1–40 questions cap, ~20s upstream timeout.
+ *
+ * Managed mode (APP_MODE=managed): the client sends its relay session JWT
+ * in `apiKey`; the handler verifies it, checks the tenant's `features.jev`
+ * flag, authorizes/commits spend against the platform wallet and calls
+ * upstream with JEV_PLATFORM_KEY. The client never sees the platform key.
  */
+import { randomUUID } from 'node:crypto';
+import { createManagedRuntime, headerValue } from './_lib/managed/runtime.js';
+import { verifyRelayToken } from './_lib/relayAuth.js';
+import { hasPermission } from './_lib/relayGuard.js';
+
+const managedRuntime = createManagedRuntime({ env: process.env });
 
 const UPSTREAM_HOSTS = new Set([
   'api.typesafe.ai',
@@ -106,8 +117,11 @@ export default async function handler(
   const model = typeof body.model === 'string' && body.model.length > 0 && body.model.length <= 80
     ? body.model
     : 'jev-latest';
-  const apiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '';
-  const baseUrl = typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : 'https://api.typesafe.ai';
+  const clientApiKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : '';
+  const managed = managedRuntime.enabled;
+  const baseUrl = managed
+    ? 'https://api.typesafe.ai'
+    : (typeof body.baseUrl === 'string' && body.baseUrl.trim() ? body.baseUrl.trim() : 'https://api.typesafe.ai');
 
   if (!state || typeof questions !== 'object' || questions === null) {
     json(res, 400, { success: false, error: 'state and questions are required' });
@@ -118,6 +132,70 @@ export default async function handler(
     json(res, 400, { success: false, error: `questions must list 1-${MAX_QUESTIONS} items` });
     return;
   }
+
+  let apiKey = clientApiKey;
+  let managedRun: { requestId: string; reservationId: string | null; tenantId: string } | null = null;
+  if (managed) {
+    if (managedRuntime.misconfigured) {
+      json(res, 503, { success: false, error: 'managed mode is not configured' });
+      return;
+    }
+    const ctx = await managedRuntime.resolveHost(headerValue(req.headers, 'host'));
+    if (!ctx.ok) {
+      json(res, ctx.status || 503, { success: false, error: ctx.error || 'platform unavailable' });
+      return;
+    }
+    const st = ctx.tenant && ctx.tenant.status;
+    if (st === 'suspended' || st === 'archived' || st === 'provisioning') {
+      json(res, 403, { success: false, error: 'JEV is not available for this tenant status' });
+      return;
+    }
+    if (!(ctx.features && ctx.features.jev === true)) {
+      json(res, 403, { success: false, error: 'JEV is not enabled for this tenant' });
+      return;
+    }
+    const checked = verifyRelayToken(clientApiKey, ctx.dbUrl, process.env, Date.now());
+    if (!checked.ok) {
+      json(res, 401, { success: false, error: 'session expired' });
+      return;
+    }
+    if (!hasPermission(checked.session, 'ai.use')) {
+      json(res, 403, { success: false, error: 'forbidden' });
+      return;
+    }
+    const platformKey = String(process.env.JEV_PLATFORM_KEY || process.env.TYPESAFE_API_KEY || '').trim();
+    if (!platformKey) {
+      json(res, 503, { success: false, error: 'JEV is not configured on this platform' });
+      return;
+    }
+    apiKey = platformKey;
+    const requestId = randomUUID();
+    let estTokens = 1;
+    try { estTokens = Math.max(1, Math.ceil(JSON.stringify({ state, questions }).length / 4)); } catch { /* keep 1 */ }
+    const authz = await managedRuntime.platform!.aiAuthorize({
+      tenantId: ctx.tenant.id,
+      userId: checked.session.user.id,
+      companyId: checked.session.user.companyId,
+      model,
+      estTokens,
+      requestId,
+      product: 'jev',
+    });
+    if (!authz || !authz.ok) {
+      json(res, authz && authz.status === 402 ? 402 : 503, { success: false, error: authz && authz.status === 402 ? 'quota exceeded' : 'platform unavailable' });
+      return;
+    }
+    if (authz.data && authz.data.allowed === false) {
+      json(res, 402, { success: false, error: 'quota exceeded' });
+      return;
+    }
+    managedRun = {
+      requestId,
+      reservationId: authz.data && authz.data.reservationId ? String(authz.data.reservationId) : null,
+      tenantId: ctx.tenant.id,
+    };
+  }
+
   if (!apiKey) {
     json(res, 400, { success: false, error: 'apiKey is required' });
     return;
@@ -143,6 +221,24 @@ export default async function handler(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+
+  const commitManaged = async (failed: boolean, data: unknown): Promise<void> => {
+    if (!managed || !managedRun || !managedRuntime.platform) return;
+    const usageRaw = data && typeof data === 'object'
+      ? (data as { usage?: { input_tokens?: unknown; output_tokens?: unknown } }).usage
+      : null;
+    const promptTokens = Number(usageRaw?.input_tokens ?? 0) || 0;
+    const completionTokens = Number(usageRaw?.output_tokens ?? 0) || 0;
+    await managedRuntime.platform.aiCommit({
+      reservationId: managedRun.reservationId,
+      requestId: managedRun.requestId,
+      tenantId: managedRun.tenantId,
+      failed,
+      usage: failed ? null : { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens, model },
+      model,
+    }).catch(() => null);
+  };
+
   try {
     const upstream = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/systemone`, {
       method: 'POST',
@@ -154,6 +250,7 @@ export default async function handler(
     let data: unknown = null;
     try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
     if (!upstream.ok) {
+      await commitManaged(true, null);
       const msg = (data as { error?: { message?: string }; message?: string } | null)?.error?.message
         ?? (data as { message?: string } | null)?.message
         ?? text?.slice(0, 300)
@@ -161,8 +258,10 @@ export default async function handler(
       json(res, upstream.status === 429 ? 429 : 502, { success: false, error: `JEV provider error (${upstream.status}): ${msg}` });
       return;
     }
+    await commitManaged(false, data);
     json(res, 200, data);
   } catch (err) {
+    await commitManaged(true, null);
     const msg = err instanceof Error ? err.message : String(err);
     json(res, 504, { success: false, error: /abort/i.test(msg) ? 'انتهت مهلة الاتصال بـ JEV (timeout)' : `تعذر الاتصال بـ JEV: ${msg}` });
   } finally {

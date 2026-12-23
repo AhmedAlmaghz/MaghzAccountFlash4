@@ -361,6 +361,28 @@ function rawChildScopeIsValid(sql, params, companyId, childTables, scopedTables 
 }
 
 /**
+ * Managed-mode read-only gate (suspended / read-only tenants).
+ *
+ * Layered on top of assertRelaySql: only a single SELECT (or a WITH …
+ * SELECT) is allowed, no row locks, no data-modifying CTE. Conservative on
+ * purpose — the read-only state exists so a tenant can inspect and export
+ * data, never mutate it.
+ */
+function assertReadOnlySql(sql) {
+  const normalized = String(sql || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) throw new Error('read-only mode: empty statement');
+  if (/;|--|\/\*|\*\//.test(normalized)) throw new Error('read-only mode: only a single SELECT statement is allowed');
+  if (!/^(select|with)\b/i.test(normalized)) throw new Error('read-only mode: only SELECT statements are allowed');
+  if (/\b(insert|update|delete|merge|truncate|create|alter|drop|grant|revoke|copy|call|do|set|begin|commit|rollback|lock|vacuum|analyze|refresh|reindex|comment|prepare|execute|deallocate)\b/i.test(normalized)) {
+    throw new Error('read-only mode: write statements are not allowed');
+  }
+  if (/\bfor\s+(update|share|no\s+key\s+update|key\s+share)\b/i.test(normalized)) {
+    throw new Error('read-only mode: row locking is not allowed');
+  }
+  return true;
+}
+
+/**
  * Authorize one renderer-composed statement for a JWT session.
  * Mirrors electron/dbHandler.js assertSqlAuthorized with rawSql semantics
  * (the relay IS the raw-SQL channel for web remotes — same posture).
@@ -506,6 +528,7 @@ export {
   rawTenantScopeIsValid,
   rawChildScopeIsValid,
   assertRelaySql,
+  assertReadOnlySql,
   isPublicIpLiteral,
   classifyRelayTarget,
   FORBIDDEN_STATEMENT_PATTERN,

@@ -4,6 +4,7 @@ import path from 'path';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { e2eDbBridge } from './e2e/vite-e2e-plugin';
+import { e2eManagedStub } from './e2e/vite-e2e-managed-plugin';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,7 +20,7 @@ function appVersion(): string {
 }
 
 export default defineConfig({
-  plugins: [react(), e2eDbBridge({ envPath: path.resolve(__dirname, '.env.local') })],
+  plugins: [react(), e2eDbBridge({ envPath: path.resolve(__dirname, '.env.local') }), e2eManagedStub({ envPath: path.resolve(__dirname, '.env.local') })],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

@@ -1,0 +1,157 @@
+/**
+ * Standalone runner for the reference control plane (local development).
+ *
+ *   PLATFORM_SERVICE_TOKEN=... PLATFORM_SIGNING_SECRET=... \
+ *   MANAGED_BASE_DOMAIN=maghz.local PORT=4010 node server.mjs
+ *
+ * State store:
+ *   default                      in-memory (lost on restart — demo/tests only)
+ *   CONTROL_PLANE_DATABASE_URL   PostgreSQL (own database, never a tenant DB):
+ *                                schema is applied on boot (cp_* tables).
+ *
+ * Optional seed data: CONTROL_PLANE_TENANTS='[{"id":"ten_acme","slug":"acme", ...}]'
+ * or CONTROL_PLANE_DEMO=1 to load a demo tenant with a local database URL
+ * from DATABASE_URL. With a PostgreSQL store, seed tenants are inserted only
+ * when they do not exist yet.
+ *
+ * Job worker:
+ *   CONTROL_PLANE_WORKER=1 starts the background worker that drains
+ *   `/internal/jobs`. Handlers are selected by `CONTROL_PLANE_JOB_HANDLERS`:
+ *     demo (default) — `createDemoHandlers()` completes instantly with
+ *                      `{ simulated: true }` for local development.
+ *     sandbox        — `createSandboxHandlers()` executes each job inside a
+ *                      Vercel Sandbox microVM (`@vercel/sandbox`, OIDC or
+ *                      VERCEL_TOKEN). Restricted egress, no DB secrets,
+ *                      `stop()` usage returned for metering.
+ *   Optional tuning: CONTROL_PLANE_SANDBOX_IMAGE, CONTROL_PLANE_SANDBOX_REGION,
+ *   CONTROL_PLANE_SANDBOX_MAX_VCPUS, CONTROL_PLANE_SANDBOX_MAX_SESSION_MS.
+ */
+
+import http from 'node:http';
+import { createControlPlane } from './controlPlane.mjs';
+import { createMemoryStore, createPgStore, ensureControlPlaneSchema } from './store.mjs';
+import { createJobWorker, createDemoHandlers } from './worker.mjs';
+import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mjs';
+
+const port = Number(process.env.PORT || 4010);
+const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
+const signingSecret = process.env.PLATFORM_SIGNING_SECRET || 'dev-control-plane-signing-secret-0123456789';
+const baseDomain = process.env.MANAGED_BASE_DOMAIN || 'maghz.local';
+
+function loadTenants() {
+  if (process.env.CONTROL_PLANE_TENANTS) {
+    try {
+      const parsed = JSON.parse(process.env.CONTROL_PLANE_TENANTS);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (err) {
+      console.error('[control-plane] CONTROL_PLANE_TENANTS is not valid JSON:', err.message);
+    }
+  }
+  if (process.env.CONTROL_PLANE_DEMO === '1') {
+    return [{
+      id: 'ten_demo',
+      slug: 'demo',
+      name: 'Demo Workspace',
+      status: 'active',
+      dbUrl: process.env.DATABASE_URL || '',
+      features: { ai: true, jev: true, handoffSso: true, resetData: false },
+      limits: { users: 10, companies: 2, maxTokensPerRequest: 4096 },
+      ai: { models: ['openai/gpt-4o-mini'], defaultModel: 'openai/gpt-4o-mini' },
+      wallet: { allowanceUsd: 10, usedUsd: 0, periodEnd: null },
+      plan: { id: 'pro', name: 'Pro', renewsAt: null, trialEndsAt: null },
+      branding: { appName: 'Maghz' },
+      platform: { consoleUrl: 'https://console.example.test' },
+    }];
+  }
+  return [];
+}
+
+const seedTenants = loadTenants();
+let store;
+let pool = null;
+if (process.env.CONTROL_PLANE_DATABASE_URL) {
+  const pg = (await import('pg')).default;
+  pool = new pg.Pool({ connectionString: process.env.CONTROL_PLANE_DATABASE_URL, max: 5 });
+  await ensureControlPlaneSchema(pool);
+  store = createPgStore({ pool });
+  console.log('[control-plane] state store: PostgreSQL');
+} else {
+  store = createMemoryStore({ tenants: seedTenants });
+}
+
+const controlPlane = createControlPlane({
+  store,
+  serviceToken,
+  signingSecret,
+  baseDomain,
+});
+
+// With a persistent store, seed tenants only fill in what is missing.
+if (store.kind === 'postgres') {
+  for (const tenant of seedTenants) {
+    const existing = await controlPlane.getTenant(tenant.id);
+    if (existing) continue;
+    try {
+      await controlPlane.registerTenant(tenant);
+    } catch (err) {
+      console.error('[control-plane] seed tenant failed:', err && err.message ? err.message : err);
+    }
+  }
+}
+
+let worker = null;
+if (process.env.CONTROL_PLANE_WORKER === '1') {
+  const mode = String(process.env.CONTROL_PLANE_JOB_HANDLERS || 'demo').toLowerCase();
+  let handlers;
+  if (mode === 'sandbox') {
+    handlers = createSandboxHandlers({
+      createSandbox: createVercelSandboxAdapter().createSandbox,
+      ...(process.env.CONTROL_PLANE_SANDBOX_IMAGE ? { image: process.env.CONTROL_PLANE_SANDBOX_IMAGE } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_REGION ? { region: process.env.CONTROL_PLANE_SANDBOX_REGION } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS ? { maxVcpus: Number(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS) } : {}),
+      ...(process.env.CONTROL_PLANE_SANDBOX_MAX_SESSION_MS ? { maxSessionMs: Number(process.env.CONTROL_PLANE_SANDBOX_MAX_SESSION_MS) } : {}),
+    });
+  } else {
+    handlers = createDemoHandlers();
+  }
+  worker = createJobWorker({
+    store,
+    handlers,
+    pollMs: Number(process.env.CONTROL_PLANE_WORKER_POLL_MS || 1000),
+    concurrency: Number(process.env.CONTROL_PLANE_WORKER_CONCURRENCY || 1),
+  });
+  worker.start();
+  console.log(`[control-plane] job worker started (${mode === 'sandbox' ? 'Vercel Sandbox' : 'demo'} handlers)`);
+}
+
+const server = http.createServer((req, res) => {
+  controlPlane.handle(req, res).catch((err) => {
+    console.error('[control-plane] unhandled error:', err);
+    if (!res.headersSent) {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+    }
+    res.end(JSON.stringify({ ok: false, error: 'internal_error' }));
+  });
+});
+
+server.listen(port, '127.0.0.1', () => {
+  console.log(`[control-plane] listening on http://127.0.0.1:${port} (base domain: ${baseDomain})`);
+});
+
+let shuttingDown = false;
+const shutdown = async () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  if (worker) {
+    try { await worker.stop(); } catch { /* ignore */ }
+  }
+  server.close(async () => {
+    if (pool) {
+      try { await pool.end(); } catch { /* ignore */ }
+    }
+    process.exit(0);
+  });
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

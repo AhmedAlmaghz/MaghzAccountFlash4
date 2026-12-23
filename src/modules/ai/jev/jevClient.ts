@@ -15,6 +15,7 @@
 
 import { TypeSafeClient } from '@typesafe-ai/sdk';
 import type { Questions, SystemOneResult } from '@typesafe-ai/sdk';
+import { isManaged } from '@/core/runtime/appMode';
 import { deadlineOr } from '../engine/deadline';
 import { getJevConfig, JEV_DEFAULT_BASE_URL, JEV_DEFAULT_MODEL, type JevConfig } from './jevConfig';
 import { recordJevError, recordJevTransport } from './jevMetrics';
@@ -96,8 +97,11 @@ export async function jevSystemOne<Q extends Questions>(
 ): Promise<SystemOneResult<Q> | null> {
   // keyOverride (test-before-save button): use the typed key with stored
   // baseUrl/model, bypassing the enabled gate — never persisted here.
+  // Managed hosting ignores it: the relay accepts only the session JWT.
+  const managed = isManaged();
+  const keyOverride = managed ? undefined : opts?.keyOverride?.trim();
   let resolved: { apiKey: string; baseUrl: string; model: string } | null = null;
-  if (opts?.keyOverride?.trim()) {
+  if (keyOverride) {
     let baseUrl = JEV_DEFAULT_BASE_URL;
     let model = JEV_DEFAULT_MODEL;
     try {
@@ -105,7 +109,7 @@ export async function jevSystemOne<Q extends Questions>(
       baseUrl = cfg.baseUrl || baseUrl;
       model = cfg.model || model;
     } catch { /* defaults stand */ }
-    resolved = { apiKey: opts.keyOverride.trim(), baseUrl, model };
+    resolved = { apiKey: keyOverride, baseUrl, model };
   } else {
     resolved = await getJevResolvedConfig(companyId);
   }
@@ -160,12 +164,15 @@ export async function jevSystemOne<Q extends Questions>(
       try {
         const r = await fetch('/api/jev-systemone', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(managed ? { 'X-Maghz-Mode': 'managed' } : {}),
+          },
           body: JSON.stringify({
             state: request.state,
             questions: request.questions,
             model,
-            apiKey: opts?.keyOverride?.trim() || resolved.apiKey,
+            apiKey: keyOverride || resolved.apiKey,
           }),
           signal: ctrl.signal,
         });
@@ -176,14 +183,32 @@ export async function jevSystemOne<Q extends Questions>(
             return data as unknown as SystemOneResult<Q>;
           }
         }
+        if (managed) {
+          // Managed hosting: the same-origin relay is the ONLY allowed path.
+          // Never fall through to the direct SDK — the platform key lives
+          // server-side and the browser holds only the session JWT.
+          let serverError = '';
+          try {
+            const errBody = (await r.json()) as { error?: unknown } | null;
+            if (errBody && typeof errBody.error === 'string') serverError = errBody.error;
+          } catch { /* non-JSON (static host / proxy) */ }
+          recordJevError(label, serverError || `JEV relay rejected (${r.status})`);
+          return null;
+        }
         // Relay absent or rejected — fall through to direct below.
       } catch (e) {
         recordJevError(label, e);
+        if (managed) return null;
       } finally {
         clearTimeout(timer);
       }
+    } else if (managed) {
+      return null;
     }
-  } catch { /* fall through to direct */ }
+  } catch {
+    if (managed) return null;
+    /* fall through to direct */
+  }
 
   // Path 3 — direct SDK fetch (last resort: CORS-disabled shells, future
   // upstream CORS support). Almost always fails in stock browsers — kept so
@@ -191,8 +216,8 @@ export async function jevSystemOne<Q extends Questions>(
   recordJevTransport('direct');
   // keyOverride (test button): transient client so the typed key is tested,
   // never persisted and never poisoning the singleton.
-  const client = opts?.keyOverride?.trim()
-    ? new TypeSafeClient({ apiKey: opts.keyOverride.trim(), baseURL: resolved.baseUrl, defaultModel: model, timeout: timeoutMs, dangerouslyAllowBrowser: true, logLevel: 'warn' })
+  const client = keyOverride
+    ? new TypeSafeClient({ apiKey: keyOverride, baseURL: resolved.baseUrl, defaultModel: model, timeout: timeoutMs, dangerouslyAllowBrowser: true, logLevel: 'warn' })
     : await getJevClient(companyId);
   if (!client) return null;
 

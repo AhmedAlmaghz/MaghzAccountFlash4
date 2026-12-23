@@ -89,9 +89,9 @@ export interface AiPublicConfig {
   enabled: boolean;
   hasApiKey: boolean;
   maskedKey: string | null;
-  keySource: 'env' | 'db' | null;
+  keySource: 'env' | 'db' | 'managed' | null;
   /** How the browser-mode key is stored at rest (P1-1). */
-  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'foreign-envelope' | 'none';
+  keyStorage: 'encrypted-device' | 'plaintext-legacy' | 'foreign-envelope' | 'none' | 'session';
   /** Browser-only kill-switch (P1-1): when true the browser bridge refuses all LLM traffic. */
   browserDisabled: boolean;
   /** Session token budget (B2): max total tokens per chat session; null/0 = unlimited. */
@@ -111,6 +111,12 @@ export interface AiPublicConfig {
   fallbackProvider: string | null;
   fallbackBaseUrl: string | null;
   fallbackModel: string | null;
+  /** Managed hosting: the provider/key are platform-owned (never shown). */
+  managed?: boolean;
+  /** Managed hosting: models allowed by the tenant's plan. */
+  allowedModels?: string[];
+  /** Managed hosting: AI wallet snapshot from the runtime context. */
+  usage?: { usedUsd: number; allowanceUsd: number; periodEnd: string | null } | null;
 }
 
 export interface AiSaveConfigPayload {

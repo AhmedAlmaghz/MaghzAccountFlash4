@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@fontsource/cairo/index.css';
 import '@fontsource/ibm-plex-sans-arabic/index.css';
@@ -6,15 +6,19 @@ import '@fontsource/inter/index.css';
 import './index.css';
 import { AppRouter } from './app/router';
 import { OnboardingWizard } from './app/onboarding';
+import { ManagedArchivedScreen, ManagedBootErrorScreen, ManagedProvisioningScreen } from './app/ManagedScreens';
 import { useAppStore } from './core/store';
 import { useOnboardingStore } from './core/store/onboardingStore';
 import { getDbAdapter } from './core/database/adapters';
 import { initAuth, useAuthStore } from './modules/auth/store';
+import { applyHandoffFromUrl } from './modules/auth/handoff';
 import { AlertTriangle, HardDrive, RefreshCw } from 'lucide-react';
 import { Button, ErrorBoundary } from './core/ui/components';
 import { useTranslation } from './core/i18n/useTranslation';
 import { setDbModeExplicit } from './core/database/adapters';
 import { isEmptyDatabaseResult } from './app/emptyDb';
+import { ensureRuntimeContext, isManaged, managedTenantStatus } from './core/runtime/appMode';
+import { getRelayToken } from './core/database/relayClient';
 
 // Direction/language are owned by the app store (imported above): the saved
 // preference wins, otherwise the device language detected at first run (see
@@ -41,7 +45,7 @@ window.addEventListener('vite:preloadError', (event) => {
 // Initialize auth from localStorage
 initAuth();
 
-function DbErrorScreen({ onRetry, detail }: { onRetry: () => void; detail?: string | null }) {
+function DbErrorScreen({ onRetry, detail, managed }: { onRetry: () => void; detail?: string | null; managed?: boolean }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
   const copyDetail = () => {
@@ -83,20 +87,22 @@ function DbErrorScreen({ onRetry, detail }: { onRetry: () => void; detail?: stri
           <Button variant="primary" leftIcon={<RefreshCw size={16} />} onClick={onRetry}>
             {t('common.retry')}
           </Button>
-          <Button
-            variant="secondary"
-            leftIcon={<HardDrive size={16} />}
-            onClick={() => {
-              // Explicit: this is the user overriding auto-detection, so it
-              // must pin the choice. Without the flag, auto-routing would
-              // pull the app straight back to a reachable server on reload —
-              // and this button exists precisely because that server failed.
-              setDbModeExplicit('pglite');
-              window.location.reload();
-            }}
-          >
-            {t('common.usePglite')}
-          </Button>
+          {!managed && (
+            <Button
+              variant="secondary"
+              leftIcon={<HardDrive size={16} />}
+              onClick={() => {
+                // Explicit: this is the user overriding auto-detection, so it
+                // must pin the choice. Without the flag, auto-routing would
+                // pull the app straight back to a reachable server on reload —
+                // and this button exists precisely because that server failed.
+                setDbModeExplicit('pglite');
+                window.location.reload();
+              }}
+            >
+              {t('common.usePglite')}
+            </Button>
+          )}
         </div>
       </div>
     </div>
@@ -131,6 +137,15 @@ function App() {
   const [dbErrorDetail, setDbErrorDetail] = useState<string | null>(null);
   const [dbReady, setDbReady] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  // Managed hosting boot gate: the server owns the mode. While the context
+  // loads we show a neutral splash; a failed fetch is fail-closed (error
+  // screen with retry) — never a silent fallback to the BYOD wizard.
+  const [runtimePhase, setRuntimePhase] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [runtimeAttempt, setRuntimeAttempt] = useState(0);
+  const [provisionRetrying, setProvisionRetrying] = useState(false);
+  const [managedEmpty, setManagedEmpty] = useState(false);
+  const [, setCtxTick] = useState(0);
   // Phase-29 boot probe: `completed` is a PERSISTED local flag — it can be
   // false while the database is already populated (seeded earlier via
   // another device/mode, localStorage cleared, partialize quirks). The old
@@ -139,8 +154,84 @@ function App() {
   // flips completed and lands on login.
   const [bootProbed, setBootProbed] = useState(completed);
 
+  const managed = isManaged();
+  const tenantStatus = managed ? managedTenantStatus() : 'active';
+  // Managed tenants skip the onboarding wizard entirely: provisioning is
+  // platform-owned, and a blank database here means provisioning has not
+  // finished — never a local wizard.
+  const effectiveCompleted =
+    completed ||
+    (managed && (tenantStatus === 'active' || tenantStatus === 'trialing' || tenantStatus === 'past_due' || tenantStatus === 'suspended'));
+
   useEffect(() => {
-    if (completed || bootProbed) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await ensureRuntimeContext({ force: runtimeAttempt > 0 });
+        if (cancelled) return;
+        setRuntimeError(null);
+        setRuntimePhase('ready');
+      } catch (err) {
+        if (cancelled) return;
+        setRuntimeError(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+        setRuntimePhase('error');
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [runtimeAttempt]);
+
+  // Managed handoff SSO: the platform console redirects to
+  // `/?handoff=<signed-token>`; exchange it for a relay session once the
+  // runtime context is known (the token is stripped from the URL first and
+  // is single-use, so the StrictMode double-run is harmless).
+  useEffect(() => {
+    if (runtimePhase !== 'ready') return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await applyHandoffFromUrl();
+        if (!cancelled && result.applied && !result.success) {
+          console.warn('[handoff] sign-in failed:', result.error);
+        }
+      } catch {
+        /* never block boot on handoff */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [runtimePhase]);
+
+  // Provisioning: poll the runtime context every 3s until the workspace is
+  // ready (or archived). The context lives in module memory, so bump a tick
+  // to re-render with the fresh status.
+  useEffect(() => {
+    if (!managed || tenantStatus !== 'provisioning') return;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        await ensureRuntimeContext({ force: true });
+        if (!cancelled) setCtxTick((t) => t + 1);
+      } catch {
+        /* transient — keep polling */
+      }
+    }, 3000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [managed, tenantStatus]);
+
+  const refreshRuntime = useCallback(async () => {
+    setProvisionRetrying(true);
+    try {
+      await ensureRuntimeContext({ force: true });
+      setCtxTick((t) => t + 1);
+    } catch {
+      /* status screen stays; user can retry again */
+    } finally {
+      setProvisionRetrying(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (effectiveCompleted || bootProbed) return;
+    if (managed) { setBootProbed(true); return; }
     let cancelled = false;
     (async () => {
       try {
@@ -151,10 +242,10 @@ function App() {
       if (!cancelled) setBootProbed(true);
     })();
     return () => { cancelled = true; };
-  }, [completed, bootProbed, setCompleted]);
+  }, [effectiveCompleted, bootProbed, setCompleted, managed]);
 
   useEffect(() => {
-    if (!completed) return;
+    if (!effectiveCompleted) return;
 
     let cancelled = false;
 
@@ -163,6 +254,7 @@ function App() {
         setDbStatus('connecting', false);
         setDbError(false);
         setDbErrorDetail(null);
+        setManagedEmpty(false);
 
         const adapter = await getDbAdapter();
         markStartup('adapter-ready');
@@ -191,6 +283,21 @@ function App() {
           commitActiveCompany(mapCompanyRow(companyResult.data as Record<string, unknown>));
           // Company loaded successfully
         } else if (isEmptyDatabaseResult(companyResult)) {
+          if (isManaged()) {
+            // Managed: a blank tenant database means provisioning has not
+            // completed. NEVER open the local onboarding wizard here.
+            //
+            // Pre-login there is no relay session yet, so the relay refuses
+            // tenant reads and the relay adapter reports "No company found"
+            // for ANY failure — that is not an empty tenant. Only an
+            // authenticated session seeing no company proves provisioning
+            // is still incomplete; otherwise let the router show the login
+            // screen (the post-login hydration loads the company).
+            if (getRelayToken()) {
+              if (!cancelled) setManagedEmpty(true);
+            }
+            return;
+          }
           // Reachable but EMPTY database (fresh Neon/pg with schema, no rows)
           // while onboarding completed elsewhere (e.g. PGlite on another
           // device). Booting into the router with no company breaks every
@@ -216,6 +323,7 @@ function App() {
             code === 'no-remote-connection' ? t('settings.database.connEmpty')
             : code === 'non-neon-on-web' ? t('settings.database.webTcpDesc')
             : code === 'invalid-remote-url' ? t('settings.database.connectionFailed')
+            : code === 'managed-unavailable' ? t('managed.errors.dataUnavailable')
             : null;
           setDbErrorDetail(
             guidance
@@ -230,7 +338,7 @@ function App() {
     initDb();
 
     return () => { cancelled = true; };
-  }, [completed, retryKey, setDbStatus, t]);
+  }, [effectiveCompleted, retryKey, setDbStatus, t]);
 
   // Post-login company hydration. The boot load above runs BEFORE the user
   // signs in: on desktop PostgreSQL the session-scoped company RPC answers
@@ -240,7 +348,7 @@ function App() {
   // silently had nothing to work with. Load it the moment both the database
   // and the session are ready.
   useEffect(() => {
-    if (!completed || !dbReady || !isAuthenticated || activeCompanyId) return;
+    if (!effectiveCompleted || !dbReady || !isAuthenticated || activeCompanyId) return;
     let cancelled = false;
     import('@/core/api/company')
       .then(({ refreshActiveCompany }) => refreshActiveCompany())
@@ -251,14 +359,45 @@ function App() {
         /* transient (e.g. session still propagating) — next auth/db change retries */
       });
     return () => { cancelled = true; };
-  }, [completed, dbReady, isAuthenticated, activeCompanyId]);
+  }, [effectiveCompleted, dbReady, isAuthenticated, activeCompanyId]);
 
-  if (!completed) {
+  if (runtimePhase === 'loading') {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('loading')}</p>
+      </div>
+    );
+  }
+
+  if (runtimePhase === 'error') {
+    return (
+      <ManagedBootErrorScreen
+        detail={runtimeError}
+        onRetry={() => {
+          setRuntimePhase('loading');
+          setRuntimeAttempt((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  // Managed hosting states that must never touch the database.
+  if (managed && tenantStatus === 'provisioning') {
+    return <ManagedProvisioningScreen onRetry={() => void refreshRuntime()} retrying={provisionRetrying} />;
+  }
+  if (managed && tenantStatus === 'archived') {
+    return <ManagedArchivedScreen />;
+  }
+  if (managed && managedEmpty) {
+    return <ManagedProvisioningScreen onRetry={() => setRetryKey((k) => k + 1)} />;
+  }
+
+  if (!effectiveCompleted) {
     // While the boot probe runs, show a neutral splash — flashing the
     // wizard first then swapping would look like another reset loop.
     if (!bootProbed) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950" dir="rtl">
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
           <p className="text-sm text-zinc-500 dark:text-zinc-400">{t('loading')}</p>
         </div>
       );
@@ -267,7 +406,7 @@ function App() {
   }
 
   if (dbError) {
-    return <DbErrorScreen onRetry={() => setRetryKey(k => k + 1)} detail={dbErrorDetail} />;
+    return <DbErrorScreen onRetry={() => setRetryKey(k => k + 1)} detail={dbErrorDetail} managed={managed} />;
   }
 
   return <AppRouter />;

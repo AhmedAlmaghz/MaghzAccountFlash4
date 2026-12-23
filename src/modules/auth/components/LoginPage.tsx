@@ -11,6 +11,7 @@ export const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const { t } = useTranslation();
   const login = useAuthStore((state) => state.login);
+  const isAuthenticated = useAuthStore((state) => state.isAuthenticated);
   const [credentials, setCredentials] = useState({ username: '', password: '', rememberMe: false });
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -26,6 +27,13 @@ export const LoginPage: React.FC = () => {
     const timer = setTimeout(() => setShowAnimation(true), 100);
     return () => clearTimeout(timer);
   }, []);
+
+  // Handoff SSO (or a session restored in another tab) can sign the user in
+  // while they are still on /login — leave the form immediately instead of
+  // showing a login screen to an authenticated user.
+  useEffect(() => {
+    if (isAuthenticated) navigate('/', { replace: true });
+  }, [isAuthenticated, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

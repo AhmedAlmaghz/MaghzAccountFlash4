@@ -154,6 +154,7 @@ const UnitsPage = React.lazy(() => import('@/modules/settings/components/UnitsPa
 const CashBoxesPage = React.lazy(() => import('@/modules/settings/components/CashBoxesPage'));
 const CostCentersPage = React.lazy(() => import('@/modules/settings/components/CostCentersPage'));
 const DatabaseSettingsPage = React.lazy(() => import('@/modules/settings/components/DatabaseSettingsPage'));
+const HostingPage = React.lazy(() => import('@/modules/settings/components/HostingPage'));
 const ThemeSettingsPage = React.lazy(() => import('@/modules/settings/components/ThemeSettingsPage'));
 const AboutPage = React.lazy(() => import('@/modules/settings/components/AboutPage'));
 
@@ -396,6 +397,7 @@ export const AppRouter: React.FC = () => {
                 <Route path="cash-boxes" element={withSuspense(CashBoxesPage)} />
                 <Route path="cost-centers" element={withSuspense(CostCentersPage)} />
                 <Route path="database" element={withSuspense(DatabaseSettingsPage)} />
+                <Route path="hosting" element={withSuspense(HostingPage)} />
                 <Route path="about" element={withSuspense(AboutPage)} />
                 <Route path="users" element={<Navigate to="/users" replace />} />
                 <Route path="reset" element={withSuspense(ResetOnboardingPage)} />
