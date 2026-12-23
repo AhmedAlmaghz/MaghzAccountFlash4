@@ -50,6 +50,12 @@ export interface RuntimeContext {
     aiUsedUsd?: number;
     aiAllowanceUsd?: number;
     periodEnd?: string | null;
+    sandbox?: {
+      usedMinutes?: number;
+      limitMinutes?: number;
+      remainingMinutes?: number;
+      period?: string;
+    } | null;
   } | null;
   branding?: { appName?: string; supportUrl?: string };
   platform?: { consoleUrl?: string };

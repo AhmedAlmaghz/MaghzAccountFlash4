@@ -199,8 +199,11 @@ export function createJobsHandler({
       return;
     }
     if (result.status === 402 || result.status === 403) {
+      const used = Number(result.data && result.data.usedMinutes);
+      const est = Number(result.data && result.data.estMinutes) || estMinutes;
       sendJson(res, 403, {
         success: false, code: 'plan-limit-reached', error: errorMessageOf(result) || MESSAGES.limit, limit: 'sandboxMinutes', max: maxMinutes,
+        ...(Number.isFinite(used) ? { current: used + est } : {}),
       });
       return;
     }

@@ -9,7 +9,8 @@
  *               registerTenant / updateTenant
  *   wallets     getWallet (balance + hold/settle primitives below)
  *   AI holds    findReservation / authorizeHold / settleReservation
- *   usage       recordUsage (idempotent by idempotencyKey)
+ *   usage       recordUsage (idempotent by idempotencyKey) /
+ *               getComputeUsage (sandbox compute minutes per period)
  *   handoff     consumeHandoffNonce (single-use nonce, tenant must exist)
  *   jobs        findJobByRequest / createJob / getJob /
  *               claimNextJob / completeJob
@@ -203,6 +204,18 @@ export function createMemoryStore({ tenants = [] } = {}) {
     return accepted;
   }
 
+  function getComputeUsage(tenantId, period) {
+    let sum = 0;
+    for (const e of usageEvents) {
+      if (!e || e.kind !== 'sandbox.compute') continue;
+      if (tenantId && e.tenantId !== tenantId) continue;
+      if (period && e.period !== period) continue;
+      const q = Number(e.qty);
+      if (Number.isFinite(q) && q > 0) sum += q;
+    }
+    return sum;
+  }
+
   function consumeHandoffNonce(nonce, tenantId) {
     if (!nonce || !tenantId) return false;
     if (!byId.has(tenantId)) return false;
@@ -278,6 +291,7 @@ export function createMemoryStore({ tenants = [] } = {}) {
     authorizeHold,
     settleReservation,
     recordUsage,
+    getComputeUsage,
     consumeHandoffNonce,
     findJobByRequest,
     createJob,
@@ -681,6 +695,17 @@ export function createPgStore({ pool } = {}) {
     });
   }
 
+  async function getComputeUsage(tenantId, period) {
+    const res = await pool.query(
+      `SELECT COALESCE(SUM(qty), 0)::float8 AS total
+       FROM cp_usage_events
+       WHERE kind = 'sandbox.compute' AND tenant_id = $1 AND payload->>'period' = $2`,
+      [String(tenantId || ''), String(period || '')],
+    );
+    const total = Number(res.rows[0] && res.rows[0].total);
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  }
+
   async function consumeHandoffNonce(nonce, tenantId) {
     if (!nonce || !tenantId) return false;
     const tenant = await pool.query('SELECT 1 FROM cp_tenants WHERE id = $1', [tenantId]);
@@ -806,6 +831,7 @@ export function createPgStore({ pool } = {}) {
     authorizeHold,
     settleReservation,
     recordUsage,
+    getComputeUsage,
     consumeHandoffNonce,
     findJobByRequest,
     createJob,
