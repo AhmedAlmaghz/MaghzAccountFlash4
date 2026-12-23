@@ -161,7 +161,11 @@ const CEILINGS: Record<string, number> = {
 // schema drift guard) and +7 pre-existing drift measured at HEAD on the
 // parent tree (accounting +1, hr +2, inventory +4) — recorded to restore an
 // honest ratchet, not blessed as a pattern to copy.
-const TOTAL_CEILING = 730;
+// Lowered 730 -> 726 (Phase-98/99 ratchet reconciliation): analytics and
+// remote-schema renderer statements were restructured behind desktop
+// guards/handlers without adding fallback statements; measured total is
+// now 726.
+const TOTAL_CEILING = 726;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -220,13 +224,14 @@ describe('raw SQL in the renderer is a ratchet, not a free-for-all', () => {
   });
 
   it('the tax module no longer hardcodes SQL on the desktop path', () => {
-    // Six of the engine's seven remaining statements are fallback-only, each
-    // behind a useRpc() branch. This pins the tranche so it cannot silently
+    // Phase-89 retired the rpcPath() helper: every tax-engine fallback is
+    // now behind a literal isElectronPg() branch (the scanner-visible
+    // guard idiom). This pins that shape so the tranche cannot silently
     // regress to a desktop-only raw read.
     const engine = readFileSync(join(ROOT, 'src', 'modules', 'tax', 'engine.ts'), 'utf8');
-    expect((engine.match(/rpcPath\(db\)/g) || []).length,
-      'every fallback in the tax engine must be behind an rpcPath() branch').toBeGreaterThanOrEqual(6);
-    expect(engine).toContain('isElectronPg');
+    expect((engine.match(/isElectronPg\(\)/g) || []).length,
+      'every fallback in the tax engine must be behind a literal isElectronPg() branch').toBeGreaterThanOrEqual(6);
+    expect(engine).not.toContain('rpcPath(db)');
   });
 
   it('default-account resolution goes through typed RPC on desktop', () => {

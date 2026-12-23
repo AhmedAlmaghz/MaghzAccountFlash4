@@ -6,7 +6,7 @@ slug: "ar/Examples/09-school-payroll"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "0.89.2"
+version: "1.13.0"
 author: "Ahmed Almaghz"
 ---
 
