@@ -3094,6 +3094,25 @@ fixed across the deterministic layers:
   sqlGuardCoverage 24 passed combined. Tool count unchanged: 295.
   Version `1.11.0`.
 
+## 5cv. Phase-99 remote-schema desktop guards — remoteSchema.ts reaches ZERO (2026-12-24)
+
+- **Slice of remoteSchema.ts (5 → 0):** renderer-side remote schema
+  wake/replay is now guarded off the desktop transport with literal
+  `isElectronPg()` early returns. On desktop the main process owns
+  the schema; the Neon HTTP adapter that legitimately uses this
+  module is selected only off-desktop. Fallback statements remain
+  for web/remote transports and are unchanged. `remoteSchema.ts`
+  reaches ZERO desktop-reachable raw statements (eighteenth module
+  file to fully clear). Desktop ceiling 104 → 99; the separate
+  renderer ratchet total is reconciled at 726 and its tax-engine
+  assertion now pins the literal `isElectronPg()` guard idiom that
+  replaced `rpcPath(db)` in Phase-89.
+- **Verification:** `tsc -b` 0 · `eslint` (changed files) 0/0 ·
+  `vite build` OK · `vitest`: remoteSchema 16 passed ·
+  desktopRawSqlGate 8 passed · rawSqlRatchetGate 6 passed ·
+  channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 16
+  passed. Tool count unchanged: 295. Version `1.14.0`.
+
 ## 6. Verification ladder (this machine)
 
 Combined/multi-file `vitest run` invocations frequently hit the 60s
