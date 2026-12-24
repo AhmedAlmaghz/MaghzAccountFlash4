@@ -35,21 +35,21 @@ export const DEFAULT_PLANS = Object.freeze([
     name: 'تجريبي مجاني',
     trialDays: 14,
     aiAllowanceUsd: 5,
-    limits: { users: 3, companies: 1, maxTokensPerRequest: 4096, sandboxMinutes: 0 },
+    limits: { users: 3, companies: 1, branches: 1, maxTokensPerRequest: 4096, sandboxMinutes: 0 },
     features: { ai: true, jev: false, handoffSso: false, resetData: false, sandboxJobs: false },
   },
   {
     id: 'starter',
     name: 'Starter',
     aiAllowanceUsd: 10,
-    limits: { users: 5, companies: 1, maxTokensPerRequest: 8192, sandboxMinutes: 30 },
+    limits: { users: 5, companies: 1, branches: 2, maxTokensPerRequest: 8192, sandboxMinutes: 30 },
     features: { ai: true, jev: false, handoffSso: true, resetData: false, sandboxJobs: true },
   },
   {
     id: 'pro',
     name: 'Pro',
     aiAllowanceUsd: 50,
-    limits: { users: 25, companies: 3, maxTokensPerRequest: 16384, sandboxMinutes: 300 },
+    limits: { users: 25, companies: 3, branches: 5, maxTokensPerRequest: 16384, sandboxMinutes: 300 },
     features: { ai: true, jev: true, handoffSso: true, resetData: false, sandboxJobs: true },
   },
   {
@@ -57,7 +57,7 @@ export const DEFAULT_PLANS = Object.freeze([
     name: 'Business',
     dedicated: true,
     aiAllowanceUsd: 150,
-    limits: { users: 100, companies: 10, maxTokensPerRequest: 32768, sandboxMinutes: 1500 },
+    limits: { users: 100, companies: 10, branches: 25, maxTokensPerRequest: 32768, sandboxMinutes: 1500 },
     features: { ai: true, jev: true, handoffSso: true, resetData: false, sandboxJobs: true },
   },
 ]);
@@ -674,7 +674,7 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
       return '<div class="plan-card"><h3>' + esc(p.name) + ' <code>' + esc(p.id) + '</code></h3>' +
         '<div>رصيد AI الدوري: <b>' + money(p.aiAllowanceUsd) + '</b>' + (p.dedicated ? ' · استضافة مخصّصة' : ' · مشتركة') + '</div>' +
         '<ul>' +
-        '<li>المستخدمون: ' + esc((p.limits || {}).users || '∞') + ' · الشركات: ' + esc((p.limits || {}).companies || 1) + '</li>' +
+        '<li>المستخدمون: ' + esc((p.limits || {}).users || '∞') + ' · الشركات: ' + esc((p.limits || {}).companies || 1) + ' · الفروع: ' + esc((p.limits || {}).branches || '∞') + '</li>' +
         '<li>دقائق المهام الشهرية: ' + esc((p.limits || {}).sandboxMinutes || 0) + '</li>' +
         (p.trialDays ? '<li>فترة التجربة: ' + esc(p.trialDays) + ' يوماً</li>' : '') +
         '</ul></div>';

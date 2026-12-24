@@ -28,6 +28,7 @@ export const BranchesPage: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<Partial<Branch>>({ name: '', code: '', city: '', phone: '', isActive: true });
 
   const loadData = async () => {
@@ -64,16 +65,20 @@ export const BranchesPage: React.FC = () => {
     try {
       const adapter = await getDbAdapter();
       
-      if (editingId) {
-        await adapter.query(
+      const result = editingId
+        ? await adapter.query(
           `UPDATE branches SET name = $1, code = $2, city = $3, phone = $4, is_active = $5 WHERE id = $6 AND company_id = $7`,
           [formData.name, formData.code, formData.city, formData.phone, formData.isActive, editingId, activeCompany.id]
-        );
-      } else {
-        await adapter.query(
+        )
+        : await adapter.query(
           `INSERT INTO branches (id, company_id, name, code, city, phone, is_active, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
           [crypto.randomUUID(), activeCompany.id, formData.name, formData.code, formData.city, formData.phone, formData.isActive]
         );
+      if (!result.success) {
+        addToast('error', result.errorCode === 'plan-limit-reached'
+          ? t('managed.limits.branchesReached')
+          : t(editingId ? 'settings.branches.updateError' : 'settings.branches.createError'));
+        return;
       }
 
       await logAudit({
@@ -86,7 +91,7 @@ export const BranchesPage: React.FC = () => {
         companyId: activeCompany.id,
       });
       addToast('success', t(editingId ? 'settings.branches.updated' : 'settings.branches.created'));
-      setEditingId(null); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); loadData();
+      setEditingId(null); setShowForm(false); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); loadData();
     } catch {
       addToast('error', t(editingId ? 'settings.branches.updateError' : 'settings.branches.createError'));
     } finally {
@@ -99,7 +104,11 @@ export const BranchesPage: React.FC = () => {
     setIsSaving(true);
     try {
       const adapter = await getDbAdapter();
-      await adapter.query(`DELETE FROM branches WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      const result = await adapter.query(`DELETE FROM branches WHERE id = $1 AND company_id = $2`, [id, activeCompany.id]);
+      if (!result.success) {
+        addToast('error', t('settings.branches.deleteError'));
+        return;
+      }
       await logAudit({
         userId: user?.id || 'system',
         username: user?.username,
@@ -128,7 +137,7 @@ export const BranchesPage: React.FC = () => {
     { key: 'actions', header: '', mobile: 'actions' as const, render: (row: Branch) => (
       <div className="flex items-center gap-1">
         <Can action="edit" module="settings">
-          <Button size="sm" variant="ghost" onClick={() => { setEditingId(row.id); setFormData(row); }}>
+          <Button size="sm" variant="ghost" onClick={() => { setEditingId(row.id); setFormData(row); setShowForm(true); }}>
             <Pencil size={14} className="text-amber-600" />
           </Button>
         </Can>
@@ -149,7 +158,7 @@ export const BranchesPage: React.FC = () => {
         icon={<GitBranch size={22} />}
         actions={
           <Can action="create" module="settings">
-            <Button variant="primary" leftIcon={<Plus size={16} />} onClick={() => { setEditingId(null); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); }}>
+            <Button variant="primary" leftIcon={<Plus size={16} />} onClick={() => { setEditingId(null); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); setShowForm(true); }}>
               {t('settings.branches.newBranch')}
             </Button>
           </Can>
@@ -157,7 +166,7 @@ export const BranchesPage: React.FC = () => {
       />
 
       <Card>
-        {(editingId !== null || (formData.name && formData.name.length > 0)) && (
+        {(showForm || editingId !== null) && (
           <div className="mb-4 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-lg space-y-3">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <Input label={t('settings.branches.name')} value={formData.name || ''} onChange={e => setFormData(p => ({ ...p, name: e.target.value }))} />
@@ -177,7 +186,7 @@ export const BranchesPage: React.FC = () => {
               </label>
             </div>
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => { setEditingId(null); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); }}>{t('settings.common.cancel')}</Button>
+              <Button variant="secondary" onClick={() => { setEditingId(null); setShowForm(false); setFormData({ name: '', code: '', city: '', phone: '', isActive: true }); }}>{t('settings.common.cancel')}</Button>
               <Button variant="primary" leftIcon={<Save size={16} />} onClick={handleSave} isLoading={isSaving}>{t('settings.common.save')}</Button>
             </div>
           </div>

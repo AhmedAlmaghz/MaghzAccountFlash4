@@ -13,6 +13,22 @@ describe('managed limits — normalizeLimits', () => {
     expect(normalizeLimits({ users: 0 })).toEqual({ users: 0 });
   });
 
+  it('normalizes and counts branches plan limits too', () => {
+    expect(normalizeLimits({ branches: '3', users: 5 })).toEqual({ branches: 3, users: 5 });
+    expect(countLimitedInserts([
+      'INSERT INTO branches (company_id, name) VALUES ($1, $2)',
+      'insert into public."branches" (company_id, name) values ($1, $2)',
+    ])).toEqual({ branches: 2 });
+    expect(planLimitChecks({
+      statements: ['INSERT INTO branches (company_id) VALUES ($1)'],
+      limits: { branches: 2 },
+    })).toEqual([{ key: 'branches', table: 'branches', inserts: 1, limit: 2 }]);
+    expect(planLimitChecks({
+      statements: ['UPDATE branches SET name = $1 WHERE company_id = $2'],
+      limits: { branches: 0 },
+    })).toEqual([]);
+  });
+
   it('treats missing, null, negative and non-numeric values as unlimited', () => {
     expect(normalizeLimits(undefined)).toEqual({});
     expect(normalizeLimits({})).toEqual({});

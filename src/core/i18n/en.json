@@ -5536,6 +5536,7 @@
       "usageDesc": "Limits applied to your plan",
       "users": "Users",
       "companies": "Companies",
+      "branches": "Branches",
       "maxTokens": "Max tokens per request",
       "data": "Data & backups",
       "dataDesc": "Your database is fully managed — you can export a backup at any time.",
@@ -5625,7 +5626,8 @@
     },
     "limits": {
       "usersReached": "You have reached the user limit of your current plan. Upgrade from the Hosting & Plan page.",
-      "companiesReached": "You have reached the company limit of your current plan. Upgrade from the Hosting & Plan page."
+      "companiesReached": "You have reached the company limit of your current plan. Upgrade from the Hosting & Plan page.",
+      "branchesReached": "You have reached the branch limit of your current plan. Upgrade from the Hosting & Plan page."
     }
   }
 }
