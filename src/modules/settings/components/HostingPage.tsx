@@ -244,7 +244,11 @@ export const HostingPage: React.FC = () => {
               <div className="flex items-center justify-between">
                 <span className="text-zinc-500 dark:text-zinc-400">{t('managed.hosting.sandboxMinutes')}</span>
                 <span className="font-semibold text-zinc-900 dark:text-zinc-50" dir="ltr">
-                  {limits.sandboxMinutes ? `≤ ${limits.sandboxMinutes}` : '—'}
+                  {limits.sandboxMinutes
+                    ? typeof ctx?.usage?.sandbox?.usedMinutes === 'number'
+                      ? `${ctx.usage.sandbox.usedMinutes} / ${limits.sandboxMinutes}`
+                      : `≤ ${limits.sandboxMinutes}`
+                    : '—'}
                 </span>
               </div>
             )}

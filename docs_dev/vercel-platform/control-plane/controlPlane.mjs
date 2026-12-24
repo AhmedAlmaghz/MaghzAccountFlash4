@@ -28,6 +28,7 @@
 
 import { createHmac, randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { createMemoryStore } from './store.mjs';
+import { periodOf } from './computeUsage.mjs';
 
 const DEFAULT_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const DEFAULT_PRICE_PER_1K_USD = 0.0005;
@@ -149,12 +150,47 @@ export function createControlPlane({
     return Math.max(0, roundUsd(w.allowanceUsd - w.usedUsd - w.reservedUsd));
   }
 
+  async function sandboxUsageOf(tenant) {
+    const limitMinutes = Number(tenant.limits && tenant.limits.sandboxMinutes) || 0;
+    const period = periodOf(now());
+    const usedMinutes = typeof activeStore.getComputeUsage === 'function'
+      ? Number(await activeStore.getComputeUsage(tenant.id, period)) || 0
+      : 0;
+    return {
+      usedMinutes,
+      limitMinutes,
+      remainingMinutes: Math.max(0, limitMinutes - usedMinutes),
+      period,
+    };
+  }
+
+  /**
+   * Public, secret-free projection of `tenant.provisioning` for
+   * `/internal/runtime/context` — whitelisted fields only (step names and
+   * timestamps, never error messages, URLs or credentials).
+   */
+  function publicProvisioningOf(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+    return {
+      state: typeof raw.state === 'string' ? raw.state : 'running',
+      currentStep: typeof raw.currentStep === 'string' ? raw.currentStep : null,
+      completedSteps: strings(raw.completedSteps),
+      failedStep: typeof raw.failedStep === 'string' ? raw.failedStep : null,
+      plannedSteps: strings(raw.plannedSteps),
+      startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
+      finishedAt: typeof raw.finishedAt === 'number' ? raw.finishedAt : null,
+    };
+  }
+
   async function usageOf(tenantId) {
     const w = (await activeStore.getWallet(tenantId)) || { allowanceUsd: 0, usedUsd: 0, periodEnd: null };
+    const tenant = await activeStore.getTenant(tenantId);
     return {
       aiUsedUsd: roundUsd(w.usedUsd),
       aiAllowanceUsd: roundUsd(w.allowanceUsd),
       periodEnd: w.periodEnd ?? null,
+      sandbox: tenant ? await sandboxUsageOf(tenant) : null,
     };
   }
 
@@ -290,11 +326,12 @@ export function createControlPlane({
           readOnly,
           plan: tenant.plan || null,
         },
-        dbUrl: tenant.dbUrl,
+        dbUrl: tenant.dbUrl || '',
         features: tenant.features || {},
         limits: tenant.limits || {},
         ai: tenant.ai || {},
         usage: await usageOf(tenant.id),
+        provisioning: publicProvisioningOf(tenant.provisioning),
         branding: tenant.branding || {},
         platform: tenant.platform || {},
       });
@@ -446,6 +483,22 @@ export function createControlPlane({
       const estMinutes = Math.max(1, Math.ceil(Number(body.estMinutes) || 1));
       if (estMinutes > maxMinutes) {
         send(402, { ok: false, error: { message: 'job estimate exceeds sandbox minutes allowance' } });
+        return;
+      }
+      // Monthly period quota: accumulated metered compute minutes + the new
+      // job's estimate must fit in `limits.sandboxMinutes` for this period.
+      const usedMinutes = typeof activeStore.getComputeUsage === 'function'
+        ? Number(await activeStore.getComputeUsage(tenant.id, periodOf(now()))) || 0
+        : 0;
+      if (usedMinutes + estMinutes > maxMinutes) {
+        send(402, {
+          ok: false,
+          code: 'sandbox_minutes_quota',
+          usedMinutes,
+          estMinutes,
+          maxMinutes,
+          error: { message: `sandbox minutes quota exceeded (${usedMinutes} used + ${estMinutes} est > ${maxMinutes} min)` },
+        });
         return;
       }
       let payloadBytes = 0;

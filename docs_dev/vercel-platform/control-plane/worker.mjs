@@ -17,6 +17,9 @@
  *   without double-processing.
  * - `start()` polls until `stop()`; `runOnce()` / `drain()` process without a
  *   background loop (handy for cron invocations and tests).
+ * - Optional `meterJob(job, { result, finishedAt })` bills compute minutes
+ *   after `completeJob` (and on handler failures, which still consume CPU).
+ *   Metering errors are isolated (stats `meterErrors`, `job-meter-error`).
  */
 
 const DEFAULT_POLL_MS = 1000;
@@ -44,13 +47,14 @@ export function createJobWorker({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   concurrency = 1,
   onEvent = () => {},
+  meterJob = null,
 } = {}) {
   if (!store || typeof store.claimNextJob !== 'function' || typeof store.completeJob !== 'function') {
     throw new Error('a store with claimNextJob/completeJob is required');
   }
   const handlerMap = { ...(handlers || {}) };
   const maxConcurrency = Math.max(1, Math.floor(Number(concurrency) || 1));
-  const stats = { claimed: 0, completed: 0, failed: 0, errors: 0 };
+  const stats = { claimed: 0, completed: 0, failed: 0, errors: 0, metered: 0, meterErrors: 0 };
   let running = false;
   let loopPromise = null;
   let wake = null;
@@ -60,6 +64,23 @@ export function createJobWorker({
       onEvent(event);
     } catch {
       /* a listener must never break the worker */
+    }
+  }
+
+  /**
+   * Meter compute usage of a finished job. Isolated from the job outcome: a
+   * metering failure never flips a completed job or breaks the worker, and
+   * `meterJob` is idempotent per jobId (re-running it is safe).
+   */
+  async function meter(job, info) {
+    if (typeof meterJob !== 'function') return;
+    try {
+      await meterJob(job, info);
+      stats.metered += 1;
+      emit({ type: 'job-metered', job });
+    } catch (err) {
+      stats.meterErrors += 1;
+      emit({ type: 'job-meter-error', job, error: errorMessage(err) });
     }
   }
 
@@ -106,6 +127,7 @@ export function createJobWorker({
       });
       stats.completed += 1;
       emit({ type: 'job-completed', job: updated });
+      await meter(updated, { result: updated.result, finishedAt: updated.finishedAt });
       return updated;
     } catch (err) {
       const updated = await store.completeJob(job.id, {
@@ -116,6 +138,9 @@ export function createJobWorker({
       });
       stats.failed += 1;
       emit({ type: 'job-failed', job: updated, reason: 'handler-error' });
+      // Compute was still consumed before the failure/timeout — meter it
+      // (bills wall time when the handler never reported CPU usage).
+      await meter(updated, { result: null, finishedAt: updated.finishedAt });
       return updated;
     }
   }

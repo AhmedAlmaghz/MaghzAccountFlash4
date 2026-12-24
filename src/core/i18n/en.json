@@ -5487,7 +5487,22 @@
     "provisioning": {
       "title": "Setting up your workspace",
       "desc": "We are creating your database and preparing your account. This usually takes under a minute and the app will open automatically.",
-      "checking": "Checking provisioning status..."
+      "checking": "Checking provisioning status...",
+      "progressLabel": "Setup progress",
+      "failedTitle": "Setup could not be completed automatically",
+      "failedDesc": "Something went wrong while preparing your workspace. You can contact our support team to complete it safely, or retry.",
+      "contactSupport": "Contact support",
+      "steps": {
+        "neon-database": "Create database",
+        "migrate": "Prepare tables and initial data",
+        "vercel-project": "Create dedicated hosting project",
+        "vercel-env": "Configure secure environment",
+        "vercel-domain": "Link workspace domain",
+        "deploy": "Deploy application",
+        "ai-budget": "Activate AI credits budget",
+        "activate": "Activate workspace",
+        "notify": "Send sign-in details"
+      }
     },
     "archived": {
       "title": "Workspace archived",

@@ -25,6 +25,8 @@
  *                      `stop()` usage returned for metering.
  *   Optional tuning: CONTROL_PLANE_SANDBOX_IMAGE, CONTROL_PLANE_SANDBOX_REGION,
  *   CONTROL_PLANE_SANDBOX_MAX_VCPUS, CONTROL_PLANE_SANDBOX_MAX_SESSION_MS.
+ *   Compute-minute metering into cp_usage_events is ON by default
+ *   (CONTROL_PLANE_METER_JOBS=0 disables it).
  */
 
 import http from 'node:http';
@@ -32,6 +34,7 @@ import { createControlPlane } from './controlPlane.mjs';
 import { createMemoryStore, createPgStore, ensureControlPlaneSchema } from './store.mjs';
 import { createJobWorker, createDemoHandlers } from './worker.mjs';
 import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mjs';
+import { createComputeMeter } from './computeUsage.mjs';
 
 const port = Number(process.env.PORT || 4010);
 const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
@@ -119,9 +122,12 @@ if (process.env.CONTROL_PLANE_WORKER === '1') {
     handlers,
     pollMs: Number(process.env.CONTROL_PLANE_WORKER_POLL_MS || 1000),
     concurrency: Number(process.env.CONTROL_PLANE_WORKER_CONCURRENCY || 1),
+    // Bills compute minutes to cp_usage_events (idempotent per jobId) so
+    // /internal/jobs can enforce the tenant's monthly sandboxMinutes quota.
+    ...(process.env.CONTROL_PLANE_METER_JOBS === '0' ? {} : { meterJob: createComputeMeter({ store }) }),
   });
   worker.start();
-  console.log(`[control-plane] job worker started (${mode === 'sandbox' ? 'Vercel Sandbox' : 'demo'} handlers)`);
+  console.log(`[control-plane] job worker started (${mode === 'sandbox' ? 'Vercel Sandbox' : 'demo'} handlers, metering ${process.env.CONTROL_PLANE_METER_JOBS === '0' ? 'off' : 'on'})`);
 }
 
 const server = http.createServer((req, res) => {

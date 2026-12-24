@@ -250,7 +250,8 @@ describeDb('PostgreSQL store — integration (real PostgreSQL)', () => {
     expect(ctx.status).toBe(200);
     expect(ctx.data.tenant).toMatchObject({ id: 'ten_pg_acme', slug: 'acme', status: 'active', readOnly: false });
     expect(ctx.data.dbUrl).toBe('postgres://tenant:secret@db.internal:5432/ten_pg_acme');
-    expect(ctx.data.usage).toEqual({ aiUsedUsd: 0, aiAllowanceUsd: 1, periodEnd: '2030-02-01T00:00:00.000Z' });
+    expect(ctx.data.usage).toMatchObject({ aiUsedUsd: 0, aiAllowanceUsd: 1, periodEnd: '2030-02-01T00:00:00.000Z' });
+    expect(ctx.data.usage.sandbox).toMatchObject({ usedMinutes: 0, limitMinutes: 30, remainingMinutes: 30 });
 
     expect((await second.client.getRuntimeContext('ERP.ACME.EXAMPLE:443')).data.tenant.id).toBe('ten_pg_acme');
     expect((await second.client.getRuntimeContext('beta.maghz.test')).data.tenant.id).toBe('ten_pg_beta');
