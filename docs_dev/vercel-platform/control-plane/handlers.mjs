@@ -23,6 +23,8 @@
  * tested offline with an injectable `createSandbox` factory.
  */
 
+import { normalizeImportRows, IMPORT_ENTITIES, EXPORT_DATASETS } from './tenantDataBridge.mjs';
+
 const MAX_PAYLOAD_BYTES = 32 * 1024;
 const MAX_SESSION_MS = 24 * 60 * 60 * 1000;
 const MAX_VCPUS = 4;
@@ -137,7 +139,7 @@ export const RUNNERS = {
     '  if (missing.length) { errors.push({ row: i + 1, missing }); continue; }',
     '  valid.push(row);',
     '}',
-    'process.stdout.write(JSON.stringify({ rows: rows.length, valid: valid.length, invalid: errors.length, errors: errors.slice(0, 50) }));',
+    'process.stdout.write(JSON.stringify({ rows: rows.length, valid: valid.length, invalid: errors.length, errors: errors.slice(0, 50), validRows: valid }));',
   ].join('\n'),
 
   'report-export': [
@@ -174,6 +176,7 @@ function networkPolicyFor(kind) {
  */
 export function createSandboxHandlers({
   createSandbox,
+  dataBridge = null,
   maxSessionMs = MAX_SESSION_MS,
   maxVcpus = MAX_VCPUS,
   maxPayloadBytes = MAX_PAYLOAD_BYTES,
@@ -196,6 +199,8 @@ export function createSandboxHandlers({
 
     // Kind-specific input validation — fail fast before paying for a microVM.
     let input = payload;
+    let exportMeta = null;
+    let importMeta = null;
     if (kind === 'ai-batch') {
       const items = Array.isArray(payload.items) ? payload.items : [];
       if (!items.length || items.length > MAX_AI_BATCH_ITEMS) fail(`ai-batch requires 1..${MAX_AI_BATCH_ITEMS} items`);
@@ -203,16 +208,58 @@ export function createSandboxHandlers({
     } else if (kind === 'excel-import') {
       const rows = Array.isArray(payload.rows) ? payload.rows : [];
       if (!rows.length || rows.length > MAX_IMPORT_ROWS) fail(`excel-import requires 1..${MAX_IMPORT_ROWS} rows`);
+      const entity = typeof payload.entity === 'string' && payload.entity.trim() ? payload.entity.trim() : null;
+      if (entity && !IMPORT_ENTITIES[entity]) fail(`unsupported import entity: ${entity}`);
+      const applyImport = Boolean(entity) && (payload.dryRun === false || payload.apply === true);
+      if ((payload.dryRun === false || payload.apply === true) && !entity) {
+        fail('excel-import with dryRun=false requires an entity (products or customers)');
+      }
+      if (applyImport && (!dataBridge || typeof dataBridge.commitImport !== 'function')) {
+        fail('tenant data bridge is not configured on this worker');
+      }
+      const required = entity
+        ? [...new Set([...IMPORT_ENTITIES[entity].required, ...(Array.isArray(payload.required) ? payload.required.filter((k) => typeof k === 'string').slice(0, 50) : [])])]
+        : (Array.isArray(payload.required) ? payload.required.filter((k) => typeof k === 'string').slice(0, 50) : []);
       input = {
-        rows,
-        required: Array.isArray(payload.required) ? payload.required.filter((k) => typeof k === 'string').slice(0, 50) : [],
+        rows: entity ? normalizeImportRows(entity, rows) : rows,
+        required,
+      };
+      importMeta = {
+        entity,
+        dryRun: entity ? !applyImport : false,
+        applyImport,
+        onDuplicate: payload.onDuplicate === 'skip' ? 'skip' : 'error',
       };
     } else if (kind === 'report-export') {
-      if (byteLength(payload.rows || []) > MAX_EXPORT_BYTES) fail('report-export input too large');
-      input = {
-        format: typeof payload.format === 'string' ? payload.format : 'csv',
-        rows: Array.isArray(payload.rows) ? payload.rows : [],
-      };
+      const dataset = typeof payload.dataset === 'string' && payload.dataset.trim() ? payload.dataset.trim() : null;
+      if (dataset) {
+        if (!Object.prototype.hasOwnProperty.call(EXPORT_DATASETS, dataset)) {
+          fail(`unknown dataset: ${dataset} (allowed: ${Object.keys(EXPORT_DATASETS).join(', ')})`);
+        }
+        if (!dataBridge || typeof dataBridge.exportDataset !== 'function') {
+          fail('tenant data bridge is not configured on this worker');
+        }
+        const fetched = await dataBridge.exportDataset({
+          tenantId: job.tenantId,
+          companyId: job.companyId,
+          dataset,
+          limit: payload.limit,
+          filters: payload.filters && typeof payload.filters === 'object' ? payload.filters : {},
+        });
+        const rows = Array.isArray(fetched) ? fetched : (Array.isArray(fetched?.rows) ? fetched.rows : []);
+        if (byteLength(rows) > 16 * 1024 * 1024) fail('fetched dataset exceeds 16MB sandbox input limit — narrow with limit/filters');
+        exportMeta = { dataset, source: 'tenant-db', truncated: Boolean(fetched && !Array.isArray(fetched) && fetched.truncated) };
+        input = {
+          format: typeof payload.format === 'string' ? payload.format : 'csv',
+          rows,
+        };
+      } else {
+        if (byteLength(payload.rows || []) > MAX_EXPORT_BYTES) fail('report-export input too large');
+        input = {
+          format: typeof payload.format === 'string' ? payload.format : 'csv',
+          rows: Array.isArray(payload.rows) ? payload.rows : [],
+        };
+      }
     }
 
     const timeoutMs = sessionTimeoutMs(job, capSessionMs);
@@ -273,7 +320,43 @@ export function createSandboxHandlers({
           at: now(),
         }
       : { at: now() };
-    return { ...parsed, simulated: false, kind, sandbox: true, usage };
+
+    // Commit validated rows OUTSIDE the sandbox inside a single transaction
+    // on the trusted control-plane worker (DB credentials never enter microVM).
+    if (importMeta && importMeta.applyImport) {
+      const validRows = Array.isArray(parsed && parsed.validRows) ? parsed.validRows : [];
+      const commit = await dataBridge.commitImport({
+        tenantId: job.tenantId,
+        companyId: job.companyId,
+        userId: job.userId || null,
+        entity: importMeta.entity,
+        rows: validRows,
+        onDuplicate: importMeta.onDuplicate,
+      });
+      return {
+        ...parsed,
+        simulated: false,
+        kind,
+        sandbox: true,
+        usage,
+        entity: importMeta.entity,
+        dryRun: false,
+        applied: true,
+        inserted: commit.inserted,
+        skipped: commit.skipped || 0,
+        skippedRows: commit.skippedRows || [],
+      };
+    }
+
+    return {
+      ...parsed,
+      ...(exportMeta || {}),
+      ...(importMeta && importMeta.entity ? { entity: importMeta.entity, dryRun: importMeta.dryRun } : {}),
+      simulated: false,
+      kind,
+      sandbox: true,
+      usage,
+    };
   }
 
   return {

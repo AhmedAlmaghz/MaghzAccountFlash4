@@ -32,6 +32,14 @@ const JOB_KINDS = {
   'report-export': 'reports.export',
 };
 
+const EXPORT_DATASET_IDS = new Set(['sales-invoices', 'customers', 'products']);
+const IMPORT_ENTITIES = new Set(['products', 'customers']);
+
+function permissionForPayload(kind, payload) {
+  if (kind === 'excel-import' && payload && payload.entity === 'customers') return 'sales.create';
+  return JOB_KINDS[kind];
+}
+
 const MESSAGES = {
   session: 'انتهت الجلسة — يرجى تسجيل الدخول مجدداً',
   platform: 'تعذر الوصول إلى منصة المهام — حاول مجدداً بعد قليل',
@@ -133,11 +141,22 @@ export function createJobsHandler({
       return;
     }
     const kind = typeof body.kind === 'string' ? body.kind.trim() : '';
-    const permission = JOB_KINDS[kind];
-    if (!permission) {
+    if (!JOB_KINDS[kind]) {
       sendJson(res, 400, { success: false, code: 'unknown-job-kind', error: MESSAGES.unknownKind });
       return;
     }
+    const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : null;
+    if (payload && payload.dataset !== undefined && (typeof payload.dataset !== 'string' || !EXPORT_DATASET_IDS.has(payload.dataset))) {
+      sendJson(res, 400, { success: false, code: 'bad-request', error: 'مجموعة البيانات غير مدعومة (المتاح: sales-invoices, customers, products)' });
+      return;
+    }
+    if (kind === 'excel-import' && payload && payload.entity !== undefined && payload.entity !== null) {
+      if (typeof payload.entity !== 'string' || !IMPORT_ENTITIES.has(payload.entity)) {
+        sendJson(res, 400, { success: false, code: 'bad-request', error: 'نوع كيان الاستيراد غير مدعوم (المتاح: products, customers)' });
+        return;
+      }
+    }
+    const permission = permissionForPayload(kind, payload);
     if (!hasPermission(auth.session, permission)) {
       sendJson(res, 403, { success: false, code: 'forbidden', error: MESSAGES.forbidden });
       return;

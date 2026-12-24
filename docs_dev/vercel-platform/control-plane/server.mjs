@@ -27,6 +27,16 @@
  *   CONTROL_PLANE_SANDBOX_MAX_VCPUS, CONTROL_PLANE_SANDBOX_MAX_SESSION_MS.
  *   Compute-minute metering into cp_usage_events is ON by default
  *   (CONTROL_PLANE_METER_JOBS=0 disables it).
+ *
+ * Sandbox data bridge (when CONTROL_PLANE_JOB_HANDLERS=sandbox):
+ *   `report-export` with `payload.dataset` and `excel-import` with `payload.entity`
+ *   use `tenantDataBridge.mjs` (outside microVMs) for allowlisted read-only
+ *   datasets and atomic validated imports (`dryRun` defaults to true).
+ *
+ * Operator Console (plan / subscription management UI at GET /console):
+ *   Set CONTROL_PLANE_CONSOLE_TOKEN (24+ chars, distinct from PLATFORM_SERVICE_TOKEN).
+ *   Fail-closed: without it /console/api/* returns 503 console_disabled.
+ *   Optional custom plan catalog: CONTROL_PLANE_PLANS='[{ "id":"pro", ... }]'
  */
 
 import http from 'node:http';
@@ -35,6 +45,8 @@ import { createMemoryStore, createPgStore, ensureControlPlaneSchema } from './st
 import { createJobWorker, createDemoHandlers } from './worker.mjs';
 import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mjs';
 import { createComputeMeter } from './computeUsage.mjs';
+import { createTenantDataBridge } from './tenantDataBridge.mjs';
+import { createConsoleHandler, DEFAULT_PLANS } from './console.mjs';
 
 const port = Number(process.env.PORT || 4010);
 const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
@@ -103,12 +115,18 @@ if (store.kind === 'postgres') {
 }
 
 let worker = null;
+let dataBridge = null;
 if (process.env.CONTROL_PLANE_WORKER === '1') {
   const mode = String(process.env.CONTROL_PLANE_JOB_HANDLERS || 'demo').toLowerCase();
   let handlers;
   if (mode === 'sandbox') {
+    // Trusted bridge OUTSIDE microVMs: exports read allowlisted datasets from
+    // the tenant DB and commits sandbox-validated imports atomically. The
+    // sandbox itself stays `deny-all` and receives no DB credentials.
+    dataBridge = createTenantDataBridge({ store });
     handlers = createSandboxHandlers({
       createSandbox: createVercelSandboxAdapter().createSandbox,
+      dataBridge,
       ...(process.env.CONTROL_PLANE_SANDBOX_IMAGE ? { image: process.env.CONTROL_PLANE_SANDBOX_IMAGE } : {}),
       ...(process.env.CONTROL_PLANE_SANDBOX_REGION ? { region: process.env.CONTROL_PLANE_SANDBOX_REGION } : {}),
       ...(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS ? { maxVcpus: Number(process.env.CONTROL_PLANE_SANDBOX_MAX_VCPUS) } : {}),
@@ -130,15 +148,37 @@ if (process.env.CONTROL_PLANE_WORKER === '1') {
   console.log(`[control-plane] job worker started (${mode === 'sandbox' ? 'Vercel Sandbox' : 'demo'} handlers, metering ${process.env.CONTROL_PLANE_METER_JOBS === '0' ? 'off' : 'on'})`);
 }
 
+// Operator Console (plan / subscription management) — enabled only when
+// CONTROL_PLANE_CONSOLE_TOKEN (24+ chars) is set; separate from PLATFORM_SERVICE_TOKEN.
+let consolePlans = DEFAULT_PLANS;
+if (process.env.CONTROL_PLANE_PLANS) {
+  try {
+    const parsed = JSON.parse(process.env.CONTROL_PLANE_PLANS);
+    if (Array.isArray(parsed) && parsed.length) consolePlans = parsed;
+  } catch (err) {
+    console.error('[control-plane] CONTROL_PLANE_PLANS is not valid JSON:', err.message);
+  }
+}
+const consoleHandler = createConsoleHandler({
+  store,
+  adminToken: process.env.CONTROL_PLANE_CONSOLE_TOKEN || '',
+  plans: consolePlans,
+});
+console.log(`[control-plane] operator console: ${process.env.CONTROL_PLANE_CONSOLE_TOKEN ? 'enabled at /console' : 'disabled (set CONTROL_PLANE_CONSOLE_TOKEN to enable)'}`);
+
 const server = http.createServer((req, res) => {
-  controlPlane.handle(req, res).catch((err) => {
-    console.error('[control-plane] unhandled error:', err);
-    if (!res.headersSent) {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'application/json');
-    }
-    res.end(JSON.stringify({ ok: false, error: 'internal_error' }));
-  });
+  Promise.resolve(consoleHandler.handle(req, res))
+    .then((handled) => (handled ? undefined : controlPlane.handle(req, res)))
+    .catch((err) => {
+      console.error('[control-plane] unhandled error:', err);
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ ok: false, error: 'internal_error' }));
+      } else {
+        try { res.end(); } catch { /* ignore */ }
+      }
+    });
 });
 
 server.listen(port, '127.0.0.1', () => {
@@ -151,6 +191,9 @@ const shutdown = async () => {
   shuttingDown = true;
   if (worker) {
     try { await worker.stop(); } catch { /* ignore */ }
+  }
+  if (dataBridge) {
+    try { await dataBridge.close(); } catch { /* ignore */ }
   }
   server.close(async () => {
     if (pool) {

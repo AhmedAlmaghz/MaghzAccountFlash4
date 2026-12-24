@@ -5561,6 +5561,7 @@
       "estimateNote": "Your plan allows up to {{minutes}} minute(s) per job",
       "estInvalid": "Enter a duration between 1 and {{max}} minutes",
       "payloadLabel": "Extra payload (optional JSON)",
+        "insertExample": "Insert example",
       "payloadInvalid": "Extra payload must be a valid JSON object",
       "submit": "Run job",
       "submitted": "Job submitted ({{id}}) and will start shortly",

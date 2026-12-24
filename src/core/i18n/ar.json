@@ -5561,6 +5561,7 @@
       "estimateNote": "الحد الأقصى لخطتك: {{minutes}} دقيقة لكل مهمة",
       "estInvalid": "أدخل مدة بين 1 و{{max}} دقيقة",
       "payloadLabel": "بيانات إضافية (JSON اختياري)",
+        "insertExample": "إدراج مثال",
       "payloadInvalid": "البيانات الإضافية يجب أن تكون كائن JSON صالحاً",
       "submit": "تشغيل المهمة",
       "submitted": "تم إرسال المهمة ({{id}}) وستبدأ قريباً",

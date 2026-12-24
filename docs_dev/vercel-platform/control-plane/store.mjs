@@ -279,9 +279,14 @@ export function createMemoryStore({ tenants = [] } = {}) {
     };
   }
 
+  function listTenants() {
+    return [...byId.values()].map((t) => structuredClone(t));
+  }
+
   return {
     kind: 'memory',
     getTenant,
+    listTenants,
     findTenantBySlug,
     findTenantByDomain,
     registerTenant,
@@ -445,6 +450,11 @@ export function createPgStore({ pool } = {}) {
   async function getTenant(tenantId) {
     const res = await pool.query('SELECT data FROM cp_tenants WHERE id = $1', [String(tenantId || '')]);
     return res.rowCount > 0 ? res.rows[0].data : null;
+  }
+
+  async function listTenants() {
+    const res = await pool.query('SELECT data FROM cp_tenants ORDER BY updated_at DESC, created_at DESC');
+    return res.rows.map((r) => r.data);
   }
 
   async function findTenantBySlug(slug) {
@@ -822,6 +832,7 @@ export function createPgStore({ pool } = {}) {
   return {
     kind: 'postgres',
     getTenant,
+    listTenants,
     findTenantBySlug,
     findTenantByDomain,
     registerTenant,
