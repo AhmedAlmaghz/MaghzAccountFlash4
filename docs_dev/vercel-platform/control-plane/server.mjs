@@ -55,8 +55,16 @@
  *     optional), `CONTROL_PLANE_PUBLIC_URL` (platform URL reachable by tenant
  *     deployments) and `MAGHZ_RELAY_SECRET`.
  *   - Migrations run outside microVMs via `electron/migrationRunner.js` against
- *     each new tenant database. Retry tuning: CONTROL_PLANE_PROVISION_ATTEMPTS
- *     (default 3), CONTROL_PLANE_PROVISION_RETRY_MS (default 30000).
+ *     each new tenant database, immediately followed by `tenantBootstrap.mjs`
+ *     (company + `admin` user with PBKDF2 password + `drizzle/seeds/default_seed.sql`
+ *     in one atomic transaction). `adminEmail` seeds the admin's email for handoff;
+ *     `adminPassword` (optional per-job) sets a 12+ char password (scrubbed from
+ *     the job queue on completion); otherwise a random password is generated and
+ *     passed in memory only to `notify` (optional HTTPS webhook via
+ *     CONTROL_PLANE_ADMIN_NOTIFY_WEBHOOK). Operators can also mint a one-time
+ *     handoff link from Console (`POST /console/api/tenants/:id/handoff`).
+ *     Retry tuning: CONTROL_PLANE_PROVISION_ATTEMPTS (default 3),
+ *     CONTROL_PLANE_PROVISION_RETRY_MS (default 30000).
  */
 
 import http from 'node:http';
@@ -69,6 +77,7 @@ import { createTenantDataBridge } from './tenantDataBridge.mjs';
 import { createConsoleHandler, DEFAULT_PLANS } from './console.mjs';
 import { createProvisioner } from './provisioner.mjs';
 import { createProvisioningQueue } from './provisionQueue.mjs';
+import { bootstrapTenantDatabase } from './tenantBootstrap.mjs';
 import { createNeonAdapter, createVercelAdapter } from './adapters.mjs';
 
 const port = Number(process.env.PORT || 4010);
@@ -192,6 +201,7 @@ if (neonApiKey) {
   const neon = createNeonAdapter({
     apiKey: neonApiKey,
     ...(process.env.NEON_ORG_ID ? { orgId: process.env.NEON_ORG_ID } : {}),
+    ...(process.env.NEON_API_BASE_URL ? { baseUrl: process.env.NEON_API_BASE_URL } : {}),
   });
   const vercelToken = process.env.VERCEL_TOKEN || '';
   const vercel = vercelToken
@@ -206,7 +216,7 @@ if (neonApiKey) {
     serviceToken,
     relaySecret: process.env.MAGHZ_RELAY_SECRET || '',
     ...(process.env.CONTROL_PLANE_NEON_REGION ? { region: process.env.CONTROL_PLANE_NEON_REGION } : {}),
-    migrate: async ({ databaseUrl }) => {
+    migrate: async ({ databaseUrl, companyName, adminEmail, adminPassword }) => {
       const { runDrizzleMigrations } = await import('../../../electron/migrationRunner.js');
       // Neon URLs carry `sslmode=require` which `pg` honours natively; pass an
       // explicit `ssl` object only when CONTROL_PLANE_TENANT_DB_SSL=1 is set
@@ -215,6 +225,40 @@ if (neonApiKey) {
         connectionString: databaseUrl,
         ...(process.env.CONTROL_PLANE_TENANT_DB_SSL === '1' ? { ssl: { rejectUnauthorized: true } } : {}),
       });
+      // Relay blocks `migrate`/`bootstrap-users` in managed mode, and handoff
+      // requires an existing user email in the tenant DB — so the platform
+      // creates company + admin + canonical reference data right here.
+      return bootstrapTenantDatabase({
+        databaseUrl,
+        companyName,
+        adminEmail,
+        adminPassword,
+        ...(process.env.CONTROL_PLANE_TENANT_DB_SSL === '1' ? { ssl: { rejectUnauthorized: true } } : {}),
+      });
+    },
+    notify: async ({ tenant, adminEmail, adminUsername, initialAdminPassword }) => {
+      // NEVER throw from notify: it runs after `activate`, and an exception
+      // there would trigger saga compensation (deleting a live tenant's DB!).
+      const webhook = String(process.env.CONTROL_PLANE_ADMIN_NOTIFY_WEBHOOK || '').trim();
+      try {
+        if (webhook && /^https:\/\//i.test(webhook)) {
+          await fetch(webhook, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              event: 'tenant.provisioned',
+              tenantId: tenant && tenant.id ? tenant.id : null,
+              slug: tenant && tenant.slug ? tenant.slug : null,
+              adminEmail: adminEmail || null,
+              adminUsername: adminUsername || 'admin',
+              initialAdminPassword: initialAdminPassword || null,
+            }),
+          });
+        }
+        console.log(JSON.stringify({ level: 'info', msg: 'tenant-provisioned-onboarded', tenantId: tenant?.id, slug: tenant?.slug, adminUsername: adminUsername || 'admin', hasEmail: Boolean(adminEmail), passwordDelivered: Boolean(initialAdminPassword) }));
+      } catch (err) {
+        console.error(JSON.stringify({ level: 'warn', msg: 'tenant-onboarding-notify-failed', tenantId: tenant?.id, error: String(err && err.message || err).slice(0, 200) }));
+      }
     },
   });
 }
@@ -240,6 +284,8 @@ const consoleHandler = createConsoleHandler({
   adminToken: process.env.CONTROL_PLANE_CONSOLE_TOKEN || '',
   plans: consolePlans,
   provisioning: provisioningQueue,
+  baseDomain,
+  mintHandoffToken: (args) => controlPlane.createHandoffToken(args),
 });
 console.log(`[control-plane] operator console: ${process.env.CONTROL_PLANE_CONSOLE_TOKEN ? 'enabled at /console' : 'disabled (set CONTROL_PLANE_CONSOLE_TOKEN to enable)'}`);
 

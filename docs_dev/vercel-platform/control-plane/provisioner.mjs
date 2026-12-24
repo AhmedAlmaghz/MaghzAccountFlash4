@@ -123,7 +123,7 @@ export function createProvisioner({
     return env;
   }
 
-  async function runProvision({ slug, plan, adminEmail, companyName, region: regionOverride }) {
+  async function runProvision({ slug, plan, adminEmail, companyName, region: regionOverride, adminPassword }) {
     const existing = await plane.findTenantBySlug(slug);
     if (existing && existing.status === 'active') {
       return { ok: true, alreadyActive: true, tenant: existing, run: getRun(existing.id) };
@@ -215,9 +215,15 @@ export function createProvisioner({
       await step('neon-database', async () => {
         if (!neon) throw new Error('neon adapter is required');
         const found = await neon.findProjectByName(`maghz-${slug}`);
-        if (found) {
+        if (found && found.databaseUrl) {
           dbUrl = found.databaseUrl;
           return { id: found.id, databaseUrl: redactDatabaseUrl(found.databaseUrl), reused: true };
+        }
+        if (found) {
+          // `findProjectByName` in adapters.mjs returns `{ id, name }` without a
+          // connection URI — never overwrite `dbUrl` with undefined and then
+          // fail later inside migrate; surface a clear actionable error.
+          throw new Error(`neon project ${found.id} exists but its connection URI is unavailable — cannot reuse without databaseUrl`);
         }
         const made = await neon.createProject({ name: `maghz-${slug}`, region: regionOverride || region });
         created.neonProjectId = made.id;
@@ -226,16 +232,27 @@ export function createProvisioner({
       });
 
       // ── 3. Migrations + admin seed (platform side, never through the relay) ──
+      // `adminSeed` holds non-secret metadata + (in memory ONLY) the initial
+      // admin password returned by bootstrap. It is NEVER written to run.steps,
+      // tenant records or `provisioning` progress — only handed to `notify`.
+      let adminSeed = null;
       await step('migrate', async () => {
         if (!migrate) throw new Error('migrate function is required');
-        await migrate({
+        const seeded = await migrate({
           databaseUrl: dbUrl,
           tenantId: tenant.id,
           slug,
           adminEmail: adminEmail || null,
           companyName: tenant.name,
+          adminPassword: adminPassword || undefined,
         });
-        return { databaseUrl: redactDatabaseUrl(dbUrl) };
+        if (seeded && typeof seeded === 'object') adminSeed = seeded;
+        return {
+          databaseUrl: redactDatabaseUrl(dbUrl),
+          seeded: Boolean(seeded),
+          adminUsername: seeded && seeded.adminUsername ? String(seeded.adminUsername) : null,
+          alreadyBootstrapped: Boolean(seeded && seeded.alreadyBootstrapped),
+        };
       });
 
       // ── 4-8. Dedicated runtime project (Business plans only) ──
@@ -296,13 +313,25 @@ export function createProvisioner({
           limits: { ...(plan.limits || {}) },
           ai: { ...(plan.ai || {}) },
           wallet: { allowanceUsd: plan.aiAllowanceUsd ?? 0, usedUsd: 0, periodEnd: null },
+          // Non-secret bootstrap metadata for operator Console / SSO login.
+          ...(adminSeed && adminSeed.adminUsername ? { adminUsername: String(adminSeed.adminUsername) } : {}),
+          ...(adminSeed && adminSeed.adminEmail ? { adminEmail: String(adminSeed.adminEmail) } : (adminEmail ? { adminEmail } : {})),
+          ...(adminSeed && adminSeed.companyId ? { companyId: String(adminSeed.companyId) } : {}),
         });
         return { status: 'active' };
       });
 
       if (typeof notify === 'function') {
         await step('notify', async () => {
-          await notify({ tenant: await plane.getTenant(tenant.id), adminEmail: adminEmail || null });
+          await notify({
+            tenant: await plane.getTenant(tenant.id),
+            adminEmail: (adminSeed && adminSeed.adminEmail) || adminEmail || null,
+            adminUsername: (adminSeed && adminSeed.adminUsername) || 'admin',
+            companyId: (adminSeed && adminSeed.companyId) || null,
+            // Present only when THIS run generated/used a fresh admin password.
+            // Callbacks must deliver it over a secret channel (never logs).
+            initialAdminPassword: adminSeed && adminSeed.initialPassword ? String(adminSeed.initialPassword) : null,
+          });
         });
       }
 
@@ -359,6 +388,7 @@ export function createProvisioner({
       adminEmail: input.adminEmail || null,
       companyName: input.companyName || input.name || null,
       region: input.region,
+      adminPassword: input.adminPassword,
     }).finally(() => inflight.delete(slug));
     inflight.set(slug, promise);
     return promise;

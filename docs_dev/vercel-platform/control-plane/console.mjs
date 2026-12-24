@@ -6,8 +6,9 @@
  * - `POST /console/api/tenants/:id/plan`    { planId, topUpAiAllowance?, syncLimits?, syncFeatures? }
  * - `POST /console/api/tenants/:id/status`  { action: 'activate'|'suspend'|'extend_trial', trialDays?, trialEndsAt? }
  * - `POST /console/api/tenants/:id/wallet`  { allowanceUsd? | topUpUsd?, periodEnd? }
- * - `POST /console/api/provisioning`        { slug, planId?, companyName?, adminEmail? }  (enqueue background provisioning)
- * - `POST /console/api/tenants/:id/provision` { planId?, adminEmail? }                     (resume/retry failed provisioning)
+ * - `POST /console/api/provisioning`        { slug, planId?, companyName?, adminEmail?, adminPassword? }  (enqueue background provisioning)
+ * - `POST /console/api/tenants/:id/provision` { planId?, adminEmail?, adminPassword? }                     (resume/retry failed provisioning)
+ * - `POST /console/api/tenants/:id/handoff`  {} → mint one-time 120s SSO login URL (`https://<host>/?handoff=...`)
  *
  * Security posture:
  *   - Separate operator credential `CONTROL_PLANE_CONSOLE_TOKEN` (24+ chars),
@@ -122,6 +123,8 @@ export function createConsoleHandler({
   plans = DEFAULT_PLANS,
   now = () => Date.now(),
   provisioning = null,
+  mintHandoffToken = null,
+  baseDomain = '',
 } = {}) {
   if (!store || typeof store.getTenant !== 'function' || typeof store.updateTenant !== 'function') {
     throw new Error('console requires a control-plane store with getTenant/updateTenant');
@@ -168,6 +171,8 @@ export function createConsoleHandler({
         limitMinutes: Number(t.limits && t.limits.sandboxMinutes) || 0,
       },
       dbConfigured: Boolean(t.dbUrl),
+      adminEmail: typeof t.adminEmail === 'string' && t.adminEmail ? t.adminEmail : null,
+      adminUsername: typeof t.adminUsername === 'string' && t.adminUsername ? t.adminUsername : 'admin',
       provisioning: t.provisioning && typeof t.provisioning === 'object'
         ? {
             state: typeof t.provisioning.state === 'string' ? t.provisioning.state : 'running',
@@ -299,6 +304,7 @@ export function createConsoleHandler({
         plan,
         companyName: body.companyName || body.name || undefined,
         adminEmail: body.adminEmail || undefined,
+        adminPassword: body.adminPassword || undefined,
         region: body.region || undefined,
       });
       const { status, ...rest } = result;
@@ -307,7 +313,7 @@ export function createConsoleHandler({
       return true;
     }
 
-    const m = pathname.match(/^\/console\/api\/tenants\/([^/]+)\/(plan|status|wallet|provision)$/);
+    const m = pathname.match(/^\/console\/api\/tenants\/([^/]+)\/(plan|status|wallet|provision|handoff)$/);
     if (!m || method !== 'POST') {
       sendJson(res, 404, { ok: false, error: 'not_found' });
       return true;
@@ -352,11 +358,52 @@ export function createConsoleHandler({
         plan,
         companyName: tenant.name,
         adminEmail: body.adminEmail || undefined,
+        adminPassword: body.adminPassword || undefined,
       });
       const { status, ...rest } = result;
       await store.updateTenant(tenantId, { lastAdminChange: { action: 'provision_enqueue', detail: rest.jobId || 'alreadyActive', at: new Date(now()).toISOString() } });
       console.log(JSON.stringify({ level: 'info', msg: 'console-provision-retry', at: new Date(now()).toISOString(), tenantId, status: status || 200 }));
       sendJson(res, status || (result.ok ? 200 : 400), rest);
+      return true;
+    }
+
+    if (resource === 'handoff') {
+      // Mint a short-lived, single-use SSO link to enter a provisioned tenant
+      // as its admin — no password leaves the tenant DB or the platform.
+      if (typeof mintHandoffToken !== 'function') {
+        sendJson(res, 503, { ok: false, error: 'handoff_disabled_on_platform' });
+        return true;
+      }
+      if (tenant.status !== 'active') {
+        sendJson(res, 409, { ok: false, error: 'tenant_not_active', message: 'المستأجر ليس نشطاً بعد' });
+        return true;
+      }
+      if (!tenant.features || tenant.features.handoffSso !== true) {
+        sendJson(res, 409, { ok: false, error: 'handoff_sso_disabled_for_plan', message: 'خطة هذا المستأجر لا تفعّل الدخول الموحّد (handoffSso)' });
+        return true;
+      }
+      const email = String(body.email || tenant.adminEmail || '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        sendJson(res, 400, { ok: false, error: 'admin_email_required', message: 'بريد المدير غير متوفر أو غير صالح' });
+        return true;
+      }
+      const cleanBase = String(baseDomain || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
+      const host = (Array.isArray(tenant.domains) && tenant.domains[0])
+        ? String(tenant.domains[0]).toLowerCase()
+        : (cleanBase ? `${String(tenant.slug || tenant.id).toLowerCase()}.${cleanBase}` : String(tenant.slug || tenant.id).toLowerCase());
+      const proto = cleanBase.endsWith('.local') || cleanBase === 'localhost' || cleanBase.startsWith('127.') ? 'http' : 'https';
+      const ttlMs = 120_000;
+      const token = await mintHandoffToken({ tenantId: tenant.id, email, ttlMs });
+      await store.updateTenant(tenantId, {
+        lastAdminChange: { action: 'mint_handoff_link', detail: email, at: new Date(now()).toISOString() },
+      });
+      console.log(JSON.stringify({ level: 'info', msg: 'console-mint-handoff', at: new Date(now()).toISOString(), tenantId, ok: true }));
+      sendJson(res, 200, {
+        ok: true,
+        url: `${proto}://${host}/?handoff=${encodeURIComponent(String(token))}`,
+        email,
+        expiresInSec: Math.round(ttlMs / 1000),
+      });
       return true;
     }
 
@@ -566,10 +613,11 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
       <input id="prov-slug" type="text" dir="ltr" placeholder="slug (مثال: acme-trading)" style="min-width:200px">
       <input id="prov-name" type="text" placeholder="اسم الشركة (اختياري)" style="min-width:170px">
       <input id="prov-email" type="email" dir="ltr" placeholder="بريد المدير (اختياري)" style="min-width:210px">
+      <input id="prov-pass" type="password" dir="ltr" autocomplete="new-password" placeholder="كلمة مرور أولية (اختياري، 12+ حرف ورقم)" style="min-width:250px">
       <select id="prov-plan"></select>
       <button class="btn-primary" id="btn-provision">بدء التجهيز</button>
     </div>
-    <p class="muted" style="margin:10px 0 0">يُسجَّل النطاق فوراً بحالة «قيد التجهيز» ليظهر للمستخدم شريط التقدّم المباشر من اللحظة الأولى، بينما ينفّذ عامل المنصة الخطوات في الخلفية. الخطط المخصّصة (dedicated) تتطلب ضبط مفاتيح Neon وVercel في خادم المنصة، وتفعيل عامل التجهيز عبر CONTROL_PLANE_PROVISION_WORKER=1.</p>
+    <p class="muted" style="margin:10px 0 0">يُسجَّل النطاق فوراً بحالة «قيد التجهيز» ليظهر للمستخدم شريط التقدّم المباشر من اللحظة الأولى، بينما ينفّذ عامل المنصة الخطوات في الخلفية. بعد الترحيلات تُزرع الشركة وحساب المدير (باسم مستخدم admin) والبيانات المرجعية تلقائياً؛ إن تُركت كلمة المرور فارغة تُولَّد كلمة عشوائية قوية ويمكن الدخول عبر زر «دخول كمدير» عند تفعيل handoffSso. كلمة المرور المدخلة تُحذف من الطابور فور انتهاء التجهيز. الخطط المخصّصة (dedicated) تتطلب ضبط مفاتيح Neon وVercel في خادم المنصة، وتفعيل عامل التجهيز عبر CONTROL_PLANE_PROVISION_WORKER=1.</p>
   </div>
   <div class="card">
     <h2><span>المستأجرون والاشتراكات</span><button class="btn-ghost" id="btn-refresh">تحديث</button></h2>
@@ -665,7 +713,9 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
         : '<button class="btn-danger" data-action="suspend" data-id="' + esc(t.id) + '">إيقاف</button>';
       var provBtn = (t.status === 'provisioning' || t.status === 'failed')
         ? '<br><button class="btn-ok" style="margin-top:6px" data-action="reprovision" data-id="' + esc(t.id) + '">' + (t.status === 'failed' ? 'إعادة التجهيز' : 'استئناف التجهيز') + '</button>'
-        : '';
+        : (t.status === 'active' && t.features && t.features.handoffSso
+          ? '<br><button class="btn-ghost" style="margin-top:6px" data-action="handoff" data-id="' + esc(t.id) + '">دخول كمدير</button>'
+          : '');
       var provProgress = (t.provisioning && t.provisioning.plannedCount > 0)
         ? '<br><span class="muted">' + esc(t.provisioning.completedCount) + ' / ' + esc(t.provisioning.plannedCount) + '</span>'
         : '';
@@ -712,6 +762,9 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
       adminEmail: el('prov-email').value.trim() || undefined,
       planId: el('prov-plan').value || undefined,
     };
+    var initialPw = el('prov-pass').value;
+    if (initialPw) body.adminPassword = initialPw;
+    el('prov-pass').value = '';
     var btn = el('btn-provision');
     btn.disabled = true;
     api('/provisioning', { method: 'POST', body: body }).then(function (res) {
@@ -735,6 +788,26 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
     var id = btn.getAttribute('data-id');
     var action = btn.getAttribute('data-action');
     btn.disabled = true;
+    if (action === 'handoff') {
+      api('/tenants/' + encodeURIComponent(id) + '/handoff', { method: 'POST', body: {} }).then(function (res) {
+        banner('رابط دخول المدير لمرة واحدة (صالح ' + (res.expiresInSec || 120) + ' ثانية): ', 'ok');
+        var a = document.createElement('a');
+        a.href = res.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = 'فتح مساحة المستأجر كمدير (' + (res.email || '') + ')';
+        a.style.marginInlineStart = '10px';
+        a.style.color = 'inherit';
+        a.style.fontWeight = '700';
+        a.style.textDecoration = 'underline';
+        el('banner').appendChild(a);
+      }).catch(function (err) {
+        banner('تعذّر إنشاء رابط الدخول: ' + err.message, 'err');
+      }).finally(function () {
+        btn.disabled = false;
+      });
+      return;
+    }
     var req;
     if (action === 'apply-plan') {
       var planId = el('plan-' + CSS.escape(id)).value;

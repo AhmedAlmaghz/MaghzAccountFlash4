@@ -31,6 +31,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { validateSlug, plannedStepsForPlan } from './provisioner.mjs';
+import { isValidAdminPassword } from './tenantBootstrap.mjs';
 
 const DEFAULT_POLL_MS = 2000;
 const DEFAULT_LEASE_MS = 15 * 60 * 1000;
@@ -150,6 +151,12 @@ export function createProvisioningQueue({
     if (rawAdminEmail && (!EMAIL_RE.test(rawAdminEmail) || rawAdminEmail.length > 254)) {
       return { ok: false, status: 400, error: 'adminEmail is invalid' };
     }
+    const rawAdminPassword = input.adminPassword === undefined || input.adminPassword === null || input.adminPassword === ''
+      ? null
+      : input.adminPassword;
+    if (rawAdminPassword !== null && (typeof rawAdminPassword !== 'string' || !isValidAdminPassword(rawAdminPassword))) {
+      return { ok: false, status: 400, error: 'adminPassword must be 12-1024 characters and include letters and numbers' };
+    }
 
     let plan = null;
     if (input.plan !== undefined && input.plan !== null) {
@@ -260,6 +267,7 @@ export function createProvisioningQueue({
         plan: effectivePlan,
         companyName: String(companyName),
         adminEmail: rawAdminEmail,
+        ...(rawAdminPassword ? { adminPassword: rawAdminPassword } : {}),
         region: typeof input.region === 'string' && input.region ? input.region : undefined,
       },
     });
@@ -313,6 +321,7 @@ export function createProvisioningQueue({
         plan: payload.plan,
         companyName: payload.companyName,
         adminEmail: payload.adminEmail,
+        adminPassword: payload.adminPassword || undefined,
         region: payload.region,
       });
     } catch (err) {

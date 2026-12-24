@@ -358,6 +358,15 @@ export function createMemoryStore({ tenants = [] } = {}) {
     job.error = error === null || error === undefined ? null : String(error);
     job.finishedAt = finishedAt;
     job.leaseUntil = 0;
+    // Scrub one-time bootstrap secret from job input on terminal completion —
+    // terminal jobs are never claimed again, and plaintext passwords must not
+    // linger in the queue table.
+    const inp = provJobInputs.get(job.id);
+    if (inp && typeof inp === 'object' && 'adminPassword' in inp) {
+      const rest = { ...inp };
+      delete rest.adminPassword;
+      provJobInputs.set(job.id, rest);
+    }
     return { ...job };
   }
 
@@ -1039,7 +1048,8 @@ export function createPgStore({ pool } = {}) {
     }
     const res = await pool.query(
       `UPDATE cp_provision_jobs
-       SET status = $2, result = $3::jsonb, error = $4, finished_at = $5, lease_until = 0
+       SET status = $2, result = $3::jsonb, error = $4, finished_at = $5, lease_until = 0,
+           input = CASE WHEN input IS NULL THEN NULL ELSE input - 'adminPassword' END
        WHERE id = $1 AND status = 'running'
        RETURNING *`,
       [String(jobId || ''), status, JSON.stringify(result ?? null), error === null || error === undefined ? null : String(error), toIsoOrNull(finishedAt)],
