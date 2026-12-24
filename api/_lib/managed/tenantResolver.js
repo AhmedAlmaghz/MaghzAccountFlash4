@@ -36,11 +36,35 @@ function normalizeStatus(value) {
   return String(value || 'active').trim().toLowerCase() || 'active';
 }
 
+/**
+ * Whitelist only display-safe fields from the platform's provisioning progress
+ * — never error strings, URLs or credentials.
+ */
+export function sanitizeProvisioningProgress(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+  return {
+    state: typeof raw.state === 'string' ? raw.state : 'running',
+    currentStep: typeof raw.currentStep === 'string' ? raw.currentStep : null,
+    completedSteps: strings(raw.completedSteps),
+    failedStep: typeof raw.failedStep === 'string' ? raw.failedStep : null,
+    plannedSteps: strings(raw.plannedSteps),
+    startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
+    finishedAt: typeof raw.finishedAt === 'number' ? raw.finishedAt : null,
+  };
+}
+
 function normalizeContext(data, host) {
   const tenant = data && data.tenant && typeof data.tenant === 'object' ? data.tenant : {};
   const status = normalizeStatus(tenant.status);
   const dbUrl = typeof data.dbUrl === 'string' ? data.dbUrl.trim() : '';
-  if (!tenant.id || !dbUrl) return null;
+  // A tenant still being provisioned legitimately has no database URL yet.
+  // It is allowed through to `/api/runtime-config` (status `provisioning`)
+  // so the UI can show its live provisioning screen and poll until ready;
+  // every data-plane consumer (relay, AI, JEV, jobs, handoff) rejects
+  // `provisioning` with 423/403 before ever touching `dbUrl`.
+  const isProvisioning = status === 'provisioning';
+  if (!tenant.id || (!dbUrl && !isProvisioning)) return null;
   const readOnly = tenant.readOnly === true || status === 'suspended';
   return {
     ok: true,
@@ -59,6 +83,7 @@ function normalizeContext(data, host) {
     limits: data.limits && typeof data.limits === 'object' ? data.limits : {},
     ai: data.ai && typeof data.ai === 'object' ? data.ai : {},
     usage: data.usage && typeof data.usage === 'object' ? data.usage : null,
+    provisioning: sanitizeProvisioningProgress(data.provisioning),
     branding: data.branding && typeof data.branding === 'object' ? data.branding : {},
     platform: data.platform && typeof data.platform === 'object' ? data.platform : {},
   };
@@ -73,6 +98,7 @@ export function publicRuntimeContext(ctx) {
     limits: ctx.limits,
     ai: ctx.ai,
     usage: ctx.usage,
+    provisioning: ctx.provisioning ?? null,
     branding: ctx.branding,
     platform: ctx.platform,
   };
@@ -130,8 +156,12 @@ export function createTenantResolver({
     let inflight = pending.get(host);
     if (!inflight) {
       inflight = lookup(host).then((value) => {
-        cache.set(host, { at: t, value });
-        prune();
+        // Provisioning contexts are never cached: the provisioning screen
+        // polls every few seconds and must see each new step immediately.
+        if (!(value && value.ok && value.tenant && value.tenant.status === 'provisioning')) {
+          cache.set(host, { at: t, value });
+          prune();
+        }
         pending.delete(host);
         return value;
       }).catch((err) => {

@@ -59,6 +59,15 @@ export interface RuntimeContext {
   } | null;
   branding?: { appName?: string; supportUrl?: string };
   platform?: { consoleUrl?: string };
+  provisioning?: {
+    state?: string;
+    currentStep?: string | null;
+    completedSteps?: string[];
+    failedStep?: string | null;
+    plannedSteps?: string[];
+    startedAt?: number | null;
+    finishedAt?: number | null;
+  } | null;
 }
 
 export class RuntimeContextError extends Error {
@@ -176,6 +185,7 @@ async function loadRuntimeContext(
       usage: record.usage ?? null,
       branding: record.branding ?? {},
       platform: record.platform ?? {},
+      provisioning: record.provisioning ?? null,
     };
   } catch (err) {
     if (err instanceof RuntimeContextError) throw err;

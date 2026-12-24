@@ -34,12 +34,18 @@ test.describe('managed — provisioning', () => {
     await context.addCookies([{ name: 'e2e_managed', value: 'provisioning', url: BASE_URL }]);
   });
 
-  test('shows the provisioning screen and never the onboarding wizard', async ({ page }) => {
+  test('shows the provisioning screen with live step progress and never the onboarding wizard', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'جارٍ تجهيز مساحتك' })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText('جارٍ التحقق من حالة التجهيز...')).toBeVisible();
+    await expect(page.getByText('إنشاء قاعدة البيانات')).toBeVisible();
+    await expect(page.getByText('تهيئة الجداول والبيانات الأساسية')).toBeVisible();
+    await expect(page.getByText(/1 \/ 3/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'إعادة المحاولة' })).toBeVisible();
     await expect(page.locator('input[required]')).toHaveCount(0);
+    // Runtime-config never exposes the (unassigned) database URL.
+    const cfg = await page.evaluate(() => fetch('/api/runtime-config').then((r) => r.json()));
+    expect('dbUrl' in cfg).toBe(false);
   });
 });
 

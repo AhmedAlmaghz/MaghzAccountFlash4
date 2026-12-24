@@ -130,11 +130,23 @@ export function createProvisioner({
       await plane.updateTenant(tenant.id, { status: 'provisioning' });
     }
 
+    const plannedSteps = [
+      'neon-database',
+      'migrate',
+      ...(plan.dedicated === true
+        ? ['vercel-project', 'vercel-env', 'vercel-domain', 'deploy']
+        : []),
+      ...(plan.dedicated === true && plan.aiAllowanceUsd !== undefined && vercel && typeof vercel.setAiBudget === 'function' ? ['ai-budget'] : []),
+      'activate',
+      ...(typeof notify === 'function' ? ['notify'] : []),
+    ];
+
     const run = {
       tenantId: tenant.id,
       slug,
       state: 'running',
       steps: [],
+      currentStep: null,
       error: null,
       compensation: [],
       startedAt: now(),
@@ -142,11 +154,38 @@ export function createProvisioner({
     };
     runs.set(tenant.id, run);
 
+    // Mirror a secret-free progress snapshot onto the tenant record in the
+    // store so `/internal/runtime/context` (and the tenant's provisioning
+    // screen) can show live progress from ANY platform instance, and so it
+    // survives a control-plane restart. Error strings are deliberately NOT
+    // stored here — the run record keeps them internally only.
+    const progressSnapshot = () => ({
+      state: run.state === 'running' ? 'running' : run.state === 'active' ? 'active' : 'failed',
+      currentStep: run.currentStep,
+      completedSteps: run.steps.filter((s) => s.status === 'ok').map((s) => s.name),
+      failedStep: run.steps.find((s) => s.status === 'failed')?.name ?? null,
+      plannedSteps: [...plannedSteps],
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+    });
+
+    const persistProgress = async () => {
+      try {
+        await plane.updateTenant(tenant.id, { provisioning: progressSnapshot() });
+      } catch {
+        /* progress mirroring is best-effort; the run itself owns truth */
+      }
+    };
+
     const step = async (name, fn) => {
       const at = now();
+      run.currentStep = name;
+      await persistProgress();
       try {
         const detail = await fn();
         run.steps.push({ name, status: 'ok', at, detail: detail ?? null });
+        run.currentStep = null;
+        await persistProgress();
         return detail;
       } catch (err) {
         run.steps.push({ name, status: 'failed', at, error: err instanceof Error ? err.message : String(err) });
@@ -255,6 +294,8 @@ export function createProvisioner({
 
       run.state = 'active';
       run.finishedAt = now();
+      run.currentStep = null;
+      await persistProgress();
       return { ok: true, tenant: await plane.getTenant(tenant.id), run };
     } catch (err) {
       // ── Compensation, reverse order — only what THIS run created ──
@@ -272,10 +313,11 @@ export function createProvisioner({
       if (created.neonProjectId && neon && typeof neon.deleteProject === 'function') {
         await compensate('delete-neon-project', () => neon.deleteProject(created.neonProjectId));
       }
-      await plane.updateTenant(tenant.id, { status: 'failed' });
       run.state = 'failed';
       run.error = { step: err && err.step ? err.step : 'unknown', message: err instanceof Error ? err.message : String(err) };
       run.finishedAt = now();
+      run.currentStep = null;
+      await plane.updateTenant(tenant.id, { status: 'failed', provisioning: progressSnapshot() });
       return { ok: false, state: 'failed', tenant: await plane.getTenant(tenant.id), run, error: run.error };
     }
   }

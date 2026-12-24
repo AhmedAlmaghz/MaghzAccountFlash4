@@ -94,6 +94,16 @@ function buildContext(scenario: string) {
     limits: { users: 10, companies: 2, maxTokensPerRequest: 4096, sandboxMinutes: 30 },
     ai: { models: MANAGED_MODELS, defaultModel: MANAGED_MODELS[0] },
     usage: { aiUsedUsd: 1.25, aiAllowanceUsd: 10, periodEnd: '2030-02-01T00:00:00.000Z' },
+    // Mirrors a real tenant mid-provisioning: database step finished, migrations running.
+    provisioning: status === 'provisioning' ? {
+      state: 'running',
+      currentStep: 'migrate',
+      completedSteps: ['neon-database'],
+      failedStep: null,
+      plannedSteps: ['neon-database', 'migrate', 'activate'],
+      startedAt: Date.now() - 5000,
+      finishedAt: null,
+    } : null,
     branding: { appName: 'Maghz' },
     platform: { consoleUrl: 'https://console.e2e.test' },
   };

@@ -164,6 +164,25 @@ export function createControlPlane({
     };
   }
 
+  /**
+   * Public, secret-free projection of `tenant.provisioning` for
+   * `/internal/runtime/context` — whitelisted fields only (step names and
+   * timestamps, never error messages, URLs or credentials).
+   */
+  function publicProvisioningOf(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const strings = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []);
+    return {
+      state: typeof raw.state === 'string' ? raw.state : 'running',
+      currentStep: typeof raw.currentStep === 'string' ? raw.currentStep : null,
+      completedSteps: strings(raw.completedSteps),
+      failedStep: typeof raw.failedStep === 'string' ? raw.failedStep : null,
+      plannedSteps: strings(raw.plannedSteps),
+      startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
+      finishedAt: typeof raw.finishedAt === 'number' ? raw.finishedAt : null,
+    };
+  }
+
   async function usageOf(tenantId) {
     const w = (await activeStore.getWallet(tenantId)) || { allowanceUsd: 0, usedUsd: 0, periodEnd: null };
     const tenant = await activeStore.getTenant(tenantId);
@@ -307,11 +326,12 @@ export function createControlPlane({
           readOnly,
           plan: tenant.plan || null,
         },
-        dbUrl: tenant.dbUrl,
+        dbUrl: tenant.dbUrl || '',
         features: tenant.features || {},
         limits: tenant.limits || {},
         ai: tenant.ai || {},
         usage: await usageOf(tenant.id),
+        provisioning: publicProvisioningOf(tenant.provisioning),
         branding: tenant.branding || {},
         platform: tenant.platform || {},
       });
