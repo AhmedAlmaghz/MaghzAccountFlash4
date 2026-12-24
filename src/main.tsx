@@ -382,7 +382,7 @@ function App() {
   }
 
   // Managed hosting states that must never touch the database.
-  if (managed && tenantStatus === 'provisioning') {
+  if (managed && (tenantStatus === 'provisioning' || tenantStatus === 'failed')) {
     return <ManagedProvisioningScreen onRetry={() => void refreshRuntime()} retrying={provisionRetrying} />;
   }
   if (managed && tenantStatus === 'archived') {

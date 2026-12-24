@@ -121,7 +121,7 @@ export function createJobsHandler({
       };
     }
     const status = ctx.tenant && ctx.tenant.status;
-    if (status === 'provisioning') return { ok: false, status: 423, body: { success: false, code: 'tenant-provisioning', error: MESSAGES.provisioning } };
+    if (status === 'provisioning' || status === 'failed') return { ok: false, status: 423, body: { success: false, code: 'tenant-provisioning', error: MESSAGES.provisioning } };
     if (status === 'archived') return { ok: false, status: 410, body: { success: false, code: 'tenant-archived', error: MESSAGES.archived } };
     if (status === 'suspended') return { ok: false, status: 403, body: { success: false, code: 'tenant-suspended', error: MESSAGES.suspended } };
     if (!(ctx.features && ctx.features.sandboxJobs === true)) {

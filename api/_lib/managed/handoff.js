@@ -109,7 +109,7 @@ export function createHandoffHandler({
     // 2. Status gate — provisioning/archived tenants cannot load the app.
     // Suspended tenants keep read-only access, so they may still sign in.
     const status = ctx.tenant && ctx.tenant.status;
-    if (status === 'provisioning') {
+    if (status === 'provisioning' || status === 'failed') {
       fail(res, 'tenant-provisioning', 'workspace is still being provisioned', 423);
       return;
     }

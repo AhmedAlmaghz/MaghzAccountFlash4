@@ -42,7 +42,7 @@ export function ManagedProvisioningScreen({ onRetry, retrying }: { onRetry?: () 
   const completedSet = new Set(completedList);
   const currentStep = provisioning?.currentStep || null;
   const failedStep = provisioning?.failedStep || null;
-  const failed = provisioning?.state === 'failed' || Boolean(failedStep);
+  const failed = provisioning?.state === 'failed' || Boolean(failedStep) || ctx?.tenant?.status === 'failed';
   const supportUrl = ctx?.branding?.supportUrl || ctx?.platform?.consoleUrl;
   const total = planned.length;
   const doneCount = planned.filter((s) => completedSet.has(s)).length;

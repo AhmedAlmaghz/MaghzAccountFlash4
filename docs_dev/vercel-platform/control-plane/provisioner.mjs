@@ -58,6 +58,23 @@ export function redactDatabaseUrl(url) {
   return String(url || '').replace(/:\/\/[^@/]*@/, '://***@');
 }
 
+/**
+ * Ordered step names for a plan — shared by the saga runner AND the queue
+ * placeholder so `/internal/runtime/context` can advertise the exact roadmap
+ * before a worker claims the job.
+ */
+export function plannedStepsForPlan(plan = {}, { hasNotify = false, hasAiBudget = false } = {}) {
+  const dedicated = plan.dedicated === true;
+  return [
+    'neon-database',
+    'migrate',
+    ...(dedicated ? ['vercel-project', 'vercel-env', 'vercel-domain', 'deploy'] : []),
+    ...(dedicated && plan.aiAllowanceUsd !== undefined && hasAiBudget ? ['ai-budget'] : []),
+    'activate',
+    ...(hasNotify ? ['notify'] : []),
+  ];
+}
+
 export function createProvisioner({
   plane,
   vercel = null,
@@ -81,6 +98,9 @@ export function createProvisioner({
   const domainBase = String(baseDomain || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
   const runs = new Map();
   const inflight = new Map();
+  const hasNotify = typeof notify === 'function';
+  const hasAiBudget = Boolean(vercel && typeof vercel.setAiBudget === 'function');
+  const plannedStepsFor = (plan) => plannedStepsForPlan(plan, { hasNotify, hasAiBudget });
 
   function getRun(tenantId) {
     return runs.get(String(tenantId || '')) || null;
@@ -108,6 +128,9 @@ export function createProvisioner({
     if (existing && existing.status === 'active') {
       return { ok: true, alreadyActive: true, tenant: existing, run: getRun(existing.id) };
     }
+    if (existing && (existing.status === 'suspended' || existing.status === 'archived')) {
+      return { ok: false, state: 'rejected', error: `tenant is ${existing.status} and cannot be provisioned` };
+    }
 
     const created = { neonProjectId: null, vercelProjectId: null, tenantCreated: false };
     let tenant = existing;
@@ -130,16 +153,7 @@ export function createProvisioner({
       await plane.updateTenant(tenant.id, { status: 'provisioning' });
     }
 
-    const plannedSteps = [
-      'neon-database',
-      'migrate',
-      ...(plan.dedicated === true
-        ? ['vercel-project', 'vercel-env', 'vercel-domain', 'deploy']
-        : []),
-      ...(plan.dedicated === true && plan.aiAllowanceUsd !== undefined && vercel && typeof vercel.setAiBudget === 'function' ? ['ai-budget'] : []),
-      'activate',
-      ...(typeof notify === 'function' ? ['notify'] : []),
-    ];
+    const plannedSteps = plannedStepsFor(plan);
 
     const run = {
       tenantId: tenant.id,
@@ -352,6 +366,7 @@ export function createProvisioner({
 
   return {
     provisionTenant,
+    plannedStepsFor,
     getRun,
     listRuns,
     buildEnv,

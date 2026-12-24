@@ -37,6 +37,26 @@
  *   Set CONTROL_PLANE_CONSOLE_TOKEN (24+ chars, distinct from PLATFORM_SERVICE_TOKEN).
  *   Fail-closed: without it /console/api/* returns 503 console_disabled.
  *   Optional custom plan catalog: CONTROL_PLANE_PLANS='[{ "id":"pro", ... }]'
+ *   The console also exposes a "تجهيز مساحة جديدة" form and per-tenant retry
+ *   buttons backed by POST /console/api/provisioning and /provision.
+ *
+ * Durable tenant provisioning queue + worker:
+ *   - HMAC-signed `POST /internal/provisioning` enqueues a run and immediately
+ *     registers a `provisioning` placeholder tenant (live progress on the
+ *     workspace domain from second zero). `GET /internal/provisioning?jobId=`
+ *     returns secret-free status.
+ *   - `CONTROL_PLANE_PROVISION_WORKER=1` starts the background loop that claims
+ *     and runs the provisioning saga on THIS process (requires `NEON_API_KEY`
+ *     or `CONTROL_PLANE_NEON_API_KEY`; `NEON_ORG_ID` optional).
+ *     API-only processes can leave this flag unset: they still accept
+ *     `/internal/provisioning` and Console enqueues into PostgreSQL, and a
+ *     separate worker process drains them.
+ *   - Dedicated plans additionally require `VERCEL_TOKEN` (+ `VERCEL_TEAM_ID`
+ *     optional), `CONTROL_PLANE_PUBLIC_URL` (platform URL reachable by tenant
+ *     deployments) and `MAGHZ_RELAY_SECRET`.
+ *   - Migrations run outside microVMs via `electron/migrationRunner.js` against
+ *     each new tenant database. Retry tuning: CONTROL_PLANE_PROVISION_ATTEMPTS
+ *     (default 3), CONTROL_PLANE_PROVISION_RETRY_MS (default 30000).
  */
 
 import http from 'node:http';
@@ -47,6 +67,9 @@ import { createSandboxHandlers, createVercelSandboxAdapter } from './handlers.mj
 import { createComputeMeter } from './computeUsage.mjs';
 import { createTenantDataBridge } from './tenantDataBridge.mjs';
 import { createConsoleHandler, DEFAULT_PLANS } from './console.mjs';
+import { createProvisioner } from './provisioner.mjs';
+import { createProvisioningQueue } from './provisionQueue.mjs';
+import { createNeonAdapter, createVercelAdapter } from './adapters.mjs';
 
 const port = Number(process.env.PORT || 4010);
 const serviceToken = process.env.PLATFORM_SERVICE_TOKEN || 'dev-control-plane-service-token-0123456789';
@@ -159,10 +182,64 @@ if (process.env.CONTROL_PLANE_PLANS) {
     console.error('[control-plane] CONTROL_PLANE_PLANS is not valid JSON:', err.message);
   }
 }
+// Durable tenant provisioning queue (API enqueue + Console enqueue + optional
+// background worker). Store methods exist on both memory and PG stores, so the
+// HMAC `/internal/provisioning` endpoint is always functional; execution only
+// runs where `NEON_API_KEY` and `CONTROL_PLANE_PROVISION_WORKER=1` are present.
+let provisioner = null;
+const neonApiKey = process.env.CONTROL_PLANE_NEON_API_KEY || process.env.NEON_API_KEY || '';
+if (neonApiKey) {
+  const neon = createNeonAdapter({
+    apiKey: neonApiKey,
+    ...(process.env.NEON_ORG_ID ? { orgId: process.env.NEON_ORG_ID } : {}),
+  });
+  const vercelToken = process.env.VERCEL_TOKEN || '';
+  const vercel = vercelToken
+    ? createVercelAdapter({ token: vercelToken, teamId: process.env.VERCEL_TEAM_ID || '' })
+    : null;
+  provisioner = createProvisioner({
+    plane: controlPlane,
+    neon,
+    vercel,
+    baseDomain,
+    platformUrl: process.env.CONTROL_PLANE_PUBLIC_URL || process.env.PLATFORM_PUBLIC_URL || '',
+    serviceToken,
+    relaySecret: process.env.MAGHZ_RELAY_SECRET || '',
+    ...(process.env.CONTROL_PLANE_NEON_REGION ? { region: process.env.CONTROL_PLANE_NEON_REGION } : {}),
+    migrate: async ({ databaseUrl }) => {
+      const { runDrizzleMigrations } = await import('../../../electron/migrationRunner.js');
+      // Neon URLs carry `sslmode=require` which `pg` honours natively; pass an
+      // explicit `ssl` object only when CONTROL_PLANE_TENANT_DB_SSL=1 is set
+      // (so local non-TLS Postgres URLs continue to work out of the box).
+      await runDrizzleMigrations({
+        connectionString: databaseUrl,
+        ...(process.env.CONTROL_PLANE_TENANT_DB_SSL === '1' ? { ssl: { rejectUnauthorized: true } } : {}),
+      });
+    },
+  });
+}
+const provisioningQueue = createProvisioningQueue({
+  plane: controlPlane,
+  store,
+  provisioner,
+  maxAttempts: Number(process.env.CONTROL_PLANE_PROVISION_ATTEMPTS || 3),
+  retryDelayMs: Number(process.env.CONTROL_PLANE_PROVISION_RETRY_MS || 30_000),
+});
+controlPlane.setProvisioningService(provisioningQueue);
+if (process.env.CONTROL_PLANE_PROVISION_WORKER === '1') {
+  if (provisioningQueue.hasExecutor()) {
+    provisioningQueue.start();
+    console.log('[control-plane] provisioning worker started (Neon + Drizzle migrations)');
+  } else {
+    console.warn('[control-plane] CONTROL_PLANE_PROVISION_WORKER=1 set but NEON_API_KEY is missing — jobs will stay queued until a configured worker runs');
+  }
+}
+
 const consoleHandler = createConsoleHandler({
   store,
   adminToken: process.env.CONTROL_PLANE_CONSOLE_TOKEN || '',
   plans: consolePlans,
+  provisioning: provisioningQueue,
 });
 console.log(`[control-plane] operator console: ${process.env.CONTROL_PLANE_CONSOLE_TOKEN ? 'enabled at /console' : 'disabled (set CONTROL_PLANE_CONSOLE_TOKEN to enable)'}`);
 
@@ -189,6 +266,7 @@ let shuttingDown = false;
 const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  try { await provisioningQueue.stop(); } catch { /* ignore */ }
   if (worker) {
     try { await worker.stop(); } catch { /* ignore */ }
   }

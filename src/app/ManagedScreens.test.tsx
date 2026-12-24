@@ -98,4 +98,16 @@ describe('ManagedProvisioningScreen — live step progress', () => {
     expect(screen.getByText('Deploy application')).toBeTruthy();
     expect(screen.getByText(/2 \/ 3 \(67%\)/)).toBeTruthy();
   });
+
+  it('shows the failed state when tenant status is failed even without a progress snapshot', () => {
+    ctxMock.mockReturnValue({
+      ...provisioningCtx(null, 'https://console.maghz.app/support'),
+      tenant: { id: 'ten_1', status: 'failed' },
+    });
+    render(<ManagedProvisioningScreen onRetry={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: 'تعذّر إكمال التجهيز تلقائياً' })).toBeTruthy();
+    expect(screen.queryByText(/جارٍ التحقق من حالة التجهيز/)).toBeNull();
+    expect(screen.getByRole('link', { name: /التواصل مع الدعم/ })).toBeTruthy();
+  });
 });

@@ -118,5 +118,14 @@ describe('appMode — runtime context', () => {
     await ensureRuntimeContext({ fetchImpl: provisioning });
     expect(managedAllowsApp()).toBe(false);
     expect(isManagedReadOnly()).toBe(false);
+
+    resetRuntimeContextForTests();
+    const failedProv = vi.fn(async () => jsonResponse({
+      mode: 'managed',
+      tenant: { id: 'ten_1', status: 'failed', readOnly: true },
+      provisioning: { state: 'failed', failedStep: 'migrate' },
+    })) as unknown as typeof fetch;
+    await ensureRuntimeContext({ fetchImpl: failedProv });
+    expect(managedAllowsApp()).toBe(false);
   });
 });

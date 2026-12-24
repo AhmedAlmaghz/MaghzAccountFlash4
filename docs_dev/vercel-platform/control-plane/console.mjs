@@ -6,6 +6,8 @@
  * - `POST /console/api/tenants/:id/plan`    { planId, topUpAiAllowance?, syncLimits?, syncFeatures? }
  * - `POST /console/api/tenants/:id/status`  { action: 'activate'|'suspend'|'extend_trial', trialDays?, trialEndsAt? }
  * - `POST /console/api/tenants/:id/wallet`  { allowanceUsd? | topUpUsd?, periodEnd? }
+ * - `POST /console/api/provisioning`        { slug, planId?, companyName?, adminEmail? }  (enqueue background provisioning)
+ * - `POST /console/api/tenants/:id/provision` { planId?, adminEmail? }                     (resume/retry failed provisioning)
  *
  * Security posture:
  *   - Separate operator credential `CONTROL_PLANE_CONSOLE_TOKEN` (24+ chars),
@@ -119,6 +121,7 @@ export function createConsoleHandler({
   adminToken = '',
   plans = DEFAULT_PLANS,
   now = () => Date.now(),
+  provisioning = null,
 } = {}) {
   if (!store || typeof store.getTenant !== 'function' || typeof store.updateTenant !== 'function') {
     throw new Error('console requires a control-plane store with getTenant/updateTenant');
@@ -165,6 +168,15 @@ export function createConsoleHandler({
         limitMinutes: Number(t.limits && t.limits.sandboxMinutes) || 0,
       },
       dbConfigured: Boolean(t.dbUrl),
+      provisioning: t.provisioning && typeof t.provisioning === 'object'
+        ? {
+            state: typeof t.provisioning.state === 'string' ? t.provisioning.state : 'running',
+            currentStep: typeof t.provisioning.currentStep === 'string' ? t.provisioning.currentStep : null,
+            failedStep: typeof t.provisioning.failedStep === 'string' ? t.provisioning.failedStep : null,
+            completedCount: Array.isArray(t.provisioning.completedSteps) ? t.provisioning.completedSteps.length : 0,
+            plannedCount: Array.isArray(t.provisioning.plannedSteps) ? t.provisioning.plannedSteps.length : 0,
+          }
+        : null,
       lastAdminChange: t.lastAdminChange || null,
     };
   }
@@ -245,11 +257,57 @@ export function createConsoleHandler({
         const s = await sanitizeTenant(t);
         if (s) tenants.push(s);
       }
-      sendJson(res, 200, { ok: true, plans: catalog, tenants, generatedAt: new Date(now()).toISOString() });
+      sendJson(res, 200, {
+        ok: true,
+        plans: catalog,
+        tenants,
+        provisioningEnabled: Boolean(provisioning && typeof provisioning.enqueue === 'function'),
+        recentProvisionJobs: provisioning && typeof provisioning.listRecent === 'function'
+          ? await provisioning.listRecent({ limit: 15 })
+          : [],
+        generatedAt: new Date(now()).toISOString(),
+      });
       return true;
     }
 
-    const m = pathname.match(/^\/console\/api\/tenants\/([^/]+)\/(plan|status|wallet)$/);
+    if (pathname === '/console/api/provisioning' && method === 'POST') {
+      if (!provisioning || typeof provisioning.enqueue !== 'function') {
+        sendJson(res, 503, { ok: false, error: 'provisioning_disabled' });
+        return true;
+      }
+      let body;
+      try {
+        body = await readJsonBody(req);
+      } catch {
+        sendJson(res, 413, { ok: false, error: 'payload_too_large' });
+        return true;
+      }
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid_json' });
+        return true;
+      }
+      let plan = null;
+      if (body.planId !== undefined && body.planId !== '') {
+        plan = catalog.find((p) => p.id === String(body.planId));
+        if (!plan) {
+          sendJson(res, 400, { ok: false, error: 'unknown_plan', message: 'خطة غير معروفة في كتالوج الخطط' });
+          return true;
+        }
+      }
+      const result = await provisioning.enqueue({
+        slug: body.slug,
+        plan,
+        companyName: body.companyName || body.name || undefined,
+        adminEmail: body.adminEmail || undefined,
+        region: body.region || undefined,
+      });
+      const { status, ...rest } = result;
+      console.log(JSON.stringify({ level: 'info', msg: 'console-provision-enqueue', at: new Date(now()).toISOString(), slug: rest.slug || null, status: status || 200, ok: Boolean(result.ok) }));
+      sendJson(res, status || (result.ok ? 200 : 400), rest);
+      return true;
+    }
+
+    const m = pathname.match(/^\/console\/api\/tenants\/([^/]+)\/(plan|status|wallet|provision)$/);
     if (!m || method !== 'POST') {
       sendJson(res, 404, { ok: false, error: 'not_found' });
       return true;
@@ -271,6 +329,34 @@ export function createConsoleHandler({
     }
     if (!body) {
       sendJson(res, 400, { ok: false, error: 'invalid_json' });
+      return true;
+    }
+
+    if (resource === 'provision') {
+      if (!provisioning || typeof provisioning.enqueue !== 'function') {
+        sendJson(res, 503, { ok: false, error: 'provisioning_disabled' });
+        return true;
+      }
+      let plan = null;
+      if (body.planId !== undefined && body.planId !== '') {
+        plan = catalog.find((p) => p.id === String(body.planId)) || null;
+        if (!plan) {
+          sendJson(res, 400, { ok: false, error: 'unknown_plan', message: 'خطة غير معروفة في كتالوج الخطط' });
+          return true;
+        }
+      } else {
+        plan = catalog.find((p) => p.id === (tenant.plan && tenant.plan.id)) || null;
+      }
+      const result = await provisioning.enqueue({
+        slug: tenant.slug,
+        plan,
+        companyName: tenant.name,
+        adminEmail: body.adminEmail || undefined,
+      });
+      const { status, ...rest } = result;
+      await store.updateTenant(tenantId, { lastAdminChange: { action: 'provision_enqueue', detail: rest.jobId || 'alreadyActive', at: new Date(now()).toISOString() } });
+      console.log(JSON.stringify({ level: 'info', msg: 'console-provision-retry', at: new Date(now()).toISOString(), tenantId, status: status || 200 }));
+      sendJson(res, status || (result.ok ? 200 : 400), rest);
       return true;
     }
 
@@ -475,6 +561,17 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
   <div id="banner" class="banner"></div>
   <div class="stats" id="stats"></div>
   <div class="card">
+    <h2><span>تجهيز مساحة عمل جديدة (التجهيز الخلفي الآلي)</span></h2>
+    <div class="row-actions" style="gap:10px">
+      <input id="prov-slug" type="text" dir="ltr" placeholder="slug (مثال: acme-trading)" style="min-width:200px">
+      <input id="prov-name" type="text" placeholder="اسم الشركة (اختياري)" style="min-width:170px">
+      <input id="prov-email" type="email" dir="ltr" placeholder="بريد المدير (اختياري)" style="min-width:210px">
+      <select id="prov-plan"></select>
+      <button class="btn-primary" id="btn-provision">بدء التجهيز</button>
+    </div>
+    <p class="muted" style="margin:10px 0 0">يُسجَّل النطاق فوراً بحالة «قيد التجهيز» ليظهر للمستخدم شريط التقدّم المباشر من اللحظة الأولى، بينما ينفّذ عامل المنصة الخطوات في الخلفية. الخطط المخصّصة (dedicated) تتطلب ضبط مفاتيح Neon وVercel في خادم المنصة، وتفعيل عامل التجهيز عبر CONTROL_PLANE_PROVISION_WORKER=1.</p>
+  </div>
+  <div class="card">
     <h2><span>المستأجرون والاشتراكات</span><button class="btn-ghost" id="btn-refresh">تحديث</button></h2>
     <table>
       <thead><tr>
@@ -534,6 +631,15 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
         (p.trialDays ? '<li>فترة التجربة: ' + esc(p.trialDays) + ' يوماً</li>' : '') +
         '</ul></div>';
     }).join('');
+    var sel = el('prov-plan');
+    var prev = sel.value;
+    sel.innerHTML = state.plans.map(function (p) {
+      return '<option value="' + esc(p.id) + '"' + (p.id === prev ? ' selected' : '') + '>' + esc(p.name) + ' (' + esc(p.id) + ')' + (p.dedicated ? ' — مخصّصة' : '') + '</option>';
+    }).join('');
+    if (!prev && state.plans.length) {
+      var def = state.plans.find(function (p) { return p.id === 'starter'; }) || state.plans[0];
+      sel.value = def.id;
+    }
   }
   function render() {
     var counts = { active: 0, suspended: 0, trialing: 0, provisioning: 0 };
@@ -557,14 +663,20 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
       var suspendBtn = t.status === 'suspended'
         ? '<button class="btn-ok" data-action="activate" data-id="' + esc(t.id) + '">تفعيل</button>'
         : '<button class="btn-danger" data-action="suspend" data-id="' + esc(t.id) + '">إيقاف</button>';
+      var provBtn = (t.status === 'provisioning' || t.status === 'failed')
+        ? '<br><button class="btn-ok" style="margin-top:6px" data-action="reprovision" data-id="' + esc(t.id) + '">' + (t.status === 'failed' ? 'إعادة التجهيز' : 'استئناف التجهيز') + '</button>'
+        : '';
+      var provProgress = (t.provisioning && t.provisioning.plannedCount > 0)
+        ? '<br><span class="muted">' + esc(t.provisioning.completedCount) + ' / ' + esc(t.provisioning.plannedCount) + '</span>'
+        : '';
       return '<tr>' +
         '<td><b>' + esc(t.name) + '</b><br><code>' + esc(t.slug || t.id) + '</code><br><span class="muted">' + (t.dbConfigured ? 'قاعدة مهيأة' : 'لا توجد قاعدة بعد') + ' · دقائق المهام: ' + esc(t.sandbox.usedMinutes) + '/' + esc(t.sandbox.limitMinutes) + '</span></td>' +
-        '<td><span class="badge b-' + esc(t.status) + '">' + esc(statusLabel) + '</span></td>' +
+        '<td><span class="badge b-' + esc(t.status) + '">' + esc(statusLabel) + '</span>' + provProgress + '</td>' +
         '<td><div class="row-actions"><select id="plan-' + esc(t.id) + '">' + opts + '</select><button class="btn-primary" data-action="apply-plan" data-id="' + esc(t.id) + '">تطبيق الخطة</button></div></td>' +
         '<td><b>' + money(t.wallet.usedUsd) + ' / ' + money(t.wallet.allowanceUsd) + '</b><br><span class="muted">المتبقي: ' + money(t.wallet.remainingUsd) + '</span></td>' +
         '<td><div class="row-actions"><input type="number" min="0" step="1" placeholder="$" id="top-' + esc(t.id) + '"><button class="btn-ghost" data-action="topup" data-id="' + esc(t.id) + '">شحن $</button></div></td>' +
         '<td><div class="row-actions"><input type="number" min="1" max="365" style="width:64px" value="14" id="days-' + esc(t.id) + '"><button class="btn-ghost" data-action="trial" data-id="' + esc(t.id) + '">تمديد تجربة</button></div><span class="muted">ينتهي: ' + fmtDate(t.plan.trialEndsAt) + '</span></td>' +
-        '<td>' + suspendBtn + '</td>' +
+        '<td>' + suspendBtn + provBtn + '</td>' +
       '</tr>';
     }).join('');
   }
@@ -592,6 +704,31 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
     banner('تم مسح الرمز من الجلسة.', 'ok');
   });
   el('btn-refresh').addEventListener('click', load);
+  el('btn-provision').addEventListener('click', function () {
+    if (!state.token) { banner('أدخل رمز المشغّل أولاً.', 'err'); return; }
+    var body = {
+      slug: el('prov-slug').value.trim(),
+      companyName: el('prov-name').value.trim() || undefined,
+      adminEmail: el('prov-email').value.trim() || undefined,
+      planId: el('prov-plan').value || undefined,
+    };
+    var btn = el('btn-provision');
+    btn.disabled = true;
+    api('/provisioning', { method: 'POST', body: body }).then(function (res) {
+      banner(res.alreadyActive ? 'المساحة نشطة بالفعل.' : ('تم إدراج التجهيز في الطابور — معرّف المهمة: ' + (res.jobId || '')), 'ok');
+      el('prov-slug').value = '';
+      el('prov-name').value = '';
+      el('prov-email').value = '';
+      return api('/overview');
+    }).then(function (data) {
+      state.tenants = data.tenants || [];
+      render();
+    }).catch(function (err) {
+      banner('تعذّر بدء التجهيز: ' + err.message, 'err');
+    }).finally(function () {
+      btn.disabled = false;
+    });
+  });
   el('rows').addEventListener('click', function (ev) {
     var btn = ev.target.closest('button[data-action]');
     if (!btn) return;
@@ -608,6 +745,8 @@ code { direction:ltr; unicode-bidi:embed; font-family:Consolas, monospace; backg
     } else if (action === 'trial') {
       var days = Number(el('days-' + CSS.escape(id)).value || 14);
       req = api('/tenants/' + encodeURIComponent(id) + '/status', { method: 'POST', body: { action: 'extend_trial', trialDays: days } });
+    } else if (action === 'reprovision') {
+      req = api('/tenants/' + encodeURIComponent(id) + '/provision', { method: 'POST', body: {} });
     } else {
       req = api('/tenants/' + encodeURIComponent(id) + '/status', { method: 'POST', body: { action: action } });
     }
