@@ -12,6 +12,8 @@
  *   POST /internal/handoff/verify          → verify a signed SSO token once
  *   POST /internal/jobs                    → queue a sandbox job (Phase D)
  *   GET  /internal/jobs?jobId=&tenantId=   → job status for the owning tenant
+ *   POST /internal/provisioning            → enqueue tenant provisioning (durable)
+ *   GET  /internal/provisioning?jobId=|slug= → secret-free provisioning job status
  *
  * Authentication on every request:
  *   authorization: Bearer <PLATFORM_SERVICE_TOKEN>
@@ -92,6 +94,7 @@ export function createControlPlane({
   replayWindowMs = DEFAULT_REPLAY_WINDOW_MS,
   prices = {},
   defaultPricePer1kUsd = DEFAULT_PRICE_PER_1K_USD,
+  provisioningService = null,
 } = {}) {
   if (!serviceToken || String(serviceToken).length < 16) {
     throw new Error('serviceToken of at least 16 characters is required');
@@ -346,7 +349,7 @@ export function createControlPlane({
         return;
       }
       const status = String(tenant.status || 'active');
-      if (status === 'suspended' || status === 'archived' || status === 'provisioning') {
+      if (status === 'suspended' || status === 'archived' || status === 'provisioning' || status === 'failed') {
         send(403, { allowed: false, remainingUsd: await remainingOf(tenant.id), error: { message: 'tenant is not active' } });
         return;
       }
@@ -451,7 +454,7 @@ export function createControlPlane({
         return;
       }
       const status = String(tenant.status || 'active');
-      if (status === 'suspended' || status === 'archived' || status === 'provisioning') {
+      if (status === 'suspended' || status === 'archived' || status === 'provisioning' || status === 'failed') {
         send(403, { ok: false, error: { message: 'tenant is not active' } });
         return;
       }
@@ -540,6 +543,53 @@ export function createControlPlane({
       return;
     }
 
+    // ── POST /internal/provisioning ─────────────────────────────────────
+    // Queue tenant provisioning on a background worker. Creates a
+    // `provisioning` placeholder tenant immediately so the workspace domain
+    // resolves with `provisioning` progress from the very first request.
+    // Protected by the same Bearer + timestamp + HMAC signature check above.
+    if (url.pathname === '/internal/provisioning' && String(req.method || '').toUpperCase() === 'POST') {
+      if (!provisioningService || typeof provisioningService.enqueue !== 'function') {
+        send(503, { ok: false, error: 'provisioning_disabled' });
+        return;
+      }
+      try {
+        const result = await provisioningService.enqueue(body || {});
+        const { status, ...rest } = result;
+        send(Number.isInteger(status) ? status : (result && result.ok ? 200 : 400), rest);
+      } catch {
+        // Never echo raw database URLs or internal stack traces.
+        send(500, { ok: false, error: 'enqueue_failed' });
+      }
+      return;
+    }
+
+    // ── GET /internal/provisioning?jobId=|slug= ─────────────────────────
+    if (url.pathname === '/internal/provisioning' && String(req.method || 'GET').toUpperCase() === 'GET') {
+      if (!provisioningService || typeof provisioningService.getPublicStatus !== 'function') {
+        send(503, { ok: false, error: 'provisioning_disabled' });
+        return;
+      }
+      const jobId = url.searchParams.get('jobId') || '';
+      const slug = url.searchParams.get('slug') || '';
+      if (!jobId && !slug) {
+        send(400, { ok: false, error: 'jobId_or_slug_required' });
+        return;
+      }
+      const job = await provisioningService.getPublicStatus({ jobId, slug });
+      if (!job) {
+        send(404, { ok: false, error: 'unknown_provision_job' });
+        return;
+      }
+      send(200, { ok: true, job });
+      return;
+    }
+
+    if (url.pathname === '/internal/provisioning') {
+      send(405, { ok: false, error: 'method_not_allowed' });
+      return;
+    }
+
     send(404, { ok: false, error: 'not_found' });
   }
 
@@ -553,6 +603,9 @@ export function createControlPlane({
     getTenant,
     findTenantBySlug,
     findTenantByHost,
+    setProvisioningService(service) {
+      provisioningService = service || null;
+    },
     // Test/diagnostics surface
     inspect: () => activeStore.inspect(),
   };

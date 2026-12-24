@@ -128,7 +128,7 @@ export function createAiProxy({
       return { ok: false, status: ctx.status || 503, body: errorBody(ctx.code || 'platform_unavailable', MESSAGES.platform, 'server_error') };
     }
     const status = ctx.tenant && ctx.tenant.status;
-    if (status === 'provisioning') return { ok: false, status: 423, body: errorBody('tenant_provisioning', MESSAGES.platform, 'server_error') };
+    if (status === 'provisioning' || status === 'failed') return { ok: false, status: 423, body: errorBody('tenant_provisioning', MESSAGES.platform, 'server_error') };
     if (status === 'archived') return { ok: false, status: 410, body: errorBody('tenant_archived', MESSAGES.suspended, 'server_error') };
     if (status === 'suspended') return { ok: false, status: 403, body: errorBody('tenant_suspended', MESSAGES.suspended, 'permission_error') };
     if (ctx.features && ctx.features.ai === false) {

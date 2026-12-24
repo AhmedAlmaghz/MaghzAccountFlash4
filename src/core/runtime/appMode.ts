@@ -120,7 +120,7 @@ export function isManagedReadOnly(): boolean {
 export function managedAllowsApp(): boolean {
   if (!isManaged()) return false;
   const status = managedTenantStatus();
-  return status !== 'provisioning' && status !== 'archived';
+  return status !== 'provisioning' && status !== 'failed' && status !== 'archived';
 }
 
 export function resetRuntimeContextForTests(): void {

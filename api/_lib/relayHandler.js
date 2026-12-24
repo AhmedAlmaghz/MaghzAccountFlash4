@@ -816,7 +816,7 @@ function createRelayHandler(deps = {}) {
       if (typeof raw.databaseUrl === 'string' && raw.databaseUrl.trim() !== '') {
         return { status: 400, body: { success: false, code: 'managed-client-url-forbidden', error: 'client-supplied databaseUrl is not allowed in managed mode' } };
       }
-      if (status === 'provisioning') {
+      if (status === 'provisioning' || status === 'failed') {
         return { status: 423, body: { success: false, code: 'tenant-provisioning', error: 'tenant is being provisioned' } };
       }
       if (status === 'archived') {

@@ -4,7 +4,8 @@
  * `ctx.limits` comes from the platform (e.g. `{ users: 10, companies: 2,
  * maxTokensPerRequest: 4096 }`). Showing the limits in the UI is not enough:
  * the browser can be bypassed, so the relay itself refuses an INSERT that
- * would take the tenant over `limits.users` / `limits.companies`.
+ * would take the tenant over `limits.users` / `limits.companies` /
+ * `limits.branches`.
  *
  * Detection is deliberately narrow: only plain `INSERT INTO users` /
  * `INSERT INTO companies` statements are counted (schema-qualified or not).
@@ -14,13 +15,14 @@
  * "unlimited" (self-hosted never calls this module).
  */
 
-const INSERT_TARGET_RE = /^\s*insert\s+into\s+(?:"?public"?\.)?(users|companies)\b/i;
+const INSERT_TARGET_RE = /^\s*insert\s+into\s+(?:"?public"?\.)?"?(users|companies|branches)"?\b/i;
 const LEADING_COMMENTS_RE = /^(?:\s*(?:\/\*[\s\S]*?\*\/|--[^\n]*(?:\n|$)))+/;
 
 /** The limit keys this module enforces, mapped to their table. */
 const LIMIT_RESOURCES = [
   { key: 'users', table: 'users' },
   { key: 'companies', table: 'companies' },
+  { key: 'branches', table: 'branches' },
 ];
 
 function stripLeadingComments(sql) {

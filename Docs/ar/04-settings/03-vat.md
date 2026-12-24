@@ -6,7 +6,7 @@ slug: "ar/04-settings/03-vat"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "1.13.0"
+version: "1.15.0"
 author: "Ahmed Almaghz"
 ---
 

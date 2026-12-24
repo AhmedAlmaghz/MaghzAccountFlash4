@@ -235,6 +235,12 @@ export const HostingPage: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center justify-between">
+              <span className="text-zinc-500 dark:text-zinc-400">{t('managed.hosting.branches')}</span>
+              <span className="font-semibold text-zinc-900 dark:text-zinc-50" dir="ltr">
+                {limits.branches ? `≤ ${limits.branches}` : '—'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
               <span className="text-zinc-500 dark:text-zinc-400">{t('managed.hosting.maxTokens')}</span>
               <span className="font-semibold text-zinc-900 dark:text-zinc-50" dir="ltr">
                 {limits.maxTokensPerRequest ? limits.maxTokensPerRequest.toLocaleString() : '—'}

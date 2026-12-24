@@ -345,12 +345,29 @@ export const ManagedJobsCard: React.FC<ManagedJobsCardProps> = ({ pollMs = JOBS_
           </div>
         </div>
         <div>
-          <label
-            htmlFor="managed-job-payload"
-            className="mb-1.5 block text-xs font-semibold text-zinc-500 dark:text-zinc-400"
-          >
-            {t('managed.jobs.payloadLabel')}
-          </label>
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <label
+              htmlFor="managed-job-payload"
+              className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400"
+            >
+              {t('managed.jobs.payloadLabel')}
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                const example =
+                  kind === 'report-export'
+                    ? { dataset: 'products', format: 'csv' }
+                    : kind === 'excel-import'
+                      ? { entity: 'products', dryRun: true, rows: [{ code: 'P1', name_ar: 'صنف تجريبي', sale_price: 100 }] }
+                      : { items: [{ id: '1', prompt: 'لخّص أهم مؤشرات المبيعات' }] };
+                setPayloadText(JSON.stringify(example, null, 2));
+              }}
+              className="text-xs font-medium text-primary-600 hover:underline dark:text-primary-400"
+            >
+              {t('managed.jobs.insertExample')}
+            </button>
+          </div>
           <textarea
             id="managed-job-payload"
             value={payloadText}
@@ -358,7 +375,7 @@ export const ManagedJobsCard: React.FC<ManagedJobsCardProps> = ({ pollMs = JOBS_
             disabled={submitting}
             rows={2}
             dir="ltr"
-            placeholder='{"reportId": "..."}'
+            placeholder={kind === 'report-export' ? '{"dataset": "products", "format": "csv"}' : '{"rows": [...]}'}
             className="w-full rounded-xl border border-zinc-200 bg-white px-3.5 py-2 font-mono text-xs text-zinc-900 outline-none transition-all focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50"
           />
         </div>

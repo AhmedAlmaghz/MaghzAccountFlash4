@@ -58,14 +58,14 @@ function normalizeContext(data, host) {
   const tenant = data && data.tenant && typeof data.tenant === 'object' ? data.tenant : {};
   const status = normalizeStatus(tenant.status);
   const dbUrl = typeof data.dbUrl === 'string' ? data.dbUrl.trim() : '';
-  // A tenant still being provisioned legitimately has no database URL yet.
-  // It is allowed through to `/api/runtime-config` (status `provisioning`)
-  // so the UI can show its live provisioning screen and poll until ready;
-  // every data-plane consumer (relay, AI, JEV, jobs, handoff) rejects
-  // `provisioning` with 423/403 before ever touching `dbUrl`.
-  const isProvisioning = status === 'provisioning';
+  // A tenant still being provisioned (or a failed provisioning run awaiting
+  // retry) legitimately has no database URL yet. It is allowed through to
+  // `/api/runtime-config` so the UI can show its provisioning / failed screen;
+  // every data-plane consumer (relay, AI, JEV, jobs, handoff) rejects both
+  // `provisioning` and `failed` with 423/403 before ever touching `dbUrl`.
+  const isProvisioning = status === 'provisioning' || status === 'failed';
   if (!tenant.id || (!dbUrl && !isProvisioning)) return null;
-  const readOnly = tenant.readOnly === true || status === 'suspended';
+  const readOnly = tenant.readOnly === true || status === 'suspended' || status === 'failed';
   return {
     ok: true,
     host,
@@ -158,7 +158,7 @@ export function createTenantResolver({
       inflight = lookup(host).then((value) => {
         // Provisioning contexts are never cached: the provisioning screen
         // polls every few seconds and must see each new step immediately.
-        if (!(value && value.ok && value.tenant && value.tenant.status === 'provisioning')) {
+        if (!(value && value.ok && value.tenant && (value.tenant.status === 'provisioning' || value.tenant.status === 'failed'))) {
           cache.set(host, { at: t, value });
           prune();
         }

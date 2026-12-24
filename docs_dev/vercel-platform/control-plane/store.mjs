@@ -14,6 +14,12 @@
  *   handoff     consumeHandoffNonce (single-use nonce, tenant must exist)
  *   jobs        findJobByRequest / createJob / getJob /
  *               claimNextJob / completeJob
+ *   provision   enqueueProvisionJob / getProvisionJob /
+ *               findActiveProvisionJobBySlug / claimNextProvisionJob /
+ *               requeueProvisionJob / completeProvisionJob / listProvisionJobs
+ *               (durable platform provisioning queue — separate from tenant
+ *               sandbox jobs so `/internal/jobs` never exposes them; input
+ *               payloads are only returned by claimNextProvisionJob to workers)
  *   diagnostics inspect
  *
  * Two implementations are provided:
@@ -80,6 +86,19 @@ export function createMemoryStore({ tenants = [] } = {}) {
   const jobsByRequest = new Map();
   /** jobId → payload (kept out of the public job shape; only the worker sees it) */
   const jobPayloads = new Map();
+  const provJobs = new Map();
+  /** provJobId → internal input (plan, companyName, adminEmail, region) — never serialized to clients */
+  const provJobInputs = new Map();
+
+  const ACTIVE_PROV_STATUSES = new Set(['queued', 'running']);
+
+  function activeProvJobForSlug(slug) {
+    const s = String(slug || '').trim().toLowerCase();
+    for (const job of provJobs.values()) {
+      if (job.slug === s && ACTIVE_PROV_STATUSES.has(job.status)) return job;
+    }
+    return null;
+  }
 
   function indexTenant(t) {
     byId.set(t.id, t);
@@ -269,19 +288,112 @@ export function createMemoryStore({ tenants = [] } = {}) {
     return { ...job };
   }
 
+  function enqueueProvisionJob({ job, input = null }) {
+    if (!job || !job.id || !job.slug) throw new Error('provision job id and slug are required');
+    const active = activeProvJobForSlug(job.slug);
+    if (active) return { existing: { ...active } };
+    const rec = {
+      id: String(job.id),
+      slug: String(job.slug).trim().toLowerCase(),
+      status: 'queued',
+      attempts: 0,
+      maxAttempts: Math.max(1, Math.floor(Number(job.maxAttempts) || 3)),
+      runAfter: Number(job.runAfter) || 0,
+      leaseUntil: 0,
+      createdAt: job.createdAt ?? Date.now(),
+      startedAt: null,
+      finishedAt: null,
+      result: null,
+      error: null,
+    };
+    if (provJobs.has(rec.id)) throw new Error(`provision job already exists: ${rec.id}`);
+    provJobs.set(rec.id, rec);
+    provJobInputs.set(rec.id, input ?? null);
+    return { job: { ...rec } };
+  }
+
+  function getProvisionJob(jobId) {
+    const job = provJobs.get(String(jobId || ''));
+    return job ? { ...job } : null;
+  }
+
+  function findActiveProvisionJobBySlug(slug) {
+    const active = activeProvJobForSlug(slug);
+    return active ? { ...active } : null;
+  }
+
+  /** Atomic claim (single-threaded JS): oldest ready queued job, or a running job whose lease expired (crash recovery). */
+  function claimNextProvisionJob({ now = Date.now(), leaseMs = 15 * 60 * 1000 } = {}) {
+    for (const job of provJobs.values()) {
+      const readyQueued = job.status === 'queued' && (job.runAfter || 0) <= now;
+      const staleLease = job.status === 'running' && job.leaseUntil > 0 && job.leaseUntil < now;
+      if (!readyQueued && !staleLease) continue;
+      job.status = 'running';
+      job.attempts += 1;
+      job.startedAt = job.startedAt ?? now;
+      job.leaseUntil = now + Math.max(1000, Number(leaseMs) || 15 * 60 * 1000);
+      return { ...job, payload: provJobInputs.get(job.id) ?? null };
+    }
+    return null;
+  }
+
+  function requeueProvisionJob(jobId, { runAfter = 0, error = null } = {}) {
+    const job = provJobs.get(String(jobId || ''));
+    if (!job || job.status !== 'running') return null;
+    job.status = 'queued';
+    job.runAfter = Number(runAfter) || 0;
+    job.leaseUntil = 0;
+    job.error = error === null || error === undefined ? null : String(error);
+    return { ...job };
+  }
+
+  function completeProvisionJob(jobId, { status, result = null, error = null, finishedAt = Date.now() } = {}) {
+    if (status !== 'completed' && status !== 'failed') {
+      throw new Error(`invalid provision job terminal status: ${status}`);
+    }
+    const job = provJobs.get(String(jobId || ''));
+    if (!job || job.status !== 'running') return null;
+    job.status = status;
+    job.result = result ?? null;
+    job.error = error === null || error === undefined ? null : String(error);
+    job.finishedAt = finishedAt;
+    job.leaseUntil = 0;
+    // Scrub one-time bootstrap secret from job input on terminal completion —
+    // terminal jobs are never claimed again, and plaintext passwords must not
+    // linger in the queue table.
+    const inp = provJobInputs.get(job.id);
+    if (inp && typeof inp === 'object' && 'adminPassword' in inp) {
+      const rest = { ...inp };
+      delete rest.adminPassword;
+      provJobInputs.set(job.id, rest);
+    }
+    return { ...job };
+  }
+
+  function listProvisionJobs({ limit = 50 } = {}) {
+    const n = Math.max(0, Math.floor(Number(limit) || 50));
+    return [...provJobs.values()].slice(-n).reverse().map((j) => ({ ...j }));
+  }
+
   function inspect() {
     return {
       wallets: Object.fromEntries([...wallets].map(([id, w]) => [id, cloneWallet(w)])),
       reservations: Object.fromEntries([...reservations].map(([id, r]) => [id, { ...r }])),
       usageEvents: usageEvents.length,
       jobs: Object.fromEntries([...jobs].map(([id, j]) => [id, { ...j }])),
+      provisionJobs: Object.fromEntries([...provJobs].map(([id, j]) => [id, { ...j }])),
       tenants: Object.fromEntries([...byId].map(([id, t]) => [id, { ...t }])),
     };
+  }
+
+  function listTenants() {
+    return [...byId.values()].map((t) => structuredClone(t));
   }
 
   return {
     kind: 'memory',
     getTenant,
+    listTenants,
     findTenantBySlug,
     findTenantByDomain,
     registerTenant,
@@ -298,6 +410,13 @@ export function createMemoryStore({ tenants = [] } = {}) {
     getJob,
     claimNextJob,
     completeJob,
+    enqueueProvisionJob,
+    getProvisionJob,
+    findActiveProvisionJobBySlug,
+    claimNextProvisionJob,
+    requeueProvisionJob,
+    completeProvisionJob,
+    listProvisionJobs,
     inspect,
   };
 }
@@ -373,6 +492,26 @@ CREATE TABLE IF NOT EXISTS cp_jobs (
   finished_at timestamptz NULL
 );
 CREATE INDEX IF NOT EXISTS cp_jobs_tenant_idx ON cp_jobs (tenant_id);
+
+CREATE TABLE IF NOT EXISTS cp_provision_jobs (
+  id text PRIMARY KEY,
+  slug text NOT NULL,
+  status text NOT NULL DEFAULT 'queued',
+  attempts integer NOT NULL DEFAULT 0,
+  max_attempts integer NOT NULL DEFAULT 3,
+  run_after bigint NOT NULL DEFAULT 0,
+  lease_until bigint NOT NULL DEFAULT 0,
+  input jsonb NULL,
+  result jsonb NULL,
+  error text NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz NULL,
+  finished_at timestamptz NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cp_provision_jobs_active_slug_idx
+  ON cp_provision_jobs (slug) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS cp_provision_jobs_claim_idx
+  ON cp_provision_jobs (status, run_after);
 `;
 
 export async function ensureControlPlaneSchema(pool) {
@@ -404,6 +543,23 @@ function mapJobRow(row) {
     kind: row.kind,
     estMinutes: row.est_minutes,
     status: row.status,
+    createdAt: toMs(row.created_at),
+    startedAt: toMs(row.started_at),
+    finishedAt: toMs(row.finished_at),
+    result: row.result ?? null,
+    error: row.error ?? null,
+  };
+}
+
+function mapProvisionJobRow(row) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    status: row.status,
+    attempts: Number(row.attempts) || 0,
+    maxAttempts: Number(row.max_attempts) || 0,
+    runAfter: Number(row.run_after) || 0,
+    leaseUntil: Number(row.lease_until) || 0,
     createdAt: toMs(row.created_at),
     startedAt: toMs(row.started_at),
     finishedAt: toMs(row.finished_at),
@@ -445,6 +601,11 @@ export function createPgStore({ pool } = {}) {
   async function getTenant(tenantId) {
     const res = await pool.query('SELECT data FROM cp_tenants WHERE id = $1', [String(tenantId || '')]);
     return res.rowCount > 0 ? res.rows[0].data : null;
+  }
+
+  async function listTenants() {
+    const res = await pool.query('SELECT data FROM cp_tenants ORDER BY updated_at DESC, created_at DESC');
+    return res.rows.map((r) => r.data);
   }
 
   async function findTenantBySlug(slug) {
@@ -796,13 +957,120 @@ export function createPgStore({ pool } = {}) {
     return res.rowCount > 0 ? mapJobRow(res.rows[0]) : null;
   }
 
+  async function findActiveProvisionJobBySlug(slug) {
+    const s = String(slug || '').trim().toLowerCase();
+    if (!s) return null;
+    const res = await pool.query(
+      `SELECT * FROM cp_provision_jobs
+       WHERE slug = $1 AND status IN ('queued', 'running')
+       ORDER BY created_at ASC, id ASC LIMIT 1`,
+      [s],
+    );
+    return res.rowCount > 0 ? mapProvisionJobRow(res.rows[0]) : null;
+  }
+
+  /**
+   * Enqueue a provisioning run idempotently per slug. The partial unique index
+   * `cp_provision_jobs_active_slug_idx` guarantees that even simultaneous
+   * inserts in separate processes produce at most ONE active (queued/running)
+   * job per slug; the loser returns `{ existing }`.
+   */
+  async function enqueueProvisionJob({ job, input = null }) {
+    if (!job || !job.id || !job.slug) throw new Error('provision job id and slug are required');
+    const slug = String(job.slug).trim().toLowerCase();
+    const maxAttempts = Math.max(1, Math.floor(Number(job.maxAttempts) || 3));
+    const runAfter = Number(job.runAfter) || 0;
+    const inserted = await pool.query(
+      `INSERT INTO cp_provision_jobs
+         (id, slug, status, attempts, max_attempts, run_after, lease_until, input, created_at)
+       VALUES ($1, $2, 'queued', 0, $3, $4, 0, $5::jsonb, COALESCE($6::timestamptz, now()))
+       ON CONFLICT DO NOTHING
+       RETURNING id`,
+      [String(job.id), slug, maxAttempts, runAfter, JSON.stringify(input ?? null), toIsoOrNull(job.createdAt)],
+    );
+    if (inserted.rowCount > 0) {
+      return { job: await getProvisionJob(job.id) };
+    }
+    const existing = await findActiveProvisionJobBySlug(slug);
+    if (existing) return { existing };
+    // Conflict was on a non-active id (caller bug) — surface explicitly.
+    throw new Error(`provision job already exists: ${job.id}`);
+  }
+
+  async function getProvisionJob(jobId) {
+    if (!jobId) return null;
+    const res = await pool.query('SELECT * FROM cp_provision_jobs WHERE id = $1', [String(jobId)]);
+    return res.rowCount > 0 ? mapProvisionJobRow(res.rows[0]) : null;
+  }
+
+  /**
+   * Claim the oldest ready provisioning job atomically (`FOR UPDATE SKIP LOCKED`),
+   * including crash recovery for `running` jobs whose lease has expired.
+   * `attempts` is incremented on every claim (including the first).
+   */
+  async function claimNextProvisionJob({ now = Date.now(), leaseMs = 15 * 60 * 1000 } = {}) {
+    const leaseEnd = Number(now) + Math.max(1000, Number(leaseMs) || 15 * 60 * 1000);
+    const res = await pool.query(
+      `UPDATE cp_provision_jobs SET
+         status = 'running',
+         attempts = cp_provision_jobs.attempts + 1,
+         started_at = COALESCE(cp_provision_jobs.started_at, $1::timestamptz),
+         lease_until = $2
+       WHERE id = (
+         SELECT id FROM cp_provision_jobs
+         WHERE (status = 'queued' AND run_after <= $3)
+            OR (status = 'running' AND lease_until > 0 AND lease_until < $3)
+         ORDER BY created_at ASC, id ASC
+         FOR UPDATE SKIP LOCKED
+         LIMIT 1
+       )
+       RETURNING *`,
+      [toIsoOrNull(now), leaseEnd, Number(now) || Date.now()],
+    );
+    if (res.rowCount === 0) return null;
+    return { ...mapProvisionJobRow(res.rows[0]), payload: res.rows[0].input ?? null };
+  }
+
+  async function requeueProvisionJob(jobId, { runAfter = 0, error = null } = {}) {
+    const res = await pool.query(
+      `UPDATE cp_provision_jobs
+       SET status = 'queued', run_after = $2, lease_until = 0, error = $3
+       WHERE id = $1 AND status = 'running'
+       RETURNING *`,
+      [String(jobId || ''), Number(runAfter) || 0, error === null || error === undefined ? null : String(error)],
+    );
+    return res.rowCount > 0 ? mapProvisionJobRow(res.rows[0]) : null;
+  }
+
+  async function completeProvisionJob(jobId, { status, result = null, error = null, finishedAt = Date.now() } = {}) {
+    if (status !== 'completed' && status !== 'failed') {
+      throw new Error(`invalid provision job terminal status: ${status}`);
+    }
+    const res = await pool.query(
+      `UPDATE cp_provision_jobs
+       SET status = $2, result = $3::jsonb, error = $4, finished_at = $5, lease_until = 0,
+           input = CASE WHEN input IS NULL THEN NULL ELSE input - 'adminPassword' END
+       WHERE id = $1 AND status = 'running'
+       RETURNING *`,
+      [String(jobId || ''), status, JSON.stringify(result ?? null), error === null || error === undefined ? null : String(error), toIsoOrNull(finishedAt)],
+    );
+    return res.rowCount > 0 ? mapProvisionJobRow(res.rows[0]) : null;
+  }
+
+  async function listProvisionJobs({ limit = 50 } = {}) {
+    const n = Math.min(500, Math.max(1, Math.floor(Number(limit) || 50)));
+    const res = await pool.query('SELECT * FROM cp_provision_jobs ORDER BY created_at DESC, id DESC LIMIT $1', [n]);
+    return res.rows.map(mapProvisionJobRow);
+  }
+
   async function inspect() {
-    const [tenantsRes, walletsRes, reservationsRes, usageRes, jobsRes] = await Promise.all([
+    const [tenantsRes, walletsRes, reservationsRes, usageRes, jobsRes, provRes] = await Promise.all([
       pool.query('SELECT id, data FROM cp_tenants'),
       pool.query('SELECT tenant_id, allowance_usd, used_usd, reserved_usd, period_end FROM cp_wallets'),
       pool.query('SELECT request_id, reservation_id, tenant_id, amount_usd, status, result FROM cp_reservations'),
       pool.query('SELECT count(*)::int AS n FROM cp_usage_events'),
       pool.query('SELECT * FROM cp_jobs'),
+      pool.query('SELECT * FROM cp_provision_jobs'),
     ]);
     return {
       wallets: Object.fromEntries(walletsRes.rows.map((r) => [r.tenant_id, mapWalletRow(r)])),
@@ -815,6 +1083,7 @@ export function createPgStore({ pool } = {}) {
       }])),
       usageEvents: usageRes.rows[0] ? usageRes.rows[0].n : 0,
       jobs: Object.fromEntries(jobsRes.rows.map((r) => [r.id, mapJobRow(r)])),
+      provisionJobs: Object.fromEntries(provRes.rows.map((r) => [r.id, mapProvisionJobRow(r)])),
       tenants: Object.fromEntries(tenantsRes.rows.map((r) => [r.id, r.data])),
     };
   }
@@ -822,6 +1091,7 @@ export function createPgStore({ pool } = {}) {
   return {
     kind: 'postgres',
     getTenant,
+    listTenants,
     findTenantBySlug,
     findTenantByDomain,
     registerTenant,
@@ -838,6 +1108,13 @@ export function createPgStore({ pool } = {}) {
     getJob,
     claimNextJob,
     completeJob,
+    enqueueProvisionJob,
+    getProvisionJob,
+    findActiveProvisionJobBySlug,
+    claimNextProvisionJob,
+    requeueProvisionJob,
+    completeProvisionJob,
+    listProvisionJobs,
     inspect,
   };
 }

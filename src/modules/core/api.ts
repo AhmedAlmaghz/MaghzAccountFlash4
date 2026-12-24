@@ -3,6 +3,7 @@ import { safeUserId } from '@/core/utils/userIdValidator';
 import { validateInput, companyIdSchema } from '@/core/utils/validation';
 import { mapRows } from '@/core/utils/mapPgRow';
 import { invalidateSettingsCache } from '@/core/utils/useSettings';
+import { translate } from '@/core/i18n/translate';
 import type { Company, Currency, VatSetting, Branch, Setting } from './types';
 
 // Typed RPC bridge for settings (Phase 4 slice 6). When the Electron IPC
@@ -198,6 +199,9 @@ export const coreApi = {
     );
     if (result.success && result.rows?.[0]) {
       return { success: true, id: result.rows[0].id };
+    }
+    if (result.errorCode === 'plan-limit-reached') {
+      return { success: false, error: translate('managed.limits.branchesReached') };
     }
     return { success: false, error: result.error };
   },

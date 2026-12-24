@@ -5536,6 +5536,7 @@
       "usageDesc": "Limits applied to your plan",
       "users": "Users",
       "companies": "Companies",
+      "branches": "Branches",
       "maxTokens": "Max tokens per request",
       "data": "Data & backups",
       "dataDesc": "Your database is fully managed — you can export a backup at any time.",
@@ -5561,6 +5562,7 @@
       "estimateNote": "Your plan allows up to {{minutes}} minute(s) per job",
       "estInvalid": "Enter a duration between 1 and {{max}} minutes",
       "payloadLabel": "Extra payload (optional JSON)",
+        "insertExample": "Insert example",
       "payloadInvalid": "Extra payload must be a valid JSON object",
       "submit": "Run job",
       "submitted": "Job submitted ({{id}}) and will start shortly",
@@ -5624,7 +5626,8 @@
     },
     "limits": {
       "usersReached": "You have reached the user limit of your current plan. Upgrade from the Hosting & Plan page.",
-      "companiesReached": "You have reached the company limit of your current plan. Upgrade from the Hosting & Plan page."
+      "companiesReached": "You have reached the company limit of your current plan. Upgrade from the Hosting & Plan page.",
+      "branchesReached": "You have reached the branch limit of your current plan. Upgrade from the Hosting & Plan page."
     }
   }
 }

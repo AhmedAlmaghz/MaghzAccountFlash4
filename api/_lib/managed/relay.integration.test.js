@@ -305,6 +305,34 @@ describeDb('managed relay — integration (real PostgreSQL)', () => {
     tenantCtx.limits = { users: 10, companies: 2, maxTokensPerRequest: 4096 };
   });
 
+  it('the branches plan limit is enforced on INSERT INTO branches', async () => {
+    await pool.query('CREATE TABLE IF NOT EXISTS branches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), company_id uuid, name text, code text, is_active boolean DEFAULT true)');
+    const before = await pool.query('SELECT count(*)::int AS n FROM branches');
+    const baseN = Number(before.rows[0].n);
+    tenantCtx.limits = { users: 10, companies: 2, branches: baseN + 1, maxTokensPerRequest: 4096 };
+    const insertBranch = 'INSERT INTO branches (company_id, name, code, is_active) VALUES ($1, $2, $3, true)';
+    const first = await call({
+      action: 'query',
+      token: loginToken,
+      sql: insertBranch,
+      params: [companyId, 'فرع إضافي', `B${baseN + 1}`],
+    });
+    expect(first.status).toBe(200);
+    expect(first.body.success).toBe(true);
+
+    const blocked = await call({
+      action: 'transaction',
+      token: loginToken,
+      queries: [{ sql: insertBranch, params: [companyId, 'فرع فوق الحد', `B${baseN + 2}`] }],
+    });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body).toMatchObject({ code: 'plan-limit-reached', limit: 'branches', max: baseN + 1, current: baseN + 1 });
+
+    const after = await pool.query('SELECT count(*)::int AS n FROM branches');
+    expect(Number(after.rows[0].n)).toBe(baseN + 1);
+    tenantCtx.limits = { users: 10, companies: 2, maxTokensPerRequest: 4096 };
+  });
+
   it('the companies plan limit is enforced on INSERT INTO companies', async () => {
     tenantCtx.limits = { users: 10, companies: 1, maxTokensPerRequest: 4096 };
     const insertCompany = 'INSERT INTO companies (name) SELECT $1 WHERE EXISTS (SELECT 1 FROM companies WHERE id = $2)';

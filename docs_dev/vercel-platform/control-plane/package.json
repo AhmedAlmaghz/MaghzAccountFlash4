@@ -1,0 +1,19 @@
+{
+  "name": "maghz-control-plane",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone control-plane service for Maghz managed hosting (multi-tenant Vercel + Neon provisioning, AI wallet, Vercel Sandbox jobs, operator console).",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "smoke:sandbox": "node smoke-sandbox.mjs"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "dependencies": {
+    "@vercel/sandbox": "^5.4.1",
+    "pg": "^8.21.0"
+  }
+}
