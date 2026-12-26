@@ -6,7 +6,7 @@ slug: "en/16-multicurrency/02-fx-revaluation"
 group: "Multi-Currency"
 language: "en"
 created: 2026-09-20
-version: "1.15.0"
+version: "1.16.0"
 author: "Ahmed Almaghz"
 ---
 
