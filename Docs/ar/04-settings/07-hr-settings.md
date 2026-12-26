@@ -6,7 +6,7 @@ slug: "ar/04-settings/07-hr-settings"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "1.16.0"
+version: "1.16.1"
 author: "Ahmed Almaghz"
 ---
 
