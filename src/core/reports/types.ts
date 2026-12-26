@@ -75,6 +75,14 @@ export interface ReportTotals {
   values: Record<string, number | string>;
 }
 
+/** Embedded raster image (e.g. a chart snapshot) rendered before the table. */
+export interface ReportImage {
+  /** PNG/JPEG data URL — the HTML renderer embeds it verbatim. */
+  dataUrl: string;
+  /** Optional caption under the image. */
+  caption?: string;
+}
+
 export interface ReportSpec {
   columns: ReportColumnDef[];
   rows: object[];
@@ -85,4 +93,16 @@ export interface ReportSpec {
   totals?: ReportTotals;
   /** Landscape orientation for PDF. */
   landscape?: boolean;
+  /**
+   * Optional executive-summary bullets (KPIs / key findings) rendered
+   * directly under the meta band — chat replies and dashboards use this to
+   * print the findings with the numbers, not just the raw table.
+   */
+  summaryLines?: string[];
+  /**
+   * Optional chart images (PNG data URLs) rendered between the summary and
+   * the table. Both universal PDF paths (Electron printToPDF, browser print
+   * iframe) render the branded HTML, so images print/export everywhere.
+   */
+  images?: ReportImage[];
 }

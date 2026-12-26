@@ -49,8 +49,11 @@ describe('AI tools contract gate (CI)', () => {
   // count drift 286 → 289 → 295 while AI_OVERVIEW.md still said 286 and the
   // user guide said 249. Adding a tool now forces a deliberate bump here and
   // a matching doc edit.
-  it('registry size is pinned at 295 (bump deliberately with the docs)', () => {
-    expect(tools.length).toBe(295);
+  // 2026-12-26: +2 — analytics.compare (period-over-period) and
+  // analytics.multi_query (parallel multi-section reports) for complex
+  // intertwined report requests.
+  it('registry size is pinned at 297 (bump deliberately with the docs)', () => {
+    expect(tools.length).toBe(297);
   });
 
   // ── Phase-0: every ledger-posting tool declares postsLedger ────────────

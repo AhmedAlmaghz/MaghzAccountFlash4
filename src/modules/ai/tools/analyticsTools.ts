@@ -43,7 +43,7 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-function parseSpec(args: Record<string, unknown>, limitCap = 200): AnalyticsQuerySpec {
+export function parseSpec(args: Record<string, unknown>, limitCap = 200): AnalyticsQuerySpec {
   const view = String(args.view ?? '');
   const measuresRaw = Array.isArray(args.measures) ? args.measures : [];
   const measures = measuresRaw
@@ -80,7 +80,7 @@ function parseSpec(args: Record<string, unknown>, limitCap = 200): AnalyticsQuer
   };
 }
 
-async function runSpec(spec: AnalyticsQuerySpec, ctx: { companyId: string; userId: string }) {
+export async function runAnalyticsSpec(spec: AnalyticsQuerySpec, ctx: { companyId: string; userId: string }) {
   const entry = getAnalyticsView(spec.view);
   if (!entry) return { error: `منظر غير معروف: ${spec.view}. استخدم analytics.list_views لاكتشاف المناظر.` };
   if (!hasPerm(entry.permission)) return { error: `ليست لديك صلاحية عرض منظر ${entry.name} (${entry.permission})` };
@@ -104,6 +104,49 @@ async function runSpec(spec: AnalyticsQuerySpec, ctx: { companyId: string; userI
   } catch (e) {
     return { error: e instanceof Error ? e.message : 'فشل تنفيذ الاستعلام التحليلي' };
   }
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Shift an ISO date by whole days (UTC noon avoids DST edge cases). */
+function shiftIsoDate(iso: string, deltaDays: number): string | null {
+  if (!ISO_DATE_RE.test(iso)) return null;
+  const d = new Date(`${iso}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function daySpan(fromIso: string, toIso: string): number | null {
+  const a = Date.parse(`${fromIso}T12:00:00Z`);
+  const b = Date.parse(`${toIso}T12:00:00Z`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86_400_000) + 1;
+}
+
+interface ComparePeriods {
+  aFrom: string | null; aTo: string | null;
+  bFrom: string | null; bTo: string | null;
+}
+
+/**
+ * Resolve the two comparison windows: explicit periodA/periodB win; else the
+ * primary fromDate/toDate plus the equal-length window right before it.
+ */
+function resolveComparePeriods(args: Record<string, unknown>): ComparePeriods {
+  const str = (k: string) => (typeof args[k] === 'string' && ISO_DATE_RE.test(args[k] as string) ? (args[k] as string) : null);
+  const aFrom = str('fromA') ?? str('fromDate');
+  const aTo = str('toA') ?? str('toDate');
+  let bFrom = str('fromB');
+  let bTo = str('toB');
+  if ((!bFrom || !bTo) && aFrom && aTo) {
+    const span = daySpan(aFrom, aTo);
+    if (span && span > 0) {
+      bTo = shiftIsoDate(aFrom, -1);
+      bFrom = bTo ? shiftIsoDate(bTo, -(span - 1)) : null;
+    }
+  }
+  return { aFrom, aTo, bFrom, bTo };
 }
 
 export const analyticsTools: ToolDefinition[] = [
@@ -176,7 +219,149 @@ export const analyticsTools: ToolDefinition[] = [
         limit: { type: 'number' },
       }, required: ['view'],
     },
-    execute: async (args, ctx) => runSpec(parseSpec(args), ctx),
+    execute: async (args, ctx) => runAnalyticsSpec(parseSpec(args), ctx),
+  },
+  {
+    name: 'analytics.compare',
+    labelAr: 'مقارنة فترتين',
+    descriptionAr: 'ينفّذ نفس الاستعلام التحليلي على فترتين ويعيد صفوفاً مدمجة لكل مجموعة (groupBy) مع قيم الفترتين والتغير %: الحقول <measure>_a للحالية و<measure>_b للسابقة و<measure>_deltaPct لنسبة التغير. حدّد fromDate/toDate للفترة الحالية فيُحسب السابق تلقائياً بنفس الطول، أو حدّد fromA/toA وfromB/toB صراحة. الأفضل للأسئلة مثل "قارن مبيعات هذا الشهر بالشهر الماضي حسب العميل". بلا groupBy يقارن إجمالياً واحداً.',
+    permission: 'reports.view',
+    dangerLevel: 'read',
+    route: '/reports/analytics-explorer',
+    parameters: {
+      type: 'object', properties: {
+        view: { type: 'string' },
+        columns: { type: 'array', items: { type: 'string' } },
+        groupBy: { type: 'array', items: { type: 'string' } },
+        measures: { type: 'array', items: { type: 'object', properties: { column: { type: 'string' }, agg: { type: 'string', enum: ['sum', 'avg', 'count', 'min', 'max'] } } } },
+        filters: { type: 'array', items: { type: 'object', properties: { column: { type: 'string' }, op: { type: 'string', enum: OPS }, value: {} } } },
+        fromDate: { type: 'string' }, toDate: { type: 'string' },
+        fromA: { type: 'string' }, toA: { type: 'string' },
+        fromB: { type: 'string' }, toB: { type: 'string' },
+        limit: { type: 'number' },
+      }, required: ['view'],
+    },
+    execute: async (args, ctx) => {
+      const periods = resolveComparePeriods(args);
+      if (!periods.aFrom || !periods.aTo || !periods.bFrom || !periods.bTo) {
+        return { error: 'حدّد فترة المقارنة: fromDate/toDate (YYYY-MM-DD) للفترة الحالية — تُحسب السابقة تلقائياً بنفس الطول — أو fromA/toA وfromB/toB معاً.' };
+      }
+      const base = parseSpec(args);
+      const groupBy = base.groupBy ?? [];
+      const measures = base.measures ?? [];
+      const runPeriod = (from: string, to: string) =>
+        runAnalyticsSpec({ ...base, dateFrom: from, dateTo: to }, ctx);
+      const [resA, resB] = await Promise.all([runPeriod(periods.aFrom, periods.aTo), runPeriod(periods.bFrom, periods.bTo)]);
+      if ('error' in resA && resA.error) return resA;
+      if ('error' in resB && resB.error) return resB;
+      const rowsA = (('rows' in resA ? resA.rows : []) ?? []) as Array<Record<string, unknown>>;
+      const rowsB = (('rows' in resB ? resB.rows : []) ?? []) as Array<Record<string, unknown>>;
+      const keyOf = (row: Record<string, unknown>) => groupBy.map((g) => String(row[g] ?? '')).join('\u0001');
+      const merged = new Map<string, Record<string, unknown>>();
+      const ensure = (row: Record<string, unknown>) => {
+        const k = keyOf(row);
+        let out = merged.get(k);
+        if (!out) {
+          out = {};
+          for (const g of groupBy) out[g] = row[g] ?? null;
+          merged.set(k, out);
+        }
+        return out;
+      };
+      const num = (row: Record<string, unknown>, col: string) => {
+        const n = Number(row[col]);
+        return Number.isFinite(n) ? n : 0;
+      };
+      for (const m of measures) {
+        for (const row of rowsA) ensure(row)[`${m.column}_a`] = num(row, m.column);
+        for (const row of rowsB) ensure(row)[`${m.column}_b`] = num(row, m.column);
+      }
+      if (measures.length === 0) {
+        // No measures: plain rows of A annotated with B presence by group.
+        for (const row of rowsA) ensure(row);
+        for (const row of rowsB) ensure(row);
+      }
+      const rows = [...merged.values()].map((row) => {
+        const out: Record<string, unknown> = { ...row };
+        for (const m of measures) {
+          const a = typeof row[`${m.column}_a`] === 'number' ? (row[`${m.column}_a`] as number) : 0;
+          const b = typeof row[`${m.column}_b`] === 'number' ? (row[`${m.column}_b`] as number) : 0;
+          out[`${m.column}_a`] = a;
+          out[`${m.column}_b`] = b;
+          out[`${m.column}_deltaPct`] = b === 0 ? null : Math.round(((a - b) / Math.abs(b)) * 1000) / 10;
+        }
+        return out;
+      });
+      // Stable, useful order: biggest absolute current value first.
+      const firstMeasure = measures[0]?.column;
+      if (firstMeasure) {
+        rows.sort((x, y) => Math.abs(Number(y[`${firstMeasure}_a`] ?? 0)) - Math.abs(Number(x[`${firstMeasure}_a`] ?? 0)));
+      }
+      return {
+        view: (('view' in resA ? resA.view : undefined) as string | undefined) ?? base.view,
+        periodA: { from: periods.aFrom, to: periods.aTo },
+        periodB: { from: periods.bFrom, to: periods.bTo },
+        groupBy,
+        measures: measures.map((m) => ({ column: m.column, agg: m.agg })),
+        count: rows.length,
+        rows,
+      };
+    },
+  },
+  {
+    name: 'analytics.multi_query',
+    labelAr: 'تقرير متعدد الأقسام',
+    descriptionAr: 'ينفّذ حتى 6 استعلامات تحليلية متوازية في استدعاء واحد ويعيد أقساماً مسمّاة — للتقارير المعقدة والمتداخلة (مثلاً: ملخص مبيعات + أفضل العملاء + أعمار الذمم + مخزون راكد في تقرير واحد). كل قسم بنفس شكل analytics.query (rows/count/totals) مع label اختياري. فشل قسم لا يُفشل الباقي (يظهر error داخله). هذا هو طريق التقرير المركّب بدل استدعاءات متسلسلة بطيئة.',
+    permission: 'reports.view',
+    dangerLevel: 'read',
+    route: '/reports/analytics-explorer',
+    parameters: {
+      type: 'object', properties: {
+        queries: {
+          type: 'array',
+          items: {
+            type: 'object', properties: {
+              label: { type: 'string' },
+              view: { type: 'string' },
+              columns: { type: 'array', items: { type: 'string' } },
+              groupBy: { type: 'array', items: { type: 'string' } },
+              measures: { type: 'array', items: { type: 'object', properties: { column: { type: 'string' }, agg: { type: 'string', enum: ['sum', 'avg', 'count', 'min', 'max'] } } } },
+              filters: { type: 'array', items: { type: 'object', properties: { column: { type: 'string' }, op: { type: 'string', enum: OPS }, value: {} } } },
+              fromDate: { type: 'string' }, toDate: { type: 'string' },
+              sort: { type: 'object', properties: { column: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } } },
+              limit: { type: 'number' },
+            }, required: ['view'],
+          },
+        },
+      }, required: ['queries'],
+    },
+    execute: async (args, ctx) => {
+      const queriesRaw = Array.isArray(args.queries) ? args.queries : [];
+      const queries = queriesRaw.filter(
+        (q): q is Record<string, unknown> => typeof q === 'object' && q !== null,
+      ).slice(0, 6);
+      if (queries.length === 0) return { error: 'مرّر queries: مصفوفة من 1 إلى 6 استعلامات، كل منها بالشكل نفسه لأداة analytics.query.' };
+      const sections = await Promise.all(queries.map(async (q, idx) => {
+        const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : `قسم ${idx + 1}`;
+        try {
+          const res = await runAnalyticsSpec(parseSpec(q), ctx);
+          if (!('rows' in res)) {
+            return { label, view: String(q.view ?? ''), error: 'error' in res ? res.error : 'فشل القسم', rows: [] };
+          }
+          return {
+            label,
+            view: res.view as string,
+            count: res.count as number,
+            totals: res.totals,
+            columns: res.columns,
+            rows: res.rows,
+          };
+        } catch (e) {
+          return { label, view: String(q.view ?? ''), error: e instanceof Error ? e.message : 'فشل القسم', rows: [] };
+        }
+      }));
+      return { sections, count: sections.length };
+    },
   },
   {
     name: 'analytics.run_saved_query',
@@ -201,7 +386,7 @@ export const analyticsTools: ToolDefinition[] = [
         if (!found) return { error: 'الاستعلام المحفوظ غير موجود أو غير مشارك معك. اعرض قائمة المحفوظات من شاشة المستكشف التحليلي.' };
         const touched = await touchSavedQuery(ctx.companyId, ctx.userId, found.id);
         const spec: AnalyticsQuerySpec = { ...touched.spec, page: 1, pageSize: Math.min(200, Math.max(5, touched.spec.pageSize ?? 50)) };
-        const out = await runSpec(spec, ctx);
+        const out = await runAnalyticsSpec(spec, ctx);
         return { ...out, savedQuery: { id: found.id, name: found.name, view: found.viewName, runCount: touched.runCount + 1 } };
       } catch (e) {
         return { error: e instanceof Error ? e.message : 'فشل تشغيل الاستعلام المحفوظ' };

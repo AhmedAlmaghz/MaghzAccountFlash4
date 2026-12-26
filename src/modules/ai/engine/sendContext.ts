@@ -57,8 +57,11 @@ export function assembleSendContext(args: {
   }
 
   // Planner slots: extracted lines/date/cash hint for the first write.
+  // The report-read directive rides ONLY in the model context — surfacing
+  // the full plan as a UI bubble on every report request was pure noise
+  // (the card itself is the visible output).
   const slotsHint = renderPlannedSlots(planned);
-  if (slotsHint) {
+  if (slotsHint && planned.plan === 'single-write') {
     correctionMsg = correctionMsg ? `${correctionMsg}\n\n${slotsHint}` : slotsHint;
   }
 

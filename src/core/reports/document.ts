@@ -122,6 +122,12 @@ export function buildReportHtml(spec: ReportSpec): string {
   .report-title { font-size: 20px; font-weight: 800; margin: 0 0 4px; color: var(--accent); }
   .report-sub { font-size: 12px; color: #64748b; }
   .meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: #475569; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 14px; margin-bottom: 18px; }
+  .summary { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 14px; margin-bottom: 18px; font-size: 13px; }
+  .summary ul { margin: 0; padding-inline-start: 18px; }
+  .summary li { margin: 3px 0; }
+  .chart-img { margin: 0 0 18px; }
+  .chart-img img { width: 100%; max-height: 340px; object-fit: contain; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; }
+  .chart-img figcaption { font-size: 12px; color: #64748b; text-align: center; margin-top: 6px; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   thead th { background: var(--accent); color: #fff; padding: 10px 12px; font-weight: 700; white-space: nowrap; }
   thead th:first-child { border-start-start-radius: 10px; }
@@ -151,6 +157,8 @@ export function buildReportHtml(spec: ReportSpec): string {
     <div class="title-block"><p class="report-title">${escapeHtml(spec.meta.title)}</p>${spec.meta.subtitle ? `<div class="report-sub">${escapeHtml(spec.meta.subtitle)}</div>` : ''}</div>
   </div>
   ${spec.meta.periodLabel ? `<div class="meta"><span>${escapeHtml(spec.meta.periodLabel)}</span></div>` : ''}
+  ${spec.summaryLines && spec.summaryLines.length > 0 ? `<div class="summary"><ul>${spec.summaryLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}</ul></div>` : ''}
+  ${(spec.images ?? []).filter((im) => typeof im.dataUrl === 'string' && im.dataUrl.startsWith('data:image/')).map((im) => `<figure class="chart-img"><img src="${im.dataUrl}" alt="" />${im.caption ? `<figcaption>${escapeHtml(im.caption)}</figcaption>` : ''}</figure>`).join('')}
   <table>
     <thead><tr>${headCells}</tr></thead>
     <tbody>${bodyRows}${emptyRow}</tbody>

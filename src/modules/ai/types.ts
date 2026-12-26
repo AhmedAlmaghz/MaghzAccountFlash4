@@ -314,6 +314,46 @@ export type ToolCallStatus =
   | 'error'
   | 'rejected';
 
+/**
+ * Structured report payload attached to a successful read-tool card so the
+ * chat renders a real table + chart (and per-reply print/PDF/Excel) instead
+ * of a truncated text table. Derived deterministically from the tool result
+ * by engine/reportData.ts — never model-authored, so numbers cannot drift.
+ * Persisted inside the tool_call JSONB (bounded: ≤200 rows, ≤8 columns).
+ */
+export type ChatChartType = 'bar' | 'line' | 'area' | 'pie';
+
+export interface ChatChartSpec {
+  type: ChatChartType;
+  title: string;
+  /** Row key used for category axis / slice labels. */
+  categoryKey: string;
+  /** Arabic label for the category axis. */
+  categoryLabel: string;
+  series: Array<{ key: string; label: string }>;
+}
+
+export interface ChatReportColumn {
+  key: string;
+  label: string;
+  /** 'money' | 'number' | 'quantity' | 'percent' | 'date' | 'text' (report format vocabulary). */
+  format?: string;
+}
+
+export interface ChatReportData {
+  title: string;
+  columns: ChatReportColumn[];
+  rows: Record<string, unknown>[];
+  /** KPI summary lines derived from scalar stats on the same payload. */
+  summary?: string[];
+  /** Column totals (numeric columns) for a totals footer row. */
+  totals?: { label: string; values: Record<string, number> };
+  chart?: ChatChartSpec;
+  /** True when rows were capped for persistence (full count in summary). */
+  truncated?: boolean;
+  totalAvailable?: number;
+}
+
 export interface PendingToolCall {
   callId: string;
   toolName: string;
@@ -332,6 +372,12 @@ export interface PendingToolCall {
    * MessageBubble renders a live BatchProgressCard whenever present.
    */
   batchId?: string;
+  /**
+   * Structured report for read tools (tables/charts/KPIs) — rendered by
+   * ChatReportCard with per-reply print/PDF/Excel. Absent for writes and
+   * non-tabular results. See engine/reportData.ts.
+   */
+  report?: ChatReportData;
 }
 
 export type ChatMessageKind = 'text' | 'tool' | 'error';

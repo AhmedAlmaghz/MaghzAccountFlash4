@@ -93,6 +93,9 @@ function snapshotFingerprint(sessionId: string | null, messages: ChatMessage[]):
         dangerLevel: m.toolCall.dangerLevel,
         resultSummary: m.toolCall.resultSummary ?? null,
         batchId: m.toolCall.batchId ?? null,
+        // Structured report payload (table/chart) — title+size marker is
+        // enough: the payload is immutable once attached at tool success.
+        report: m.toolCall.report ? `${m.toolCall.report.title}:${m.toolCall.report.rows.length}` : null,
       }
       : null,
     attachments: m.attachments ?? null,

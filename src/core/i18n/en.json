@@ -633,6 +633,16 @@
       "speak": "Read aloud",
       "stopSpeaking": "Stop reading"
     },
+    "report": {
+      "print": "Print this reply",
+      "exportPdf": "Export PDF",
+      "exportExcel": "Export Excel",
+      "rowsCount": "{{count}} rows",
+      "showAll": "Show all rows ({{count}})",
+      "showLess": "Show less",
+      "truncatedNote": "Showing first {{shown}} of {{total}} rows — ask for a larger limit to see the rest",
+      "chartLoading": "Drawing chart…"
+    },
     "sessions": {
       "title": "Conversation History",
       "empty": "No previous conversations",

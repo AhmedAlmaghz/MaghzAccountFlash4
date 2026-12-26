@@ -24,6 +24,7 @@
 import { executeToolCall, resolveTool } from './toolExecutor';
 import { readAttemptKey, writeAttemptKey, WRITE_RETRY_LIMIT, withBadge } from './confirmations';
 import { compactToolResultForLlm, summarizeResult } from './resultCards';
+import { deriveReportData } from './reportData';
 import { renderErrorGuidance } from './errorTaxonomy';
 import { discoveredToolNamesFromResult } from '../tools/navigationTools';
 import { checkJevPostingTool, isPostingGuardBlocked, postingBadge } from '../jev/jevPostingGuard';
@@ -262,6 +263,10 @@ export async function runToolCallsStage(
         status: (outcome?.ok || isReplay) ? 'success' : 'error',
         dangerLevel: 'read',
         resultSummary: summary,
+        // Structured report payload (table + chart + per-reply print/PDF):
+        // derived deterministically from the raw result so the card can
+        // render real data instead of the truncated text summary.
+        ...(outcome?.ok ? { report: deriveReportData(tc.name, outcome.result) ?? undefined } : {}),
       },
     });
 

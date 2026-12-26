@@ -46,6 +46,7 @@ export type PlannedIntent =
   | 'crm.lead'
   | 'hr.employee'
   | 'inventory.product'
+  | 'report.read'
   | 'generic';
 
 export interface MissingField {
@@ -65,6 +66,29 @@ export interface PlannedJournalLeg {
   accountText: string;
   debit?: number;
   credit?: number;
+}
+
+/**
+ * Deterministic report-read plan (2026-12-26): reports used to fall through
+ * to 'generic' (model-driven, unbounded questions). A report read now gets
+ * ONE computed plan — period with a safe default (current month), optional
+ * previous-period comparison, grouping hint, chart/export flags — and the
+ * engine renders it as a binding "execute now, ask nothing" directive.
+ */
+export interface PlannedReportPeriod {
+  fromDate: string;
+  toDate: string;
+  labelAr: string;
+  /** True when the user named no period and the current-month default was applied. */
+  assumed: boolean;
+}
+
+export interface PlannedReport {
+  period: PlannedReportPeriod;
+  compareWithPrevious: boolean;
+  chartRequested: boolean;
+  exportRequested: 'print' | 'pdf' | 'excel' | null;
+  groupByHint: string | null;
 }
 
 export interface PlannedRequest {
@@ -90,12 +114,14 @@ export interface PlannedRequest {
   entityRequests: EntityRequest[];
   /** Plan-time gaps (resolution gaps are added by the caller afterwards). */
   missing: MissingField[];
-  /** 'single-write' → proceed to entityService; 'ask' → one clarifying question; 'generic' → model-driven. */
-  plan: 'single-write' | 'ask' | 'generic';
+  /** 'single-write' → proceed to entityService; 'ask' → one clarifying question; 'generic' → model-driven; 'report-read' → execute a report now with computed defaults. */
+  plan: 'single-write' | 'ask' | 'generic' | 'report-read';
+  /** Present only for plan 'report-read'. */
+  report?: PlannedReport;
 }
 
 const INTENT_WRITE_TOOL: Record<
-  Exclude<PlannedIntent, 'generic' | 'invoice.undirected' | 'hr.operations' | 'accounting.asset' | 'tax.period' | 'settings.manage'>,
+  Exclude<PlannedIntent, 'generic' | 'invoice.undirected' | 'hr.operations' | 'accounting.asset' | 'tax.period' | 'settings.manage' | 'report.read'>,
   string
 > = {
   'sales.invoice': 'sales.create_invoice',
@@ -507,6 +533,128 @@ function needsFor(intent: PlannedIntent): EntityKind[] {
   }
 }
 
+/**
+ * Report-read verbs/nouns (normalized text). Print/export verbs (اطبع/صدّر)
+ * deliberately do NOT block a report read — "اطبع تقرير المبيعات" is a read.
+ */
+const REPORT_READ_RE = /تقرير|كشف|ملخص|اعرض|اظهر|حلل|تحليل|قارن|مقارنه|رسم|شارت|بياني|اتجاه|مؤشرات|اداء|صحه الاعمال|لوحه المؤشرات/i;
+const KPI_QUESTION_RE = /(كم|ما هو|ما هي|ما).{0,40}(مبيعات|مشتريات|ارباح|مصروفات|مخزون|ذمم|رصيد|اجمالي|مدين|دائن|مستحق)/i;
+const WHY_ANALYSIS_RE = /(لماذا|ليش|اسباب|تدهور|انخفاض|تراجع).{0,40}(ربح|مبيعات|ارباح|مصروفات|سيوله|مخزون)/i;
+/**
+ * Strong creation/posting verbs that make the turn a WRITE, never a report
+ * read. Deliberately narrow: bare دفع/صرف/قبض/حول appear inside report nouns
+ * (المدفوعات، المقبوضات، حول المبيعات) and must not block a read.
+ */
+const REPORT_BLOCK_RE = /انشئ|انشاء|اضف|اضافه|ضيف|افتح|احذف|عدل|تعديل|رحل|ترحيل|سدد|تسديد|ادفع|تحويل|اقفل|اعتمد|(^|\s)سجل(\s|$)/;
+
+const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
+const atNoon = (y: number, m: number, day: number) => new Date(Date.UTC(y, m - 1, day, 12));
+
+/**
+ * Resolve the report period from the user's words with safe defaults.
+ * Pure except the calendar "today" (injectable via `now` for tests).
+ * Default when unnamed: current month to date — stated as an assumption,
+ * never a reason to ask.
+ */
+export function extractReportPeriod(norm: string, text: string, now: Date = new Date()): PlannedReportPeriod {
+  const today = atNoon(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const mk = (from: Date, to: Date, labelAr: string, assumed = false): PlannedReportPeriod => ({
+    fromDate: isoDate(from),
+    toDate: isoDate(to),
+    labelAr,
+    assumed,
+  });
+
+  // Explicit range "من 2026-01-01 إلى 2026-03-31" (Latin or Arabic digits).
+  const latin = toLatinDigits(text);
+  const dateMatches = [...latin.matchAll(/\d{4}-\d{2}-\d{2}/g)].map((m) => m[0]);
+  if (dateMatches.length >= 2 && /من|الي|إلى|الى/.test(norm)) {
+    return mk(atNoon(...dateMatches[0].split('-').map(Number) as [number, number, number]),
+      atNoon(...dateMatches[1].split('-').map(Number) as [number, number, number]),
+      `من ${dateMatches[0]} إلى ${dateMatches[1]}`);
+  }
+
+  const lastNDays = norm.match(/اخر\s*(\d+)\s*يوم/) ?? latin.match(/اخر\s*(\d+)\s*يوم/);
+  if (lastNDays) {
+    const n = Math.min(366, Math.max(1, Number(lastNDays[1]) || 30));
+    const from = new Date(today);
+    from.setUTCDate(from.getUTCDate() - (n - 1));
+    return mk(from, today, `آخر ${n} يوماً`);
+  }
+  if (/اليوم/.test(norm)) return mk(today, today, 'اليوم');
+  if (/امس|أمس/.test(norm)) {
+    const y = new Date(today);
+    y.setUTCDate(y.getUTCDate() - 1);
+    return mk(y, y, 'أمس');
+  }
+  if (/هذا الاسبوع|الاسبوع الحالي|اسبوع/.test(norm)) {
+    const from = new Date(today);
+    from.setUTCDate(from.getUTCDate() - 6);
+    return mk(from, today, 'آخر 7 أيام');
+  }
+  // Explicit current month BEFORE previous-month: comparison sentences name
+  // both ("هذا الشهر بالماضي") and the primary period is the current one.
+  if (/هذا الشهر|الشهر الحالي|شهرنا الحالي/.test(norm)) {
+    return mk(atNoon(today.getUTCFullYear(), today.getUTCMonth() + 1, 1), today, 'الشهر الحالي');
+  }
+  if (/الشهر الماضي|الشهر السابق/.test(norm)) {
+    const from = atNoon(today.getUTCFullYear(), today.getUTCMonth() /*prev month, 1-based*/, 1);
+    const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 0, 12));
+    return mk(from, to, 'الشهر الماضي');
+  }
+  if (/هذا الربع|الربع الحالي/.test(norm)) {
+    const qMonth = Math.floor(today.getUTCMonth() / 3) * 3 + 1;
+    return mk(atNoon(today.getUTCFullYear(), qMonth, 1), today, 'الربع الحالي');
+  }
+  if (/السنه الماضيه|العام الماضي|سنه ماضيه/.test(norm)) {
+    const y = today.getUTCFullYear() - 1;
+    return mk(atNoon(y, 1, 1), atNoon(y, 12, 31), 'السنة الماضية');
+  }
+  if (/هذه السنه|السنه الحاليه|العام الحالي|سنه كامله/.test(norm)) {
+    return mk(atNoon(today.getUTCFullYear(), 1, 1), today, 'السنة الحالية');
+  }
+  // Default: current month to date (assumed — announced, never asked).
+  return mk(
+    atNoon(today.getUTCFullYear(), today.getUTCMonth() + 1, 1),
+    today,
+    'الشهر الحالي',
+    true,
+  );
+}
+
+const GROUP_BY_RE = /حسب\s+(العميل|عميل|الصنف|صنف|المنتج|منتج|الشهر|اليوم|المستودع|مستودع|الحساب|حساب|الموظف|موظف|المورد|مورد|الفرع|فرع|التصنيف|الفئه|الفئة|طريقه الدفع)/;
+
+/**
+ * Detect a report READ and compute its deterministic plan, or null when the
+ * turn is a write / general chat. `now` injectable for tests.
+ */
+export function detectReportRead(norm: string, text: string, now: Date = new Date()): PlannedReport | null {
+  if (REPORT_BLOCK_RE.test(norm)) return null;
+  const isReport =
+    REPORT_READ_RE.test(norm) || KPI_QUESTION_RE.test(norm) || WHY_ANALYSIS_RE.test(norm);
+  if (!isReport) return null;
+
+  const compareWithPrevious =
+    /قارن|مقارن|بالماضي|بالشهر الماضي|بالسنه الماضيه|الفتره السابقه|الفترة السابقة|من قبل/.test(norm);
+  const chartRequested = /رسم|شارت|بياني|منحنى|chart|graph/i.test(text);
+  const exportRequested: PlannedReport['exportRequested'] =
+    /اطبع|طباعه|طباعة|print/i.test(text)
+      ? 'print'
+      : /pdf|تصدير|صدّر|صدر|تنزيل|حمل/i.test(text)
+        ? 'pdf'
+        : /excel|اكسل|إكسل/i.test(text)
+          ? 'excel'
+          : null;
+  const groupMatch = norm.match(GROUP_BY_RE);
+  return {
+    period: extractReportPeriod(norm, text, now),
+    compareWithPrevious,
+    chartRequested,
+    exportRequested,
+    groupByHint: groupMatch ? groupMatch[1].replace(/^ال/, '') : null,
+  };
+}
+
 export function planRequest(rawText: string): PlannedRequest {
   const text = rawText?.trim() ?? '';
   const norm = normalizeArabic(text);
@@ -521,6 +669,31 @@ export function planRequest(rawText: string): PlannedRequest {
     };
   }
   const intent = detectIntent(norm);
+  // Report-read fast path (2026-12-26): a report/KPI/analysis question is a
+  // READ with computed defaults — never a write plan and never a reason to
+  // ask. This runs BEFORE the question gate below: "كم مبيعاتنا؟" used to
+  // fall to 'generic' where the model improvised (and asked and asked).
+  const report = detectReportRead(norm, text);
+  if (report) {
+    const entityRequests: EntityRequest[] = [];
+    if (/حركه|حركات/.test(norm)) {
+      entityRequests.push({ text: extractEntityQuery(text), kind: 'product' });
+    } else if (/حساب/.test(norm)) {
+      entityRequests.push({
+        text: extractEntityQuery(text),
+        kind: intent === 'purchases.invoice' ? 'supplier' : 'customer',
+      });
+    }
+    return {
+      intent: 'report.read',
+      writeTool: null,
+      slots: { quantities: [], prices: [], lines: [], journalLegs: [], date: report.period.fromDate },
+      entityRequests,
+      missing: [],
+      plan: 'report-read',
+      report,
+    };
+  }
   // Question gate: "ما رصيد العميل؟" / "بكم الكنافة؟" mention entities but
   // order nothing — planning a write (and injecting binding IDs) for a pure
   // question pushes the model toward unprompted creation. Terse verb-less
@@ -676,7 +849,8 @@ export function planRequest(rawText: string): PlannedRequest {
       intent === 'hr.operations' ||
       intent === 'accounting.asset' ||
       intent === 'tax.period' ||
-      intent === 'settings.manage'
+      intent === 'settings.manage' ||
+      intent === 'report.read'
         ? null
         : INTENT_WRITE_TOOL[intent],
     slots,
@@ -696,6 +870,32 @@ export function planRequest(rawText: string): PlannedRequest {
  * Returns null when there is nothing worth showing.
  */
 export function renderPlannedSlots(planned: PlannedRequest): string | null {
+  // Report-read directive: binding defaults computed by the planner. The
+  // model executes NOW — no clarifying question for period/status/limit —
+  // and states any applied assumption in one line. Entity ambiguity in a
+  // read resolves to the best candidate + stated assumption, never a block.
+  if (planned.plan === 'report-read' && planned.report) {
+    const r = planned.report;
+    const lines = [
+      `📊 **خطة تقرير محسومة من النظام (إلزامية — نفّذ الآن ولا تسأل أي سؤال توضيحي عن الفترة أو الحالة أو الحد):**`,
+      `- **الفترة**: من ${r.period.fromDate} إلى ${r.period.toDate} (${r.period.labelAr})${r.period.assumed ? ' — مفترضة لأن المستخدم لم يحدد فترة؛ اذكرها بسطر واحد ("الفترة: الشهر الحالي افتراضياً") واستمر' : ''} — مرّر fromDate/toDate كما هما`,
+      `- **الحالة**: posted افتراضياً (تجاهل المسودات) ما لم يطلب المستخدم غير ذلك صراحة`,
+      ...(r.groupByHint ? [`- **التجميع المطلوب**: حسب ${r.groupByHint} — groupBy في أدوات التحليلات، أو أداة التقرير التفصيلية المقابلة`] : []),
+      ...(r.compareWithPrevious
+        ? [`- **المقارنة مطلوبة**: استخدم analytics.compare بنفس المواصفة على فترتين (الحالية والسابقة بنفس الطول) واعرض التغير % لكل مجموعة`]
+        : []),
+      ...(r.chartRequested
+        ? [`- **الرسم البياني مطلوب**: بطاقة النتيجة تعرض رسماً مناسباً تلقائياً من البيانات — اطلب/سمِّ النوع إن أردت تحديداً (أعمدة/خطي/دائري) وإلا فالشكل التلقائي يكفي`]
+        : []),
+      ...(r.exportRequested
+        ? [`- **التصدير مطلوب (${r.exportRequested === 'print' ? 'طباعة' : r.exportRequested === 'pdf' ? 'PDF' : 'Excel'})**: أزرار الطباعة/PDF/Excel موجودة على بطاقة التقرير نفسها وتطبع هذا الرد تحديداً — نفّذ التقرير أولاً ثم أشر للمستخدم أن الزر جاهز على البطاقة`]
+        : []),
+      `- **الكيانات المرشحة**: إن تعددت المرشحات اختر الأعلى مطابقة واذكر افتراضك بسطر واحد ثم أكمل — السؤال يعطّل التقرير`,
+      `- للتقرير المركّب متعدد الأقسام استخدم analytics.multi_query (حتى 6 أقسام متوازية) بدل استدعاءات متسلسلة`,
+      `- صيغة الرد: ملخص تنفيذي (أرقام رئيسية + افتراضات) ← أهم 5-10 صفوف ← رؤى ← توصيات فقط إن طُلبت تحليل/استشارة`,
+    ];
+    return lines.join('\n');
+  }
   if (planned.plan !== 'single-write') return null;
   const parts: string[] = [];
   if (planned.slots.lines.length > 0) {

@@ -633,6 +633,16 @@
       "speak": "قراءة صوتية",
       "stopSpeaking": "إيقاف القراءة"
     },
+    "report": {
+      "print": "طباعة هذا الرد",
+      "exportPdf": "تصدير PDF",
+      "exportExcel": "تصدير Excel",
+      "rowsCount": "{{count}} صف",
+      "showAll": "عرض كل الصفوف ({{count}})",
+      "showLess": "عرض أقل",
+      "truncatedNote": "يُعرض أول {{shown}} من {{total}} صف — اطلب limit أكبر لعرض الباقي",
+      "chartLoading": "جارٍ رسم الرسم البياني…"
+    },
     "sessions": {
       "title": "سجل المحادثات",
       "empty": "لا توجد محادثات سابقة",
