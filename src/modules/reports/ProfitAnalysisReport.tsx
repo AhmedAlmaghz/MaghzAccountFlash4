@@ -153,6 +153,13 @@ export const ProfitAnalysisReport: React.FC = () => {
             monthlyRows: (d.monthlyRows || []) as Record<string, unknown>[],
           });
         } else {
+          // Web fallback runs raw renderer SQL: every joined tenant table
+          // is company-scoped above (je/t/a, p/si) or the Electron tenant
+          // gate rejects the statement. Fail loudly on any rejection —
+          // previously success:false results silently became zero totals.
+          const assertOk = (r: { success: boolean; error?: string }) => {
+            if (r.success === false) throw new Error(r.error || 'Failed to load profit analysis');
+          };
           const revResult = await adapter.query(
             `SELECT COALESCE(SUM(${NET_REVENUE_BASE}), 0) AS revenue,
                     COALESCE(SUM(COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS vat,
@@ -162,6 +169,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                 AND ${POSTED_SALES}`,
             [companyId, fromD, toD],
           );
+          assertOk(revResult);
           revRow = (revResult.rows?.[0] || {}) as Record<string, unknown>;
 
           const revByCurrencyResult = await adapter.query(
@@ -172,6 +180,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               GROUP BY currency_code`,
             [companyId, fromD, toD],
           );
+          assertOk(revByCurrencyResult);
           revByCurrencyRows = (revByCurrencyResult.rows || []) as Record<string, unknown>[];
 
           // Discount aggregation — stored in sales_invoices.discount_amount (line + header), posted via JE discount legs
@@ -182,6 +191,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                 AND ${POSTED_SALES}`,
             [companyId, fromD, toD],
           );
+          assertOk(discountResult);
           discountRow = (discountResult.rows?.[0] || {}) as Record<string, unknown>;
           const discountByCurrencyResult = await adapter.query(
             `SELECT currency_code, COALESCE(SUM(discount_amount), 0) AS amount
@@ -191,6 +201,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               GROUP BY currency_code`,
             [companyId, fromD, toD],
           );
+          assertOk(discountByCurrencyResult);
           discountByCurrencyRows = (discountByCurrencyResult.rows || []) as Record<string, unknown>[];
 
           // Phase 1+2: TRUE COGS = posted sale lines at frozen posting-time
@@ -205,6 +216,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                 AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL`,
             [companyId, fromD, toD],
           );
+          assertOk(cogsResult);
           cogsRow = (cogsResult.rows?.[0] || {}) as Record<string, unknown>;
 
           const cogsByCurrencyResult = await adapter.query(
@@ -216,6 +228,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               GROUP BY si.currency_code`,
             [companyId, fromD, toD],
           );
+          assertOk(cogsByCurrencyResult);
           cogsByCurrencyRows = (cogsByCurrencyResult.rows || []) as Record<string, unknown>[];
 
           const expenseMovementsResult = await adapter.query(
@@ -223,7 +236,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
                JOIN accounts a ON a.id = je.account_id
-              WHERE a.company_id = $1
+              WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
                 AND a.type = 'expense'
                 AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND t.date >= $2
@@ -232,6 +245,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               GROUP BY je.account_id`,
             [companyId, fromD, toD],
           );
+          assertOk(expenseMovementsResult);
           expenseMovementRows = (expenseMovementsResult.rows || []) as Record<string, unknown>[];
 
           // Phase 1+2: per-product revenue in base + TRUE posted cost from the
@@ -244,7 +258,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                FROM products p
                JOIN sales_invoice_lines sil ON sil.product_id = p.id
                JOIN sales_invoices si ON si.id = sil.invoice_id
-              WHERE p.company_id = $1
+              WHERE p.company_id = $1 AND si.company_id = $1
                 AND si.date >= $2
                 AND si.date <= $3
                 AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
@@ -254,6 +268,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               LIMIT 10`,
             [companyId, fromD, toD],
           );
+          assertOk(prodResult);
           prodsRaw = (prodResult.rows || []) as Record<string, unknown>[];
 
           const monthlyResult = await adapter.query(
@@ -284,7 +299,7 @@ export const ProfitAnalysisReport: React.FC = () => {
                  FROM journal_entries je
                  JOIN transactions t ON t.id = je.transaction_id
                  JOIN accounts a ON a.id = je.account_id
-                WHERE a.company_id = $1
+                WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
                   AND a.type = 'expense'
                   AND t.status = 'posted' AND t.deleted_at IS NULL
                   AND t.date >= $2
@@ -303,6 +318,7 @@ export const ProfitAnalysisReport: React.FC = () => {
               ORDER BY months.ym`,
             [companyId, fromD, toD],
           );
+          assertOk(monthlyResult);
           monthlyRows = (monthlyResult.rows || []) as Record<string, unknown>[];
         }
         return computeFromRows({ revRow, revByCurrencyRows, discountRow, discountByCurrencyRows, cogsRow, cogsByCurrencyRows, expenseMovementRows, prodsRaw, monthlyRows });

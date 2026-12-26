@@ -36,6 +36,7 @@ export const CashBoxDetailedReport: React.FC = () => {
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
 
   const [rows, setRows] = useState<CashBoxRow[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [nameFilter, setNameFilter] = useState('');
   const [activeOnly, setActiveOnly] = useState(false);
@@ -44,8 +45,12 @@ export const CashBoxDetailedReport: React.FC = () => {
   const load = useCallback(async () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const adapter = await getDbAdapter();
+      // Every joined tenant table is company-scoped (a/b/u in ON clauses,
+      // tr in the subquery): the Electron raw-SQL tenant gate rejects the
+      // whole statement otherwise and this report rendered empty.
       const result = await adapter.query(
         `SELECT cb.id, cb.name, cb.code, cb.is_active, cb.current_balance,
                 a.code AS account_code, a.name_ar AS account_name_ar,
@@ -55,22 +60,27 @@ export const CashBoxDetailedReport: React.FC = () => {
                 COALESCE(je.gl_balance, 0) AS gl_balance,
                 COALESCE(je.movement_count, 0) AS movement_count
            FROM cash_boxes cb
-           LEFT JOIN accounts a ON a.id = cb.account_id
-           LEFT JOIN branches b ON b.id = cb.branch_id
-           LEFT JOIN users u ON u.id = cb.responsible_user_id
+           LEFT JOIN accounts a ON a.id = cb.account_id AND a.company_id = $1::uuid
+           LEFT JOIN branches b ON b.id = cb.branch_id AND b.company_id = $1::uuid
+           LEFT JOIN users u ON u.id = cb.responsible_user_id AND u.company_id = $1::uuid
            LEFT JOIN (
              SELECT je.account_id,
                     SUM(je.debit) AS total_debit, SUM(je.credit) AS total_credit,
                     SUM(je.debit - je.credit) AS gl_balance, COUNT(*)::int AS movement_count
                FROM journal_entries je
                JOIN transactions tr ON tr.id = je.transaction_id
-              WHERE je.company_id = $1::uuid AND tr.status = 'posted' AND tr.deleted_at IS NULL
+              WHERE je.company_id = $1::uuid AND tr.company_id = $1::uuid AND tr.status = 'posted' AND tr.deleted_at IS NULL
               GROUP BY je.account_id
            ) je ON je.account_id = cb.account_id
           WHERE cb.company_id = $1::uuid
           ORDER BY cb.name ASC`,
         [activeCompany.id]
       );
+      if (result.success === false) {
+        setLoadError(result.error || t('reports.loadFailed', { default: 'تعذّر تحميل البيانات' }));
+        setRows([]);
+        return;
+      }
       const dbRows = (result.rows || []) as Record<string, unknown>[];
       const mapped: CashBoxRow[] = dbRows.map((r) => ({
         id: String(r.id),
@@ -88,8 +98,8 @@ export const CashBoxDetailedReport: React.FC = () => {
         responsibleName: r.responsible_name ? String(r.responsible_name) : null,
       }));
       setRows(mapped);
-    } catch { setRows([]); } finally { setIsLoading(false); }
-  }, [activeCompany?.id]);
+    } catch (e) { setLoadError(e instanceof Error ? e.message : String(e)); setRows([]); } finally { setIsLoading(false); }
+  }, [activeCompany?.id, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -166,6 +176,7 @@ export const CashBoxDetailedReport: React.FC = () => {
           </div>
         )}
       </Card>
+      {loadError && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{loadError}</Card>}
       <Card className="p-0">
         {isLoading ? <div className="p-6 text-sm text-zinc-500">{t('common.loading', { default: 'جارٍ التحميل…' })}</div>
           : filtered.length === 0 ? <EmptyState icon="inbox" title={t('common.noData', { default: 'لا توجد بيانات' })} />

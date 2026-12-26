@@ -46,7 +46,7 @@ const MainDashboard: React.FC = () => {
   });
   const [showCustomDate, setShowCustomDate] = useState(false);
 
-  const { data, isLoading } = useDashboard(activeCompany?.id || '', filters);
+  const { data, isLoading, error } = useDashboard(activeCompany?.id || '', filters);
 
   const handlePeriodChange = (period: PeriodFilter) => {
     setFilters((prev) => ({ ...prev, period }));
@@ -126,6 +126,27 @@ const MainDashboard: React.FC = () => {
   }
 
   if (!current) {
+    if (error) {
+      return (
+        <div className="space-y-4">
+          <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{error}</Card>
+          <EmptyState
+            icon="inbox"
+            title={t('reports.noData')}
+            description={t('reports.dashboard.noDataDesc')}
+            action={
+              <button
+                onClick={() => setFilters({ period: 'month', comparePrevious: false })}
+                className="btn btn-primary"
+              >
+                <RotateCcw size={16} className="ml-2" />
+                {t('reports.resetFilters')}
+              </button>
+            }
+          />
+        </div>
+      );
+    }
     return (
       <EmptyState
         icon="inbox"
@@ -150,6 +171,7 @@ const MainDashboard: React.FC = () => {
 
   return (
     <div className="space-y-5 animate-fade-in">
+      {error && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{error}</Card>}
       {/* Gradient Header */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-primary-700 via-primary-600 to-blue-600 shadow-xl shadow-primary-900/10 dark:shadow-primary-900/20">
         <div className="absolute top-0 right-0 w-48 h-48 opacity-15 bg-white rounded-full -translate-y-1/3 translate-x-1/4" />

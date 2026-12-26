@@ -42,6 +42,7 @@ export const VoucherDetailedReport: React.FC = () => {
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
 
   const [rows, setRows] = useState<VoucherRow[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -52,8 +53,12 @@ export const VoucherDetailedReport: React.FC = () => {
   const load = useCallback(async () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const adapter = await getDbAdapter();
+      // Every joined tenant table is company-scoped in its ON clause
+      // (c/si/cb/s/ea/pi): the Electron raw-SQL tenant gate rejects the
+      // whole statement otherwise and this report rendered empty.
       const sql = `
         SELECT v.id, 'receipt'::text AS voucher_type, v.voucher_number, v.date::text AS date,
                COALESCE(c.name, '') AS party_name, NULL::text AS expense_account_name,
@@ -62,9 +67,9 @@ export const VoucherDetailedReport: React.FC = () => {
                v.check_number, v.check_date::text AS check_date, cb.name AS cash_box_name, v.reference, v.notes,
                $1::uuid AS company_id
           FROM receipt_vouchers v
-          LEFT JOIN customers c ON c.id = v.customer_id
-          LEFT JOIN sales_invoices si ON si.id = v.invoice_id
-          LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id
+          LEFT JOIN customers c ON c.id = v.customer_id AND c.company_id = $1::uuid
+          LEFT JOIN sales_invoices si ON si.id = v.invoice_id AND si.company_id = $1::uuid
+          LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id AND cb.company_id = $1::uuid
          WHERE v.company_id = $1::uuid AND v.deleted_at IS NULL AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
         UNION ALL
         SELECT v.id, 'payment'::text, v.voucher_number, v.date::text,
@@ -73,13 +78,18 @@ export const VoucherDetailedReport: React.FC = () => {
                v.check_number, v.check_date::text, cb.name, v.reference, v.notes,
                $1::uuid
           FROM payment_vouchers v
-          LEFT JOIN suppliers s ON s.id = v.supplier_id
-          LEFT JOIN accounts ea ON ea.id = v.expense_account_id
-          LEFT JOIN purchase_invoices pi ON pi.id = v.invoice_id
-          LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id
+          LEFT JOIN suppliers s ON s.id = v.supplier_id AND s.company_id = $1::uuid
+          LEFT JOIN accounts ea ON ea.id = v.expense_account_id AND ea.company_id = $1::uuid
+          LEFT JOIN purchase_invoices pi ON pi.id = v.invoice_id AND pi.company_id = $1::uuid
+          LEFT JOIN cash_boxes cb ON cb.id = v.cash_box_id AND cb.company_id = $1::uuid
          WHERE v.company_id = $1::uuid AND v.deleted_at IS NULL AND ($2::date IS NULL OR v.date >= $2::date) AND ($3::date IS NULL OR v.date <= $3::date)
         ORDER BY date DESC, voucher_number DESC`;
       const result = await adapter.query(sql, [activeCompany.id, fromDate || null, toDate || null]);
+      if (result.success === false) {
+        setLoadError(result.error || t('reports.loadFailed', { default: 'تعذّر تحميل البيانات' }));
+        setRows([]);
+        return;
+      }
       const dbRows = (result.rows || []) as Record<string, unknown>[];
       const mapped: VoucherRow[] = dbRows.map((r) => ({
         id: `${String(r.voucher_type)}-${String(r.id)}`,
@@ -103,8 +113,8 @@ export const VoucherDetailedReport: React.FC = () => {
         notes: r.notes ? String(r.notes) : null,
       }));
       setRows(mapped);
-    } catch { setRows([]); } finally { setIsLoading(false); }
-  }, [activeCompany?.id, fromDate, toDate]);
+    } catch (e) { setLoadError(e instanceof Error ? e.message : String(e)); setRows([]); } finally { setIsLoading(false); }
+  }, [activeCompany?.id, fromDate, toDate, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -199,6 +209,7 @@ export const VoucherDetailedReport: React.FC = () => {
           </div>
         )}
       </Card>
+      {loadError && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{loadError}</Card>}
       <Card className="p-0">
         {isLoading ? <div className="p-6 text-sm text-zinc-500">{t('common.loading', { default: 'جارٍ التحميل…' })}</div>
           : filtered.length === 0 ? <EmptyState icon="inbox" title={t('common.noData', { default: 'لا توجد بيانات' })} />
