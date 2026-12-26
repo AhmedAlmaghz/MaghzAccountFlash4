@@ -6,7 +6,7 @@ slug: "ar/15-ai-assistant/index"
 group: "الوكيل الذكي «مغزى»"
 language: "ar"
 created: 2026-09-12
-version: "1.16.1"
+version: "1.17.0"
 author: "Ahmed Almaghz"
 ---
 

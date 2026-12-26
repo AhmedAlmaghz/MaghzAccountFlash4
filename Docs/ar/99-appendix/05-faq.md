@@ -6,7 +6,7 @@ slug: "ar/99-appendix/05-faq"
 group: "الملاحق"
 language: "ar"
 created: 2026-09-12
-version: "1.16.1"
+version: "1.17.0"
 author: "Ahmed Almaghz"
 ---
 

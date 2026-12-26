@@ -20,6 +20,7 @@ import { cn } from '@/core/utils';
 import type { ChatMessage } from '../types';
 import type { Suggestion } from '../suggestions/suggestionEngine';
 import { ToolCallCard } from './ToolCallCard';
+import { isSilentSearchTool } from './silentTools';
 import { BatchProgressCard } from './BatchProgressCard';
 import { ChatReportCard } from './ChatReportCard';
 import { buildSpecFromAssistantText, hasReportTable } from '../engine/reportExport';
@@ -201,6 +202,22 @@ export const MessageBubble = memo(function MessageBubble({
 
   const canSpeak =
     !!speakableText && typeof window !== 'undefined' && !!window.speechSynthesis;
+
+  // Silent internal steps (2026-12-26 directive): pure search/resolution/
+  // discovery tool calls render NOTHING — no bubble, no avatar, no card.
+  // The user sees the question and the answer; the machinery in between
+  // (entity resolution, classification, tool discovery) is folded away.
+  // Exceptions stay visible: errors, and cards carrying a report or batch.
+  if (
+    message.toolCall &&
+    isSilentSearchTool(message.toolCall.toolName) &&
+    !message.toolCall.report &&
+    !message.toolCall.batchId &&
+    message.toolCall.status !== 'error' &&
+    !message.content
+  ) {
+    return null;
+  }
 
   const actionBtn =
     'p-2 rounded-xl transition-colors text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800';
