@@ -108,6 +108,7 @@ export interface ComparisonData {
 
 export function useDashboard(companyId: string, filters: DashboardFilters) {
   const [data, setData] = useState<ComparisonData | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
@@ -116,6 +117,7 @@ export function useDashboard(companyId: string, filters: DashboardFilters) {
 
     async function load() {
       setIsLoading(true);
+      setError(null);
       try {
         const adapter = await getDbAdapter();
         const currentRange = getPeriodDates(filters.period, filters.dateRange);
@@ -139,8 +141,10 @@ export function useDashboard(companyId: string, filters: DashboardFilters) {
         if (!cancelled) {
           setData({ current: currentData, previous: previousData });
         }
-      } catch (_err) {
-        // Error handled silently — setState retains previous data
+      } catch (err) {
+        // Surface the failure (previously swallowed: stale/zero widgets with
+        // no signal). Previous data is retained alongside the error banner.
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       }
       if (!cancelled) {
         setIsLoading(false);
@@ -154,7 +158,7 @@ export function useDashboard(companyId: string, filters: DashboardFilters) {
     };
   }, [companyId, filters]);
 
-  return { data, isLoading };
+  return { data, isLoading, error };
 }
 
 /** How long a dashboard read stays fresh. */
@@ -308,23 +312,33 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     };
   }
 
+  // Web-fallback guard: a failed statement (e.g. tenant-gate rejection)
+  // must fail the WHOLE read loudly — previously success:false results
+  // degraded every affected widget to silent zeros. The hook surfaces the
+  // thrown error; cachedPromise never caches rejections, so retry is clean.
+  const q = async <T = Record<string, unknown>>(sql: string, params?: unknown[]) => {
+    const r = await adapter.query<T>(sql, params as never[]);
+    if (r.success === false) throw new Error(r.error || 'Dashboard query failed');
+    return r;
+  };
+
   // 1. Period totals (revenue, expenses, profit)
   const [revResult, expResult, invResult] = await Promise.all([
-    adapter.query<{ revenue: string | number }>(
+    q<{ revenue: string | number }>(
       `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue
          FROM sales_invoices
         WHERE company_id = $1 AND date >= $2 AND date <= $3
           AND status != 'cancelled' AND deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
-    adapter.query<{ expenses: string | number }>(
+    q<{ expenses: string | number }>(
       `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS expenses
          FROM purchase_invoices
         WHERE company_id = $1 AND date >= $2 AND date <= $3
           AND status != 'cancelled' AND deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
-    adapter.query<{ cnt: string | number }>(
+    q<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM sales_invoices
         WHERE company_id = $1 AND date >= $2 AND date <= $3 AND deleted_at IS NULL`,
@@ -338,11 +352,11 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
 
   // 2. Master counts (customers, suppliers, employees, products, low stock, overdue)
   const [custResult, suppResult, empResult, prodResult, overdueResult, lowStockResult] = await Promise.all([
-    adapter.query<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM customers WHERE company_id = $1`, [companyId]),
-    adapter.query<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM suppliers WHERE company_id = $1`, [companyId]),
-    adapter.query<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM employees WHERE company_id = $1`, [companyId]),
-    adapter.query<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM products WHERE company_id = $1 AND is_active = true`, [companyId]),
-    adapter.query<{ cnt: string | number }>(
+    q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM customers WHERE company_id = $1`, [companyId]),
+    q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM suppliers WHERE company_id = $1`, [companyId]),
+    q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM employees WHERE company_id = $1`, [companyId]),
+    q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM products WHERE company_id = $1 AND is_active = true`, [companyId]),
+    q<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM sales_invoices
         WHERE company_id = $1
@@ -351,7 +365,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
           AND paid_amount < total_amount`,
       [companyId],
     ),
-    adapter.query<{ cnt: string | number }>(
+    q<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM stock s JOIN products p ON s.product_id = p.id
         WHERE p.company_id = $1 AND s.company_id = $1 AND p.is_active = true
@@ -391,7 +405,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const showMonthly = days > 60;
   const monthlyRevenue: DashboardData['monthlyRevenue'] = [];
   const seriesRes = await (showMonthly
-    ? adapter.query<{ month: string; revenue: string | number; expenses: string | number }>(
+    ? q<{ month: string; revenue: string | number; expenses: string | number }>(
         `WITH months AS (
            SELECT generate_series(
              date_trunc('month', $2::date),
@@ -413,7 +427,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
           ORDER BY months.m`,
         [companyId, fromStr, toStr],
       )
-    : adapter.query<{ day: string; revenue: string | number; expenses: string | number }>(
+    : q<{ day: string; revenue: string | number; expenses: string | number }>(
         `WITH days AS (
            SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
          )
@@ -435,7 +449,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   })));
 
   // 4. Top products (top 5 by sales)
-  const topProdResult = await adapter.query<{ name: string; value: string | number }>(
+  const topProdResult = await q<{ name: string; value: string | number }>(
     `SELECT p.name_ar AS name, COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS value
        FROM products p
        JOIN sales_invoice_lines sil ON sil.product_id = p.id
@@ -454,11 +468,11 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   }));
 
   // 5. AR Aging (use real aging.ts logic)
-  const arCustomersResult = await adapter.query<{ id: string; name: string; phone: string; balance: string | number }>(
+  const arCustomersResult = await q<{ id: string; name: string; phone: string; balance: string | number }>(
     AR_AGGREGATE_SQL,
     [companyId],
   );
-  const arInvoicesResult = await adapter.query<{
+  const arInvoicesResult = await q<{
     customer_id: string;
     date: string;
     due_date: string | null;
@@ -486,7 +500,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   // 6. Cash flow (cash accounts: codes 111* or 112*) — monthly or daily
   const cashFlow: DashboardData['cashFlow'] = [];
   const cfRes = await (showMonthly
-    ? adapter.query<{ month: string; inflow: string | number; outflow: string | number }>(
+    ? q<{ month: string; inflow: string | number; outflow: string | number }>(
       `WITH months AS (
          SELECT generate_series(
            date_trunc('month', $2::date),
@@ -507,7 +521,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
          ORDER BY months.m`,
        [companyId, fromStr, toStr],
      )
-    : adapter.query<{ day: string; inflow: string | number; outflow: string | number }>(
+    : q<{ day: string; inflow: string | number; outflow: string | number }>(
        `WITH days AS (
           SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
         )
@@ -531,7 +545,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const trendFrom = new Date(range.to);
   trendFrom.setDate(trendFrom.getDate() - trendDays + 1);
   const trendFromStr = formatDate(trendFrom);
-  const trendResult = await adapter.query<{ day: string; sales: string | number; purchases: string | number }>(
+  const trendResult = await q<{ day: string; sales: string | number; purchases: string | number }>(
     `WITH days AS (
        SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
      )
@@ -553,7 +567,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const profitTrend: DashboardData['profitTrend'] = salesTrend.map((t) => ({ date: t.date, profit: t.sales - t.purchases }));
 
   // 8. Category share (top 6 by stock value, joining product_categories)
-  const catResult = await adapter.query<{ name: string; value: string | number }>(
+  const catResult = await q<{ name: string; value: string | number }>(
     `SELECT COALESCE(pc.name, 'غير مصنف') AS name,
             COALESCE(SUM(s.quantity * p.cost_price), 0) AS value
        FROM stock s
