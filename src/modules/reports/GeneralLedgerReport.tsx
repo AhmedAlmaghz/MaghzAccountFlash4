@@ -40,6 +40,7 @@ export const GeneralLedgerReport: React.FC = () => {
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
 
   const [rows, setRows] = useState<GlRow[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -49,8 +50,12 @@ export const GeneralLedgerReport: React.FC = () => {
   const load = useCallback(async () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const adapter = await getDbAdapter();
+      // Every joined tenant table carries company_id = $1: the Electron
+      // raw-SQL tenant gate rejects the whole query otherwise (accounts was
+      // unscoped here — the report silently rendered empty on desktop).
       // Window guard via CTE: opening balance carried in only when fromDate
       // set. Ordered per account for a correct running balance.
       const result = await adapter.query(
@@ -62,6 +67,7 @@ export const GeneralLedgerReport: React.FC = () => {
              JOIN accounts a ON a.id = je.account_id
             WHERE je.company_id = $1::uuid
               AND t.company_id = $1::uuid
+              AND a.company_id = $1::uuid
               AND t.status = 'posted' AND t.deleted_at IS NULL
               AND ($3::date IS NULL OR t.date <= $3::date)
          )
@@ -72,6 +78,12 @@ export const GeneralLedgerReport: React.FC = () => {
           ORDER BY account_code, date, id`,
         [activeCompany.id, fromDate || null, toDate || null]
       );
+      if (result.success === false) {
+        // Surface gate/DB failures instead of masquerading as "no data".
+        setLoadError(result.error || t('reports.loadFailed', { default: 'تعذّر تحميل البيانات' }));
+        setRows([]);
+        return;
+      }
       const dbRows = (result.rows || []) as Record<string, unknown>[];
       const mapped: GlRow[] = dbRows.map((r) => ({
         id: String(r.id),
@@ -87,12 +99,13 @@ export const GeneralLedgerReport: React.FC = () => {
         balance: Number(r.balance) || 0,
       }));
       setRows(mapped);
-    } catch {
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : String(e));
       setRows([]);
     } finally {
       setIsLoading(false);
     }
-  }, [activeCompany?.id, fromDate, toDate]);
+  }, [activeCompany?.id, fromDate, toDate, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -170,6 +183,7 @@ export const GeneralLedgerReport: React.FC = () => {
           </div>
         )}
       </Card>
+      {loadError && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{loadError}</Card>}
       <Card className="p-0">
         {isLoading ? <div className="p-6 text-sm text-zinc-500">{t('common.loading', { default: 'جارٍ التحميل…' })}</div>
           : filtered.length === 0 ? <EmptyState icon="inbox" title={t('common.noData', { default: 'لا توجد بيانات' })} />

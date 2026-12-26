@@ -36,6 +36,7 @@ export const JournalEntryDetailedReport: React.FC = () => {
   const { formatCurrency } = useFormatters(activeCompany?.id || '');
 
   const [rows, setRows] = useState<JeLineRow[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -46,6 +47,7 @@ export const JournalEntryDetailedReport: React.FC = () => {
   const load = useCallback(async () => {
     if (!activeCompany?.id) return;
     setIsLoading(true);
+    setLoadError(null);
     try {
       const adapter = await getDbAdapter();
       const result = await adapter.query(
@@ -55,12 +57,20 @@ export const JournalEntryDetailedReport: React.FC = () => {
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
            JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.deleted_at IS NULL
+          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND a.company_id = $1::uuid AND t.deleted_at IS NULL
             AND ($2::date IS NULL OR t.date >= $2::date)
             AND ($3::date IS NULL OR t.date <= $3::date)
           ORDER BY t.date DESC, je.transaction_id, je.id`,
         [activeCompany.id, fromDate || null, toDate || null]
       );
+      if (result.success === false) {
+        // Surface gate/DB failures instead of masquerading as "no data"
+        // (the unscoped accounts join was rejected by the tenant gate and
+        // rendered this report silently empty on desktop).
+        setLoadError(result.error || t('reports.loadFailed', { default: 'تعذّر تحميل البيانات' }));
+        setRows([]);
+        return;
+      }
       const dbRows = (result.rows || []) as Record<string, unknown>[];
       const mapped: JeLineRow[] = dbRows.map((r) => ({
         id: String(r.id),
@@ -78,8 +88,8 @@ export const JournalEntryDetailedReport: React.FC = () => {
         credit: Number(r.credit) || 0,
       }));
       setRows(mapped);
-    } catch { setRows([]); } finally { setIsLoading(false); }
-  }, [activeCompany?.id, fromDate, toDate]);
+    } catch (e) { setLoadError(e instanceof Error ? e.message : String(e)); setRows([]); } finally { setIsLoading(false); }
+  }, [activeCompany?.id, fromDate, toDate, t]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -168,6 +178,7 @@ export const JournalEntryDetailedReport: React.FC = () => {
           </div>
         )}
       </Card>
+      {loadError && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{loadError}</Card>}
       <Card className="p-0">
         {isLoading ? <div className="p-6 text-sm text-zinc-500">{t('common.loading', { default: 'جارٍ التحميل…' })}</div>
           : filtered.length === 0 ? <EmptyState icon="inbox" title={t('common.noData', { default: 'لا توجد بيانات' })} />
