@@ -413,13 +413,21 @@ const AI_DISABLED_ERROR = 'الذكاء الاصطناعي معطّل لهذه �
  * runaway history/oversized message cost a paid 400 instead of failing fast.
  * Non-string content (multimodal parts) is allowed, exactly like main.
  */
-const SYSTEM_MESSAGE_MAX = 48_000;
-const CONVERSATION_MESSAGE_MAX = 20_000;
+// 2026-12-26: ceilings raised to the practical maximum (2000 messages,
+// 512K chars per message role) — mirrors electron/aiHandler.js. The old
+// 100/20K/48K caps rejected legitimate long sessions with the misleading
+// "messages must be a non-empty array" error; real budgeting is the
+// engine's context pruning + tool-result compaction, and oversize beyond
+// the MODEL's window now surfaces as the provider's own clear error.
+export const SYSTEM_MESSAGE_MAX = 512_000;
+export const CONVERSATION_MESSAGE_MAX = 512_000;
+export const MAX_MESSAGES = 2000;
+const INVALID_MESSAGES_ERROR = `messages must be a non-empty array (max ${MAX_MESSAGES}, ${CONVERSATION_MESSAGE_MAX / 1000}K/${SYSTEM_MESSAGE_MAX / 1000}K chars)`;
 function isValidMessages(messages: unknown): messages is LlmMessage[] {
   return (
     Array.isArray(messages) &&
     messages.length > 0 &&
-    messages.length <= 100 &&
+    messages.length <= MAX_MESSAGES &&
     messages.every((m) => {
       const msg = m as { role?: unknown; content?: unknown } | null;
       return (
@@ -1301,7 +1309,7 @@ export const browserAiBridge = {
       const authErr = bridgeAuthError({ companyId: payload.companyId }, ['ai.use']);
       if (authErr) return { success: false, error: authErr };
       if (!isValidMessages(payload.messages)) {
-        return { success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' };
+        return { success: false, error: INVALID_MESSAGES_ERROR };
       }
       // Phase-0 transport parity: the SAME payload gate aiHandler applies on
       // desktop (tools ≤128, temperature ∈[0,2], maxTokens ∈[1,10240]) or the
@@ -1409,7 +1417,7 @@ export const browserAiBridge = {
           return;
         }
         if (!isValidMessages(payload.messages)) {
-          emitDone({ success: false, error: 'messages must be a non-empty array (max 100, 20K/48K chars)' }, payload.streamId);
+          emitDone({ success: false, error: INVALID_MESSAGES_ERROR }, payload.streamId);
           return;
         }
         // Phase-0 transport parity: identical gate to aiHandler's startStream.

@@ -632,13 +632,24 @@ function isValidMessages(messages) {
   // non-empty array" error while the browser path (no such validation)
   // worked. The system message is engine-composed (never user input), so it
   // gets its own generous ceiling; conversation messages keep 20K.
-  const SYSTEM_MESSAGE_MAX = 48_000;
+  // 2026-12-26: ceilings raised to the practical maximum (2000 messages,
+  // 512K chars per message role). These guards are sanity/DoS bounds only —
+  // real budgeting already happens in the engine (context-window pruning +
+  // 12K tool-result compaction), and the old 100/20K/48K caps kept rejecting
+  // legitimate long sessions ("messages must be a non-empty array (max 100,
+  // 20K/48K chars)") long before any provider limit was approached. Modern
+  // providers accept 128K+ token contexts (~512K+ chars); a payload that
+  // truly exceeds the MODEL's window now fails at the provider with its own
+  // clear error instead of our misleading pre-emptive rejection.
+  const SYSTEM_MESSAGE_MAX = 512_000;
+  const CONVERSATION_MESSAGE_MAX = 512_000;
+  const MAX_MESSAGES = 2000;
   return (
     Array.isArray(messages) &&
-    messages.length > 0 && messages.length <= 100 &&
+    messages.length > 0 && messages.length <= MAX_MESSAGES &&
     messages.every((m) => m && typeof m.role === 'string' &&
       (typeof m.content !== 'string' ||
-        m.content.length <= (m.role === 'system' ? SYSTEM_MESSAGE_MAX : 20_000)))
+        m.content.length <= (m.role === 'system' ? SYSTEM_MESSAGE_MAX : CONVERSATION_MESSAGE_MAX)))
   );
 }
 
