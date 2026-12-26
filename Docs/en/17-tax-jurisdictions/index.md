@@ -6,7 +6,7 @@ slug: "en/17-tax-jurisdictions/index"
 group: "Tax Jurisdictions"
 language: "en"
 created: 2026-09-20
-version: "1.16.1"
+version: "1.17.0"
 author: "Ahmed Almaghz"
 ---
 
