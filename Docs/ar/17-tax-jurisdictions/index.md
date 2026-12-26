@@ -6,7 +6,7 @@ slug: "ar/17-tax-jurisdictions/index"
 group: "الولايات الضريبية"
 language: "ar"
 created: 2026-09-20
-version: "1.16.0"
+version: "1.16.1"
 author: "Ahmed Almaghz"
 ---
 
