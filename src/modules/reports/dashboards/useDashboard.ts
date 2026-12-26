@@ -171,7 +171,10 @@ export function invalidateDashboardCache(companyId?: string): void {
 }
 
 // Phase 2 (IAS 21): aging aggregates in BASE currency — document-currency
-// sums across USD/YER/SAR invoices are meaningless. COALESCE keeps legacy
+// sums across USD/YER/SAR invoices are meaningless. Table aliases below are
+// load-bearing: the Electron raw-SQL tenant gate scopes per alias in
+// multi-table statements (unaliased company_id only counts single-table).
+// COALESCE keeps legacy
 // rows (base columns backfilled as 0/NULL) contributing their doc amounts.
 // Canonical non-double-counted aging (verified on PGlite matrix): invoice
 // (base - paid) + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return
@@ -179,17 +182,17 @@ export function invalidateDashboardCache(companyId?: string): void {
 // base-paid AND -full receipt over-subtract.)
 const AR_BUCKET_SQL = `SELECT customer_id, date::text AS date, due_date::text AS due_date,
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
-                         FROM sales_invoices
-                        WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
+                         FROM sales_invoices si
+                        WHERE si.company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
-                          FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
+                          FROM customers c WHERE c.company_id = $1 AND COALESCE(opening_balance,0) > 0
                         UNION ALL
                         SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
-                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+                          FROM receipt_vouchers rv WHERE rv.company_id = $1 AND status = 'posted' AND deleted_at IS NULL
                         UNION ALL
                         SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
-                          FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
+                          FROM sales_returns sr WHERE sr.company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
 
 const AR_AGGREGATE_SQL = `SELECT id, name, phone, balance
                             FROM customers
@@ -351,7 +354,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     adapter.query<{ cnt: string | number }>(
       `SELECT COUNT(*)::int AS cnt
          FROM stock s JOIN products p ON s.product_id = p.id
-        WHERE p.company_id = $1 AND p.is_active = true
+        WHERE p.company_id = $1 AND s.company_id = $1 AND p.is_active = true
           AND s.min_stock_alert IS NOT NULL
           AND s.quantity <= s.min_stock_alert`,
       [companyId],
@@ -436,7 +439,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     `SELECT p.name_ar AS name, COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS value
        FROM products p
        JOIN sales_invoice_lines sil ON sil.product_id = p.id
-       JOIN sales_invoices si ON sil.invoice_id = si.id
+       JOIN sales_invoices si ON sil.invoice_id = si.id AND si.company_id = $1
       WHERE p.company_id = $1
         AND si.date >= $2 AND si.date <= $3
         AND si.status != 'cancelled' AND si.deleted_at IS NULL
@@ -496,8 +499,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
               COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
          FROM months
          LEFT JOIN journal_entries je ON je.company_id = $1
-              AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
-         LEFT JOIN accounts a ON je.account_id = a.id
+              AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
+         LEFT JOIN accounts a ON je.account_id = a.id AND a.company_id = $1
                AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
           WHERE je.id IS NULL OR a.id IS NOT NULL
          GROUP BY months.m
@@ -513,8 +516,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
                COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
           FROM days
           LEFT JOIN journal_entries je ON je.company_id = $1
-               AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
-          LEFT JOIN accounts a ON je.account_id = a.id
+               AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
+          LEFT JOIN accounts a ON je.account_id = a.id AND a.company_id = $1
                AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
         GROUP BY days.d
         ORDER BY days.d`,
@@ -556,8 +559,8 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
        FROM stock s
        JOIN products p ON s.product_id = p.id
        LEFT JOIN product_product_categories ppc ON ppc.product_id = p.id
-       LEFT JOIN product_categories pc ON ppc.category_id = pc.id
-      WHERE p.company_id = $1
+       LEFT JOIN product_categories pc ON ppc.category_id = pc.id AND pc.company_id = $1
+      WHERE p.company_id = $1 AND s.company_id = $1
       GROUP BY pc.name
       ORDER BY value DESC
       LIMIT 6`,
