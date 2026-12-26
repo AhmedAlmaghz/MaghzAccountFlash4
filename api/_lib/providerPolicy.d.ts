@@ -12,6 +12,7 @@ export const TEST_TIMEOUT_MS: number;
 export const AI_RATE_LIMIT_DEFAULT_HOUR: number;
 export const MAX_TOOLS_PER_CALL: number;
 export const MAX_TOKEN_BUDGET: number;
+export const MAX_MESSAGES_PER_CALL: number;
 export const TRANSIENT_TEXT_RE: RegExp;
 
 export function isTransientProviderError(message: string | null | undefined): boolean;

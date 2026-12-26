@@ -21,8 +21,10 @@ import { useAuthStore } from '@/modules/auth/store';
  * change one, change both (or extract a shared constants module).
  */
 
-/** MUST mirror electron/aiHandler.js SYSTEM_MESSAGE_MAX. */
-const MAIN_PROCESS_SYSTEM_MESSAGE_MAX = 48_000;
+/** MUST mirror electron/aiHandler.js SYSTEM_MESSAGE_MAX (raised to the
+ *  practical maximum 2026-12-26 — guards are sanity bounds; budgeting is
+ *  engine-side context pruning. The gate trips only on pathological growth). */
+const MAIN_PROCESS_SYSTEM_MESSAGE_MAX = 512_000;
 /** Safety margin: fail BEFORE we hit the hard rejection ceiling. */
 const GATE_LIMIT = MAIN_PROCESS_SYSTEM_MESSAGE_MAX * 0.9;
 
@@ -66,7 +68,7 @@ describe('prompt budget gate (CI)', () => {
   it(`fits the main-process system-message ceiling (${GATE_LIMIT} gate / ${MAIN_PROCESS_SYSTEM_MESSAGE_MAX} hard)`, () => {
     expect(
       prompt.length,
-      `composed system prompt is ${prompt.length} chars — exceeds the 48K Electron ceiling (mirrored from aiHandler.js isValidMessages). Either shrink the prompt (skills/rules) or raise SYSTEM_MESSAGE_MAX in electron/aiHandler.js AND this mirror.`,
+      `composed system prompt is ${prompt.length} chars — exceeds the 512K Electron ceiling (mirrored from aiHandler.js isValidMessages). Either shrink the prompt (skills/rules) or raise SYSTEM_MESSAGE_MAX in electron/aiHandler.js AND this mirror.`,
     ).toBeLessThan(GATE_LIMIT);
   });
 

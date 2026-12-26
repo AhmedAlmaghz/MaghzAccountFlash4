@@ -325,10 +325,18 @@ export function buildChatCompletionBody(opts) {
  */
 export const MAX_TOOLS_PER_CALL = 128;
 export const MAX_TOKEN_BUDGET = 10240;
+/**
+ * Message-count ceiling (2026-12-26): raised from 100 to 2000 — matches the
+ * transport guards in electron/aiHandler.js and browserBridge.ts. The old
+ * 100 cap rejected legitimate long sessions before any provider limit was
+ * approached; real budgeting is the engine's context pruning. Char ceilings
+ * live in the transport guards (512K per message role).
+ */
+export const MAX_MESSAGES_PER_CALL = 2000;
 
 export function validateCallPayload({ messages, tools, temperature, maxTokens }) {
   if (!Array.isArray(messages) || messages.length === 0) return 'messages must be a non-empty array';
-  if (messages.length > 100) return 'messages must contain at most 100 items';
+  if (messages.length > MAX_MESSAGES_PER_CALL) return `messages must contain at most ${MAX_MESSAGES_PER_CALL} items`;
   if (Array.isArray(tools) && tools.length > MAX_TOOLS_PER_CALL) {
     return `too many tools — ${tools.length} exceeds the ${MAX_TOOLS_PER_CALL} cap`;
   }

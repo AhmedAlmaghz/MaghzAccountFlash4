@@ -18,6 +18,7 @@ import {
   validateCallPayload,
   MAX_TOOLS_PER_CALL,
   MAX_TOKEN_BUDGET,
+  MAX_MESSAGES_PER_CALL,
   PROMPT_CACHE_BOUNDARY,
   PROMPT_CACHE_MIN_CHARS,
   resolvePromptCacheMode,
@@ -282,7 +283,8 @@ describe('providerPolicy (shared core)', () => {
     // Rejections carry a message.
     expect(validateCallPayload({ messages: [] })).toMatch(/non-empty/);
     expect(validateCallPayload({ tools: [] })).toMatch(/non-empty/);
-    expect(validateCallPayload({ messages: Array.from({ length: 101 }, () => ({ role: 'user' })) })).toMatch(/100/);
+    expect(validateCallPayload({ messages: Array.from({ length: MAX_MESSAGES_PER_CALL + 1 }, () => ({ role: 'user' })) })).toMatch(new RegExp(String(MAX_MESSAGES_PER_CALL)));
+    expect(validateCallPayload({ messages: Array.from({ length: MAX_MESSAGES_PER_CALL }, () => ({ role: 'user' })) })).toBeNull();
     expect(validateCallPayload({ messages: [{ role: 'user' }], tools: Array.from({ length: 129 }, (_, i) => ({ i })) })).toMatch(/too many tools/);
     expect(validateCallPayload({ messages: [{ role: 'user' }], temperature: -0.1 })).toMatch(/temperature/);
     expect(validateCallPayload({ messages: [{ role: 'user' }], temperature: 2.1 })).toMatch(/temperature/);
