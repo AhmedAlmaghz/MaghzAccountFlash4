@@ -54,6 +54,41 @@ describe('ToolCallCard (Stage-3 component gate)', () => {
     expect(screen.getByText(/cust-1/)).toBeInTheDocument();
   });
 
+  // 2026-12-26 directive: thinking/search stages fold away — read cards are
+  // header-only until expanded; writes and errors stay visible.
+  it('folds read results by default and reveals them on expand', () => {
+    render(
+      <ToolCallCard
+        toolCall={makeCall({
+          toolName: 'sales.invoices_detailed',
+          label: 'فواتير المبيعات التفصيلية',
+          status: 'success',
+          dangerLevel: 'read',
+          resultSummary: 'بيانات بحث داخلية لا تهم المستخدم',
+        })}
+      />,
+    );
+    expect(screen.getByText('فواتير المبيعات التفصيلية')).toBeInTheDocument();
+    expect(screen.queryByText(/بيانات بحث داخلية/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /التفاصيل|عرض|إظهار/i }));
+    expect(screen.getByText(/بيانات بحث داخلية/)).toBeInTheDocument();
+  });
+
+  it('keeps read ERRORS visible even while folded (failures concern the user)', () => {
+    render(
+      <ToolCallCard
+        toolCall={makeCall({
+          toolName: 'sales.invoices_detailed',
+          label: 'فواتير المبيعات التفصيلية',
+          status: 'error',
+          dangerLevel: 'read',
+          resultSummary: 'فشل جلب الفواتير: انقطع الاتصال',
+        })}
+      />,
+    );
+    expect(screen.getByText(/فشل جلب الفواتير/)).toBeInTheDocument();
+  });
+
   it('renders result summary for finished calls without expanding (results are never hidden)', () => {
     render(
       <ToolCallCard

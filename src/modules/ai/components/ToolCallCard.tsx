@@ -19,6 +19,7 @@ interface ToolCallCardProps {
   onConfirm?: (callId: string, approved: boolean) => void;
 }
 
+
 const statusConfig = {
   'pending-confirmation': {
     icon: AlertTriangle,
@@ -61,6 +62,17 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall, onConfirm }: 
   const Icon = config.icon;
   const isPending = toolCall.status === 'pending-confirmation';
   const isExecuting = toolCall.status === 'executing';
+  /**
+   * Folded by default (2026-12-26 directive): read/search stages are the
+   * agent's THINKING WORK, not the deliverable — showing every result table
+   * inline flooded the chat and buried the actual answer. Read cards now
+   * collapse to their one-line header (expandable on demand); the RESULTS
+   * that matter surface as the assistant's summary text and ChatReportCard
+   * below. Exceptions stay visible: write/post cards (approval substance
+   * must never hide — approving blind causes wrong postings) and errors.
+   */
+  const isRead = toolCall.dangerLevel === 'read';
+  const showBody = expanded || !isRead || toolCall.status === 'error';
 
   /** Parse formatted text — pipe tables → HTML, **bold** → <strong> */
   const formattedResult = useMemo(() => {
@@ -150,8 +162,9 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall, onConfirm }: 
         </span>
       </div>
 
-      {/* Approval substance — visible without expanding */}
-      {formattedSummary && (
+      {/* Approval substance — visible without expanding for writes (never
+          approving blind); folded for reads per the directive above. */}
+      {formattedSummary && showBody && (
         <div className="px-3 py-2 border-t border-black/5 dark:border-white/10">
           <div className="text-[11px] leading-relaxed text-zinc-700 dark:text-zinc-300 max-h-44 overflow-y-auto">
             {formattedSummary}
@@ -159,11 +172,11 @@ export const ToolCallCard = memo(function ToolCallCard({ toolCall, onConfirm }: 
         </div>
       )}
 
-      {/* Result — ALWAYS visible once available. Previously the result lived
-          only inside the collapsed "details" panel: the model repeated the
-          data in chat while the actual tool result stayed hidden behind an
-          expand click. Scroll-capped so large tables never flood the chat. */}
-      {formattedResult && !isPending && !isExecuting && (
+      {/* Result — folded for reads (header-only until expanded; the data
+          that matters is summarized in the reply text / report card, and
+          the expand toggle keeps the raw result one click away). ALWAYS
+          visible for writes/errors so outcomes and failures never hide. */}
+      {formattedResult && !isPending && !isExecuting && showBody && (
         <div className="px-3 py-2 border-t border-black/5 dark:border-white/10">
           <div className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 mb-1">
             {t('ai.card.result')}

@@ -116,6 +116,39 @@ describe('MessageBubble suggestion chips', () => {
     expect(spec.rows).toHaveLength(2);
   });
 
+  // 2026-12-26 directive: internal search/resolution steps render nothing.
+  it('renders nothing for silent search/resolution tool calls', () => {
+    const silent: PendingToolCall = {
+      callId: 's1',
+      toolName: 'ai.resolve_entities',
+      label: 'حل الكيانات',
+      args: {},
+      status: 'success',
+      dangerLevel: 'read',
+      resultSummary: 'تم حل عميل واحد',
+    };
+    const { container } = render(
+      <MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: silent })} />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('still shows silent tool cards when they error', () => {
+    const silentError: PendingToolCall = {
+      callId: 's2',
+      toolName: 'jev.search_all',
+      label: 'بحث موحد',
+      args: {},
+      status: 'error',
+      dangerLevel: 'read',
+      resultSummary: 'فشل البحث الموحد',
+    };
+    render(
+      <MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: silentError })} />,
+    );
+    expect(screen.getByText(/فشل البحث الموحد/)).toBeInTheDocument();
+  });
+
   it('hides report actions on plain replies and user messages', () => {
     const { rerender } = render(<MessageBubble message={makeMessage({ content: 'رد عادي' })} />);
     expect(screen.queryByRole('button', { name: /طباعة هذا الرد/ })).not.toBeInTheDocument();
