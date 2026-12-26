@@ -78,7 +78,8 @@ describe('MessageBubble suggestion chips', () => {
       status: 'success',
       dangerLevel: 'read',
     };
-    render(<MessageBubble message={makeMessage({ toolCall, content: '' })} />);
+    // Read steps fold away by default (final-result-only); with steps on they render.
+    render(<MessageBubble message={makeMessage({ toolCall, content: '' })} showSteps />);
     expect(screen.getByText('sales.create_invoice')).toBeInTheDocument();
   });
 
@@ -147,6 +148,66 @@ describe('MessageBubble suggestion chips', () => {
       <MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: silentError })} />,
     );
     expect(screen.getByText(/فشل البحث الموحد/)).toBeInTheDocument();
+  });
+
+  // 2026-12-27 directive: final result only by default; steps on demand.
+  const READ_REPORT_CALL: PendingToolCall = {
+    callId: 'r1',
+    toolName: 'sales.invoices_detailed',
+    label: 'فواتير المبيعات التفصيلية',
+    args: {},
+    status: 'success',
+    dangerLevel: 'read',
+    resultSummary: 'خطوة بحث وسيطة',
+    report: {
+      title: 'فواتير المبيعات التفصيلية',
+      columns: [{ key: 'amount', label: 'المبلغ', format: 'money' }],
+      rows: [{ amount: 42 }],
+    },
+  };
+
+  it('hides intermediate narration bubbles by default, shows them with steps on', () => {
+    const narration = makeMessage({ content: 'سأبحث عن فواتيرك الآن…' });
+    const hidden = render(<MessageBubble message={narration} intermediate />);
+    expect(hidden.container.firstChild).toBeNull();
+    hidden.unmount();
+    render(<MessageBubble message={narration} intermediate showSteps />);
+    // With steps on, ChatPanel passes intermediate=false; the bubble renders.
+    expect(screen.getByText(/سأبحث عن فواتيرك/)).toBeInTheDocument();
+  });
+
+  it('final report: tool card folded, report card visible (final-result-only mode)', () => {
+    render(
+      <MessageBubble
+        message={makeMessage({ kind: 'tool', content: '', toolCall: READ_REPORT_CALL })}
+        hideReportCard={false}
+      />,
+    );
+    // Tool-step chrome folded away…
+    expect(screen.queryByText(/خطوة بحث وسيطة/)).not.toBeInTheDocument();
+    // …but the deliverable report (with print actions) is right there.
+    expect(screen.getByRole('button', { name: /طباعة هذا الرد/ })).toBeInTheDocument();
+  });
+
+  it('intermediate report fetches render nothing by default', () => {
+    const { container } = render(
+      <MessageBubble
+        message={makeMessage({ kind: 'tool', content: '', toolCall: READ_REPORT_CALL })}
+        hideReportCard
+      />,
+    );
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('shows read step cards (folded) when steps are on', () => {
+    render(
+      <MessageBubble
+        message={makeMessage({ kind: 'tool', content: '', toolCall: READ_REPORT_CALL })}
+        showSteps
+        hideReportCard
+      />,
+    );
+    expect(screen.getByText('فواتير المبيعات التفصيلية')).toBeInTheDocument();
   });
 
   it('hides report actions on plain replies and user messages', () => {

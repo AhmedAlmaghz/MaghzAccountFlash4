@@ -79,6 +79,16 @@ interface MessageBubbleProps {
   streaming?: boolean;
   suggestions?: Suggestion[];
   onSuggestion?: (suggestion: Suggestion) => void;
+  /**
+   * Work-steps mode (ChatPanel toggle, default OFF): when false, read-tool
+   * steps and intermediate report cards fold away entirely — only the
+   * final result shows. Errors and write cards always render.
+   */
+  showSteps?: boolean;
+  /** This bubble is mid-turn narration (followed by a tool call) — hidden unless showSteps. */
+  intermediate?: boolean;
+  /** This report card is an intermediate fetch, not the turn's final report. */
+  hideReportCard?: boolean;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -89,6 +99,9 @@ export const MessageBubble = memo(function MessageBubble({
   streaming = false,
   suggestions,
   onSuggestion,
+  showSteps = false,
+  intermediate = false,
+  hideReportCard = false,
 }: MessageBubbleProps) {
   const { t } = useTranslation();
   const isUser = message.role === 'user';
@@ -217,6 +230,17 @@ export const MessageBubble = memo(function MessageBubble({
     !message.content
   ) {
     return null;
+  }
+
+  // Final-result-only mode (default): mid-turn narration folds away…
+  if (intermediate && !showSteps) return null;
+  // …and intermediate READ steps render no bubble at all (no card, no
+  // avatar) unless this message carries the turn's FINAL report — which
+  // renders bare (report card only, tool card folded). Errors stay visible.
+  const tc0 = message.toolCall;
+  if (tc0 && !showSteps && tc0.dangerLevel === 'read' && tc0.status !== 'error' && !message.content) {
+    const carriesFinalReport = !!tc0.report && !hideReportCard;
+    if (!carriesFinalReport) return null;
   }
 
   const actionBtn =
@@ -357,14 +381,15 @@ export const MessageBubble = memo(function MessageBubble({
           </div>
         )}
 
-        {/* Tool call card */}
-        {message.toolCall && (
+        {/* Tool call card — read steps fold away entirely in final-result
+            mode (errors stay visible); write cards always render. */}
+        {message.toolCall && (showSteps || message.toolCall.dangerLevel !== 'read' || message.toolCall.status === 'error') && (
           <ToolCallCard toolCall={message.toolCall} onConfirm={onConfirm} />
         )}
 
-        {/* Structured report (table + chart + print/PDF/Excel) — the full
-            data behind the compact text summary above. */}
-        {message.toolCall?.report && (
+        {/* Structured report (table + chart + print/PDF/Excel) — shown for
+            the turn's FINAL report (or all reports when steps are shown). */}
+        {message.toolCall?.report && !hideReportCard && (
           <div className="w-full">
             <ChatReportCard data={message.toolCall.report} />
           </div>
