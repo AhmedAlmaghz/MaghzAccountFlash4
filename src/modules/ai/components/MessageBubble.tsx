@@ -10,6 +10,10 @@ import {
   Wand2,
   Volume2,
   Square,
+  Printer,
+  FileDown,
+  FileSpreadsheet,
+  Loader2,
 } from 'lucide-react';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { cn } from '@/core/utils';
@@ -17,6 +21,8 @@ import type { ChatMessage } from '../types';
 import type { Suggestion } from '../suggestions/suggestionEngine';
 import { ToolCallCard } from './ToolCallCard';
 import { BatchProgressCard } from './BatchProgressCard';
+import { ChatReportCard } from './ChatReportCard';
+import { buildSpecFromAssistantText, hasReportTable } from '../engine/reportExport';
 import { RichText } from './RichText';
 import { formatAttachmentSize, hasAttachmentBlob, type AttachmentKind } from '../attachments';
 
@@ -94,6 +100,33 @@ export const MessageBubble = memo(function MessageBubble({
   const speakableText = useMemo(
     () => (streaming ? '' : stripMarkdown(message.content || '')),
     [message.content, streaming],
+  );
+
+  // Per-reply report export: assistant replies carrying a table get
+  // print/PDF/Excel actions scoped to THIS reply only (never the session).
+  const [exportBusy, setExportBusy] = useState<'print' | 'pdf' | 'excel' | null>(null);
+  const replyHasTable = useMemo(
+    () => !streaming && isAssistant && message.kind !== 'error' && hasReportTable(message.content),
+    [streaming, isAssistant, message.kind, message.content],
+  );
+  const handleExportReply = useCallback(
+    async (kind: 'print' | 'pdf' | 'excel') => {
+      setExportBusy(kind);
+      try {
+        const exporters = await import('@/core/reports');
+        const { getReportBranding } = exporters;
+        const spec = buildSpecFromAssistantText(message.content, { branding: getReportBranding() });
+        if (!spec) return;
+        if (kind === 'print') exporters.printReportHtml(spec);
+        else if (kind === 'pdf') await exporters.exportReportPdf(spec);
+        else await exporters.exportReportExcel(spec);
+      } catch {
+        /* best-effort — a cancelled print dialog must not crash the chat */
+      } finally {
+        setExportBusy(null);
+      }
+    },
+    [message.content],
   );
 
   const handleCopy = useCallback(() => {
@@ -237,6 +270,39 @@ export const MessageBubble = memo(function MessageBubble({
                   {speaking ? <Square size={13} className="fill-current" /> : <Volume2 size={15} />}
                 </button>
               )}
+              {/* Per-reply report actions — print/PDF/Excel for THIS reply's
+                  table only (not the whole session). */}
+              {replyHasTable && (
+                <>
+                  <button
+                    onClick={() => void handleExportReply('print')}
+                    disabled={exportBusy !== null}
+                    className={cn(actionBtn, 'disabled:opacity-50')}
+                    title={t('ai.report.print')}
+                    aria-label={t('ai.report.print')}
+                  >
+                    {exportBusy === 'print' ? <Loader2 size={14} className="animate-spin" /> : <Printer size={14} />}
+                  </button>
+                  <button
+                    onClick={() => void handleExportReply('pdf')}
+                    disabled={exportBusy !== null}
+                    className={cn(actionBtn, 'disabled:opacity-50')}
+                    title={t('ai.report.exportPdf')}
+                    aria-label={t('ai.report.exportPdf')}
+                  >
+                    {exportBusy === 'pdf' ? <Loader2 size={14} className="animate-spin" /> : <FileDown size={14} />}
+                  </button>
+                  <button
+                    onClick={() => void handleExportReply('excel')}
+                    disabled={exportBusy !== null}
+                    className={cn(actionBtn, 'disabled:opacity-50')}
+                    title={t('ai.report.exportExcel')}
+                    aria-label={t('ai.report.exportExcel')}
+                  >
+                    {exportBusy === 'excel' ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}
@@ -277,6 +343,14 @@ export const MessageBubble = memo(function MessageBubble({
         {/* Tool call card */}
         {message.toolCall && (
           <ToolCallCard toolCall={message.toolCall} onConfirm={onConfirm} />
+        )}
+
+        {/* Structured report (table + chart + print/PDF/Excel) — the full
+            data behind the compact text summary above. */}
+        {message.toolCall?.report && (
+          <div className="w-full">
+            <ChatReportCard data={message.toolCall.report} />
+          </div>
         )}
 
         {/* Live batch progress — any card driving a batch (enqueue approval,

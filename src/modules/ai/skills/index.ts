@@ -12,6 +12,7 @@ import { fixedAssetsSkill } from './fixedAssets';
 import { regionalFluencySkill } from './regionalFluency';
 import { themeDesignerSkill } from './themeDesigner';
 import { analyticsViewsExpertSkill } from './analyticsViewsExpert';
+import { reportVisualizationSkill } from './reportVisualization';
 
 /**
  * All built-in skills. Import this module once (side effect) before the chat
@@ -39,6 +40,7 @@ export function ensureSkillsRegistered(): void {
     regionalFluencySkill,
     themeDesignerSkill,
     analyticsViewsExpertSkill,
+    reportVisualizationSkill,
   ]);
   registered = true;
 }

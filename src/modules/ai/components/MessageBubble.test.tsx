@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+
+const printReportHtml = vi.fn();
+vi.mock('@/core/reports', () => ({
+  getReportBranding: () => ({ companyName: 'شركتي', currency: 'YER' }),
+  printReportHtml,
+  exportReportPdf: vi.fn().mockResolvedValue(undefined),
+  exportReportExcel: vi.fn().mockResolvedValue(undefined),
+}));
 import { MessageBubble } from './MessageBubble';
 import { useAppStore } from '@/core/store';
 import type { ChatMessage, PendingToolCall } from '../types';
@@ -93,5 +101,29 @@ describe('MessageBubble suggestion chips', () => {
     rerender(<MessageBubble message={makeMessage({ content })} streaming={false} />);
     expect(document.querySelector('strong')).not.toBeNull();
     expect(document.querySelector('table')).not.toBeNull();
+  });
+
+  it('shows per-reply print/PDF actions only on assistant replies carrying a table', async () => {
+    const tableContent = '**تقرير المبيعات**\n| العميل | المبلغ |\n|---|---|\n| أحمد | 5,000 |\n| خالد | 3,000 |';
+    render(<MessageBubble message={makeMessage({ content: tableContent })} />);
+    const printBtn = screen.getByRole('button', { name: /طباعة هذا الرد/ });
+    expect(screen.getByRole('button', { name: /تصدير PDF/ })).toBeInTheDocument();
+
+    fireEvent.click(printBtn);
+    await waitFor(() => expect(printReportHtml).toHaveBeenCalledTimes(1));
+    const spec = printReportHtml.mock.calls[0][0];
+    // Scoped to THIS reply's table only — never the whole session.
+    expect(spec.rows).toHaveLength(2);
+  });
+
+  it('hides report actions on plain replies and user messages', () => {
+    const { rerender } = render(<MessageBubble message={makeMessage({ content: 'رد عادي' })} />);
+    expect(screen.queryByRole('button', { name: /طباعة هذا الرد/ })).not.toBeInTheDocument();
+    rerender(
+      <MessageBubble
+        message={makeMessage({ role: 'user', content: '| أ | ب |\n|---|---|\n| 1 | 2 |' })}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /طباعة هذا الرد/ })).not.toBeInTheDocument();
   });
 });

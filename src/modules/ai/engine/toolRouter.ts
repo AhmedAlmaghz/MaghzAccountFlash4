@@ -83,6 +83,13 @@ const ALWAYS_ON_TOOLS: readonly string[] = [
   // is deliberately NOT here.
   'analytics.query',
   'analytics.run_saved_query',
+  // Complex-report pair (2026-12-26): period comparison + multi-section
+  // bundles must be advertised on EVERY cycle — a report turn whose
+  // keywords route three other families used to squeeze the cheap
+  // analytics tools out of the 48 cap and degrade to sequential calls.
+  'analytics.compare',
+  'analytics.multi_query',
+  'analytics.describe_view',
 ];
 
 interface DomainGroup {

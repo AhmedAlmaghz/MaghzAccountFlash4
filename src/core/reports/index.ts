@@ -3,6 +3,7 @@ export type {
   ReportBranding,
   ReportCellFormat,
   ReportColumnDef,
+  ReportImage,
   ReportMeta,
   ReportPrintLabels,
   ReportSpec,

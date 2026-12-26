@@ -141,10 +141,19 @@ describe('requestPlanner — deterministic per-request planning', () => {
   });
 
   it('question gate: information questions never plan a write (no unprompted creation)', () => {
-    expect(planRequest('ما رصيد العميل محمد؟').intent).toBe('generic');
+    // 2026-12-26: balance/report questions are deterministic REPORT READS
+    // (period defaults, zero clarifying questions) — not generic, and above
+    // all never writes. Non-report questions stay generic.
+    expect(planRequest('ما رصيد العميل محمد؟').intent).toBe('report.read');
     expect(planRequest('بكم الكنافة؟').intent).toBe('generic');
     expect(planRequest('كم فواتير اليوم؟').intent).toBe('generic');
-    expect(planRequest('اعرض فواتير العميل محمد').intent).toBe('generic');
+    expect(planRequest('اعرض فواتير العميل محمد').intent).toBe('report.read');
+    for (const q of ['ما رصيد العميل محمد؟', 'اعرض فواتير العميل محمد']) {
+      const p = planRequest(q);
+      expect(p.writeTool).toBeNull();
+      expect(p.plan).toBe('report-read');
+      expect(p.missing).toHaveLength(0);
+    }
   });
 
   it('terse verb-less commands keep their intent (question gate needs a question form)', () => {

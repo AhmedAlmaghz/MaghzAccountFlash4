@@ -6,7 +6,7 @@ slug: "ar/Examples/02-import-fx"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "1.15.0"
+version: "1.16.0"
 author: "Ahmed Almaghz"
 ---
 

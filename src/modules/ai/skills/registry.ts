@@ -81,8 +81,11 @@ export function getTriggeredSkills(
  * cannot blow the system-prompt ceiling (worst case was ~15–25K extra tokens
  * per request). Priority order wins; skills beyond the budget are dropped
  * whole (never truncated mid-skill). ~20K chars ≈ 5–6K tokens.
+ * 2026-12-26: raised to 24K — the report-visualization skill (priority 85)
+ * must survive alongside report-smart-assistant on report turns; dropping
+ * it silently removed chart/export behavior from exactly those turns.
  */
-export const SKILLS_BUDGET_CHARS = 20000;
+export const SKILLS_BUDGET_CHARS = 24000;
 
 function renderedSkillChars(s: Skill): number {
   const examplesChars = (s.examples ?? []).reduce((n, ex) => n + ex.user.length + ex.assistant.length + 24, 0);
