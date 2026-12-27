@@ -6,7 +6,7 @@ slug: "ar/Examples/06-pharmacy-fifo"
 group: "أمثلة تدريبية محلولة"
 language: "ar"
 created: 2026-09-21
-version: "1.17.0"
+version: "1.18.0"
 author: "Ahmed Almaghz"
 ---
 

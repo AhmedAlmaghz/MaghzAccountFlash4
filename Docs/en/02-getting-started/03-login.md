@@ -6,7 +6,7 @@ slug: "en/02-getting-started/03-login"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "1.17.0"
+version: "1.18.0"
 author: "Ahmed Almaghz"
 ---
 

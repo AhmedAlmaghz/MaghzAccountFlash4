@@ -6,7 +6,7 @@ slug: "ar/10-pos/index"
 group: "نقاط البيع POS"
 language: "ar"
 created: 2026-09-12
-version: "1.17.0"
+version: "1.18.0"
 author: "Ahmed Almaghz"
 ---
 
