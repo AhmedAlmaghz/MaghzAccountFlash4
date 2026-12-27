@@ -28,11 +28,18 @@ export function usePaginatedList<T>(
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
-  const load = useCallback(async () => {
+  // Monotonic request id: a slow earlier response must never overwrite the
+  // rows of a newer query (e.g. page 2 under the old filter landing after a
+  // filter change already fetched page 1).
+  const requestSeq = useRef(0);
+
+  const loadPage = useCallback(async (targetPage: number) => {
+    const seq = ++requestSeq.current;
     setIsLoading(true);
     setError(null);
     try {
-      const result = await fetchFnRef.current(page, pageSize);
+      const result = await fetchFnRef.current(targetPage, pageSize);
+      if (seq !== requestSeq.current) return;
       if (result.success && result.data) {
         setItems(result.data.items);
         setTotal(result.data.total);
@@ -44,19 +51,37 @@ export function usePaginatedList<T>(
         if (result.error) setError(result.error);
       }
     } catch (e) {
+      if (seq !== requestSeq.current) return;
       setError(e instanceof Error ? e.message : String(e));
       setItems([]);
       setTotal(0);
       setAggregates({});
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeq.current) setIsLoading(false);
     }
-  }, [page, pageSize]);
+  }, [pageSize]);
+
+  const load = useCallback(() => loadPage(page), [loadPage, page]);
+
+  // Filter/company identity. Before, a filter change kept the current page
+  // offset — narrowing a list while on page 3 returned an empty page even
+  // though matching rows existed. A deps change now restarts from page 1.
+  const depsKey = JSON.stringify(deps);
+  const prevDepsKey = useRef(depsKey);
 
   useEffect(() => {
-    if (autoLoad) load();
+    if (!autoLoad) return;
+    if (prevDepsKey.current !== depsKey) {
+      prevDepsKey.current = depsKey;
+      if (page !== initialPage) {
+        // The page change updates `load`, which re-runs this effect and fetches.
+        setPage(initialPage);
+        return;
+      }
+    }
+    void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [load, autoLoad, ...deps]);
+  }, [load, autoLoad, depsKey]);
 
   const goToPage = useCallback((p: number) => {
     setPage(Math.max(1, Math.min(p, totalPages || 1)));

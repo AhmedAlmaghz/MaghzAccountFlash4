@@ -11,6 +11,7 @@ import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useReturnsPaginated } from '../hooks/useSales';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { localToday } from '@/core/utils/date';
@@ -54,6 +55,10 @@ export const SalesReturnsPage: React.FC = () => {
   const [showDeleted, setShowDeleted] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SalesReturn | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<SalesReturn | null>(null);
+  // A query containing a digit is a document-number/reference lookup: pushed
+  // to the server so it matches rows beyond the current page.
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
   const {
     returns,
     total,
@@ -67,13 +72,15 @@ export const SalesReturnsPage: React.FC = () => {
     remove,
     post,
     reload,
-  } = useReturnsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]));
+  } = useReturnsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted, returnNumber: numberSearch || undefined }), [statusFilter, showDeleted, numberSearch]));
 
   const filteredReturns = useMemo(() => {
+    // The server already matched the return number ILIKE across all pages.
+    if (numberSearch) return returns;
     const q = search.trim().toLowerCase();
     if (!q) return returns;
     return returns.filter((r) => (r.returnNumber?.toLowerCase() || '').includes(q) || (r.customer?.name?.toLowerCase() || '').includes(q) || (r.invoice?.invoiceNumber?.toLowerCase() || '').includes(q));
-  }, [returns, search]);
+  }, [returns, search, numberSearch]);
   const hasFilters = !!(search || statusFilter);
   const { settings } = useSettings(activeCompany?.id || '');
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
@@ -488,7 +495,7 @@ export const SalesReturnsPage: React.FC = () => {
         <FilterBar
           search={search}
           onSearchChange={setSearch}
-          searchPlaceholder={t('search')}
+          searchPlaceholder={`${t('search')} — ${t('sales.return.number')} / ${t('common.reference')}`}
           filterOptions={[
             { key: '', label: t('sales.filter.all') },
             { key: 'draft', label: t('sales.status.draft') },

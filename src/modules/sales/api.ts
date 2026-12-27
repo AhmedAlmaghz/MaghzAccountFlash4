@@ -1582,6 +1582,14 @@ export const salesApi = {
         const result = await invokeSalesRpc('updateQuotation', { data: { id, ...data } });
         return result.success ? { success: true } : { success: false, error: result.error };
       }
+      // Parity with the desktop channel: updateQuotation only edits drafts and
+      // refuses every status except 'draft'. Status transitions are workflow
+      // actions (sendQuotation / convertQuotationToInvoice), never a side
+      // effect of a content edit — so a stale caller cannot flip a quotation
+      // to 'converted' or 'accepted' behind the claim.
+      if (data.status !== undefined && data.status !== 'draft') {
+        return { success: false, error: 'Use the quotation workflow to change status' };
+      }
       const adapter = await getDbAdapter();
       const expectedVersion = data.expectedVersion;
       if (expectedVersion != null) {
@@ -1590,6 +1598,18 @@ export const salesApi = {
           return { success: false, error: 'Document was modified by another user — reload the form' };
         }
       }
+      // Same draft-only rule as the desktop channel: a sent/accepted/rejected
+      // quotation is a document the customer already received — editing its
+      // lines in place would silently rewrite what was sent.
+      const curRow = await adapter.query<{ status: string }>(
+        'SELECT status FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid',
+        [id, companyId]
+      );
+      if (!curRow.success) return { success: false, error: curRow.error };
+      if (!curRow.rows || curRow.rows.length === 0) return { success: false, error: 'Quotation not found' };
+      if (String(curRow.rows[0].status || '') !== 'draft') {
+        return { success: false, error: 'Only draft quotations can be updated' };
+      }
       const fields: string[] = [];
       const values: unknown[] = [];
       let idx = 1;
@@ -1597,7 +1617,6 @@ export const salesApi = {
       if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date); }
       if (data.expiryDate !== undefined) { fields.push(`expiry_date = $${idx++}::date`); values.push(data.expiryDate); }
       if (data.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(data.totalAmount); }
-      if (data.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(data.status); }
       if (data.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(data.paymentType); }
       if (data.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(data.cashBoxId || null); }
       if (data.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(data.reference || null); }
@@ -1630,6 +1649,56 @@ export const salesApi = {
       if (tx.length > 0) {
         const txRes = await adapter.transaction(tx);
         if (!txRes.success) return { success: false, error: isOccConflictError(txRes.error) ? OCC_CONFLICT_MESSAGE : (txRes.error || 'تعذّر حفظ التعديلات'), errorCode: (txRes as { errorCode?: string }).errorCode };
+      }
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  },
+
+  /**
+   * Guarded draft→sent transition behind "Save & Send". `updateQuotation`
+   * refuses any status but 'draft' (and only edits draft rows), so the send
+   * cannot be a field on the content update: on Electron the status flip was
+   * silently dropped.
+   */
+  async sendQuotation(id: string, companyId: string, _userId?: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const idValidation = validateInput(idCompanySchema, { id, companyId });
+      if (!idValidation.success) return { success: false, error: idValidation.error };
+      if (isElectronPg()) {
+        const result = await invokeSalesRpc('sendQuotation', { id });
+        if (!result.success) return { success: false, error: result.error };
+        const row = result.rows?.[0];
+        if (!row || !row.id) {
+          const st = row && row.current_status ? String(row.current_status) : '';
+          return {
+            success: false,
+            error: st
+              ? `Only draft quotations can be sent (current status: ${st})`
+              : 'Quotation not found',
+          };
+        }
+        return { success: true };
+      }
+      const adapter = await getDbAdapter();
+      const upd = await adapter.query<{ id: string }>(
+        `UPDATE quotations SET status = 'sent', updated_by = $3::uuid, updated_at = NOW()
+          WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft'
+          RETURNING id`,
+        [id, companyId, safeUserId(_userId)]
+      );
+      if (!upd.success) return { success: false, error: upd.error };
+      if (!upd.rows || upd.rows.length === 0) {
+        const cur = await adapter.query<{ status: string }>(
+          'SELECT status FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid',
+          [id, companyId]
+        );
+        const st = cur.rows?.[0]?.status ? String(cur.rows[0].status) : '';
+        return {
+          success: false,
+          error: st ? `Only draft quotations can be sent (current status: ${st})` : 'Quotation not found',
+        };
       }
       return { success: true };
     } catch (e) {
@@ -1811,7 +1880,7 @@ export const salesApi = {
       }
       if (filters?.returnNumber) {
         params.push(`%${filters.returnNumber}%`);
-        conditions.push(`r.return_number ILIKE $${params.length}`);
+        conditions.push(`(r.return_number ILIKE $${params.length} OR r.reference ILIKE $${params.length})`);
       }
       const where = conditions.join(' AND ');
 

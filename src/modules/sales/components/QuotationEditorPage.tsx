@@ -174,7 +174,11 @@ export const QuotationEditorPage: React.FC = () => {
         cashBoxId: paymentType === 'cash' ? cashBoxId || undefined : undefined,
         reference: reference || undefined,
         notes: notes || undefined,
-        status: post ? 'posted' : 'draft',
+        // Always persist as a draft: a quotation has no ledger effect, and
+        // 'posted' is not a quotation status (draft/sent/accepted/rejected/
+        // converted). Sending is the separate guarded sendQuotation step
+        // below — updateQuotation refuses any status but 'draft'.
+        status: 'draft',
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,
@@ -191,23 +195,41 @@ export const QuotationEditorPage: React.FC = () => {
         vatAmount: totals.vatAmount,
         totalAmount: totals.totalAmount,
       };
-      const result =
-        isEdit && id
-          ? await salesApi.updateQuotation(id, companyId, payload as never, user?.id)
-          : await salesApi.createQuotation(payload as never, user?.id);
-      setSaving(false);
-      if (result?.success) {
-        clearDraft();
-        addToast('success', t('common.saved'));
-        void 0;
-        navigate(backPath);
-      } else {
-        const errText = String((result?.error as string) || t('common.error'));
-        if (errText.includes('Document was modified by another user')) {
-          addToast('error', t('sales.invoice.docConflict'));
-        } else {
-          addToast('error', errText);
+      let savedId: string | undefined;
+      try {
+        const result =
+          isEdit && id
+            ? await salesApi.updateQuotation(id, companyId, payload as never, user?.id)
+            : await salesApi.createQuotation(payload as never, user?.id);
+        if (!result?.success) {
+          const errText = String((result?.error as string) || t('common.error'));
+          if (errText.includes('Document was modified by another user')) {
+            addToast('error', t('sales.invoice.docConflict'));
+          } else {
+            addToast('error', errText);
+          }
+          return;
         }
+        savedId = (('id' in result && result.id ? String(result.id) : id) ?? undefined) || undefined;
+        clearDraft();
+        if (post) {
+          if (!savedId) {
+            addToast('error', t('sales.quotation.sendFailed'));
+            return;
+          }
+          const sent = await salesApi.sendQuotation(savedId, companyId, user?.id);
+          if (!sent.success) {
+            addToast('error', sent.error || t('sales.quotation.sendFailed'));
+            if (!isEdit) navigate(`/sales/quotations/${savedId}`, { replace: true });
+            return;
+          }
+          addToast('success', t('sales.quotation.updated'));
+        } else {
+          addToast('success', t('common.saved'));
+        }
+        navigate(backPath);
+      } finally {
+        setSaving(false);
       }
     },
     [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
@@ -217,13 +239,17 @@ export const QuotationEditorPage: React.FC = () => {
   const actions = (
     <>
       <Button variant="secondary" onClick={() => navigate(backPath)}>{t('common.cancel')}</Button>
-      <Button variant="primary" leftIcon={<Save size={16} />} onClick={() => save(false)} isLoading={saving}>
-        {t('common.save')}
-      </Button>
+      {/* Only drafts are editable/sendable (same rule as the API on both
+          engines): a sent/accepted/rejected quotation is read-only. */}
       {(!isEdit || status === 'draft') && (
-        <Button variant="outline" leftIcon={<Send size={16} />} onClick={() => save(true)} isLoading={saving}>
-          {t('common.post')}
-        </Button>
+        <>
+          <Button variant="primary" leftIcon={<Save size={16} />} onClick={() => save(false)} isLoading={saving}>
+            {t('common.save')}
+          </Button>
+          <Button variant="outline" leftIcon={<Send size={16} />} onClick={() => save(true)} isLoading={saving}>
+            {t('sales.quotation.send')}
+          </Button>
+        </>
       )}
     </>
   );

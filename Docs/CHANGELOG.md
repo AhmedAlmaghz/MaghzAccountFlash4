@@ -5,10 +5,19 @@ slug: "CHANGELOG"
 group: "سكربتات الفيديو وسجل الإصدارات"
 language: "ar,en"
 created: 2026-09-20
-version: "1.20.0"
+version: "1.21.0"
 author: "Ahmed Almaghz"
 ---
 # سجل إصدارات الدليل — Changelog / Changelog
+
+## v1.21.0 — إصلاح: ترحيل قواعد البيانات، المشتريات والمبيعات، والبحث برقم المستند على الخادم (2026-12-27)
+
+- **فشل الهجرة `0019_analytics_views.sql` («cannot drop columns from view»):** إعادة تشغيل `CREATE OR REPLACE VIEW` على قاعدة مُحدَّثة ترفض تغيّر أعمدة العرض (SQLSTATE 42P16). صار تطبيع الهجرات (`normalizeIdempotent` في `api/_lib/dbCore.js`، المشترك بين مشغّل سطح المكتب ومرحّل الويب وPGlite) يحوّل كل `CREATE OR REPLACE VIEW` إلى كتلة `DO` تفحص الشكل المطلوب عبر عرض مؤقت، وتُبقي العرض الحالي إن كان شاملاً له، وإلا تحذفه بـ`DROP CASCADE` ثم تعيد إنشاءه وتُعيد العروض التابعة له من `pg_depend/pg_rewrite` مرتّبة بالعمق.
+- **مراجعة المشتريات (سطح المكتب + الويب):** محررات الفواتير والمردودات والأوامر تحفظ `status: 'draft'` ثم تستدعي `postInvoice`/`postReturn`/`updateOrder(status:'sent')` وتُظهر أي فشل بدل النجاح الصامت؛ `deleteOrder` للمسودات فقط و`updateOrder` بحالات دورة الحياة الست الموثّقة (وإزالة الحالة الوهمية `confirmed`)؛ `updateInvoice/updateReturn` بحراسة المسودة فقط؛ فلاتر `deleted_at IS NULL` في RPC سطح المكتب (`getSupplierStatement/getApAging/getApAgingTotal/getOutstandingInvoicesForSupplier/getPurchasesKpis`) ومؤشر «أوامر معلّقة» على `sent/partially_received`؛ وتصحيح أدوات الوكيل `purchases.update_order` (إسناد `notes/reference` المستقل) و`update_return` و`orders_detailed`.
+- **المبيعات والعروض (سطح المكتب + الويب):** محررات فواتير ومردودات المبيعات تحفظ مسودة ثم ترحّل عبر `postInvoice/postReturn` مع إظهار خطأ الترحيل؛ **إصلاح «حفظ وإرسال» عرض السعر على سطح المكتب** بقناة محروسة جديدة `sales.sendQuotation` (انتقال `draft → sent` شرطي ومقفل بالصف) بدل `updateQuotation({status})` الذي كان يرفض الحالة ويدعها مسودة؛ و`updateQuotation` يرفض أي حالة غير `draft` وتعديل غير المسودات في الويب أيضاً (تطابق مع سطح المكتب)، مع جعل التعديل/الإرسال للمسودات فقط في الواجهة.
+- **البحث برقم المستند على الخادم:** قوائم فواتير وأوامر ومردودات المشتريات وقوائم فواتير وعروض ومردودات المبيعات تُرسل البحث المؤجّل (300ms) الذي يحتوي رقماً كفلتر `invoiceNumber/orderNumber/returnNumber/quotationNumber` إلى الخادم فيتجاوز حدود الصفحة الحالية؛ وبحث المردودات يشمل `reference` في سطح المكتب والويب والمحاكي.
+- **قائمة الصفحات المشتركة (`usePaginatedList`):** تغيير أي فلتر يعيد الترقيم إلى الصفحة الأولى ويُعيد الجلب، والاستجابات القديمة المتأخرة تُتجاهل عبر رقم تسلسلي للطلبات (إصلاح لمصلحة كل القوائم المرقّمة).
+- **التحقق:** `tsc -b` بلا أخطاء؛ اختبارات المشتريات 68/68 والمبيعات 106/106 (منها 6 جديدة لـ`sendQuotation` وحراسة `updateQuotation`) و`usePaginatedList` 10/10؛ اختبارات الهجرات وRelayGuard 199/199؛ بوابات `check:shim` و`check:editors` وبوابات عزل الـRPC ناجحة.
 
 ## v1.20.0 — إصلاح: لوحة التحكم والقوائم المالية والتدفقات النقدية على سطح المكتب والويب (2026-12-27)
 

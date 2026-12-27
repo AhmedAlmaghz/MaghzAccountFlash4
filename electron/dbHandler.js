@@ -1449,13 +1449,46 @@ export function registerDatabaseHandlers() {
   // Universal PDF renderer (Electron): Chromium's native printToPDF — used by
   // the unified report PDF exporter (no popups, no print dialogs, works the
   // same as the web path). Renderer downloads the bytes as a Blob.
-  ipcMain.handle('db:print-to-pdf', async (event, { html, filename } = {}) => {
+  // IMPORTANT: print the SUPPLIED standalone report HTML in a detached
+  // window. Printing the sender window (the app itself) produced a PDF of
+  // the visible screen instead of the report data.
+  ipcMain.handle('db:print-to-pdf', async (_event, { html, filename } = {}) => {
+    if (typeof html !== 'string' || !html) return { success: false, error: 'empty-html' };
+    let printWin = null;
+    let tmpFile = null;
     try {
-      if (typeof html !== 'string' || !html) return { success: false, error: 'empty-html' };
-      const win = BrowserWindow.fromWebContents(event.sender);
-      if (!win) return { success: false, error: 'no-window' };
-      const pdf = await win.webContents.printToPDF({
-        margins: { type: 'none' },
+      // Via a temp file, not a data URL: reports embed base64 fonts/images
+      // and can run to several MB, past safe URL-length limits.
+      tmpFile = path.join(app.getPath('temp'), `maghz-print-${randomUUID()}.html`);
+      await fs.promises.writeFile(tmpFile, html, 'utf8');
+
+      printWin = new BrowserWindow({
+        show: false,
+        width: 794,
+        height: 1123,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          webSecurity: true,
+        },
+      });
+      printWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      await printWin.loadFile(tmpFile);
+      // Let embedded fonts/images (data URLs in the report HTML) settle
+      // before rendering to PDF — same wait as the web iframe's fonts.ready.
+      await printWin.webContents.executeJavaScript(
+        'Promise.race(['
+        + 'Promise.all([document.fonts ? document.fonts.ready : Promise.resolve(), '
+        + '...Array.from(document.images).map((img) => img.complete ? Promise.resolve() : new Promise((r) => { img.onload = img.onerror = r; }))]), '
+        + 'new Promise((r) => setTimeout(() => r(true), 5000))'
+        + ']).then(() => true)',
+      ).catch(() => {});
+      const pdf = await printWin.webContents.printToPDF({
+        pageSize: 'A4',
+        // Report/document HTML carries its own `@page { size: A4; margin: … }`
+        // (like the web print dialog) — honor it instead of edge-to-edge.
+        preferCSSPageSize: true,
         printBackground: true,
         landscape: false,
         scale: 1,
@@ -1463,6 +1496,9 @@ export function registerDatabaseHandlers() {
       return { success: true, pdf: Buffer.from(pdf).toString('base64'), filename: filename || 'report' };
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : 'print-to-pdf-failed' };
+    } finally {
+      if (printWin && !printWin.isDestroyed()) printWin.close();
+      if (tmpFile) await fs.promises.unlink(tmpFile).catch(() => {});
     }
   });
 
@@ -1594,6 +1630,10 @@ export function registerDatabaseHandlers() {
   // never travel the wire. All existing module/table authorization,
   // cross-company checks, and SQL-pattern guards apply automatically.
   const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  // Canonical purchase-order lifecycle (mirrors PurchaseOrder['status']).
+  // 'confirmed' was never a real status; 'invoiced' is only set by the
+  // convert claim RPC, never by free-form updates.
+  const PURCHASE_ORDER_STATUSES = ['draft', 'sent', 'partially_received', 'received', 'invoiced', 'cancelled'];
 
 const registerRpc = (name, { compose, paramCount, validate, mapResult, permission, anyOf, skipTablePermissions }) => {
     ipcMain.handle(`db:rpc:${name}`, async (event, payload = {}) => {
@@ -3408,6 +3448,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (hdr.cashBoxId && !UUID_RE.test(String(hdr.cashBoxId))) throw new Error('cashBoxId must be a uuid');
       if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
       if (!Number.isFinite(Number(hdr.totalAmount))) throw new Error('totalAmount must be a finite number');
+      if (hdr.status !== undefined && hdr.status !== null && hdr.status !== 'draft') {
+        throw new Error('Purchase orders must be created as drafts.');
+      }
       const lines = Array.isArray(p.lines) ? p.lines : [];
       if (lines.length > 10000) throw new Error('lines out of range');
       for (const l of lines) {
@@ -3472,6 +3515,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         assertSqlAuthorized(session, sql, params, { rawSql: true });
         return execQuery(client, sql, params);
       };
+      // Only drafts may be hard-deleted: a sent / converted order is a business
+      // record (and an invoice may still point at its purchase_order_id).
+      const cur = await run('SELECT status FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid FOR UPDATE', [String(p.id), companyId]);
+      if (!cur.rows?.length) throw new Error('Order not found');
+      if (String(cur.rows[0].status) !== 'draft') throw new Error('Only draft purchase orders can be deleted');
       await run('DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)', [String(p.id), companyId]);
       await run('DELETE FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), companyId]);
       await client.query('COMMIT');
@@ -3555,6 +3603,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.userId !== undefined && p.userId !== null && !UUID_RE.test(String(p.userId))) throw new Error('userId must be a uuid');
       for (const f of ['subtotal', 'vatAmount', 'totalAmount', 'exchangeRate', 'baseCurrencyAmount']) {
         if (hdr[f] !== undefined && hdr[f] !== null && !Number.isFinite(Number(hdr[f]))) throw new Error(`${f} must be a finite number`);
+      }
+      if (hdr.status !== undefined && hdr.status !== null && hdr.status !== 'draft') {
+        throw new Error('Purchase returns must be created as drafts.');
       }
       const lines = Array.isArray(p.lines) ? p.lines : [];
       if (lines.length > 10000) throw new Error('lines out of range');
@@ -10020,6 +10071,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (f.supplierId !== undefined && f.supplierId !== null && !UUID_RE.test(String(f.supplierId))) throw new Error('supplierId must be a uuid');
       if (f.cashBoxId !== undefined && f.cashBoxId !== null && !UUID_RE.test(String(f.cashBoxId))) throw new Error('cashBoxId must be a uuid');
       if (f.totalAmount !== undefined && !Number.isFinite(Number(f.totalAmount))) throw new Error('totalAmount must be a finite number');
+      if (f.status !== undefined && !PURCHASE_ORDER_STATUSES.includes(String(f.status))) {
+        throw new Error('invalid purchase order status');
+      }
       if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
       if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
     },
@@ -10058,6 +10112,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       for (const k of ['supplierId', 'invoiceId', 'cashBoxId']) {
         if (f[k] !== undefined && f[k] !== null && !UUID_RE.test(String(f[k]))) throw new Error(`${k} must be a uuid`);
       }
+      // Posting a return moves stock + JE + supplier balance — updateReturn
+      // must never be a back door around postReturn.
+      if (f.status !== undefined && f.status !== 'draft') {
+        throw new Error('Use the return posting method to change status');
+      }
       for (const k of ['subtotal', 'vatAmount', 'totalAmount']) {
         if (f[k] !== undefined && !Number.isFinite(Number(f[k]))) throw new Error(`${k} must be a finite number`);
       }
@@ -10066,6 +10125,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
     compose: (p, session) => {
       const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+      // Defense in depth: status/amount edits only land on a draft row.
+      const touchesMoneyOrStatus = f.status !== undefined || f.subtotal !== undefined || f.vatAmount !== undefined || f.totalAmount !== undefined;
       const values = [session.user.companyId, String(p.id)];
       const fields = [];
       let idx = 3;
@@ -10088,7 +10149,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const evIdx = idx;
       values.push(p.expectedVersion ?? null);
       return {
-        sql: `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
+        sql: `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid ${touchesMoneyOrStatus ? "AND status = 'draft'" : ''} AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
         params: values,
       };
     },
@@ -11501,6 +11562,43 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
   });
 
+  // sales.sendQuotation — the guarded draft→sent transition behind the
+  // "Save & Send" action. `sales.updateQuotation` refuses any status but
+  // 'draft' (it only edits draft rows), so routing the send through it left
+  // the quotation in 'draft' while the UI reported success. Same shape as
+  // claimQuotation: row-locked conditional UPDATE, zero rows means the row is
+  // not a draft (or not found) and `current_status` tells the caller why.
+  registerRpc('sales.sendQuotation', {
+    permission: 'sales.edit',
+    compose: (p, session) => {
+      const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
+      return {
+        sql: `WITH cur AS (
+                SELECT id
+                  FROM quotations
+                 WHERE id = $1::uuid AND company_id = $2::uuid
+                   AND status = 'draft'
+                   AND ($3::uuid IS NULL OR created_by = $3::uuid)
+                 FOR UPDATE
+              ),
+              upd AS (
+                UPDATE quotations q
+                   SET status = 'sent', updated_by = $4::uuid, updated_at = NOW()
+                  FROM cur
+                 WHERE q.id = cur.id AND q.company_id = $2::uuid
+                RETURNING q.id
+              )
+              SELECT (SELECT id::text FROM upd) AS id,
+                     (SELECT status::text FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid) AS current_status`,
+        params: [String(p.id), session.user.companyId, ownerId, session.user.id],
+      };
+    },
+    paramCount: 4,
+    validate: (p) => {
+      if (!p.id) throw new Error('id required');
+    },
+  });
+
   // sales.releaseQuotation — compensating action when the invoice creation that
   // followed a successful claim fails. NOT EXISTS keeps it from un-claiming a
   // quotation behind a real invoice (the create may have committed even if the
@@ -11544,12 +11642,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         sql: `SELECT c.total_count, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count
                         FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)) c
+                       WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7 OR r.reference ILIKE $7)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, c.name as customer_name, i.invoice_number as invoice_number_ref
                       FROM sales_returns r LEFT JOIN customers c ON r.customer_id = c.id LEFT JOIN sales_invoices i ON r.invoice_id = i.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.customer_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7 OR r.reference ILIKE $7)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
@@ -11894,12 +11992,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
                total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
         FROM purchase_returns
-        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted'
+        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
         UNION ALL
         SELECT id, date, 'payment' AS type, voucher_number AS doc_number, 'سند صرف' AS description,
                amount AS debit, 0::numeric AS credit, 2 AS sort_type
         FROM payment_vouchers
-        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted'
+        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
       )
       SELECT id::text AS id, date, type, doc_number AS document_number, description, debit, credit,
              SUM(credit - debit) OVER (ORDER BY date, sort_type, doc_number) AS balance
@@ -11921,16 +12019,16 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
             FROM purchase_invoices
-            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+            WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash' AND deleted_at IS NULL
             UNION ALL
             SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
             FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
             UNION ALL
             SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
-            FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
+            FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL
             UNION ALL
             SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
-            FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
+            FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL`,
       params: [String(p.supplierId), session.user.companyId],
     }),
     paramCount: 2,
@@ -11944,10 +12042,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // the fallback path, so both backends produce the same total.
   registerRpc('purchases.getApAgingTotal', {
     compose: (p, session) => ({
-      sql: `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+      sql: `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash' AND deleted_at IS NULL
              UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
-             UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+             UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`,
       params: [session.user.companyId, session.user.companyId, session.user.companyId, session.user.companyId],
     }),
     paramCount: 4,
@@ -11995,6 +12093,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             WHERE i.company_id = $1::uuid
               AND i.supplier_id = $2::uuid
               AND i.status IN ('posted', 'partially_paid')
+              AND i.deleted_at IS NULL
               AND (i.total_amount - COALESCE(i.paid_amount, 0)) > 0
             ORDER BY i.date ASC`,
       params: [session.user.companyId, String(p.supplierId)],
@@ -12203,9 +12302,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT
               (SELECT COUNT(*)::int FROM purchase_orders WHERE company_id = $1::uuid) AS total_orders,
-              (SELECT COUNT(*)::int FROM purchase_orders WHERE company_id = $1::uuid AND status IN ('draft', 'confirmed')) AS pending_orders,
+              (SELECT COUNT(*)::int FROM purchase_orders WHERE company_id = $1::uuid AND status IN ('sent', 'partially_received')) AS pending_orders,
               (SELECT COALESCE(SUM(total_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status != 'cancelled' AND deleted_at IS NULL) AS total_invoices_value,
-              (SELECT COALESCE(SUM(total_amount - paid_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid')) AS ap_outstanding`,
+              (SELECT COALESCE(SUM(total_amount - paid_amount), 0) FROM purchase_invoices WHERE company_id = $1::uuid AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL) AS ap_outstanding`,
       params: [session.user.companyId],
     }),
     paramCount: 1,

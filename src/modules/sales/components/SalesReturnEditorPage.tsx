@@ -174,7 +174,10 @@ export const SalesReturnEditorPage: React.FC = () => {
         cashBoxId: paymentType === 'cash' ? cashBoxId || undefined : undefined,
         reference: reference || undefined,
         notes: notes || undefined,
-        status: post ? 'posted' : 'draft',
+        // Always persist as a draft: posting is a separate, guarded operation
+        // (postReturn) that generates the JE + stock + customer balance. A
+        // direct status='posted' write bypasses all of that.
+        status: 'draft',
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,
@@ -191,26 +194,43 @@ export const SalesReturnEditorPage: React.FC = () => {
         vatAmount: totals.vatAmount,
         totalAmount: totals.totalAmount,
       };
-      const result =
-        isEdit && id
-          ? await salesApi.updateReturn(id, companyId, payload as never, user?.id)
-          : await salesApi.createReturn(payload as never, user?.id);
-      setSaving(false);
-      if (result?.success) {
+      let savedId: string | undefined;
+      try {
+        const result =
+          isEdit && id
+            ? await salesApi.updateReturn(id, companyId, payload as never, user?.id)
+            : await salesApi.createReturn(payload as never, user?.id);
+        if (!result?.success) {
+          const errText = String((result?.error as string) || t('common.error'));
+          if (errText.includes('Document was modified by another user')) {
+            addToast('error', t('sales.invoice.docConflict'));
+          } else {
+            addToast('error', errText);
+          }
+          return;
+        }
+        savedId = (('id' in result && result.id ? String(result.id) : id) ?? undefined) || undefined;
         clearDraft();
-        addToast('success', t('common.saved'));
-        const createdId = ('id' in result ? (result.id as string | undefined) : id) ?? id;
-        if (post && createdId) {
-          await salesApi.postReturn(String(createdId), companyId, user?.id);
+        if (post) {
+          if (!savedId) {
+            addToast('error', t('sales.return.postFailed'));
+            return;
+          }
+          const posted = await salesApi.postReturn(savedId, companyId, user?.id);
+          if (!posted.success) {
+            // The draft is saved; keep the user on its editor so the cause can
+            // be fixed and posting retried — never a silent "success".
+            addToast('error', posted.error || t('sales.return.postFailed'));
+            if (!isEdit) navigate(`/sales/returns/${savedId}`, { replace: true });
+            return;
+          }
+          addToast('success', t('sales.return.posted'));
+        } else {
+          addToast('success', t('common.saved'));
         }
         navigate(backPath);
-      } else {
-        const errText = String((result?.error as string) || t('common.error'));
-        if (errText.includes('Document was modified by another user')) {
-          addToast('error', t('sales.invoice.docConflict'));
-        } else {
-          addToast('error', errText);
-        }
+      } finally {
+        setSaving(false);
       }
     },
     [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]

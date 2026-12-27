@@ -18,6 +18,7 @@ import { useFormatters } from '@/core/utils/useFormatters';
 import { purchasesApi } from '../api';
 import { useToastStore } from '@/core/store/toastStore';
 import { useSettings } from '@/core/utils/useSettings';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 
 export const PurchaseReturnsPage: React.FC = () => {
   const { t } = useTranslation();
@@ -29,7 +30,11 @@ export const PurchaseReturnsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [showDeleted, setShowDeleted] = useState(false);
   const [search, setSearch] = useState('');
-  const returnFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
+  const debouncedSearch = useDebouncedValue(search, 300);
+  // Numeric queries (document numbers/references) run server-side across all
+  // pages; free-text supplier/status/total matching stays on the loaded rows.
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
+  const returnFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted, returnNumber: numberSearch || undefined }), [statusFilter, showDeleted, numberSearch]);
   const { returns, total, page, pageSize, isLoading, goToPage, changePageSize, remove, post, reload } = usePurchaseReturnsPaginated(activeCompany?.id || '', returnFilters);
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
   const currencySymbol = settings?.defaultCurrency || activeCompany?.currency || 'YER';
@@ -148,6 +153,8 @@ export const PurchaseReturnsPage: React.FC = () => {
   const totalPosted = useMemo(() => returns.filter(r => r.status === 'posted' && !isSoftDeleted(r)).reduce((s, r) => s + r.totalAmount, 0), [returns]);
 
   const visibleReturns = useMemo(() => {
+    // Server already applied the numeric number filter (ILIKE) — don't hide its rows.
+    if (numberSearch) return returns;
     const q = search.trim().toLowerCase();
     if (!q) return returns;
     return returns.filter((r) =>
@@ -156,7 +163,7 @@ export const PurchaseReturnsPage: React.FC = () => {
       r.status?.toLowerCase().includes(q) ||
       String(r.totalAmount || '').includes(q)
     );
-  }, [returns, search]);
+  }, [returns, search, numberSearch]);
 
   const columns = useMemo(() => [
     { key: 'returnNumber', header: t('purchases.return.number'), mobile: 'title' as const, render: (row: PurchaseReturn) => <span className="font-medium text-zinc-900 dark:text-zinc-100">{row.returnNumber}</span> },
@@ -254,7 +261,7 @@ export const PurchaseReturnsPage: React.FC = () => {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={t('search') + '...'}
+        searchPlaceholder={`${t('search')} — ${t('purchases.return.number')} / ${t('common.reference')}`}
         filterOptions={[
           { key: '', label: t('purchases.filter.all') },
           { key: 'draft', label: t('purchases.filter.draft') },

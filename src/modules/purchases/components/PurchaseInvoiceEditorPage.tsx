@@ -210,7 +210,10 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
         cashBoxId: paymentType === 'cash' ? cashBoxId || undefined : undefined,
         reference: reference || undefined,
         notes: notes || undefined,
-        status: post ? 'posted' : 'draft',
+        // Always persist as a draft: posting is a separate, guarded operation
+        // (postInvoice) that generates the JE + stock + supplier balance. A
+        // direct status='posted' write bypasses all of that.
+        status: 'draft',
         lines: lines.map((l) => ({
           productId: l.productId,
           productName: l.productName,
@@ -227,21 +230,38 @@ export const PurchaseInvoiceEditorPage: React.FC = () => {
         vatAmount: totals.vatAmount,
         totalAmount: totals.totalAmount,
       };
-      const result =
-        isEdit && id
-          ? await purchasesApi.updateInvoice(id, companyId, payload as never, user?.id)
-          : await purchasesApi.createInvoice(payload as never, user?.id);
-      setSaving(false);
-      if (result?.success) {
+      let savedId: string | undefined;
+      try {
+        const result =
+          isEdit && id
+            ? await purchasesApi.updateInvoice(id, companyId, payload as never, user?.id)
+            : await purchasesApi.createInvoice(payload as never, user?.id);
+        if (!result?.success) {
+          addToast('error', (result?.error as string) || t('common.error'));
+          return;
+        }
+        savedId = (('id' in result && result.id ? String(result.id) : id) ?? undefined) || undefined;
         clearDraft();
-        addToast('success', t('common.saved'));
-        const createdId = ('id' in result ? (result.id as string | undefined) : id) ?? id;
-        if (post && createdId) {
-          await purchasesApi.postInvoice(String(createdId), companyId, user?.id);
+        if (post) {
+          if (!savedId) {
+            addToast('error', t('purchases.invoice.postFailed'));
+            return;
+          }
+          const posted = await purchasesApi.postInvoice(savedId, companyId, user?.id);
+          if (!posted.success) {
+            // The draft is saved; keep the user on its editor so the cause can
+            // be fixed and posting retried — never a silent "success".
+            addToast('error', posted.error || t('purchases.invoice.postFailed'));
+            if (!isEdit) navigate(`/purchases/invoices/${savedId}`, { replace: true });
+            return;
+          }
+          addToast('success', t('purchases.invoice.posted'));
+        } else {
+          addToast('success', t('common.saved'));
         }
         navigate(backPath);
-      } else {
-        addToast('error', (result?.error as string) || t('common.error'));
+      } finally {
+        setSaving(false);
       }
     },
     [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]

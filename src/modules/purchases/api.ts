@@ -614,12 +614,12 @@ export const purchasesApi = {
           SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
                  total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
           FROM purchase_returns
-          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted'
+          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
           UNION ALL
           SELECT id, date, 'payment' AS type, voucher_number AS doc_number, 'سند صرف' AS description,
                  amount AS debit, 0::numeric AS credit, 2 AS sort_type
           FROM payment_vouchers
-          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted'
+          WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
         )
         SELECT id::text AS id, date, type, doc_number AS document_number, description, debit, credit,
                SUM(credit - debit) OVER (ORDER BY date, sort_type, doc_number) AS balance
@@ -667,16 +667,16 @@ export const purchasesApi = {
         // NULL; status; no '>0'. 
         `SELECT COALESCE(due_date, date) AS aging_date, (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS due_amount
         FROM purchase_invoices
-        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+        WHERE supplier_id = $1 AND company_id = $2 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash' AND deleted_at IS NULL
         UNION ALL
         SELECT COALESCE(opening_date, DATE '1900-01-01') AS aging_date, COALESCE(opening_balance, 0) AS due_amount
         FROM suppliers WHERE id = $1 AND company_id = $2 AND COALESCE(opening_balance, 0) > 0
         UNION ALL
         SELECT date AS aging_date, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS due_amount
-        FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'
+        FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL
         UNION ALL
         SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
-        FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted'`,
+        FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL`,
         [supplierId, companyId]
       );
       if (!result.success) return { success: false, error: result.error };
@@ -700,10 +700,10 @@ export const purchasesApi = {
       const adapter = await getDbAdapter();
       // Full AP = opening + outstanding invoices - posted payments - posted returns.
       const result = await adapter.query(
-        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash'
+        `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash' AND deleted_at IS NULL
          UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
-         UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted'
-         UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted'`,
+         UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+         UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`,
         [companyId, companyId, companyId, companyId]
       );
       if (!result.success) return { success: false, error: result.error };
@@ -763,6 +763,7 @@ export const purchasesApi = {
          WHERE i.company_id = $1::uuid
            AND i.supplier_id = $2::uuid
            AND i.status IN ('posted', 'partially_paid')
+           AND i.deleted_at IS NULL
            AND (i.total_amount - COALESCE(i.paid_amount, 0)) > 0
          ORDER BY i.date ASC`,
         [companyId, supplierId]
@@ -1024,10 +1025,12 @@ export const purchasesApi = {
       }
       const adapter = await getDbAdapter();
       // Phase 0 fix: parity with sales.updateInvoice — a posted invoice
-      // already moved JE + stock + supplier balance. Its lines are frozen
-      // and paid_amount may only grow (new payments), never shrink.
+      // already moved JE + stock + supplier balance. Its lines are frozen and
+      // paid_amount belongs to the payment workflow (same rules as the desktop
+      // purchases.updateInvoice RPC): only drafts are editable through here,
+      // and status changes go exclusively through postInvoice.
       const check = await adapter.query(
-        'SELECT status, paid_amount FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
+        'SELECT status, paid_amount, base_currency_paid FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid',
         [id, companyId]
       );
       if (!check.success || !check.rows?.[0]) {
@@ -1036,11 +1039,21 @@ export const purchasesApi = {
       const inv = check.rows[0] as Record<string, unknown>;
       const status = String(inv.status);
       const paidAmount = Number(inv.paid_amount) || 0;
+      const basePaid = Number(inv.base_currency_paid) || 0;
       if (status !== 'draft' && (data as { lines?: unknown }).lines !== undefined) {
         return { success: false, error: 'Cannot modify lines of posted invoice. Cancel it first.' };
       }
-      if (status !== 'draft' && data.paidAmount !== undefined && data.paidAmount < paidAmount) {
-        return { success: false, error: 'Cannot reduce paid amount below current payments.' };
+      if (status !== 'draft' && data.paidAmount !== undefined && Number(data.paidAmount) !== paidAmount) {
+        return { success: false, error: 'Use the payment workflow to change paid amount' };
+      }
+      if (status !== 'draft' && data.baseCurrencyPaid !== undefined && Number(data.baseCurrencyPaid) !== basePaid) {
+        return { success: false, error: 'Use the payment workflow to change base paid amount' };
+      }
+      if (data.status !== undefined && data.status !== 'draft') {
+        return { success: false, error: 'Use the invoice posting method to change status' };
+      }
+      if (status !== 'draft') {
+        return { success: false, error: 'Only draft invoices can be updated' };
       }
       const fields: string[] = [];
       const values: unknown[] = [];
@@ -1615,6 +1628,12 @@ export const purchasesApi = {
     try {
       const idValidation = validateInput(idCompanySchema, { id, companyId });
       if (!idValidation.success) return { success: false, error: idValidation.error };
+      // Only the canonical lifecycle values are accepted; 'confirmed' and
+      // 'posted' were never real order statuses. 'invoiced' is set
+      // exclusively by convertOrderToInvoice's atomic claim.
+      if (data.status !== undefined && !(['draft', 'sent', 'partially_received', 'received', 'invoiced', 'cancelled'] as string[]).includes(String(data.status))) {
+        return { success: false, error: `Invalid purchase order status: ${String(data.status)}` };
+      }
       // Phase-83: typed OCC update on desktop (no-op when nothing changed).
       if (isElectronPg()) {
         const hasChanges = data.supplierId !== undefined || data.date !== undefined || data.expectedDate !== undefined
@@ -1694,6 +1713,15 @@ export const purchasesApi = {
         return { success: res.success, error: res.error };
       }
       const adapter = await getDbAdapter();
+      // Only drafts may be hard-deleted: a sent / converted order is a business
+      // record (and an invoice may still point at its purchase_order_id).
+      const curOrder = await adapter.query<{ status: string }>(
+        'SELECT status FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid',
+        [id, companyId]
+      );
+      if (!curOrder.success) return { success: false, error: curOrder.error };
+      if (!curOrder.rows?.[0]) return { success: false, error: 'Order not found' };
+      if (String(curOrder.rows[0].status) !== 'draft') return { success: false, error: 'Only draft purchase orders can be deleted' };
       const result = await adapter.transaction([
         { sql: 'DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)', params: [id, companyId] },
         { sql: 'DELETE FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', params: [id, companyId] },
@@ -2020,6 +2048,9 @@ export const purchasesApi = {
       // Phase 0: extended from status-only to lines + amounts (parity with
       // sales.updateReturn) — editing money on a posted return corrupts the
       // standing JE/stock/balance just as badly as flipping its status.
+      if (data.status !== undefined && data.status !== 'draft') {
+        return { success: false, error: 'Use the return posting method to change status' };
+      }
       if (data.status !== undefined || (data as { lines?: unknown }).lines !== undefined || data.totalAmount !== undefined || data.subtotal !== undefined || data.vatAmount !== undefined) {
         // Phase-83: status guard read via existing getReturnById RPC on desktop.
         let curStatus = '';
@@ -2389,7 +2420,7 @@ export const purchasesApi = {
           [companyId],
         ),
         adapter.query<{ cnt: string | number }>(
-          `SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE company_id = $1 AND status IN ('draft', 'confirmed')`,
+          `SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE company_id = $1 AND status IN ('sent', 'partially_received')`,
           [companyId],
         ),
         adapter.query<{ total: string | number }>(
@@ -2397,7 +2428,7 @@ export const purchasesApi = {
           [companyId],
         ),
         adapter.query<{ total: string | number }>(
-          `SELECT COALESCE(SUM(total_amount - paid_amount), 0) AS total FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid')`,
+          `SELECT COALESCE(SUM(total_amount - paid_amount), 0) AS total FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid') AND deleted_at IS NULL`,
           [companyId],
         ),
       ]);

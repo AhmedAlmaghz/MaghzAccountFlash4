@@ -141,6 +141,7 @@ export function usePurchaseInvoices(companyId: string) {
 export interface PurchaseInvoiceFilters {
   status?: string;
   supplierId?: string;
+  invoiceNumber?: string;
   includeDeleted?: boolean;
 }
 
@@ -148,7 +149,7 @@ export function usePurchaseInvoicesPaginated(companyId: string, filters?: Purcha
   const user = useAuthStore((s) => s.user);
   const { reload: reloadList, ...list } = usePaginatedList<PurchaseInvoice>(
     (page, pageSize) => purchasesApi.getInvoicesPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.supplierId, filters?.includeDeleted]
+    [companyId, filters?.status, filters?.supplierId, filters?.invoiceNumber, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<PurchaseInvoice, 'id'>) => {
@@ -366,13 +367,14 @@ export function usePurchaseReturns(companyId: string) {
 export interface OrderFilters {
   status?: string;
   supplierId?: string;
+  orderNumber?: string;
 }
 
 export function usePurchaseOrdersPaginated(companyId: string, filters?: OrderFilters) {
   const user = useAuthStore((s) => s.user);
   const { reload: reloadList, ...list } = usePaginatedList<PurchaseOrder>(
     (page, pageSize) => purchasesApi.getOrdersPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.supplierId]
+    [companyId, filters?.status, filters?.supplierId, filters?.orderNumber]
   );
 
   const create = useCallback(async (data: Omit<PurchaseOrder, 'id'>) => {
@@ -418,6 +420,7 @@ export function usePurchaseOrdersPaginated(companyId: string, filters?: OrderFil
 export interface PurchaseReturnFilters {
   status?: string;
   supplierId?: string;
+  returnNumber?: string;
   includeDeleted?: boolean;
 }
 
@@ -425,7 +428,7 @@ export function usePurchaseReturnsPaginated(companyId: string, filters?: Purchas
   const user = useAuthStore((s) => s.user);
   const { reload: reloadList, ...list } = usePaginatedList<PurchaseReturn>(
     (page, pageSize) => purchasesApi.getReturnsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.supplierId, filters?.includeDeleted]
+    [companyId, filters?.status, filters?.supplierId, filters?.returnNumber, filters?.includeDeleted]
   );
 
   const create = useCallback(async (data: Omit<PurchaseReturn, 'id'>) => {

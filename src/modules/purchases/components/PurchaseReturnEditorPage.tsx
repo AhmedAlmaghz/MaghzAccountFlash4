@@ -174,7 +174,10 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         cashBoxId: paymentType === 'cash' ? cashBoxId || undefined : undefined,
         reference: reference || undefined,
         notes: notes || undefined,
-        status: post ? 'posted' : 'draft',
+        // Always persist as a draft; postReturn is the only path that posts
+        // (JE + stock + supplier balance) — writing status='posted' here would
+        // skip all of it and make the follow-up postReturn a silent no-op.
+        status: 'draft',
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,
@@ -191,21 +194,37 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         vatAmount: totals.vatAmount,
         totalAmount: totals.totalAmount,
       };
-      const result =
-        isEdit && id
-          ? await purchasesApi.updateReturn(id, companyId, payload as never, user?.id)
-          : await purchasesApi.createReturn(payload as never, user?.id);
-      setSaving(false);
-      if (result?.success) {
-        clearDraft();
-        addToast('success', t('common.saved'));
-        const createdId = ('id' in result ? (result.id as string | undefined) : id) ?? id;
-        if (post && createdId) {
-          await purchasesApi.postReturn(String(createdId), companyId, user?.id);
+      try {
+        const result =
+          isEdit && id
+            ? await purchasesApi.updateReturn(id, companyId, payload as never, user?.id)
+            : await purchasesApi.createReturn(payload as never, user?.id);
+        if (!result?.success) {
+          addToast('error', (result?.error as string) || t('common.error'));
+          return;
         }
+        const savedId = (('id' in result && result.id ? String(result.id) : id) ?? undefined) || undefined;
+        if (post) {
+          if (!savedId) {
+            addToast('error', t('common.error'));
+            return;
+          }
+          // Keep the unsaved-draft marker until posting succeeds so a failed
+          // post can be retried from the same editor.
+          const posted = await purchasesApi.postReturn(savedId, companyId, user?.id);
+          if (!posted.success) {
+            addToast('error', posted.error || t('common.error'));
+            if (!isEdit) navigate(`/purchases/returns/${savedId}`, { replace: true });
+            return;
+          }
+          addToast('success', t('purchases.return.posted'));
+        } else {
+          addToast('success', t('common.saved'));
+        }
+        clearDraft();
         navigate(backPath);
-      } else {
-        addToast('error', (result?.error as string) || t('common.error'));
+      } finally {
+        setSaving(false);
       }
     },
     [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]

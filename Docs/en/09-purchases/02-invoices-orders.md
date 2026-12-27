@@ -6,7 +6,7 @@ slug: "en/09-purchases/02-invoices-orders"
 group: "Purchases & Suppliers"
 language: "en"
 created: 2026-09-12
-version: "1.20.0"
+version: "1.21.0"
 author: "Ahmed Almaghz"
 ---
 

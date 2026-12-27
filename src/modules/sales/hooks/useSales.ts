@@ -297,13 +297,14 @@ export interface InvoiceFilters {
   status?: string;
   customerId?: string;
   createdBy?: string;
+  invoiceNumber?: string;
   includeDeleted?: boolean;
 }
 
 export function useInvoicesPaginated(companyId: string, filters?: InvoiceFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<SalesInvoice>(
     (page, pageSize) => salesApi.getInvoicesPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.customerId, filters?.createdBy, filters?.includeDeleted]
+    [companyId, filters?.status, filters?.customerId, filters?.createdBy, filters?.invoiceNumber, filters?.includeDeleted]
   );
   const user = useAuthStore((s) => s.user);
 
@@ -353,12 +354,13 @@ export function useInvoicesPaginated(companyId: string, filters?: InvoiceFilters
 export interface QuotationFilters {
   status?: string;
   customerId?: string;
+  quotationNumber?: string;
 }
 
 export function useQuotationsPaginated(companyId: string, filters?: QuotationFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<Quotation>(
     (page, pageSize) => salesApi.getQuotationsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.customerId]
+    [companyId, filters?.status, filters?.customerId, filters?.quotationNumber]
   );
   const user = useAuthStore((s) => s.user);
 
@@ -406,12 +408,13 @@ export interface ReturnFilters {
   status?: string;
   customerId?: string;
   includeDeleted?: boolean;
+  returnNumber?: string;
 }
 
 export function useReturnsPaginated(companyId: string, filters?: ReturnFilters) {
   const { reload: reloadList, ...list } = usePaginatedList<SalesReturn>(
     (page, pageSize) => salesApi.getReturnsPaginated(companyId, page, pageSize, filters),
-    [companyId, filters?.status, filters?.customerId, filters?.includeDeleted]
+    [companyId, filters?.status, filters?.customerId, filters?.includeDeleted, filters?.returnNumber]
   );
   const user = useAuthStore((s) => s.user);
 
