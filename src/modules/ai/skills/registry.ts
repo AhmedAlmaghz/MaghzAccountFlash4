@@ -1,22 +1,19 @@
 import type { Skill } from './types';
 import type { ToolDefinition } from '../types';
 import { normalizeArabic } from '@/core/utils/normalizeArabic';
+import { foldSearchText } from '../engine/entityMatching';
 
 /**
- * Skill Registry — central catalogue of all available skills.
- *
- * Mirrors the design of the tool registry (see `tools/registry.ts`):
- *  - Register once at app startup
- *  - Query at chat time to filter relevant skills
+ * Skill Registry — central catalogue of skills.
+ * Prompt contents are English canonical reference; triggers are multilingual
+ * (Arabic + English + French + Spanish + common dialect forms) and matched on
+ * diacritic/orthography-folded text with word boundaries for Latin keywords.
  */
 
 const skills = new Map<string, Skill>();
 
 export function registerSkill(def: Skill): void {
-  if (skills.has(def.id)) {
-    // Idempotent re-registration: skip silently (dev hot-reload safe).
-    return;
-  }
+  if (skills.has(def.id)) return; // dev hot-reload idempotent
   skills.set(def.id, def);
 }
 
@@ -32,64 +29,63 @@ export function getAllSkills(): Skill[] {
   return [...skills.values()];
 }
 
-/** Skills with loadingMode === 'always' — applied to every chat. */
 export function getAlwaysOnSkills(): Skill[] {
   return getAllSkills().filter((s) => s.loadingMode === 'always');
 }
 
+/** True when a trigger is pure ASCII Latin (use whole-word + simple plural matching). */
+function isAsciiLatinToken(s: string): boolean {
+  return /^[a-z0-9]+$/.test(s);
+}
+
+export function skillTriggerMatches(userMessage: string, rawTrigger: string): boolean {
+  const msg = foldSearchText(userMessage);
+  if (!msg) return false;
+  const rawNorm = foldSearchText(rawTrigger);
+  const t = rawNorm || normalizeArabic(rawTrigger.toLowerCase());
+  if (!t) return false;
+
+  if (isAsciiLatinToken(t)) {
+    // Whole Latin word match (+ simple plural) so 'view' never fires on 'review'
+    // and 'sa' never fires on 'sales'. Also accept accented-folded multiword below.
+    const tokens = msg.split(/\s+/).filter(Boolean);
+    return tokens.some((tok) => tok === t || tok === `${t}s` || (t.length >= 4 && tok === `${t}es`));
+  }
+  if (/^[a-z0-9 ]+$/.test(t) && t.includes(' ')) {
+    return ` ${msg} `.includes(` ${t} `) || msg.includes(t);
+  }
+  // Short tokens (≤3 chars, e.g. 'pos', 'كم', 'sa') match whole tokens only.
+  if (t.length <= 3) {
+    const tokens = new Set(msg.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+    return tokens.has(t);
+  }
+  return msg.includes(t);
+}
+
 /**
  * Filter trigger-based skills against a user message.
- *
- * Matches case-insensitively on any keyword in `triggers[]`.
- * Excludes skills whose `appliesWithTools` returns false for the current
- * tool visibility.
+ * Normalizes Arabic variants AND Latin accents (French/Spanish triggers written
+ * with or without accents both fire).
  */
 export function getTriggeredSkills(
   userMessage: string,
   visibleTools: ToolDefinition[]
 ): Skill[] {
-  // Arabic-fold + lowercase: triggers written "شركة"/"الأمان" match user
-  // "شركه"/"الامان"; no toLowerCase-only matching that misses Arabic variants.
-  const msg = normalizeArabic(userMessage.toLowerCase());
-  // Phase-4: short triggers (≤3 normalized chars — 'sa','ae','pos','كم')
-  // match as WHOLE TOKENS only. Substring matching fired the tax skill on
-  // the English word "sales" (contains 'sa') and similar noise.
-  const tokens = new Set(msg.split(/[^\p{L}\p{N}]+/u).filter(Boolean));
-  const triggerMatches = (raw: string): boolean => {
-    const t = normalizeArabic(raw.toLowerCase());
-    if (!t) return false;
-    return t.length <= 3 ? tokens.has(t) : msg.includes(t);
-  };
   return getAllSkills()
     .filter((s) => s.loadingMode === 'trigger')
-    .filter((s) => (s.triggers || []).some(triggerMatches))
+    .filter((s) => (s.triggers || []).some((tr) => skillTriggerMatches(userMessage, tr)))
     .filter((s) => (s.appliesWithTools ? s.appliesWithTools(visibleTools) : true));
 }
 
 /**
- * Compose the final skills block to inject into the system prompt.
- *
- * Order:
- *  1. always-on skills (sorted by priority desc)
- *  2. matched trigger skills (sorted by priority desc)
- *  3. explicitly-enabled manual skills (passed as `manualIds`)
- *
- * De-duplicates by id.
+ * Skills budget: rendered skills block is capped so trigger pile-ups cannot
+ * blow the system prompt. Priority order wins; dropped whole, never mid-skill.
  */
-/**
- * Phase-4 skills budget: rendered skills block is capped so a trigger pile-up
- * cannot blow the system-prompt ceiling (worst case was ~15–25K extra tokens
- * per request). Priority order wins; skills beyond the budget are dropped
- * whole (never truncated mid-skill). ~20K chars ≈ 5–6K tokens.
- * 2026-12-26: raised to 24K — the report-visualization skill (priority 85)
- * must survive alongside report-smart-assistant on report turns; dropping
- * it silently removed chart/export behavior from exactly those turns.
- */
-export const SKILLS_BUDGET_CHARS = 24000;
+export const SKILLS_BUDGET_CHARS = 24_000;
 
 function renderedSkillChars(s: Skill): number {
   const examplesChars = (s.examples ?? []).reduce((n, ex) => n + ex.user.length + ex.assistant.length + 24, 0);
-  return s.content.length + examplesChars + 160; // header/description/separators estimate
+  return s.content.length + examplesChars + 160;
 }
 
 export function selectActiveSkills(opts: {
@@ -106,11 +102,9 @@ export function selectActiveSkills(opts: {
       map.set(s.id, s);
     }
   }
-
   for (const s of getTriggeredSkills(userMessage, visibleTools)) {
     map.set(s.id, s);
   }
-
   for (const id of manualIds) {
     const s = getSkill(id);
     if (s) map.set(id, s);
@@ -127,19 +121,21 @@ export function selectActiveSkills(opts: {
   });
 }
 
-/** Render a list of skills as a Markdown block ready for the system prompt. */
+/** Render active skills with English canonical headers (Arabic fallback for custom skills). */
 export function renderSkillsBlock(skills: Skill[]): string {
   if (skills.length === 0) return '';
   const blocks = skills.map((s, i) => {
-    const header = `### مهارة ${i + 1}: ${s.nameAr}\n*${s.descriptionAr}*`;
+    const title = s.nameEn || s.nameAr || s.id;
+    const desc = s.descriptionEn || s.descriptionAr;
+    const header = `### Skill ${i + 1}: ${title}\n*${desc}*`;
     const examples = s.examples && s.examples.length > 0
-      ? '\n\n**أمثلة:**\n' + s.examples
-          .map((ex) => `> **مستخدم:** ${ex.user}\n> **مساعد:** ${ex.assistant}`)
+      ? '\n\n**Example final response (user language matched):**\n' + s.examples
+          .map((ex) => `> User: ${ex.user}\n> Assistant (final text after real tool execution): ${ex.assistant}`)
           .join('\n\n')
       : '';
     return `${header}\n\n${s.content}${examples}`;
   });
-  return `\n\n---\n\n## مهارات متخصصة (Skills)\n\n${blocks.join('\n\n---\n\n')}\n`;
+  return `\n\n## Active Domain Skills (canonical reference)\n\n${blocks.join('\n\n---\n\n')}\n`;
 }
 
 /** Test helper — clears the registry between test runs. */
@@ -148,15 +144,51 @@ export function clearSkillRegistry(): void {
 }
 
 /**
- * Sticky-turn skill selection (Phase-6 extraction from chatEngine):
- * recent user texts (newest-first, as collected from history) plus the
- * current text keep domain skills alive across "استمر / تابع" follow-ups.
+ * True when a message is a short continuation/acknowledgement with no new
+ * domain topic ("استمر", "تابع", "نعم", "continue", "oui", "sí", "ok").
+ */
+export function isShortFollowUp(text: string): boolean {
+  const t = foldSearchText(text ?? '').trim();
+  if (!t) return true;
+  if (t.length <= 14 && /^(?:نعم|لا|تمام|طيب|موافق|حاضر|اوكي|أكمل|اكمل|أكملها|تابع|استمر|واصل|yes|ok|okay|sure|go\s*ahead|continue|go\s*on|keep\s*going|oui|sí|si|continuer|continuez|sigue|adelante|d'accord|تم)$/i.test(t)) return true;
+  return false;
+}
+
+/**
+ * Sticky-turn skill selection:
+ * - Always evaluate the CURRENT message on its own first (no stale domain
+ *   skills carried from three turns ago).
+ * - ONLY when the current message is a short continuation/acknowledgement,
+ *   carry trigger skills from the immediately preceding user message so a
+ *   workflow like "أهلِّل العميل" → "تابع" keeps its CRM skill.
  */
 export function selectSkillsForStickyTurns(
   recentUserTextsNewestFirst: string[],
   currentText: string,
   visibleTools: ToolDefinition[],
 ): Skill[] {
-  const combined = [...recentUserTextsNewestFirst].reverse().concat(currentText).join(' ');
-  return selectActiveSkills({ userMessage: combined, visibleTools });
+  const currentActive = selectActiveSkills({ userMessage: currentText, visibleTools });
+  if (!isShortFollowUp(currentText)) return currentActive;
+
+  const prevText = recentUserTextsNewestFirst[0];
+  if (!prevText) return currentActive;
+  const prevActive = selectSkillsForStickyTurns(
+    recentUserTextsNewestFirst.slice(1),
+    prevText,
+    visibleTools,
+  ).filter((s) => s.loadingMode === 'trigger');
+
+  const map = new Map<string, Skill>();
+  for (const s of currentActive) map.set(s.id, s);
+  for (const s of prevActive) if (!map.has(s.id)) map.set(s.id, s);
+  const merged = [...map.values()].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+
+  // Re-apply the skills budget after merging carried trigger skills.
+  let used = 0;
+  return merged.filter((s) => {
+    const cost = renderedSkillChars(s);
+    if (used + cost > SKILLS_BUDGET_CHARS) return false;
+    used += cost;
+    return true;
+  });
 }

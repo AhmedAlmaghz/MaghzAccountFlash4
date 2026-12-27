@@ -196,7 +196,7 @@ describe('toolExecutor', () => {
       registerTool(makeTool({ dangerLevel: 'post', execute: exec }));
       const outcome = await executeToolCall('test.tool', {}, ctx);
       expect(outcome.ok).toBe(false);
-      expect(outcome.error).toContain('الترحيل ممنوع');
+      expect(outcome.error).toContain('POST BLOCKED');
       expect(exec).not.toHaveBeenCalled();
     });
 

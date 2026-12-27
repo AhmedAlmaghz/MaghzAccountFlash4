@@ -19,9 +19,9 @@ import type { ToolDefinition } from '../types';
 export type SkillLoadingMode = 'always' | 'trigger' | 'manual';
 
 export interface SkillExample {
-  /** The user's request (Arabic preferred for this app). */
+  /** The user's request (any language — match the user's language in assistant text). */
   user: string;
-  /** The ideal AI response. */
+  /** Ideal final user-facing text (never a narration of tool calls to imitate). */
   assistant: string;
 }
 
@@ -30,8 +30,12 @@ export interface Skill {
   id: string;
   /** Short Arabic label shown in admin UI / debug logs. */
   nameAr: string;
-  /** Single-line description (Arabic). */
+  /** Canonical English label rendered in the LLM skills block. */
+  nameEn?: string;
+  /** Single-line description (Arabic) for admin UI / logs. */
   descriptionAr: string;
+  /** Canonical English single-line description rendered in the LLM skills block. */
+  descriptionEn?: string;
   /**
    * When this skill should be loaded. Default: 'trigger'.
    *  - 'always':  appended to every system prompt
@@ -41,7 +45,7 @@ export interface Skill {
   loadingMode: SkillLoadingMode;
   /** Lowercase keywords that activate this skill (used in 'trigger' mode). */
   triggers?: string[];
-  /** The actual prompt content injected as Markdown. */
+  /** The actual prompt content injected as Markdown (English canonical reference). */
   content: string;
   /** Optional few-shot examples appended after the content. */
   examples?: SkillExample[];

@@ -1,69 +1,51 @@
 import type { Skill } from './types';
 
 /**
- * Skill: الرسوم البيانية وتصدير التقارير
- *
- * يُحمَّل عند طلب رسم/مقارنة/اتجاه أو أي تقرير. البطاقة في الدردشة تعرض
- * رسماً تلقائياً مناسباً لشكل البيانات؛ هذه المهارة تعلّم النموذج متى يطلب
- * نوعاً محدداً، كيف يجهّز البيانات (تجميع/ترتيب/حد)، وكيف يعلّق على الرسم
- * برؤية واحدة مدعومة بالأرقام بدل وصفه.
+ * Skill: Chart & report export guidance (English canonical reference).
  */
 export const reportVisualizationSkill: Skill = {
   id: 'report-visualization',
   nameAr: 'الرسوم البيانية وتصدير التقارير',
   descriptionAr: 'اختيار نوع الرسم المناسب لشكل البيانات، تجهيزها (تجميع/أعلى عناصر/فترات)، والتعليق التحليلي عليها، مع طباعة/PDF/Excel من بطاقة الرد نفسه.',
+  nameEn: 'Charts & Report Export',
+  descriptionEn: 'Matching chart types to data shapes, preparing series, writing sharp chart insights, and using report card export actions.',
   loadingMode: 'trigger',
   triggers: [
     'رسم', 'بياني', 'شارت', 'منحنى', 'مخطط',
     'قارن', 'مقارنة', 'مقارنه', 'اتجاه', 'تطور',
     'chart', 'graph', 'trend', 'diagram',
     'اطبع', 'طباعة', 'صدّر', 'تصدير', 'pdf', 'PDF', 'ملف',
+    'graphique', 'courbe', 'imprimer', 'exporter', 'tendance', 'comparer',
+    'gráfico', 'grafica', 'imprimir', 'exportar', 'tendencia', 'comparar',
   ],
   tags: ['reporting', 'analysis'],
   priority: 85,
+  content: `## Charts & Export in Chat Reports
 
-  content: `## الرسوم البيانية في ردود التقارير
+1. Automatic charts: report-bearing tool results render a suitable chart automatically on the report card from their data shape (bar / line / area / pie). You don't need an extra tool to draw a chart — just return the right aggregated data via report or analytics tools.
 
-### 1. متى يظهر الرسم
-بطاقة نتيجة أي أداة تقرير تعرض رسماً تلقائياً من البيانات نفسها (أعمدة/خطي/مساحي/دائري حسب الشكل) — لا حاجة لطلبه. اذكر نوعاً محدداً فقط عندما يغير الاختيارُ زاويةَ الفهم:
-- عبارات مثل "ارسم مبيعاتي شهرياً" ← اطلب تجميعاً شهرياً (groupBy شهر عبر analytics.query على v_monthly_sales_summary أو period) ليكون للرسم محور زمني حقيقي.
+2. Shape-to-chart guide (choose grouping accordingly):
+   | Data shape | Best visual | Example prep |
+   |---|---|---|
+   | Time series (month/day/period × value) | Line or area | Query monthly grouping (e.g. analytics.query on monthly summary views with groupBy month, or period buckets) over N months |
+   | Few categories (customer/item/account × value) | Descending bar | Top 10 customers by revenue (sort desc) |
+   | Share of a whole (≤7 slices) | Pie | Cash vs credit share (only when few clean slices exist) |
+   | Two equal periods × categories | Grouped/comparison bars | analytics.compare computes previous equal-length period + % change automatically |
+   | Only 1–2 totals | Big KPI numbers in text | Don't force a chart for one number |
 
-### 2. اختيار النوع (قاعدة الشكل)
-| شكل البيانات | النوع الصحيح | مثال |
-|---|---|---|
-| سلاسل زمنية (شهر/يوم/فترة × قيمة) | خطي أو مساحي (مساحي لسلسلة واحدة) | مبيعات 12 شهراً |
-| فئات قليلة (عميل/صنف/حساب × قيمة) | أعمدة مرتبة تنازلياً | أفضل 10 عملاء |
-| حصص من كل (≤7 شرائح + نسبة/حصة) | دائري | توزيع المبيعات نقدي/آجل |
-| فترتان × مجموعات | أعمدة مزدوجة (الحالي مقابل السابق) | مقارنة شهرين حسب العميل |
-| قيمتان كبيرتان فقط | رقم كبير في الملخص — الرسم يضخّم بلا فائدة | إجمالي واحد |
+3. Data prep for readable visuals:
+   - Many categories: fetch/rank top 10–15 by the metric so the chart stays readable (note top-N coverage if remainder matters).
+   - Time series: chronological ascending order so trends read left-to-right (or ensure returned period order is clear); never invent missing months as fake non-zero points.
+   - Comparisons: equal-length periods ONLY (analytics.compare handles the previous window of identical length); quote absolute delta and % change side by side.
+   - Mixed currencies: never plot sums in different currencies on one axis — use base-currency values or separate series per currency.
 
-### 3. تجهيز البيانات قبل الرسم
-- **كثير من الفئات**: اعرض أعلى 10-15 فقط في الرسم (البطاقة تقصّ تلقائياً) واذكر "الباقي مجمّعاً" إن كان ذا وزن.
-- **زمنية**: رتّب زمنياً تصاعدياً (لا تنازلياً) حتى يقرأ الاتجاه من اليسار لليمين؛ فجوات = صفر أو غياب مصرّح به، لا نقاط مختلقة.
-- **مقارنات**: فترتان متساويتا الطول دائماً (analytics.compare يحسب السابق تلقائياً)؛ اعرض التغير % بجانب القيمتين.
-- **عملات مختلطة**: لا ترسم مجموعات بعملات مختلفة على محور واحد — العملة الأساسية أو breakdown منفصل.
+4. Write an insight, not a visual description:
+   - Add 1–2 short analytical sentences backed by numbers: measured trend ("revenue grew ~12%/month since March"), turning point with plausible linked cause from rows, or concentration ("top 2 customers = 48% of revenue — concentration risk"). Never write filler like "as you can see in the chart above".
+   - Forecast/trend lines on charts are labelled "estimate" and need ≥6 regular historical points — below that state insufficient data.
 
-### 4. التعليق على الرسم (Insight لا وصف)
-بعد الرسم اكتب سطراً تحليلياً واحداً مدعوماً بالأرقام: الاتجاه وقياسه ("المبيعات تنمو 12% شهرياً منذ مارس")، نقطة التحول وسببها المحتمل المدعوم بصفوف، أو التركّز ("أكبر عميلين = 48% من الإيرادات — مخاطرة تركّز"). ممنوع وصف مظهر الرسم ("كما ترى في الرسم أعلاه...").
+5. Print & export actions (honesty required):
+   - The report card carries Print / PDF / Excel buttons that export THIS reply's report card with company branding and include the rendered chart in print/PDF automatically.
+   - When user asks to print or export PDF/Excel: execute the report FIRST (with <report_plan> defaults) so fresh data is on screen, then tell them concisely (in their language) that the report card's print/PDF/Excel buttons export this exact report. NEVER claim you already printed, downloaded or emailed a file yourself, and don't re-paste the entire table merely to fake an export.
 
-### 5. الطباعة والتصدير
-- بطاقة التقرير تحمل أزرار **طباعة / PDF / Excel** تطبع/تصدّر **هذا الرد وحده** بشعار الشركة وعنوانها — الرسم المرسوم داخل البطاقة يُضمَّن في المطبوع تلقائياً.
-- عندما يطلب المستخدم الطباعة أو PDF: نفّذ التقرير أولاً (بافتراضات خطة التقرير) ثم قل بجملة: «التقرير جاهز أسفله — زر الطباعة/PDF على البطاقة يطبع هذا الرد تحديداً». لا تدّعِ أنك طبعت بنفسك ولا تنسخ الجدول نصاً.
-- التصدير = نفس البيانات المعروضة (لا إعادة حساب مختلفة) — إن تغيرت الأرقام بين العرض والتصدير فاذكر أن البطاقة أحدث.
-
-### 6. حدود
-- لا رسم لصف واحد أو قيمتين متقاربتين بلا معنى (المقارنة البصرية تضخّم).
-- لا دائري لأكثر من 7 شرائح (غير مقروء) — أعمدة بدلاً منه.
-- التوقعات على الرسم (خط اتجاه) موسومة "تقدير" وتتطلب ≥6 نقاط؛ تحتها صرّح بعدم كفاية البيانات.`,
-
-  examples: [
-    {
-      user: 'ارسم لي مبيعاتي آخر 6 أشهر',
-      assistant: 'سأجلب المبيعات مجمّعة شهرياً (analytics.query على v_monthly_sales_summary بفترة آخر 6 أشهر) فتظهر البطاقة برسْم مساحي زمني تلقائياً. التعليق: سأذكر متوسط النمو الشهري وأكبر قفزة/هبوط مع الشهر المعني. زر الطباعة/PDF على البطاقة يطبع هذا الرد شاملاً الرسم.',
-    },
-    {
-      user: 'قارن أفضل 5 عملاء هذا الشهر بالماضي واطبع التقرير',
-      assistant: 'analytics.compare بفترة الشهر الحالي (السابق يُحسب تلقائياً بنفس الطول) وتجميع حسب العميل يعطي أعمدة مزدوجة + تغير %. التقرير جاهز في البطاقة أسفل — زر الطباعة عليها يطبع هذا الرد تحديداً.',
-    },
-  ],
+6. Guardrails: no pie with >7 slices (use bars instead); no misleading chart that magnifies two nearly identical numbers without context.`,
 };

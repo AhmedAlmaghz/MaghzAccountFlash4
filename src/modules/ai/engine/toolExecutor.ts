@@ -11,6 +11,7 @@ import { checkJevPostingTool } from '../jev/jevPostingGuard';
 import { stableStringify } from './stableStringify';
 import { buildIdempotencyKey } from './batchQueue';
 import { isPostingToolName, isPostingTool, argsForcePostedStatus, POST_BLOCKED_MESSAGE } from './postGate';
+import { resolveWriteEntityArgs, formatUnresolvedEntitiesForModel } from './entityArgResolver';
 
 /**
  * Tool result cache — avoids redundant read queries within a session.
@@ -209,10 +210,29 @@ export async function executeToolCall(
     return { ok: false, error, errorClass: classifyToolError(error) };
   }
 
+  // Entity-reference normalization (covers direct card execution AND the batch
+  // worker — batch items may carry partial names/codes when enqueued). Already
+  // resolved UUIDs and {{ref}} placeholders pass through in O(1).
+  let effectiveArgs = args;
+  if (isWriteDanger(tool.dangerLevel)) {
+    try {
+      const resolvedRefs = await resolveWriteEntityArgs(name, args, ctx);
+      if (resolvedRefs.unresolved.length > 0) {
+        const error = formatUnresolvedEntitiesForModel(resolvedRefs.unresolved);
+        return { ok: false, error, errorClass: classifyToolError(error, 'INVALID_VALUE') };
+      }
+      effectiveArgs = resolvedRefs.args;
+    } catch {
+      // Never block a write on a resolution infrastructure failure — existing
+      // tool-side checks still fail closed on invalid ids.
+      effectiveArgs = args;
+    }
+  }
+
   // Single hygiene choke-point: Arabic digits, thousands separators and
   // free-form dates ("12-8", "15 أغسطس 2026") are normalized before any
   // tool sees them — present and future tools inherit this for free.
-  const { args: cleanArgs } = sanitizeToolArgs(args);
+  const { args: cleanArgs } = sanitizeToolArgs(effectiveArgs);
 
   // POST GATE (2026-12-10): posting requires an explicit user request.
   // ctx.postRequested is stamped by the engine from the originating text
@@ -244,7 +264,7 @@ export async function executeToolCall(
   // undeclared alias keys and coercible scalars pass untouched.
   const argIssues = validateToolArgs(tool.parameters, cleanArgs);
   if (argIssues.length > 0) {
-    const error = `وسائط غير صالحة لأداة "${tool.labelAr}": ${argIssues.join('؛ ')}. صحّح الوسائط وفق مخطط الأداة ثم أعد الاستدعاء.`;
+    const error = `Invalid arguments for "${tool.name}": ${argIssues.join('; ')}. Correct the arguments to match the tool schema and retry.`;
     return { ok: false, error, errorClass: classifyToolError(error, 'INVALID_VALUE') };
   }
 

@@ -573,7 +573,7 @@ describe('JEV enforcement', () => {
       expect(mockedExec).not.toHaveBeenCalled();
       expect(jevMocks.checkJevPostingTool).not.toHaveBeenCalled();
       expect(mockedApi.batchItemFail).toHaveBeenCalledWith(
-        'c1', 'u1', 'b1', 'gate-1', expect.stringContaining('الترحيل ممنوع'), expect.anything(), false,
+        'c1', 'u1', 'b1', 'gate-1', expect.stringContaining('POST BLOCKED'), expect.anything(), false,
       );
       expect(final?.status).toBe('partial');
     } finally {

@@ -77,21 +77,23 @@ describe('AI Tool Registry', () => {
   });
 
   describe('toLlmTools', () => {
-    it('converts to OpenAI-compatible function format', () => {
+    it('converts to OpenAI-compatible English function format with closed schemas', () => {
       const tools = [makeTool('sales.get_invoices', 'sales.view')];
       const llm = toLlmTools(tools);
       expect(llm).toHaveLength(1);
       expect(llm[0].type).toBe('function');
       expect(llm[0].function.name).toBe('sales.get_invoices');
-      expect(llm[0].function.description).toContain('وصف');
-      // Phase-1: closed schemas on the wire (additionalProperties: false).
+      expect(llm[0].function.description).toContain('sales invoices');
+      expect(llm[0].function.description).not.toMatch(/[\u0600-\u06FF]/);
       expect(llm[0].function.parameters).toEqual({ type: 'object', properties: {}, additionalProperties: false });
     });
 
-    it('preserves Arabic descriptions', () => {
+    it('sends English wire descriptions while preserving Arabic fields locally', () => {
       const tools = [makeTool('x', 'core.view')];
       const llm = toLlmTools(tools);
-      expect(llm[0].function.description).toMatch(/[\u0600-\u06FF]/);
+      expect(llm[0].function.description).toMatch(/[A-Za-z]{3,}/);
+      expect(llm[0].function.description).not.toMatch(/[\u0600-\u06FF]/);
+      expect(tools[0].descriptionAr).toMatch(/[\u0600-\u06FF]/);
     });
   });
 

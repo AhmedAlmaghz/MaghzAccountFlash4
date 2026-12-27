@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../jev/jevToolRouter', () => ({ jevRouteToolsForCycle: mocks.jevRoute }));
-vi.mock('./toolRouter', () => ({ routeToolsForCycle: mocks.kwRoute }));
+vi.mock('./toolRouter', () => ({ routeToolsForCycle: mocks.kwRoute, MAX_ADVERTISED_TOOLS: 48 }));
 vi.mock('../tools/registry', () => ({
   getVisibleTools: mocks.getVisibleTools,
   toLlmTools: (defs: { name: string }[]) => defs.map((d) => ({ function: { name: d.name } })),
@@ -48,9 +48,9 @@ describe('routeCycleTools flow (Phase-15 extraction)', () => {
     });
   });
 
-  it('JEV routed (uncached): tools served, honest metric from the routed text', async () => {
+  it('JEV routed (uncached): hybrid union of keyword + JEV tools served, honest metric', async () => {
     const out = await routeCycleTools(fakeDeps());
-    expect(names(out)).toEqual(['a.tool']);
+    expect(names(out)).toEqual(['b.tool', 'a.tool']);
     expect(mocks.jevRoute).toHaveBeenCalledWith('co1', expect.anything(), expect.any(Set), null);
     const metric = getJevMetrics().find((m) => m.label === 'router');
     expect(metric?.jevUsed).toBe(true);
@@ -68,7 +68,7 @@ describe('routeCycleTools flow (Phase-15 extraction)', () => {
     });
     const consumePreambleRoute = vi.fn(() => answer);
     const out = await routeCycleTools(fakeDeps({ consumePreambleRoute }));
-    expect(names(out)).toEqual(['a.tool']);
+    expect(names(out)).toEqual(['b.tool', 'a.tool']);
     expect(consumePreambleRoute).toHaveBeenCalledOnce();
     expect(mocks.jevRoute).toHaveBeenCalledWith('co1', expect.anything(), expect.any(Set), answer);
     // The preamble already charged the call once — routing must not bill again.
@@ -122,8 +122,8 @@ describe('routeCycleTools flow (Phase-15 extraction)', () => {
     const advertisedArg = mocks.jevRoute.mock.calls[0][2] as Set<string>;
     expect(advertisedArg.has('x.tool')).toBe(true);
     expect(advertisedArg.has('sales.create_invoice')).toBe(true);
-    // Missing planned literal replaces the LAST advertised tool.
-    expect(names(out)).toEqual(['a.tool', 'sales.create_invoice']);
+    // Missing planned literal replaces the LAST advertised tool in merged list.
+    expect(names(out)).toEqual(['b.tool', 'sales.create_invoice']);
   });
 
   it('planned tool already advertised: list untouched', async () => {
@@ -132,11 +132,12 @@ describe('routeCycleTools flow (Phase-15 extraction)', () => {
       tools: [{ name: 'sales.create_invoice' }, { name: 'a.tool' }],
     });
     const out = await routeCycleTools(fakeDeps({ getPlannedWriteTool: () => 'sales.create_invoice' }));
-    expect(names(out)).toEqual(['sales.create_invoice', 'a.tool']);
+    expect(names(out)).toEqual(['b.tool', 'sales.create_invoice', 'a.tool']);
   });
 
   it('planned tool not visible to the user: guarantee is a no-op', async () => {
     mocks.getVisibleTools.mockReturnValue([{ name: 'a.tool' }]);
+    mocks.kwRoute.mockReturnValue({ tools: [{ name: 'a.tool' }], dropped: 0, routedByIntent: false });
     const out = await routeCycleTools(fakeDeps({ getPlannedWriteTool: () => 'sales.create_invoice' }));
     expect(names(out)).toEqual(['a.tool']);
   });

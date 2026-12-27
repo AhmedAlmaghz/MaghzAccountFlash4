@@ -25,6 +25,7 @@ import { estimateTokensFromText } from './usageMeter';
 import { llmTextOf } from './llmParts';
 import { deadlineOr } from './deadline';
 import { getVisibleTools, toLlmTools } from '../tools/registry';
+import { MAX_ADVERTISED_TOOLS } from './toolRouter';
 import type { LlmMessage, LlmTool } from '../types';
 
 /**
@@ -127,10 +128,22 @@ export async function routeCycleTools(deps: ToolRoutingDeps): Promise<LlmTool[]>
           `[ai][jev] router dropped ${jevRouted.dropped} tools ` +
           `(intent=${jevRouted.intent} conf=${jevRouted.confidence.toFixed(2)}); advertised=${jevRouted.tools.length}`,
         );
-      } else if (jevRouted.confidence > 0) {
-        console.info(`[ai][jev] router intent=${jevRouted.intent} conf=${jevRouted.confidence.toFixed(2)} ${latencyMs}ms`);
       }
-      return ensurePlannedToolAdvertised(toLlmTools(jevRouted.tools), deps.getPlannedWriteTool());
+      // Hybrid merge (never let a 13-bucket probabilistic classifier amputate
+      // keyword-matched domain tools): union keyword-routed core+relevance set
+      // with JEV's extra routed tools, capped at MAX_ADVERTISED_TOOLS via the
+      // planned-tool guarantee. Keyword core/adaptive tools rank first; JEV
+      // fills additional domain coverage.
+      const keywordRouted = routeToolsForCycle(deps.getHistory(), advertisedSet());
+      const seenNames = new Set(keywordRouted.tools.map((t) => t.name));
+      const mergedTools = [...keywordRouted.tools];
+      for (const jt of jevRouted.tools) {
+        if (!seenNames.has(jt.name) && mergedTools.length < MAX_ADVERTISED_TOOLS) {
+          seenNames.add(jt.name);
+          mergedTools.push(jt);
+        }
+      }
+      return ensurePlannedToolAdvertised(toLlmTools(mergedTools), deps.getPlannedWriteTool());
     }
   } catch (e) {
     console.warn('[ai][jev] router failed, falling back to keyword router', e);

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { registerTool, clearToolRegistry, getVisibleTools } from '../tools/registry';
-import { routeToolsForCycle, MAX_ADVERTISED_TOOLS, describeRouting } from './toolRouter';
+import { routeToolsForCycle, MAX_ADVERTISED_TOOLS, describeRouting, ALWAYS_ON_TOOLS } from './toolRouter';
 import { useAuthStore } from '@/modules/auth/store';
 import type { ToolDefinition } from '../types';
 import type { User } from '@/modules/auth/types';
@@ -53,24 +53,22 @@ describe('toolRouter — dynamic tool routing (Phase 0.1 / Stage-3 gate)', () =>
     seedRegistry();
     const routed = routeToolsForCycle([userMsg('مرحبا')]);
     expect(routed.routedByIntent).toBe(false);
-    // 'مرحبا' matches no keyword → only always-on (11 registered above,
-    // incl. app.find_tools); search.* verification tools stay out
-    // (reachable via adaptive expansion).
-    expect(routed.tools.length).toBe(11);
+    const expectedCoreCount = ALWAYS_ON_TOOLS.filter((n) => getVisibleTools().some((t) => t.name === n)).length;
+    expect(routed.tools.length).toBe(expectedCoreCount);
     expect(routed.dropped).toBe(0);
     expect(routed.tools.every((t) => getVisibleTools().some((v) => v.name === t.name))).toBe(true);
   });
 
-  it('search unification (Phase 1): ai.resolve_entities is always-on; search.* never intent-routed', () => {
+  it('core entity search safety net is always-on (partial names never dead-end on a router miss)', () => {
     seedRegistry();
     const silent = routeToolsForCycle([userMsg('مرحبا')]);
-    expect(silent.tools.map((t) => t.name)).not.toContain('search.customers');
-    expect(silent.tools.map((t) => t.name)).toContain('jev.search_all');
-    expect(silent.tools.map((t) => t.name)).toContain('ai.resolve_entities');
-    // Phase 1: even a sales intent must NOT advertise search.* — the single
-    // discovery path is ai.resolve_entities; search.* stay adaptive-only.
+    const silentNames = silent.tools.map((t) => t.name);
+    expect(silentNames).toContain('search.customers');
+    expect(silentNames).toContain('search.products');
+    expect(silentNames).toContain('jev.search_all');
+    expect(silentNames).toContain('ai.resolve_entities');
     const sales = routeToolsForCycle([userMsg('أنشئ فاتورة بيع لعميل')]);
-    expect(sales.tools.map((t) => t.name)).not.toContain('search.customers');
+    expect(sales.tools.map((t) => t.name)).toContain('search.customers');
     expect(sales.tools.map((t) => t.name)).toContain('ai.resolve_entities');
   });
 
@@ -213,7 +211,7 @@ describe('toolRouter — dynamic tool routing (Phase 0.1 / Stage-3 gate)', () =>
         userMsg('تمام'),
       ]);
       expect(routed.routedByIntent).toBe(false);
-      expect(routed.tools.length).toBe(11);
+      expect(routed.tools.length).toBe(ALWAYS_ON_TOOLS.filter((n) => getVisibleTools().some((t) => t.name === n)).length);
     });
   });
 
@@ -244,6 +242,46 @@ describe('toolRouter — dynamic tool routing (Phase 0.1 / Stage-3 gate)', () =>
       );
       expect(routed.dropped).toBeGreaterThan(0);
       expect(routed.tools.map((t) => t.name)).toContain('hr.tool_19');
+    });
+  });
+
+  describe('multilingual routing (English, French, Spanish, system_context isolation)', () => {
+    beforeEach(() => {
+      clearToolRegistry();
+      registerTool(makeTool('sales.get_invoices', 'sales.view'));
+      registerTool(makeTool('sales.get_customer_statement', 'sales.view'));
+      registerTool(makeTool('purchases.create_invoice', 'purchases.create'));
+      registerTool(makeTool('accounting.create_payment_voucher', 'accounting.create'));
+      registerTool(makeTool('accounting.create_receipt_voucher', 'accounting.create'));
+      registerTool(makeTool('inventory.product_ledger', 'inventory.view'));
+      registerTool(makeTool('hr.payroll_report', 'hr.view'));
+      registerTool(makeTool('ai.resolve_entities', 'ai.use' as never));
+    });
+
+    it('routes English commands to the matching domain tools', () => {
+      const names = routeToolsForCycle([userMsg('Create a purchase invoice from supplier Al-Amin')]).tools.map((t) => t.name);
+      expect(names).toContain('purchases.create_invoice');
+      const salesNames = routeToolsForCycle([userMsg('Show customer invoices and statement')]).tools.map((t) => t.name);
+      expect(salesNames).toContain('sales.get_invoices');
+    });
+
+    it('routes French commands (accented and unaccented)', () => {
+      const names = routeToolsForCycle([userMsg('Crée une facture de vente pour le client et liste les factures')]).tools.map((t) => t.name);
+      expect(names.some((n) => n.startsWith('sales.') || n === 'ai.resolve_entities')).toBe(true);
+      const purch = routeToolsForCycle([userMsg('Facture d’achat du fournisseur Lumière')]).tools.map((t) => t.name);
+      expect(purch).toContain('purchases.create_invoice');
+    });
+
+    it('routes Spanish commands', () => {
+      const names = routeToolsForCycle([userMsg('Crea una factura de compra del proveedor Carlos')]).tools.map((t) => t.name);
+      expect(names).toContain('purchases.create_invoice');
+    });
+
+    it('ignores <system_context> entity names when routing user intent', () => {
+      const content = 'Merci beaucoup!\n\n<system_context>\n<entity_resolution>فاتورة مبيعات عميل</entity_resolution>\n</system_context>';
+      const names = routeToolsForCycle([userMsg(content)]).tools.map((t) => t.name);
+      expect(names).not.toContain('sales.get_invoices');
+      expect(names).not.toContain('purchases.create_invoice');
     });
   });
 });

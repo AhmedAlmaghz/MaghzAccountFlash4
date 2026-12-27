@@ -37,7 +37,7 @@ export const entityTools: ToolDefinition[] = [
     name: 'ai.resolve_entities',
     labelAr: 'حل الكيانات',
     descriptionAr:
-      'يحل أسماء الكيانات (عميل/مورد/منتج/حساب/خزنة/مستودع/موظف/...) إلى معرفاتها مرة واحدة بقرار حتمي واحد. استخدمه بدل أي أداة search.* مفردة عند الحاجة لحل كيان منتصف السلسلة. يعيد لكل كيان: same (نفذ بهذا المعرف) أو confirm (اسأل المستخدم مرة واحدة) أو missing (أخبر المستخدم واسأله أتريد إنشاءه — لا تكرر البحث) أو skip (نص أطول من 400 حرف: قائمة مهام لا اسم كيان — استخدم أدوات search.* لكل بند على حدة).',
+      'يحل أسماء الكيانات الجزئية أو الأكواد/الباركود إلى معرفاتها. استخدمه مع نص قصير (جزء مميز من الاسم) ونوع الكيان. يعيد: same (استخدم المعرف مباشرة) أو confirm (مرشحون — اسأل سؤالاً واحداً للكتابات أو اختر الأرجح للقراءات مع ذكر الافتراض) أو missing (لم تُطابق هذه الصياغة — يمكنك محاولة أخيرة أقصر/تهجئة بديلة قبل إخبار المستخدم والسؤال عن الإنشاء — لا تنشئ تلقائياً) أو skip (نص قائمة طويلة — استخدم دفعات).',
     permission: 'ai.use',
     dangerLevel: 'read',
     parameters: {
@@ -45,7 +45,8 @@ export const entityTools: ToolDefinition[] = [
       properties: {
         entities: {
           type: 'array',
-          description: 'الكيانات المطلوب حلها (نصها كما ورد + نوعها)',
+          maxItems: 24,
+          description: 'الكيانات المطلوب حلها (نص قصير مميز + نوع) — حتى 24 كياناً في استدعاء واحد',
           items: {
             type: 'object',
             properties: {
@@ -64,7 +65,7 @@ export const entityTools: ToolDefinition[] = [
         return { error: 'entities مطلوبة (مصفوفة غير فارغة)' };
       }
       const requests = raw
-        .slice(0, 12)
+        .slice(0, 24)
         .filter(
           (e): e is { text: unknown; kind: unknown } =>
             !!e && typeof e === 'object' && 'text' in (e as object) && 'kind' in (e as object),

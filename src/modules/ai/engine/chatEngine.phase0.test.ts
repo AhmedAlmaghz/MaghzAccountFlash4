@@ -119,7 +119,8 @@ describe('ChatEngine — Phase-0 deterministic context delivery', () => {
     // The deterministic block is in the MODEL's history, not only the UI.
     expect(wireText).toContain('cust-uuid-1');
     expect(wireText).toContain('prod-uuid-1');
-    expect(wireText).toContain('سياق حتمي');
+    expect(wireText).toContain('<system_context>');
+    expect(wireText).toContain('<entity_resolution>');
   });
 
   it('P0-2: planner missing fields ride as an authoritative ask-don\'t-guess directive', async () => {
@@ -138,9 +139,9 @@ describe('ChatEngine — Phase-0 deterministic context delivery', () => {
     const wireText = payload.messages
       .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
       .join('\n');
-    expect(wireText).toContain('حقول ناقصة');
-    expect(wireText).toContain('الكمية');
-    expect(wireText).toContain('لا تخمّنها');
+    expect(wireText).toContain('<missing_inputs>');
+    expect(wireText).toContain('What quantity is needed');
+    expect(wireText).toContain('Never invent');
     void useAiStore;
   });
 });

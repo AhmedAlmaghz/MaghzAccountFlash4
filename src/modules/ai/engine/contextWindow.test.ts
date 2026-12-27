@@ -99,7 +99,8 @@ describe('context window (buildMessages sliding window)', () => {
     expect(sent.length).toBeLessThanOrEqual(31);
     expect(sent[0].role).toBe('system');
     // the newest content must survive — the user's actual question is last
-    expect(sent[sent.length - 1].content).toBe('سؤال');
+    // (it carries a model-only <system_context> tail, so check the prefix)
+    expect(String(sent[sent.length - 1].content).startsWith('سؤال')).toBe(true);
     // and the second-to-last assistant replies are the RECENT ones
     const lastAssistant = [...sent].reverse().find((m) => m.role === 'assistant');
     expect(lastAssistant?.content).toBe('رد رقم 39');

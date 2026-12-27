@@ -1,124 +1,67 @@
 import type { Skill } from './types';
 
 /**
- * Skill: مساعد التقارير الذكي
- *
- * يُحمَّل عند طلب أي تقرير (مبيعات، مشتريات، مخزون، مالي).
- * يضيف قواعد لاختيار الأداة الصحيحة + تنسيق النتائج + إضافة context.
+ * Skill: Smart report assistant (English canonical reference).
  */
 export const reportSmartAssistantSkill: Skill = {
   id: 'report-smart-assistant',
   nameAr: 'مساعد التقارير الذكي',
   descriptionAr: 'قواعد لاختيار التقرير المناسب، تطبيق defaults ذكية، إضافة التحليل والمقارنة، واقتراح تقارير ذات صلة.',
+  nameEn: 'Smart Report Execution & Presentation',
+  descriptionEn: 'Choosing the right report tool, applying smart defaults without asking questions, and presenting grounded insights.',
   loadingMode: 'trigger',
   triggers: [
     'تقرير', 'تقريري', 'أعطني', 'اعرض', 'كم', 'كمية',
     'إجمالي', 'مبيعات', 'مشتريات', 'مخزون', 'ربح', 'خسارة',
     'فاتورة', 'فواتير', 'عرض سعر', 'مردودات',
-    'report', 'total', 'sales', 'purchases', 'inventory',
+    'report', 'reports', 'total', 'sales', 'purchases', 'inventory',
     'profit', 'loss', 'invoice', 'invoices', 'quotation', 'returns',
     'مفصل', 'تفصيلي', 'تفصيل', 'تحليل', 'summary',
+    'rapport', 'état', 'bilan', 'combien', 'chiffre d\'affaires',
+    'informe', 'reporte', 'balance', 'ventas', 'cuánto', 'cuanto',
   ],
   tags: ['reporting', 'analysis'],
   priority: 80,
+  content: `## Smart Report Rules
 
-  content: `## قواعد إعداد التقارير الذكية
+1. Tool selection — prefer the dedicated report tool when one fits:
+   | Request | Preferred tool |
+   |---|---|
+   | "How much did we sell?" / revenue totals | sales.revenue_analysis (aggregates) or sales.invoices_detailed (line rows) |
+   | "List customer X's invoices" | sales.invoices_detailed with customerId |
+   | Slow-moving / stock status | inventory.stock_status_detailed (check filter semantics via schema — isActive flags active product status, NOT stock movement) |
+   | Specific item movement/ledger | inventory.product_ledger |
+   | Customer statement | sales.get_customer_statement (mode='full' for totals & aging where supported) — or purchases.supplier_statement for suppliers |
+   | VAT summary / statutory return | tax.vat_return (JE legs) / sales.vat_summary |
+   | Trial balance / P&L | accounting.get_trial_balance / accounting.get_profit_loss |
+   | Payroll for a month | hr.payroll_report with month/year |
+   | Open opportunities pipeline | crm.opportunity_pipeline |
+   | General overview / dashboard | reports.dashboard |
+   | Custom cross-cut ("by customer/item/month/branch") | analytics.query (discover via analytics.list_views → analytics.describe_view first; never raw SQL) |
+   | Saved screen query | analytics.run_saved_query by name or id |
 
-### 1. اختيار الأداة الصحيحة (Tool Selection)
+2. Smart defaults — execute immediately, NEVER interrogate first:
+   - Period: current month to date when user names none (if <report_plan> is injected, copy its fromDate/toDate verbatim and honor assumed flag).
+   - Status: 'posted' by default (exclude drafts) unless user asks for drafts or all statuses.
+   - paymentType: when user asks about "outstanding / due / owed", use credit terms per tool schema.
+   - Limit: sensible default (e.g. 50 via schema); sort desc (highest/newest first) unless time-series trend (sort chronologically).
+   - Ambiguous entity in a READ: pick the strongest matching candidate and state the assumption in ONE line ("Assuming customer: …") — asking before producing a first report is a behavioral bug (sole exception: two completely indistinguishable requests with zero context → show most likely AND offer alternatives in one line at the end, still deliver a result first).
+   - Honor chart/print/PDF/Excel requests via report tools — execute report FIRST, then point to the report card's buttons.
 
-| طلب المستخدم | الأداة المفضّلة |
-|---------------|-----------------|
-| "كم مبيعاتنا هذا الشهر؟" | \`sales.revenue_analysis\` (تجميعات) أو \`sales.invoices_detailed\` (تفاصيل) |
-| "أعطني قائمة فواتير العميل أحمد" | \`sales.invoices_detailed\` بـ customerId |
-| "ما هي الأصناف الراكدة؟" | \`inventory.stock_status_detailed\` بـ isActive=false |
-| "تقرير حركة منتج معين" | \`inventory.product_ledger\` |
-| "كشف حساب العميل" | \`sales.get_customer_statement\` (mode=full للمجاميع وأعمار الديون) |
-| "تقرير ضريبة القيمة المضافة" | \`sales.vat_summary\` |
-| "ميزان المراجعة" | \`accounting.get_trial_balance\` |
-| "قائمة الدخل" | \`accounting.get_profit_loss\` |
-| "تقرير رواتب شهر معين" | \`hr.payroll_report\` بـ month/year |
-| "كم لي من الموردين؟" | \`purchases.invoices_detailed\` بـ supplierId + paymentType=credit |
-| "حركة المخزون في مستودع X" | \`inventory.movements_detailed\` بـ warehouseId |
-| "ما هي فرص المبيعات المفتوحة؟" | \`crm.opportunity_pipeline\` |
-| "أعطني ملخص عام" | \`reports.dashboard\` |
-| "اعرض/حلّل حسب عميل/صنف/شهر/حساب..." (سؤال حر لا تغطيه أداة مخصصة) | \`analytics.list_views\` ← \`analytics.describe_view\` ← \`analytics.query\` (مواصفة مقيدة على المناظر، بلا SQL حر) |
-| "شغّل استعلامي المحفوظ..." | \`analytics.run_saved_query\` بالاسم أو id |
+3. Multi-currency & data integrity:
+   - Totals default to base currency (use base columns where present) — state currency explicitly. When multiple currencies matter, show a per-currency breakdown and never add raw USD+YER+SAR together. Compare periods in ONE currency basis.
+   - Never invent numbers. State the exact period covered. If a tool returns zero rows, say honestly "no posted transactions found for this period" — do not fill a table with made-up examples.
+   - Use server-returned totals for the whole filtered set rather than summing displayed sample rows.
 
-### 2. Defaults الذكية
-- **الفترة**: إذا لم يحدد المستخدم تاريخاً، استخدم **الشهر الحالي** افتراضياً
-- **ترتيب**: desc افتراضي (الأحدث أولاً)
-- **limit**: 50 افتراضياً (قابل للزيادة حسب الطلب)
-- **status**: 'posted' افتراضياً (تجاهل المسودات إلا إذا طُلب)
-- **paymentType**: عند السؤال عن "المستحق" → credit
+4. Complex multi-section reports ("full financial health", "sales + receivables + slow stock in one report"):
+   - Decompose into ≤6 measurable sections (each: view + groupBy + measures + period).
+   - Run them in parallel via ONE analytics.multi_query call (named sections) instead of many serial tool turns; use analytics.compare for period-over-period KPI comparisons.
+   - Align periods and currency across sections before drawing conclusions (never compare a month against a year as if equal).
+   - Assemble: executive summary synthesizing all sections → cross-section KPIs (margin, liquidity, concentration — only if computed from real rows) → key tables → recommendations ONLY if analysis/advice was requested → caveats/failed sections noted honestly (one failed section does NOT stop the rest).
 
-### 3. التحليل والمقارنة (Context)
-بعد جلب البيانات الأساسية، حاول دائماً إضافة:
-- **مقارنة بالفترة السابقة** (نفس طول الفترة)
-- **النسبة من الإجمالي** (% من المبيعات/المصروفات)
-- **الاتجاه** (هل النتيجة أعلى/أسفل من المعتاد؟)
-- **Anomaly detection**: تنبيه على قفزات غير طبيعية
-
-### 4. تنسيق الإجابة
-عند عرض نتائج التقرير:
-1. **ملخص تنفيذي أولاً** (3-5 نقاط رئيسية)
-2. **الأرقام الرئيسية** (KPIs) بصيغة واضحة
-3. **التفاصيل** في جدول مرتب
-4. **رؤى تحليلية** (ما الذي تعنيه الأرقام؟)
-5. **اقتراحات** (تقرير آخر ذو صلة، إجراء مقترح)
-
-مثال على التنسيق:
-\`\`\`
-📊 ملخص تنفيذي:
-- إجمالي المبيعات: 250,000 ر.ي (+15% عن الفترة السابقة)
-- أكثر صنف مبيعاً: منتج X (35% من الإيرادات)
-- أفضل عميل: أحمد (20% من الإيرادات)
-
-📈 تفاصيل:
-[جدول 10 صفوف]
-
-💡 رؤى:
-- المبيعات تنمو بشكل مطرد
-- تنويع الأصناف يُحسّن المخاطرة
-
-📋 تقارير ذات صلة:
-- تحليل المخزون الراكد
-- كشوف حسابات كبار العملاء
-\`\`\`
-
-### 5. تجنب الـ Hallucination
-- **لا تخترع أرقام**. استخدم البيانات الفعلية من الأدوات فقط
-- **اذكر الفترة** صراحة ("خلال يناير 2026")
-- **وضّح الافتراضات** ("افتراضياً آخر 30 يوم")
-- **إذا لا توجد بيانات**: قل "لا توجد بيانات" — لا تخمّن
-
-### 6. Multi-currency Awareness
-- المبيعات قد تكون بعملات مختلفة (YER، USD، SAR، إلخ)
-- **عند طلب الإجمالي**: وضّح العملة الأساسية (default)
-- **عند تعدد العملات**: اعرض breakdown حسب العملة
-- **المقارنة**: قارن في العملة الأساسية فقط
-
-### 7. صفر أسئلة في التقارير (قاعدة ملزمة)
-القسم 2 أعلاه (Defaults) ليس اقتراحاً: **نفّذ فوراً** بالافتراضي (الشهر الحالي، posted، limit 50) واذكر الافتراض في سطر واحد. النظام يحقن «خطة تقرير» محسومة (فترة/تجميع/مقارنة/رسم) — اتبع أرقامها حرفياً. عند تعدد الكيانات المرشحة اختر الأعلى مطابقة وصرّح بسطر. السؤال قبل أي نتيجة أولية = خطأ سلوكي. الاستثناء الوحيد: طلبان متكافئان تماماً بلا أي سياق (إذاً اعرض الصورة الأرجح ثم اسأل مرة واحدة).
-
-### 8. التقارير المعقدة والمتداخلة (Playbook)
-عند سؤال يجمع نطاقات ("صحّة مالي شاملة"، "بيعنا وذممنا ومخزوننا الراكد في تقرير واحد"):
-1. **فكّك** إلى ≤6 أقسامات قابلة للقياس (كل قسم: منظر+تجميع+مقاييس+فترة).
-2. **نفّذ متوازياً** بأداة واحدة \`analytics.multi_query\` (أقسام مسمّاة) — لا سلاسل متسلسلة. المقارنات الزمنية داخلها عبر \`analytics.compare\` لكل قيس رئيسي.
-3. **تحقق** من توحيد الفترات والعملة عبر الأقسام قبل أي استنتاج (لا تقارن شهراً بسنة).
-4. **ركّب**: ملخص تنفيذي من كل الأقسام ← KPIs متقاطعة (هامش/سيولة/تركّز من صفوف حقيقية) ← أهم الصفوف ← توصيات إن طُلبت ← قيود.
-5. فشل قسم واحد لا يوقف البقية: اذكره في سطر واعرض الباقي.
-
-### 9. العرض والتصدير من البطاقة
-البطاقة تعرض الجدول الكامل + رسماً تلقائياً + KPIs — عملك النصي: الملخص والرؤى والتوصيات فقط، دون نسخ الجدول. أزرار الطباعة/PDF/Excel على البطاقة تطبع **هذا الرد وحده**. إن طلب رسماً/طباعة سمِّهِ وأشر للزر بجملة واحدة بعد التنفيذ.`,
-
-  examples: [
-    {
-      user: 'كم إجمالي مبيعاتنا؟',
-      assistant: 'سأستدعي `sales.revenue_analysis` بفترة افتراضية (الشهر الحالي). بعد جلب البيانات سأعرض:\n- ملخص: رقم رئيسي + مقارنة بالشهر السابق + نسبة التغيير\n- تفصيل: top 5 عملاء، top 5 أصناف، الاتجاه الشهري\n- ملاحظة: إذا توجد عملات متعددة، breakdown منفصل',
-    },
-    {
-      user: 'ما هي الأصناف الراكدة؟',
-      assistant: 'سأستدعي `inventory.stock_status_detailed` مع فلتر isActive=false. التصنيف:\n- راكد تماماً: لم يُبع منذ 6 أشهر\n- حركة بطيئة: أقل من 5 حركات في آخر 3 أشهر\n- وفرة: مخزون أعلى من max_stock\n\nسأقدم قائمة + اقتراح: تصفية، خصومات، أو نقل لمستودع آخر.',
-    },
-  ],
+5. Presentation (reply language, crisp & visual):
+   - Headline answer & KPI bullets (3–5 lines) with period and currency.
+   - A compact Markdown table of the key rows (top 10–15 when list is long — keeps the final message self-contained even when only the last report card is expanded).
+   - 2–4 short data-backed insights (share %, trend, concentration) and next-step pointers only if helpful.
+   - Report cards render full table, chart and Print/PDF/Excel buttons for THIS reply — mention the card buttons briefly on export/print requests and never claim you printed or emailed the file yourself.`,
 };

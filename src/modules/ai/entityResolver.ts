@@ -13,6 +13,11 @@
  */
 
 import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
+import {
+  rankEntityList,
+  serverQueryVariants,
+  type EntityFieldScoreInput,
+} from './engine/entityMatching';
 import { salesApi } from '@/modules/sales/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import { inventoryApi } from '@/modules/inventory/api';
@@ -73,6 +78,31 @@ interface CacheEntry {
 const searchCache = new Map<string, CacheEntry>();
 const CACHE_TTL = 30_000;
 
+/** ID → match cache populated by every fetched row, so card labels and repeat
+ * resolutions can find entities beyond the 200-row window by UUID directly. */
+const entityByIdCache = new Map<string, { match: EntityMatch; companyId: string; ts: number }>();
+
+/** Window totals per company+family cache key (detects 200-row window truncation). */
+const cacheTotals = new Map<string, number>();
+
+function rememberById(m: EntityMatch, companyId?: string): void {
+  if (!m.id) return;
+  entityByIdCache.set(`${m.type}:${m.id}`, { match: m, companyId: companyId ?? '', ts: Date.now() });
+}
+
+/** Look up an entity by exact UUID from the recent fetch cache (tenant-checked). */
+export function getCachedEntityMatch(
+  companyId: string,
+  type: EntityType,
+  id: string,
+): EntityMatch | null {
+  const hit = entityByIdCache.get(`${type}:${id}`);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > CACHE_TTL * 20) return null; // labels valid up to 10 min
+  if (hit.companyId && hit.companyId !== companyId) return null;
+  return hit.match;
+}
+
 function cacheGet(key: string): EntityMatch[] | null {
   const e = searchCache.get(key);
   if (!e) return null;
@@ -94,6 +124,8 @@ function cacheSet(key: string, data: EntityMatch[]): void {
 
 export function clearEntityCache(): void {
   searchCache.clear();
+  cacheTotals.clear();
+  entityByIdCache.clear();
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -124,16 +156,18 @@ function str(row: DbRow, ...keys: string[]): string {
   return '';
 }
 
-/** Flatten hierarchical accounts tree into a flat list. */
-function flattenAccounts(rows: DbRow[]): DbRow[] {
+/** Flatten hierarchical accounts tree into a flat list, recording parent names. */
+function flattenAccounts(rows: DbRow[], parentName = ''): DbRow[] {
   const out: DbRow[] = [];
-  const walk = (list: DbRow[]) => {
+  const walk = (list: DbRow[], parent: string) => {
     for (const a of list) {
-      out.push(a);
-      if (Array.isArray(a.children) && a.children.length) walk(a.children);
+      const flatRow = parent ? { ...a, parentName: parent } : a;
+      out.push(flatRow);
+      const ownName = str(a, 'name_ar', 'nameAr', 'name') || parent;
+      if (Array.isArray(a.children) && a.children.length) walk(a.children, ownName);
     }
   };
-  walk(rows);
+  walk(rows, parentName);
   return out;
 }
 
@@ -144,17 +178,65 @@ function toMatch(row: DbRow, type: EntityType, labelAr: string, props: Record<st
     const v = row[field];
     if (v !== undefined && v !== null) data[key] = v;
   }
-  return {
+  // Standard secondary identity fields are ALWAYS captured when present —
+  // previously products lost nameEn/barcode/sku in the resolver path because
+  // `props` only listed salePrice/costPrice/unit.
+  const extraFields: Record<string, string> = {
+    nameEn: 'nameEn',
+    barcode: 'barcode',
+    sku: 'sku',
+    phone: 'phone',
+    code: 'code',
+    isGroup: 'isGroup',
+    parentName: 'parentName',
+  };
+  for (const [key, field] of Object.entries(extraFields)) {
+    if (data[key] !== undefined) continue;
+    const v = row[field] ?? row[field === 'nameEn' ? 'name_en' : field === 'isGroup' ? 'is_group' : field];
+    if (v !== undefined && v !== null) data[key] = v;
+  }
+  const m: EntityMatch = {
     type,
     id: String(row.id ?? ''),
     // Task rows carry `title`, activities carry `subject`, assets carry
     // camelCase `nameAr` — without these keys every such match was nameless
     // (score 0 → always empty).
     name: str(row, 'name_ar', 'nameAr', 'name', 'fullName', 'full_name', 'title', 'subject'),
-    code: row.code ? String(row.code) : row.employeeNumber ? String(row.employeeNumber) : undefined,
+    code: row.code ? String(row.code) : row.sku ? String(row.sku) : row.employeeNumber ? String(row.employeeNumber) : undefined,
     labelAr,
     confidence: 0,
     data,
+  };
+  rememberById(m, str(row, 'company_id', 'companyId'));
+  return m;
+}
+
+function fieldInputOf(e: EntityMatch, altFields: string[]): EntityFieldScoreInput {
+  const d = e.data ?? {};
+  const codeFields = ['code', 'sku', 'barcode'];
+  const phoneFields = ['phone'];
+  const nameFields = ['nameEn', 'name_en', 'fullName', 'title', 'subject'];
+  const codes = [e.code, ...codeFields.map((k) => d[k]), ...altFields.filter((f) => codeFields.includes(f)).map((f) => d[f])]
+    .filter((v): v is string | number => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(String);
+  const phones = [...phoneFields.map((k) => d[k]), ...altFields.filter((f) => phoneFields.includes(f)).map((f) => d[f])]
+    .filter((v): v is string | number => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(String);
+  const altNames = nameFields.map((k) => d[k]).filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  const secondary = new Set<string>(altFields.filter((f) => !codeFields.includes(f) && !phoneFields.includes(f) && !nameFields.includes(f)));
+  if (typeof d.customerName === 'string' && e.type === 'invoice') secondary.add('customerName');
+  if (typeof d.supplierName === 'string' && (e.type === 'purchaseInvoice')) secondary.add('supplierName');
+  if (typeof d.productName === 'string') secondary.add('productName');
+  const altText = [...secondary]
+    .map((k) => d[k])
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  return {
+    name: e.name,
+    altNames,
+    codes,
+    phones,
+    altText,
+    isGroup: Boolean(d.isGroup),
   };
 }
 
@@ -166,11 +248,15 @@ async function searchAccounts(query: string, companyId: string): Promise<EntityM
   if (!cached) {
     const res = await accountingApi.getAccounts(companyId);
     if (!res.success || !res.data) return [];
-    cached = flattenAccounts(res.data).map((a) =>
-      toMatch(a, 'account', 'حساب', { code: 'code', balance: 'balance', accountType: 'type' }));
+    cached = flattenAccounts(res.data).map((a) => {
+      const m = toMatch(a, 'account', 'حساب', { code: 'code', balance: 'balance', accountType: 'type', isGroup: 'isGroup', parentName: 'parentName' });
+      rememberById(m, companyId);
+      return m;
+    });
     cacheSet(key, cached);
+    cacheTotals.set(key, cached.length);
   }
-  return rankMatches(query, cached);
+  return rankMatches(query, cached, ['nameEn', 'parentName']);
 }
 
 // Window fetched per entity type and held in the 30s cache. Large enough for
@@ -183,14 +269,23 @@ async function searchCustomers(query: string, companyId: string): Promise<Entity
   if (!cached) {
     const res = await salesApi.getCustomersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true });
     if (!res.success || !res.data) return [];
-    cached = res.data.items.map((c) => toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' }));
+    cached = res.data.items.map((c) => {
+      const m = toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' });
+      rememberById(m, companyId);
+      return m;
+    });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await salesApi.getCustomersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await salesApi.getCustomersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: term });
     if (!res.success || !res.data) return [];
-    return res.data.items.map((c) => toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' }));
-  });
+    return res.data.items.map((c) => {
+      const m = toMatch(c, 'customer', 'عميل', { phone: 'phone', balance: 'balance' });
+      rememberById(m, companyId);
+      return m;
+    });
+  }, ['phone', 'code'], key);
 }
 
 async function searchSuppliers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -199,14 +294,23 @@ async function searchSuppliers(query: string, companyId: string): Promise<Entity
   if (!cached) {
     const res = await purchasesApi.getSuppliersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true });
     if (!res.success || !res.data) return [];
-    cached = res.data.items.map((s) => toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' }));
+    cached = res.data.items.map((s) => {
+      const m = toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' });
+      rememberById(m, companyId);
+      return m;
+    });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await purchasesApi.getSuppliersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await purchasesApi.getSuppliersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: term });
     if (!res.success || !res.data) return [];
-    return res.data.items.map((s) => toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' }));
-  });
+    return res.data.items.map((s) => {
+      const m = toMatch(s, 'supplier', 'مورد', { phone: 'phone', balance: 'balance' });
+      rememberById(m, companyId);
+      return m;
+    });
+  }, ['phone', 'code'], key);
 }
 
 async function searchEmployees(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -215,16 +319,23 @@ async function searchEmployees(query: string, companyId: string): Promise<Entity
   if (!cached) {
     const res = await hrApi.getEmployeesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true });
     if (!res.success || !res.data) return [];
-    cached = res.data.items.map((e) =>
-      toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone' }));
+    cached = res.data.items.map((e) => {
+      const m = toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone', employeeNumber: 'employeeNumber' });
+      rememberById(m, companyId);
+      return m;
+    });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await hrApi.getEmployeesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await hrApi.getEmployeesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: term });
     if (!res.success || !res.data) return [];
-    return res.data.items.map((e) =>
-      toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone' }));
-  });
+    return res.data.items.map((e) => {
+      const m = toMatch(e, 'employee', 'موظف', { department: 'department', phone: 'phone', employeeNumber: 'employeeNumber' });
+      rememberById(m, companyId);
+      return m;
+    });
+  }, ['phone', 'code'], key);
 }
 
 async function searchProducts(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -233,16 +344,23 @@ async function searchProducts(query: string, companyId: string): Promise<EntityM
   if (!cached) {
     const res = await inventoryApi.getProductsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true });
     if (!res.success || !res.data) return [];
-    cached = res.data.items.map((p) =>
-      toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku' }));
+    cached = res.data.items.map((p) => {
+      const m = toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku', code: 'code' });
+      rememberById(m, companyId);
+      return m;
+    });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await inventoryApi.getProductsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await inventoryApi.getProductsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { isActive: true, search: term });
     if (!res.success || !res.data) return [];
-    return res.data.items.map((p) =>
-      toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku' }));
-  });
+    return res.data.items.map((p) => {
+      const m = toMatch(p, 'product', 'منتج', { salePrice: 'salePrice', costPrice: 'costPrice', unit: 'unit', barcode: 'barcode', sku: 'sku', code: 'code' });
+      rememberById(m, companyId);
+      return m;
+    });
+  }, ['nameEn', 'barcode', 'sku'], key);
 }
 
 async function searchWarehouses(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -289,9 +407,10 @@ async function searchInvoices(query: string, companyId: string): Promise<EntityM
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await salesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await salesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((i) => {
       const inv = str(i, 'invoiceNumber');
@@ -301,7 +420,7 @@ async function searchInvoices(query: string, companyId: string): Promise<EntityM
         code: inv || undefined,
       };
     });
-  }, ['invoiceNumber', 'customerName']);
+  }, ['invoiceNumber', 'customerName'], key);
 }
 
 async function searchPurchaseInvoices(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -319,9 +438,10 @@ async function searchPurchaseInvoices(query: string, companyId: string): Promise
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await purchasesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await purchasesApi.getInvoicesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { invoiceNumber: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((i) => {
       const inv = str(i, 'invoiceNumber');
@@ -331,7 +451,7 @@ async function searchPurchaseInvoices(query: string, companyId: string): Promise
         code: inv || undefined,
       };
     });
-  }, ['invoiceNumber', 'supplierName']);
+  }, ['invoiceNumber', 'supplierName'], key);
 }
 
 async function searchQuotations(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -349,11 +469,12 @@ async function searchQuotations(query: string, companyId: string): Promise<Entit
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-43: break the 200-row window ceiling for quotation numbers via
   // the server-side quotationNumber pass (mirrors searchInvoices).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await salesApi.getQuotationsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { quotationNumber: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await salesApi.getQuotationsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { quotationNumber: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((q) => {
       const qn = str(q, 'quotationNumber');
@@ -363,7 +484,7 @@ async function searchQuotations(query: string, companyId: string): Promise<Entit
         code: qn || undefined,
       };
     });
-  }, ['quotationNumber', 'customerName']);
+  }, ['quotationNumber', 'customerName'], key);
 }
 
 async function searchReceiptVouchers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -381,11 +502,12 @@ async function searchReceiptVouchers(query: string, companyId: string): Promise<
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-43: server-side voucher-number pass via the existing `search`
   // filter when the window misses (mirrors searchInvoices).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await accountingApi.getReceiptVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await accountingApi.getReceiptVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((v) => {
       const vn = str(v, 'voucherNumber');
@@ -395,7 +517,7 @@ async function searchReceiptVouchers(query: string, companyId: string): Promise<
         code: vn || undefined,
       };
     });
-  }, ['voucherNumber', 'customerName']);
+  }, ['voucherNumber', 'customerName'], key);
 }
 
 async function searchPaymentVouchers(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -413,11 +535,12 @@ async function searchPaymentVouchers(query: string, companyId: string): Promise<
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-43: server-side voucher-number pass via the existing `search`
   // filter when the window misses (mirrors searchInvoices).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await accountingApi.getPaymentVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await accountingApi.getPaymentVouchersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((v) => {
       const vn = str(v, 'voucherNumber');
@@ -427,7 +550,7 @@ async function searchPaymentVouchers(query: string, companyId: string): Promise<
         code: vn || undefined,
       };
     });
-  }, ['voucherNumber', 'supplierName']);
+  }, ['voucherNumber', 'supplierName'], key);
 }
 
 async function searchWorkOrders(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -445,10 +568,11 @@ async function searchWorkOrders(query: string, companyId: string): Promise<Entit
       };
     });
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-44: server orderNumber pass on window miss (new API filter).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await manufacturingApi.getWorkOrdersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { orderNumber: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await manufacturingApi.getWorkOrdersPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { orderNumber: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((w) => {
       const on = str(w, 'orderNumber');
@@ -458,7 +582,7 @@ async function searchWorkOrders(query: string, companyId: string): Promise<Entit
         code: on || undefined,
       };
     });
-  }, ['orderNumber', 'productName']);
+  }, ['orderNumber', 'productName'], key);
 }
 
 async function searchBoms(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -467,17 +591,20 @@ async function searchBoms(query: string, companyId: string): Promise<EntityMatch
   if (!cached) {
     const res = await manufacturingApi.getBomsPaginated(companyId, 1, ENTITY_FETCH_LIMIT);
     if (!res.success || !res.data) return [];
-    cached = res.data.items.map((b) =>
-      toMatch(b, 'bom', 'شجرة منتج', { productName: 'productName', totalCost: 'totalCost' }));
+    cached = res.data.items.map((b) => ({
+      ...toMatch(b, 'bom', 'شجرة منتج', { productName: 'productName', totalCost: 'totalCost' }),
+      name: str(b, 'name', 'nameAr') || str(b, 'productName') || 'BOM',
+    }));
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-44: server search pass on window miss (product name/version).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await manufacturingApi.getBomsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await manufacturingApi.getBomsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((b) =>
       toMatch(b, 'bom', 'شجرة منتج', { productName: 'productName', totalCost: 'totalCost' }));
-  });
+  }, [], key);
 }
 
 async function searchLeads(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -491,13 +618,14 @@ async function searchLeads(query: string, companyId: string): Promise<EntityMatc
     if (!res.success || !res.data) return [];
     cached = res.data.items.map((l) => toMatch(l, 'lead', 'عميل محتمل', { phone: 'phone', status: 'status' }));
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
   // Phase-44: server search pass on window miss (name/email/phone ILIKE).
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await crmApi.getLeadsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await crmApi.getLeadsPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((l) => toMatch(l, 'lead', 'عميل محتمل', { phone: 'phone', status: 'status' }));
-  });
+  }, [], key);
 }
 
 async function searchOpportunities(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -508,12 +636,13 @@ async function searchOpportunities(query: string, companyId: string): Promise<En
     if (!res.success || !res.data) return [];
     cached = res.data.items.map((o) => toMatch(o, 'opportunity', 'فرصة بيعية', { stage: 'stage' }));
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await crmApi.getOpportunitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await crmApi.getOpportunitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((o) => toMatch(o, 'opportunity', 'فرصة بيعية', { stage: 'stage' }));
-  });
+  }, [], key);
 }
 
 async function searchTasks(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -524,12 +653,13 @@ async function searchTasks(query: string, companyId: string): Promise<EntityMatc
     if (!res.success || !res.data) return [];
     cached = res.data.items.map((t) => toMatch(t, 'task', 'مهمة', { priority: 'priority', status: 'status' }));
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await crmApi.getTasksPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await crmApi.getTasksPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((t) => toMatch(t, 'task', 'مهمة', { priority: 'priority', status: 'status' }));
-  });
+  }, [], key);
 }
 
 async function searchActivities(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -540,12 +670,13 @@ async function searchActivities(query: string, companyId: string): Promise<Entit
     if (!res.success || !res.data) return [];
     cached = res.data.items.map((a) => toMatch(a, 'activity', 'نشاط', { type: 'type' }));
     cacheSet(key, cached);
+    cacheTotals.set(key, res.data.total ?? cached.length);
   }
-  return rankWithServerFallback(query, cached, async () => {
-    const res = await crmApi.getActivitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: query.trim() });
+  return rankWithServerFallback(query, cached, async (term) => {
+    const res = await crmApi.getActivitiesPaginated(companyId, 1, ENTITY_FETCH_LIMIT, { search: term });
     if (!res.success || !res.data) return [];
     return res.data.items.map((a) => toMatch(a, 'activity', 'نشاط', { type: 'type' }));
-  });
+  }, [], key);
 }
 
 async function searchAssets(query: string, companyId: string): Promise<EntityMatch[]> {
@@ -593,75 +724,71 @@ const ENTITY_SEARCHERS: EntitySearcherDef[] = [
 // ─── Ranking ─────────────────────────────────────────────────────────────────
 
 /**
- * Given a query and a list of entities (with confidence=0), compute fuzzy match
- * scores against the entity name and (optionally) alternate match fields.
- * Returns filtered + sorted results (best first).
+ * Token-coverage + code/SKU/barcode/phone ranking (shared entityMatching core).
+ * Replaces the old whole-string Levenshtein/substring scoring that rated
+ * partial names at 0.55–0.80 ("missing"/"confirm") and matched short codes
+ * like "1" inside arbitrary sentences.
  */
 function rankMatches(
   query: string,
   entities: EntityMatch[],
   altFields: string[] = [],
 ): EntityMatch[] {
-  const nq = norm(query);
-  if (!nq) return [];
-
-  const results: EntityMatch[] = [];
-
-  for (const e of entities) {
-    const nn = norm(e.name);
-    const nc = e.code ? norm(e.code) : '';
-    const alts = altFields.map((f) => norm(String(e.data?.[f] ?? ''))).filter(Boolean);
-
-    // Best score among all candidate fields
-    let bestScore = 0;
-
-    if (nn) bestScore = Math.max(bestScore, score(query, e.name));
-
-    // Code exact match → high confidence
-    if (nc && (nc.includes(nq) || nq.includes(nc))) {
-      bestScore = Math.max(bestScore, 0.9);
-    }
-
-    // Alternate fields
-    for (const alt of alts) {
-      if (alt) bestScore = Math.max(bestScore, score(query, alt));
-    }
-
-    if (bestScore >= 0.3) {
-      results.push({ ...e, confidence: bestScore });
-    }
-  }
-
-  results.sort((a, b) => b.confidence - a.confidence);
-  return results.slice(0, 10);
+  if (!query.trim() || entities.length === 0) return [];
+  const ranked = rankEntityList(query, entities, (e) => fieldInputOf(e, altFields), 10, 0.3);
+  return ranked.map(({ item, score }) => ({ ...item, confidence: score }));
 }
 
 /**
- * Phase-1: break the 200-row window ceiling. Searchers cache page 1 (200
- * rows) of each master list — an entity beyond it was invisible, scored
- * 'missing', and the model was told to CREATE it (duplicate). When the
- * window yields nothing at/above the missing threshold (0.55, the same
- * bar entityService uses), ask the server with the query term (ILIKE on
- * the paginated APIs) and re-rank the union. Costs one extra query only
- * on window-miss; never throws (falls back to window results).
+ * Decide whether the cached 200-row window is sufficient, or the server must
+ * be consulted. Beyond a pure score floor we ALSO search the server when:
+ *  - the window is a strict subset of the family's rows (windowTotal > cached.length)
+ *    and the top hit is not an exact name/code match — a unique partial match
+ *    inside page 1 may have twins on page 2;
+ *  - the top two candidates are close (ambiguous band or near-tie).
  */
-function needsServerSearch(matches: EntityMatch[]): boolean {
-  return matches.length === 0 || matches[0].confidence < 0.55;
+function needsServerSearch(matches: EntityMatch[], windowTotal: number, cachedCount: number): boolean {
+  if (matches.length === 0) return true;
+  const best = matches[0];
+  const second = matches[1];
+  const closeRival = !!second && best.confidence - second.confidence < 0.06;
+  if (best.confidence < 0.92 || closeRival) return true;
+  if (windowTotal > cachedCount && best.confidence < 0.99) return true;
+  return false;
 }
 
 async function rankWithServerFallback(
   query: string,
   cached: EntityMatch[],
-  fetchExtra: () => Promise<EntityMatch[]>,
+  fetchExtra: (term: string) => Promise<EntityMatch[]>,
   altFields: string[] = [],
+  cacheKey?: string,
 ): Promise<EntityMatch[]> {
   const ranked = rankMatches(query, cached, altFields);
-  if (!query?.trim() || !needsServerSearch(ranked)) return ranked;
+  const windowTotal = (cacheKey && cacheTotals.get(cacheKey)) || cached.length;
+  if (!query?.trim() || !needsServerSearch(ranked, windowTotal, cached.length)) return ranked;
   try {
-    const extra = await fetchExtra();
+    const variants = serverQueryVariants(query, 3);
+    if (variants.length === 0) return ranked;
+    const settled = await Promise.all(
+      variants.map(async (term) => {
+        try {
+          return await fetchExtra(term);
+        } catch {
+          return [];
+        }
+      }),
+    );
+    const extra = settled.flat();
     if (!extra.length) return ranked;
     const seen = new Set(cached.map((m) => m.id));
-    const union = [...cached, ...extra.filter((m) => m.id && !seen.has(m.id))];
+    const union = [...cached];
+    for (const m of extra) {
+      if (m.id && !seen.has(m.id)) {
+        seen.add(m.id);
+        union.push(m);
+      }
+    }
     return rankMatches(query, union, altFields);
   } catch {
     return ranked;

@@ -55,6 +55,20 @@ const COMPLETION_VERB_RE_EN = /\b(completed|finished|done|all set)\b/i;
 const GLOBAL_SCOPE_RE = /(كافة|كافه|جميع|جميعا|جميعاً|كل\s+(المهام|المطلوب|المستندات|العمليات|ما\s+طلب)|كامل|كاملة|كاملا|كاملاً|تماماً|بالكامل|المطلوبة?)/;
 const COMPLETION_VERB_RE = /(تم\s+(الآن\s+)?(إنجاز|إكمال|إتمام|استكمال|الانتهاء))|(أنجزت|أنجز|أكملت|أكمل|أتممت|أتم|انتهيت|انتهى|اكتمل|اكتملت|مكتمل|خلصت)/;
 
+// French/Spanish completion & action claims (matched on accent-folded text).
+const ACTION_CLAIM_RE_FR_ES =
+  /\b(?:j'ai\s+)?(?:cree|creee|enregistre|enregistree|comptabilise|comptabilisee|publie|publiee|paye|payee|regle|reglee|encaisse|encaissee|valide|validee|ajoute|ajoutee|modifie|modifiee|supprime|supprimee|termine|effectue|creado|creada|registrado|registrada|contabilizado|contabilizada|publicado|publicada|pagado|pagada|cobrado|cobrada|guardado|guardada|anadido|anadida|agregado|agregada|modificado|modificada|eliminado|eliminada|completado|finalizado)\b/;
+const GLOBAL_SCOPE_RE_FR_ES =
+  /\b(?:toutes\s+les\s+taches|tout\s+est\s+(?:termine|fait|pret)|tous\s+les\s+elements|todas\s+las\s+tareas|todo\s+(?:esta\s+)?(?:completado|listo|hecho|terminado)|todos\s+los\s+(?:elementos|pendientes))\b/;
+const COMPLETION_VERB_RE_FR_ES =
+  /\b(?:termine\w*|fini\w*|pret\w*|fait\w*|complet\w*|finaliz\w*|listo\w*|hech\w*)\b/;
+const ENTITY_NOUN_RE_FR_ES =
+  /\b(?:client|clients|fournisseur|fournisseurs|produit|produits|facture|factures|ecriture|ecritures|compte|comptes|employe|employes|salaire|salaires|commande|commandes|recu|devis|cliente|clientes|proveedor|proveedores|producto|productos|factura|facturas|asiento|asientos|cuenta|cuentas|empleado|empleados|nomina|nominas|pedido|pedidos|recibo|recibos|pago|pagos)\b/i;
+
+function foldForClaims(s: string): string {
+  return s.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+}
+
 /** True when the reply asserts global completion of the whole task. */
 export function claimsGlobalCompletion(content: string): boolean {
   if (!content) return false;
@@ -62,8 +76,9 @@ export function claimsGlobalCompletion(content: string): boolean {
   // Interrogatives ("هل اكتملت…؟") ask — they assert nothing.
   if (/^(هل\b)/.test(t) || t.includes('؟') || t.includes('?')) return false;
   if (COMPLETION_VERB_RE.test(content) && GLOBAL_SCOPE_RE.test(content)) return true;
-  // English twin ("all tasks are completed now").
-  return COMPLETION_VERB_RE_EN.test(content) && GLOBAL_SCOPE_RE_EN.test(content);
+  if (COMPLETION_VERB_RE_EN.test(content) && GLOBAL_SCOPE_RE_EN.test(content)) return true;
+  const folded = foldForClaims(content);
+  return COMPLETION_VERB_RE_FR_ES.test(folded) && GLOBAL_SCOPE_RE_FR_ES.test(folded);
 }
 
 /** True when the reply asserts a completed business action. */
@@ -71,20 +86,27 @@ export function claimsBusinessAction(content: string): boolean {
   if (!content) return false;
   // Interrogatives ask — assert nothing (mirrors claimsGlobalCompletion).
   const t = content.trim();
-  if (/^(هل\b)/.test(t) || t.includes('؟')) return false;
+  if (/^(هل\b)/.test(t) || t.includes('؟') || t.includes('?')) return false;
+  const folded = foldForClaims(content);
   const hasDocOrEntity =
-    DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content);
+    DOC_ANY_RE.test(content) || /مرحّل|مُرحّل|Posted/i.test(content) || ENTITY_NOUN_RE.test(content) || ENTITY_NOUN_RE_FR_ES.test(folded);
   if (!hasDocOrEntity) return false;
-  return ACTION_CLAIM_RE.test(content) || ACTION_CLAIM_RE_EN.test(content);
+  return ACTION_CLAIM_RE.test(content) || ACTION_CLAIM_RE_EN.test(content) || ACTION_CLAIM_RE_FR_ES.test(folded);
 }
 
-/** Entity nouns mentioned in a claim (normalized, ال/لل stripped) — for evidence matching. */
+/** Entity nouns mentioned in a claim (Arabic keys keep legacy casing; Latin keys lowercased). */
 export function extractClaimedEntities(content: string): string[] {
   const out: string[] = [];
   const re = new RegExp(ENTITY_NOUN_RE.source, 'gi');
   let m: RegExpExecArray | null;
   while ((m = re.exec(content)) !== null) {
     const norm = m[0].replace(/^(ال|لل)/, '');
+    if (norm && !out.includes(norm)) out.push(norm);
+  }
+  const folded = foldForClaims(content);
+  const reLatin = new RegExp(ENTITY_NOUN_RE_FR_ES.source, 'gi');
+  while ((m = reLatin.exec(folded)) !== null) {
+    const norm = m[0].toLowerCase();
     if (norm && !out.includes(norm)) out.push(norm);
   }
   return out;
@@ -156,6 +178,18 @@ export const NOUN_EN: Record<string, string> = {
   قسم: 'department', أقسام: 'department', محتمل: 'lead',
   تشغيل: 'work_order', إصدار: 'issue', مصروف: 'expense', مصروفات: 'expense',
   إيصال: 'receipt', عقد: 'contract', وردية: 'shift', شحنة: 'shipment',
+  // French & Spanish entity nouns (folded lowercase) → tool payload nouns.
+  client: 'customer', clients: 'customer', fournisseur: 'supplier', fournisseurs: 'supplier',
+  produit: 'product', produits: 'product', facture: 'invoice', factures: 'invoice',
+  ecriture: 'journal', ecritures: 'journal', compte: 'account', comptes: 'account',
+  employe: 'employee', employes: 'employee', salaire: 'payroll', salaires: 'payroll',
+  commande: 'order', commandes: 'order', recu: 'receipt', devis: 'quotation',
+  cliente: 'customer', clientes: 'customer', proveedor: 'supplier', proveedores: 'supplier',
+  producto: 'product', productos: 'product', factura: 'invoice', facturas: 'invoice',
+  asiento: 'journal', asientos: 'journal', cuenta: 'account', cuentas: 'account',
+  empleado: 'employee', empleados: 'employee', nomina: 'payroll', nominas: 'payroll',
+  pedido: 'order', pedidos: 'order', recibo: 'receipt', recibos: 'receipt',
+  pago: 'payment', pagos: 'payment',
 };
 
 /**
@@ -179,7 +213,7 @@ export function claimMatchesExecutedWrite(history: LlmMessage[], content: string
     if (h.role !== 'tool' || typeof h.content !== 'string') continue;
     // Failure results start with "خطأ:" / rejection text — only success
     // payloads count as evidence.
-    if (/^\s*(خطأ:|تم رفض العملية)/.test(h.content)) continue;
+    if (/^\s*(خطأ:|تم رفض العملية|Error:|POST BLOCKED|Entity reference clarification required)/.test(h.content)) continue;
     evidence.push(h.content.toUpperCase());
   }
   if (claimed.size > 0) {
@@ -243,7 +277,7 @@ export type FinalTextVerdict =
  */
 export function buildFabricationCorrectionMessage(extraContext?: string): string {
   return (
-    '[تنبيه نظام — إلزامي]: ردّك الأخير ادّعى تنفيذ عملية (إنشاء/ترحيل مستند أو قيد) دون استدعاء أي أداة كتابة حقيقية، وهذا ممنوع تماماً ولن يُعرض على المستخدم. أكمل الآن بأحد أمرين فقط: (1) استدعِ الأداة المناسبة فعلياً بالمعطيات المتوفرة عبر function-calls، أو (2) أقرّ بوضوح أن العملية لم تُنفَّذ واذكر السبب.' +
+    '[System guard — mandatory]: Your previous reply claimed a completed business write (create/post/pay/update) with NO real executed write tool behind it. That claim will NOT be shown to the user. Do ONE of two things now: (1) emit the real function tool call(s) with the known arguments, OR (2) honestly tell the user in their reply language that nothing was executed and state why.' +
     (extraContext ?? '')
   );
 }

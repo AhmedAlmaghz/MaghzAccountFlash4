@@ -63,9 +63,17 @@ const POST_VERB_RE =
       '(?:سجل|سجّل|سجلها)\\s*(?:ال)?(?:قيد|القيود|الترحيل|مسير)',
       '(?:قيد|قيّد|قيّدها)\\s+(?:يوميه|يومية|القيود|محاسبي|محاسبيه|محاسبية|جديد|مجموعه|مجموعة)',
       '(?:ثبت|ثبّت)\\s*(?:الترحيل|القيد)',
-      // English bilingual commands.
-      'post(?:ed|ing)?\\b',
+      // English commands (Latin word boundaries — regex runs on folded text).
+      'post\\s+(?:it|them|this|the|all)\\b',
+      '\\bpost(?:ed|ing)?\\b',
       'book\\s+it\\b',
+      // French folded (accents stripped by foldArabic): comptabiliser/comptabilise, publier, passer en comptabilite
+      'comptabilis(?:e|er|ez|ons|ent)',
+      'passer\\s+en\\s+comptabilite',
+      'publier\\s+(?:l\'ecriture|les\\s+ecritures|la\\s+piece)',
+      // Spanish folded: contabilizar/contabiliza, registrar en contabilidad
+      'contabiliz(?:a|ar|ad|an)',
+      'registrar\\s+en\\s+contabilidad',
     ].join('|'),
   );
 /** Work-order execution states — قيد التنفيذ is NOT a posting request. */
@@ -78,10 +86,12 @@ const WORK_ORDER_STATUS_RE = /(قيد|تحت)\s*(ال)?(تنفيذ|تشغيل|ت
  * spellings (مسوده/يبقي…) so "as a draft only" genuinely vetoes.
  */
 const NEGATION_RE =
-  /(لا\s+(?:ترحّل|ترحل|تُرحّل|ترحيل)|(?:من\s+)?دون\s+(?:الترحيل|ترحيل)|بدون\s+(?:الترحيل|ترحيل)|من\s+غير\s+(?:الترحيل|ترحيل)|عدم\s+(?:الترحيل|ترحيل)|مسوده\s+فقط|مسودة\s+فقط|كمسوده|كمسودة|يبقي\s+مسوده|يبقى\s+مسوده|اتركها\s+مسوده|اتركها\s+مسودة|draft\s+only|without\s+posting|do\s+not\s+post|لا\s+تنفّذ\s+القيد)/;
+  /(لا\s+(?:ترحّل|ترحل|تُرحّل|ترحيل)|(?:من\s+)?دون\s+(?:الترحيل|ترحيل)|بدون\s+(?:الترحيل|ترحيل)|من\s+غير\s+(?:الترحيل|ترحيل)|عدم\s+(?:الترحيل|ترحيل)|مسوده\s+فقط|مسودة\s+فقط|كمسوده|كمسودة|يبقي\s+مسوده|يبقى\s+مسوده|اتركها\s+مسوده|اتركها\s+مسودة|draft\s+only|without\s+posting|do\s+not\s+post|don't\s+post|لا\s+تنفّذ\s+القيد|ne\s+comptabilis|pas\s+comptabilis|sans\s+comptabilisation|brouillon\s+uniquement|en\s+brouillon|no\s+contabiliz|sin\s+contabilizar|solo\s+borrador)/;
 
 function foldArabic(text: string): string {
   return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // Latin accents (é→e, ó→o) — Arabic tashkeel also removed below
     .replace(/[ً-ٟ]/g, '') // tashkeel
     .replace(/ـ+/g, '') // tatweel
     .replace(/[إأآ]/g, 'ا')
@@ -150,4 +160,4 @@ export function argsForcePostedStatus(args: Record<string, unknown> | null | und
 }
 
 export const POST_BLOCKED_MESSAGE =
-  '⛔ الترحيل ممنوع في هذا الأمر: لم يطلب المستخدم الترحيل صراحة. نفّذ المطلوب كمسودات فقط (create_* بدون post_*)، ثم أخبر المستخدم أن المستندات جاهزة مسودةً واعرض ترحيلها إن أراد — ولا تستدعِ أدوات الترحيل ما لم يطلبها نصاً في أمر لاحق.';
+  'POST BLOCKED (policy): The user did NOT explicitly request posting in the current command. Create draft(s) only (create_* tools without status="posted", never post_* tools), then tell the user in their reply language that the documents are ready as drafts and offer to post them if requested. Do not retry posting tools unless a later user message explicitly asks to post.';

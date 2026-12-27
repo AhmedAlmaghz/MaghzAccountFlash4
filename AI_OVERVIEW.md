@@ -18,8 +18,8 @@ confirmation card**. Long jobs run as idempotent batches under **one approval**.
 | Loop | `engine/chatEngine.ts` (~2,500 lines, singleton) | send → route → stream → read-now / card-write → resume |
 | Claims guard | `engine/claims.ts` (pure) | Detects success-claims with zero executions; AR↔EN evidence bridge |
 | Execution gate | `engine/toolExecutor.ts` | Sanitize → RBAC → rate-limit → cache → timeout → audit |
-| Router | `engine/toolRouter.ts` (cap 48/cycle) | Always-on core + keyword intent + call-history continuity + adaptive |
-| Prompt | `engine/systemPrompt.ts` (~50 rules) | Identity + live company context (VAT/country/calendar) + skills + ledger + memory |
+| Router | `engine/toolRouter.ts` (cap 48/cycle) | Slim always-on core + entity-search safety net + multilingual (AR/EN/FR/ES) relevance-ranked domains + pins + hybrid JEV merge |
+| Prompt | `engine/systemPrompt.ts` (English canonical) | Structured non-contradictory rules + partial-name protocol + language contract + live context + skills + ledger + memory |
 | Memory (session) | `engine/taskLedger.ts` (8k chars) | Full requests + batch outcomes + created entities, outside the 30-msg window |
 | Memory (long-term) | `tools/memoryTools.ts` (`ai.remember/recall/forget_fact`) | User-pinned facts on `coreApi` settings (`ai_memory`), auto-injected |
 | Batches | `engine/batchQueue.ts` + `batchRunner.ts` + `api/batch*.ts` | DAG (`after_seq` backwards-only), idempotency keys, `{{ref}}` substitution; `ai.preview_batch` dry-runs the whole pipeline (normalize→preflight→RBAC→duplicates→DAG) with a numbered plan and `ready`/`fix-first` verdict |
@@ -36,7 +36,7 @@ confirmation card**. Long jobs run as idempotent batches under **one approval**.
 | Writes (8 domains) | `tools/writeTools/{sales,purchases,accounting,inventory,crm,hr,manufacturing,settings}.ts` | Server-truth math (VAT/discount/units), never model arithmetic |
 | Compound flows | `tools/wizardTools.ts`, `tools/hrTools.ts`, `tools/taxTools.ts`, `tools/posTools.ts`, `tools/fixedAssetTools.ts` | Atomic or compensating sequences |
 | Diagnostics | `tools/diagnosticTools.ts` | `posting_blockers` / `unbalanced_entries` — prove, don't guess |
-| Skills (12) | `skills/*` | Injected prompt blocks (accounting, CRM, units, tax, regional fluency…) |
+| Skills (16) | `skills/*` | English canonical prompt blocks with multilingual triggers (accounting, CRM, units, tax, regional fluency, document lifecycle, batch workflows…) |
 | UI | `components/{AiChatPage,ChatPanel,ChatInput,MessageBubble,ToolCallCard,BatchProgressCard,…}` | Optimistic bubbles, stop button, progress cards, session drawer |
 | Main process | `electron/aiHandler.js` (~20 `ai:*` channels) | Keys (safeStorage), streaming, sessions, batches, rate limits |
 | Browser twin | `api/browserBridge.ts` | Same surface on PGlite + direct provider fetch |
@@ -3112,6 +3112,129 @@ fixed across the deterministic layers:
   desktopRawSqlGate 8 passed · rawSqlRatchetGate 6 passed ·
   channelWiringGate + sqlGuardCoverage + typedRpcSurfaceGate 16
   passed. Tool count unchanged: 295. Version `1.14.0`.
+
+## 5cw. Harness revival — partial-name mastery, multilingual brain & English canonical reference (2026-12-27)
+
+User report: the agent had become "dumb" about partial names (customer, supplier,
+product, account), verbose/boring in interaction, and Arabic-locked. Audit found
+seven compounding root causes; all are addressed in one coherent pass.
+
+### Root causes fixed
+1. **Whole-string Levenshtein scoring in `entityResolver.rankMatches`:** partial
+   names like "محمد" for "محمد الأحمدي" scored 0.70 (`confirm`) or fell below 0.55
+   (`missing`), while short codes like account code `"1"` matched inside any long
+   sentence via `query.includes(code)` → 0.90 false auto-match. Product SKU/barcode
+   fields in `data` were never read by the resolver.
+   - New shared scorer `engine/entityMatching.ts` (`scoreEntityText`,
+     `scoreEntityFields`, `rankEntityList`, `scoreTextHint`): order-insensitive
+     token coverage, Arabic orthography fold + Latin diacritic fold (French/Spanish),
+     generic legal-suffix down-weighting ("شركة"/"للتجارة"/"ltd" never auto-match
+     alone), exact code/SKU/barcode/phone matching, 1-char typo tolerance on ≥5-char
+     words. Shared by BOTH `entityResolver` and `searchTools.fuzzySearch`.
+   - Server fallback window escape now queries **distinctive token variants**
+     (`serverQueryVariants`) instead of the whole polluted sentence, and triggers
+     when top candidates are close or when a partial match inside page 1 could have
+     twins on later pages (`windowTotal > cached.length`).
+2. **Planner sent ONE polluted blob as lookup text for customer+product+cash_box**
+   (`"أحمد كرتون"`), and pre-resolved NEW master names being created ("أضف موظف اسمه عمر")
+   against existing employees.
+   - New `engine/entityRequestExtractor.ts`: kind-specific spans around Arabic/English/
+     French/Spanish markers + quantity-adjacent item spans (price-position numbers
+     like "بـ 500" / "at 500" / "à 12,50" never treated as quantities). Cash boxes and
+     warehouses are pre-resolved ONLY when explicitly named; NEW master creation and
+     collective HR requests skip entity pre-resolution.
+   - `requestPlanner` now detects and extracts slots for English, French and Spanish
+     commands too (invoice direction, cash/credit, decimal-comma prices `12,50`,
+     Latin month names, journal legs with Dr/Cr/debit/credit/debe/haber, multilingual
+     report/KPI/compare detection with zero-question defaults). Deterministic slots
+     and missing-field directives are rendered in English for model context.
+3. **Resolver block + prompt forbade searching and pressured "create it" on false misses:**
+   - `entityService`: candidates carry `id`, `code`, `phone`; generic-only queries
+     never bind to `same`; RBAC-filtered lookups by default (`rbacFilter !== false`);
+     ambiguous JEV fallback is ONE batched `jevLinkGroups` call per turn (not N parallel
+     network calls) and promotes only at confidence ≥0.85 (≥0.90 when a near-tie rival
+     exists). `renderEntityBlock` is English and distinguishes RESOLVED / AMBIGUOUS
+     (one concise question for writes, best candidate + stated assumption for reads) /
+     NO CONFIDENT MATCH (allows ONE refined fragment/transliteration/code lookup —
+     never auto-create).
+4. **Search tools hidden + UUID-only write arguments:**
+   - `search.customers`, `search.suppliers`, `search.products` joined `search.accounts`
+     in ALWAYS-ON tools — a router/pre-resolution miss can never leave the model blind.
+   - New `engine/entityArgResolver.ts` wired into BOTH `runToolCalls` (before minting
+     confirmation cards, so cards show canonical UUIDs/names and idempotency keys use
+     resolved args) AND `executeToolCall` (covers direct execution and the batch
+     worker). Non-UUID `customerId`/`supplierId`/`productId`/`accountId`/`cashBoxId`/…,
+     line `productId` (and `productName` aliases), journal `entries` and nested batch
+     `items[].args` resolve to UUIDs deterministically. Ambiguous multi-candidate
+     matches never mint a card — they return a structured tool result so the model asks
+     ONE concise question in the user's reply language. UUIDs and `{{ref}}` placeholders
+     pass through untouched; legacy synthetic unit-test IDs pass through on `not_found`
+     in test mode only. Also hardened `writeTools/accounting.ts` (`resolveAccountByNameOrCode`,
+     journal non-UUID `accountId`, `resolveExpenseAccount`, `resolveCashBox`) to refuse
+     blind near-tie guessing, and `cardResolvers` to label IDs beyond page 1 via the
+     entity ID cache.
+5. **Arabic-only prompt/skills/schemas vs multilingual user:**
+   - `engine/languagePolicy.ts`: target reply language = explicit user instruction in
+     the turn → detected language of the user's latest message (AR/EN/FR/ES + DE/IT/PT/TR)
+     → previous substantive user message for short follow-ups ("oui", "OK", "نعم") →
+     UI language (`ar`/`en`). `<language_contract>` sits in the dynamic tail and in the
+     turn's `<system_context>` tail; UI buttons/menus are named in the UI language.
+     `engine/noticeStrings.ts` localizes deterministic engine bubbles (stop, budget,
+     max iterations, pending writes, provider retry, fabrication failure).
+   - `systemPrompt.ts` rewritten as a compact, non-contradictory English canonical prompt
+     (~22K chars stable core + dynamic tail behind `PROMPT_CACHE_BOUNDARY`) with partial-name
+     rules, immediate write-tool invocation (approval card = confirmation), no-post default,
+     batch completeness, report zero-question defaults, and non-boring conversational style.
+     Stable 340-tool name dump removed from prompt (only attached schemas are callable;
+     `app.find_tools` discovers the rest).
+   - All 16 skills rewritten with English canonical `content`, `nameEn`, `descriptionEn`
+     and Arabic UI metadata (`nameAr`/`descriptionAr` kept for admin UI). Two new skills:
+     `documentLifecycleWorkflows` (quote/order → invoice → settlement → return/reversal)
+     and `batchWorkflows` (one-approval DAG batches, completeness). Skill triggers now
+     match French/Spanish/English/Arabic on diacritic-folded text with whole-word Latin
+     matching (`view` no longer fires on `review`); sticky skills carry over ONLY across
+     short continuation turns instead of concatenating 3 old turns. Removed imitation-prone
+     "سأبحث أولاً… هل أنفذ؟" dialogue examples; fixed skill ghost tools (`tax.vat_summary`,
+     `tax.revalue_balances` — never existed) and contradictory VAT examples.
+   - `tools/toolDescriptionsEn.ts` + `registry.toLlmTools`: 100% English tool descriptions
+     for all 297 tools on the wire and English parameter descriptions (no stale ghost
+     hints like `sales.get_quotations` that lurked inside Arabic descriptions).
+     `app.find_tools` returns English `description` and scores multilingual queries via
+     synonym bridges. `ai.resolve_entities` accepts up to 24 items/call.
+6. **Tool router starvation & JEV overriding:**
+   - Slim `ALWAYS_ON_TOOLS` (~16) instead of 33 batch/memory draft tools. Intent groups
+     are multilingual; candidate tools are relevance-ranked per domain before
+     round-robin across natural domain buckets (prevents a mega `reports` bucket from
+     crowding out `hr.*`); specific pin rules cover movement, valuation, low stock,
+     customer/supplier statements, TB/P&L, VAT return, fixed assets, batch & dashboard.
+   - `toolRouting.ts` now MERGES keyword router tools with JEV router extras instead of
+     replacing keyword results wholesale. `<system_context>` tails are stripped from
+     user intent text (`stripSystemContext`) before keyword/JEV routing and skill triggers.
+7. **Turn protocol & UX noise:**
+   - Deterministic context rides inside ONE user message inside `<system_context>`
+     (no second consecutive user message, no raw UUID assistant bubble on zero-tool replies).
+   - Deterministic context context missing-fields directive in English; post gate verbs
+     and negations extended to French (`comptabilise` / `sans comptabiliser` / `brouillon`)
+     and Spanish (`contabiliza` / `sin contabilizar` / `solo borrador`). `POST_BLOCKED_MESSAGE`,
+     validator errors and model-facing tool directives are canonical English; fabrication
+     claim detection understands French/Spanish claims & questions and bridges FR/ES entity
+     nouns to tool result keys. TTS picks AR/EN/FR/ES voice from reply text.
+   - Default model deliberately kept at `gemini-3.5-flash-lite` in all three layers (providers.ts / browserBridge.ts / electron/aiHandler.js) — reverted on owner request.
+     across `providers.ts`, `electron/aiHandler.js` and `browserBridge.ts` (lite model was
+     under-powered for 48-tool multi-step accounting). Saved explicit user model choices
+     in settings are not overwritten.
+
+### New CI gates & tests
+- `skills/skillContracts.test.ts`: English metadata, no Arabic skill headers, every
+  concrete tool name mentioned in skills exists in the real registry, every analytics
+  view name exists in `ANALYTICS_CATALOG`, FR/ES skill triggering.
+- `tools/toolDescriptionsEn.test.ts`: 100% English wire tool descriptions, 100% English
+  parameter descriptions, explicit overlay coverage for every registered tool, and no
+  ghost tool references inside wire descriptions.
+- Golden dataset (`eval/goldenData.ts`) extended with multilingual planner/router/claims
+  cases; `question-not-write` aligned with the `report.read` plan contract.
+- Unit suites added for `entityMatching`, `entityRequestExtractor`, `entityArgResolver`,
+  `languagePolicy` plus refreshed English prompt/context/router/threshold tests.
 
 ## 6. Verification ladder (this machine)
 

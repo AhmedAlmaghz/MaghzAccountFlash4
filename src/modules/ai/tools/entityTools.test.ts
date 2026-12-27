@@ -63,10 +63,10 @@ describe('ai.resolve_entities — single deterministic discovery tool', () => {
     expect(out.resolved[0].id).toBe('c1');
   });
 
-  it('caps batches at 12 entities per call', async () => {
+  it('caps batches at 24 entities per call', async () => {
     mockedResolve.mockResolvedValue([]);
-    const many = Array.from({ length: 20 }, (_, i) => ({ text: `كيان ${i}`, kind: 'customer' }));
+    const many = Array.from({ length: 30 }, (_, i) => ({ text: `كيان ${i}`, kind: 'customer' }));
     await tool.execute({ entities: many }, ctx);
-    expect(vi.mocked(mockedResolve).mock.calls[0][0]).toHaveLength(12);
+    expect(vi.mocked(mockedResolve).mock.calls[0][0]).toHaveLength(24);
   });
 });

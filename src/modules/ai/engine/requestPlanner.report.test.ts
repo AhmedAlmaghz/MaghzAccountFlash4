@@ -13,7 +13,7 @@ describe('report-read planning', () => {
     expect(p.report?.period.assumed).toBe(true);
     expect(p.report?.period.labelAr).toBe('الشهر الحالي');
     const hint = renderPlannedSlots(p);
-    expect(hint).toContain('ولا تسأل');
+    expect(hint).toContain('do NOT ask clarifying questions');
     expect(hint).toContain(p.report!.period.fromDate);
   });
 
@@ -39,7 +39,7 @@ describe('report-read planning', () => {
     expect(p.report?.groupByHint).toBe('عميل');
     const hint = renderPlannedSlots(p)!;
     expect(hint).toContain('analytics.compare');
-    expect(hint).toContain('بطاقة التقرير');
+    expect(hint).toContain('report card');
   });
 
   it('never hijacks write commands into report reads', () => {

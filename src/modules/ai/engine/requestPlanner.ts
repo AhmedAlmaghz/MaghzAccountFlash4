@@ -24,6 +24,8 @@
  */
 import { normalizeArabic } from '@/core/utils/normalizeArabic';
 import { parseFlexibleNumber, toLatinDigits, normalizeDateArg } from './argNormalizers';
+import { foldSearchText } from './entityMatching';
+import { extractPlannedEntityRequests } from './entityRequestExtractor';
 import type { EntityRequest, EntityKind } from './entityService';
 
 export type PlannedIntent =
@@ -39,9 +41,6 @@ export type PlannedIntent =
   | 'accounting.asset'
   | 'tax.period'
   | 'settings.manage'
-  | 'accounting.asset'
-  | 'tax.period'
-  | 'settings.manage'
   | 'hr.operations'
   | 'crm.lead'
   | 'hr.employee'
@@ -52,6 +51,8 @@ export type PlannedIntent =
 export interface MissingField {
   field: string;
   questionAr: string;
+  /** Canonical English question for the model context (model asks it in the user's reply language). */
+  questionEn?: string;
 }
 
 export interface PlannedLine {
@@ -79,6 +80,7 @@ export interface PlannedReportPeriod {
   fromDate: string;
   toDate: string;
   labelAr: string;
+  labelEn?: string;
   /** True when the user named no period and the current-month default was applied. */
   assumed: boolean;
 }
@@ -165,63 +167,59 @@ const RECEIPT_RE = /سند\s*قبض|سندقبض|قبض|تحصيل|استلام.
 const PAYMENT_RE = /سند\s*صرف|سندصرف|صرف|سداد.*مورد|دفع.*مورد|مصروف/;
 const JOURNAL_RE = /قيد|قيود|يوميه|دفتر/;
 
-function detectIntent(norm: string): PlannedIntent {
-  // Specific creation phrases first — they contain generic party words too
-  // ("إضافة موظف" contains no invoice words, but "عميل محتمل" contains
-  // "عميل" which SALES_RE would swallow).
-  if (NEW_EMPLOYEE_RE.test(norm)) return 'hr.employee';
-  if (NEW_PRODUCT_RE.test(norm)) return 'inventory.product';
-  if (LEAD_RE.test(norm)) return 'crm.lead';
-  // Work-order STATUS change ("حول أمر التشغيل إلى قيد التنفيذ") before
-  // everything containing قيد — otherwise JOURNAL_RE's bare قيد hijacks it
-  // and the engine hunts a chart account named "التنفيذ" (live 2026-10-02).
-  if (WO_STATUS_RE.test(norm) && /أمر|امر|تشغيل|طلب|حول|انقل|بدء|ابدا/.test(norm)) {
+function detectIntent(norm: string, rawText = norm): PlannedIntent {
+  const f = foldSearchText(rawText);
+  // Multilingual intent patterns (matched on accent-folded text so French/Spanish
+  // diacritics never defeat matching). Order mirrors the Arabic precedence rules.
+  const NEW_EMP_LATIN = /(?:new\s+employee|add\s+(?:an?\s+)?employee|create\s+(?:an?\s+)?employee|nouvel\s+employe|ajouter\s+.*\bemploye|nuevo\s+empleado|crear\s+.*empleado|anadir\s+.*empleado)/.test(f);
+  const NEW_PROD_LATIN = /(?:new\s+product|add\s+(?:a\s+)?product|create\s+(?:a\s+)?product|new\s+item|nouveau\s+produit|ajouter\s+.*produit|nuevo\s+producto|crear\s+.*producto)/.test(f);
+  const LEAD_LATIN = /(?:\blead\b|\bleads\b|prospect\s+client|client\s+potentiel|cliente\s+potencial|\bpiste\s+client)/.test(f);
+  const WO_LATIN = /(?:work\s+order|ordre\s+de\s+fabrication|ordre\s+de\s+travail|production\s+order|orden\s+de\s+produccion|orden\s+de\s+trabajo)/.test(f);
+  const WO_STATUS_LATIN = /(?:in\s+progress|in\s+production|en\s+cours|completed|complete\s+it|termine|terminer|completado|completar|finalizado|finish\s+work\s+order)/.test(f);
+  const HR_LATIN = /(?:payroll|salaries|salary\s+run|attendance\s+for|leave\s+balance|masse\s+salariale|bulletin\s+de\s+paie|\bpaie\b|conges?\s+du\s+personnel|nomina\s+de|registrar\s+asistencia)/.test(f);
+  const POS_LATIN = /(?:point\s+of\s+sale|\bpos\b|cashier\s+shift|\bcashier\b|point\s+de\s+vente|\bcaisse\b|punto\s+de\s+venta|\bcaja\b)/.test(f);
+  const RECEIPT_LATIN = /(?:receipt\s+voucher|receive\s+(?:payment\s+)?from|payment\s+received|collect\s+(?:money\s+)?from|recu\s+de\s+paiement|encaisser\s+(?:de|un)|encaissement\s+client|recibo\s+de\s+cobro|cobro\s+(?:a|de)\s+(?:cliente|clientes)|cobrar\s+de\s+cliente|cobrar\s+(?:un\s+|el\s+)?recibo|recibo\s+(?:del|de)\s+cliente|registrar\s+un\s+cobro)/.test(f);
+  const PAYMENT_LATIN = /(?:payment\s+voucher|pay\s+(?:the\s+)?supplier|supplier\s+payment|pay\s+(?:an\s+)?expense|bon\s+de\s+paiement|payer\s+(?:le\s+)?fournisseur|paiement\s+fournisseur|reglement\s+fournisseur|orden\s+de\s+pago|pago\s+(?:al|a)\s+proveedor|pagar\s+(?:al\s+)?proveedor|comprobante\s+de\s+pago)/.test(f);
+  const JOURNAL_LATIN =
+    /(?:journal\s+entry|journal\s+voucher|accounting\s+entry|ecriture\s+comptable|piece\s+comptable|passer\s+une\s+ecriture|asiento\s+contable|partida\s+doble)/.test(f) ||
+    /(?:debit|dr)(?:\s|$).{1,80}(?:credit|cr)(?:\s|$)/.test(f) ||
+    /debe(?:\s|$).{1,80}haber(?:\s|$)/.test(f);
+  const PURCHASE_INV_LATIN = /(?:purchase\s+invoice|supplier\s+invoice|bill\s+from|facture\s+d\s*achat|facture\s+fournisseur|facture\s+achat|factura\s+de\s+compra|factura\s+de\s+proveedor)/.test(f);
+  const SALES_INV_LATIN = /(?:sales\s+invoice|sell\s+to|sale\s+invoice|invoice\s+to|invoice\s+for|facture\s+de\s+vente|facture\s+client|factura\s+de\s+venta|factura\s+para)/.test(f);
+  const INV_ANY_LATIN = /\b(?:invoice|bill)\b|\bfacture\b|\bfactura\b/.test(f);
+
+  // Specific creation phrases first — they contain generic party words too.
+  if (NEW_EMPLOYEE_RE.test(norm) || NEW_EMP_LATIN) return 'hr.employee';
+  if (NEW_PRODUCT_RE.test(norm) || NEW_PROD_LATIN) return 'inventory.product';
+  if (LEAD_RE.test(norm) || LEAD_LATIN) return 'crm.lead';
+  if ((WO_STATUS_RE.test(norm) && /أمر|امر|تشغيل|طلب|حول|انقل|بدء|ابدا/.test(norm)) || (WO_LATIN && WO_STATUS_LATIN)) {
     return 'manufacturing.work_order_status';
   }
-  // HR operational batch (live 2026-10-02 session 3): payroll runs,
-  // attendance, leaves and components in one message. No single write tool
-  // covers it — the model drives wizards (preview→generate→post) with the
-  // pre-resolved employees. Matching it here STOPS the invoice fallback
-  // from rendering garbage "extracted lines" (250000 × بسعر 6…) on HR text.
-  if (HR_OPS_RE.test(norm)) return 'hr.operations';
-  // POS before sales: "بيع في الكاشير" is a terminal sale, not an invoice.
-  // POS_RE requires terminal context (bare بيع/نقدي stays sales.invoice).
-  if (POS_RE.test(norm)) return 'pos.sale';
-  if (MFG_RE.test(norm)) return 'manufacturing.work_order';
-  // Receipt/payment first: they contain party words too ("سند قبض من عميل").
-  if (RECEIPT_RE.test(norm)) return 'accounting.receipt';
-  if (PAYMENT_RE.test(norm)) return 'accounting.payment';
-  if (JOURNAL_RE.test(norm)) return 'accounting.journal';
-  if (PURCHASES_RE.test(norm)) return 'purchases.invoice';
-  if (SALES_RE.test(norm)) return 'sales.invoice';
-  // Party-type inference (live session 2026-10-02): a bare "فاتورة من X"
-  // with no بيع/شراء keyword must still resolve — مورد/موردين means the
-  // party is a supplier (purchase side), عميل/عملاء means customer side.
-  // Arabic prepositions disambiguate the rest: "فاتورة من X" (goods FROM
-  // a party) leans purchase, "فاتورة لـ/إلى X" leans sales.
-  // سند without قبض/صرف stays generic (direction genuinely unknown).
-  if (/فاتور|فواتير/.test(norm)) {
-    if (/مورد|موردين|توريد/.test(norm)) return 'purchases.invoice';
-    if (/عميل|عملاء|زبون|زبائن/.test(norm)) return 'sales.invoice';
-    // Prepositions anywhere after the invoice word: "فاتورة نقدية من أبو
-    // العز" (goods FROM a party) leans purchase, "فاتورة لغدرة" leans sales.
-    // \w never matches Arabic letters — use \S for the word tail (فاتوره).
-    if (/\sمن\s/.test(norm)) return 'purchases.invoice';
-    if (/فاتور\S*\s+ل/.test(norm)) return 'sales.invoice';
+  if (HR_OPS_RE.test(norm) || HR_LATIN) return 'hr.operations';
+  if (POS_RE.test(norm) || POS_LATIN) return 'pos.sale';
+  if (MFG_RE.test(norm) || WO_LATIN) return 'manufacturing.work_order';
+  if (RECEIPT_RE.test(norm) || RECEIPT_LATIN) return 'accounting.receipt';
+  if (PAYMENT_RE.test(norm) || PAYMENT_LATIN) return 'accounting.payment';
+  if (JOURNAL_RE.test(norm) || JOURNAL_LATIN) return 'accounting.journal';
+  if (PURCHASES_RE.test(norm) || PURCHASE_INV_LATIN) return 'purchases.invoice';
+  if (SALES_RE.test(norm) || SALES_INV_LATIN) return 'sales.invoice';
+  if (/فاتور|فواتير/.test(norm) || INV_ANY_LATIN) {
+    if (/مورد|موردين|توريد/.test(norm) || /\bfrom\s+(?:supplier|vendor)\b/.test(f)) return 'purchases.invoice';
+    if (/عميل|عملاء|زبون|زبائن/.test(norm) || /\b(?:to|for)\s+(?:customer|client)\b/.test(f)) return 'sales.invoice';
+    if (/\sمن\s/.test(norm) || (INV_ANY_LATIN && /\sfrom\s/.test(f))) return 'purchases.invoice';
+    if (/فاتور\S*\s+ل/.test(norm) || (INV_ANY_LATIN && /\s(?:to|for)\s/.test(f)) || /\bfacture\s+(?:a|pour)\b/.test(f) || /\bfactura\s+(?:a|para)\b/.test(f)) return 'sales.invoice';
     return 'invoice.undirected';
   }
-  // Asset/period/settings AFTER document intents: "الصندوق" inside an
-  // invoice/voucher/journal must not reroute to settings.
-  if (ASSET_RE.test(norm)) return 'accounting.asset';
-  if (PERIOD_RE.test(norm)) return 'tax.period';
-  if (SETTINGS_RE.test(norm)) return 'settings.manage';
+  if (ASSET_RE.test(norm) || /(?:fixed\s+asset|depreciat|asset\s+disposal|immobilisation|amortissement|activo\s+fijo|depreciacion)/.test(f)) return 'accounting.asset';
+  if (PERIOD_RE.test(norm) || /(?:fiscal\s+year|close\s+(?:the\s+)?(?:period|year|month)|year[-\s]end\s+close|tax\s+period|periode\s+fiscale|cloturer|cloture\s+fiscale|ejercicio\s+fiscal|cierre\s+(?:del\s+)?(?:ano|ejercicio|periodo))/.test(f)) return 'tax.period';
+  if (SETTINGS_RE.test(norm) || /(?:settings|cost\s+cent(?:er|re)|document\s+numbering|default\s+accounts|company\s+theme)/.test(f)) return 'settings.manage';
   return 'generic';
 }
 
 function extractNumbers(text: string): number[] {
   const latin = toLatinDigits(text);
   const out: number[] = [];
-  for (const m of latin.matchAll(/(\d+(?:\.\d+)?)/g)) {
+  for (const m of latin.matchAll(/(\d+(?:[.,]\d+)?)/g)) {
     const n = parseFlexibleNumber(m[1]);
     if (typeof n === 'number' && Number.isFinite(n)) out.push(n);
   }
@@ -234,13 +232,51 @@ function extractNumbers(text: string): number[] {
  * and prices (and would corrupt voucher amounts the same way). Dates are
  * extracted separately by extractDate — they must not also be money.
  */
+const LATIN_MONTH_NAMES =
+  'january|janvier|enero|february|fevrier|febrero|march|mars|marzo|april|avril|abril|may|mai|mayo|june|juin|junio|july|juillet|julio|august|aout|agosto|september|septembre|septiembre|october|octobre|octubre|november|novembre|noviembre|december|decembre|diciembre';
+
 function stripDateSpans(text: string): string {
   const months =
     'يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|يوليه|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر|كانون|شباط|اذار|آذار|نيسان|ايار|أيار|حزيران|تموز|اب|آب|ايلول|أيلول|تشرين|محرم|صفر|ربيع|جمادى|رجب|شعبان|رمضان|شوال|ذو|الحجة';
-  return toLatinDigits(text)
+  return foldSearchText(toLatinDigits(text))
     .replace(/\b\d{4}-\d{1,2}-\d{1,2}\b/g, ' ')
     .replace(/\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b/g, ' ')
-    .replace(new RegExp(`\\d{1,2}\\s*(?:${months})\\s*\\d{3,4}?`, 'g'), ' ');
+    .replace(new RegExp(`\\d{1,2}\\s*(?:${months})\\s*\\d{3,4}?`, 'g'), ' ')
+    .replace(new RegExp(`\\d{1,2}(?:st|nd|rd|th)?\\s+(?:de\\s+)?(?:${LATIN_MONTH_NAMES})\\s*(?:de\\s+)?\\d{0,4}`, 'gi'), ' ')
+    .replace(new RegExp(`(?:${LATIN_MONTH_NAMES})\\s+\\d{1,2}(?:st|nd|rd|th)?,?\\s*\\d{0,4}`, 'gi'), ' ');
+}
+
+const MONTH_NUM_MAP: Record<string, number> = {
+  january: 1, janvier: 1, enero: 1,
+  february: 2, fevrier: 2, febrero: 2,
+  march: 3, mars: 3, marzo: 3,
+  april: 4, avril: 4, abril: 4,
+  may: 5, mai: 5, mayo: 5,
+  june: 6, juin: 6, junio: 6,
+  july: 7, juillet: 7, julio: 7,
+  august: 8, aout: 8, agosto: 8,
+  september: 9, septembre: 9, septiembre: 9, // septiembre added below via map key
+  october: 10, octobre: 10, octubre: 10,
+  november: 11, novembre: 11, noviembre: 11,
+  december: 12, decembre: 12, diciembre: 12,
+};
+MONTH_NUM_MAP.septiembre = 9;
+
+function extractMultilingualMonthDate(text: string, now = new Date()): string | undefined {
+  const f = foldSearchText(text);
+  const y = now.getFullYear();
+  const mk = (yy: number, mm: number, dd: number): string | undefined => {
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yy < 1900 || yy > 2200) return undefined;
+    const dt = new Date(Date.UTC(yy, mm - 1, dd, 12));
+    if (dt.getUTCFullYear() !== yy || dt.getUTCMonth() !== mm - 1 || dt.getUTCDate() !== dd) return undefined;
+    return `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  };
+  // "15 March 2026" / "15 mars" / "15 de marzo de 2026" / "March 15, 2026"
+  const dmy = f.match(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:de\\s+)?(${LATIN_MONTH_NAMES})(?:\\s+(?:de\\s+)?)?(\\d{4})?\\b`));
+  if (dmy) return mk(dmy[3] ? Number(dmy[3]) : y, MONTH_NUM_MAP[dmy[2]] ?? 0, Number(dmy[1]));
+  const mdy = f.match(new RegExp(`\\b(${LATIN_MONTH_NAMES})\\s+(\\d{1,2})(?:st|nd|rd|th)?\\s*,?\\s*(\\d{4})?\\b`));
+  if (mdy) return mk(mdy[3] ? Number(mdy[3]) : y, MONTH_NUM_MAP[mdy[1]] ?? 0, Number(mdy[2]));
+  return undefined;
 }
 
 function extractDocumentNumbers(text: string): number[] {
@@ -248,7 +284,8 @@ function extractDocumentNumbers(text: string): number[] {
 }
 
 function extractDate(text: string): string | undefined {
-  // Explicit ISO first, then the flexible Arabic parser (12-8, 15 أغسطس…).
+  // Explicit ISO first, then the flexible Arabic parser (12-8, 15 أغسطس…),
+  // then English/French/Spanish month names.
   const iso = toLatinDigits(text).match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
   if (iso) {
     const d = normalizeDateArg(`${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`);
@@ -266,6 +303,8 @@ function extractDate(text: string): string | undefined {
     const d = normalizeDateArg(m[0]);
     if (d) return d;
   }
+  const latinMonth = extractMultilingualMonthDate(text);
+  if (latinMonth) return latinMonth;
   return undefined;
 }
 
@@ -350,7 +389,7 @@ export function extractEntityQuery(rawText: string): string {
 function extractPriceAnchored(text: string): Set<number> {
   const out = new Set<number>();
   const latin = toLatinDigits(text);
-  const re = /(?:سعر|بمبلغ|مبلغ|بمقدار|بقيمة|بسعر)\s*(\d+(?:\.\d+)?)/g;
+  const re = /(?:سعر|بمبلغ|مبلغ|بمقدار|بقيمة|بسعر|\bprice\b|\bat\b|\bprix\b|\bprecio\b)\s*[:=]?\s*(\d+(?:[.,]\d+)?)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(latin)) !== null) {
     const n = parseFlexibleNumber(m[1]);
@@ -365,11 +404,14 @@ function extractPriceAnchored(text: string): Set<number> {
  * entry silently never matches). */
 const LEG_NOISE = new Set([
   'حساب', 'من', 'الي', 'الى', 'مدين', 'المدين', 'داين', 'الداين',
-  'منه', 'عليه', 'و', 'ب', 'Dr', 'Cr',
+  'منه', 'عليه', 'و', 'ب', 'dr', 'cr',
   // Dictation command words leak into the first leg's span ("سجل قيد 2000
   // إلى حساب المصروفات") — never account names.
   'سجل', 'قيد', 'تسجيل', 'انشاء',
-]);
+  // Latin debit/credit/account markers (input is folded + lowercased first).
+  'debit', 'credit', 'account', 'journal', 'entry', 'from', 'to', 'by', 'the',
+  'compte', 'debit', 'credite', 'au', 'aux', 'par', 'cuenta', 'debe', 'haber', 'al', 'la', 'el',
+].map((t) => foldSearchText(t)));
 
 /** Remove amounts, side markers and conjunctions → clean account text.
  * Input MUST already be normalizeArabic() output (see LEG_NOISE). Arabic
@@ -381,7 +423,7 @@ function cleanLegAccount(span: string): string {
     .replace(/[،؛:]/g, ' ')
     .split(/\s+/)
     .map((t) => (t === 'لحساب' ? 'حساب' : t))
-    .filter((t) => t.length > 0 && !LEG_NOISE.has(t));
+    .filter((t) => t.length > 0 && !LEG_NOISE.has(t) && !LEG_NOISE.has(foldSearchText(t)));
   return tokens.join(' ').trim();
 }
 
@@ -389,6 +431,9 @@ function legSide(spanNorm: string): 'debit' | 'credit' | null {
   // spanNorm is normalizeArabic() output: دائن arrives as داين.
   if (/(^|\s)(مدين|المدين|دين|عليه|منه)(\s|$)/.test(spanNorm)) return 'debit';
   if (/(^|\s)(داين|الداين|داينه|له|لها)(\s|$)/.test(spanNorm)) return 'credit';
+  const f = foldSearchText(spanNorm);
+  if (/(^|\s)(debit|dr|debe)(\s|$)/.test(f)) return 'debit';
+  if (/(^|\s)(credit|cr|haber)(\s|$)/.test(f)) return 'credit';
   return null;
 }
 
@@ -417,15 +462,21 @@ export function extractJournalLegs(rawText: string): {
   let main = clean;
   let tailText: string | null = null;
   let tailSide: 'debit' | 'credit' = 'credit';
-  const mFrom = clean.match(/^(.*)\sمن\s+(حساب\s+)?(.+)$/);
-  const mTo = !mFrom && clean.match(/^(.*)\s(?:إلى|الى|الي|لحساب)\s+(حساب\s+)?(.+)$/);
-  if (mFrom) {
-    main = mFrom[1];
-    tailText = (mFrom[2] ?? '') + mFrom[3];
+  const arFrom = clean.match(/^(.*)\sمن\s+(حساب\s+)?(.+)$/);
+  const enFrom = !arFrom ? clean.match(/^(.*)\s(?:from|source)\s+(?:account\s+)?(.+)$/i) : null;
+  const arTo = !arFrom && !enFrom ? clean.match(/^(.*)\s(?:إلى|الى|الي|لحساب)\s+(حساب\s+)?(.+)$/) : null;
+  const enTo = !arFrom && !enFrom && !arTo ? clean.match(/^(.*)\s(?:to|into)\s+(?:account\s+)?(.+)$/i) : null;
+  if (arFrom || enFrom) {
+    const head = arFrom ? arFrom[1] : enFrom![1];
+    const tailAcc = arFrom ? `${arFrom[2] ?? ''}${arFrom[3]}` : enFrom![2];
+    main = head;
+    tailText = tailAcc;
     tailSide = 'credit';
-  } else if (mTo) {
-    main = mTo[1];
-    tailText = (mTo[2] ?? '') + mTo[3];
+  } else if (arTo || enTo) {
+    const head = arTo ? arTo[1] : enTo![1];
+    const tailAcc = arTo ? `${arTo[2] ?? ''}${arTo[3]}` : enTo![2];
+    main = head;
+    tailText = tailAcc;
     tailSide = 'debit';
   }
 
@@ -538,7 +589,9 @@ function needsFor(intent: PlannedIntent): EntityKind[] {
  * deliberately do NOT block a report read — "اطبع تقرير المبيعات" is a read.
  */
 const REPORT_READ_RE = /تقرير|كشف|ملخص|اعرض|اظهر|حلل|تحليل|قارن|مقارنه|رسم|شارت|بياني|اتجاه|مؤشرات|اداء|صحه الاعمال|لوحه المؤشرات/i;
+const REPORT_LATIN_RE = /\b(?:report|statement|summary|balance\s+sheet|income\s+statement|profit\s+and\s+loss|cash\s+flow|trial\s+balance|breakdown|trend|analytics)\b|\b(?:rapport|bilan|chiffre\s+d\s*affaires|solde\s+du\s+compte|etat\s+de\s+synthese|compte\s+de\s+resultat|solde\s+(?:du|de)\s+(?:client|fournisseur)|etat\s+de\s+compte)\b|\b(?:informe|reporte|estado\s+de\s+resultados|balance\s+general|saldo\s+de\s+cuenta)\b/;
 const KPI_QUESTION_RE = /(كم|ما هو|ما هي|ما).{0,40}(مبيعات|مشتريات|ارباح|مصروفات|مخزون|ذمم|رصيد|اجمالي|مدين|دائن|مستحق)/i;
+const KPI_LATIN_RE = /\b(?:how\s+much|how\s+many)\b.{0,50}\b(?:sales|revenue|profit|expenses?|stock|inventory|invoices?|balance|debt)\b|\bwhat\s+(?:is|are|was|were)\s+(?:our|my|the).{0,40}\b(?:balance|revenue|sales|profit|stock)\b|\bcombien\s+de\s+(?:ventes|vente|benefice|factures|clients)\b|\bquel\s+est\s+notre\s+(?:chiffre|solde|benefice)\b|\bcuanto\s+(?:vendimos|facturamos|tenemos|debemos)\b|\bcual\s+es\s+(?:nuestro\s+saldo|la\s+deuda)\b/;
 const WHY_ANALYSIS_RE = /(لماذا|ليش|اسباب|تدهور|انخفاض|تراجع).{0,40}(ربح|مبيعات|ارباح|مصروفات|سيوله|مخزون)/i;
 /**
  * Strong creation/posting verbs that make the turn a WRITE, never a report
@@ -546,6 +599,7 @@ const WHY_ANALYSIS_RE = /(لماذا|ليش|اسباب|تدهور|انخفاض|�
  * (المدفوعات، المقبوضات، حول المبيعات) and must not block a read.
  */
 const REPORT_BLOCK_RE = /انشئ|انشاء|اضف|اضافه|ضيف|افتح|احذف|عدل|تعديل|رحل|ترحيل|سدد|تسديد|ادفع|تحويل|اقفل|اعتمد|(^|\s)سجل(\s|$)/;
+const REPORT_BLOCK_LATIN_RE = /\b(?:create|make|add|register|record|post|book|delete|remove|edit|update|issue)\b|\bcreer\b|\bcree\b|\bcrear\b|\bregistrar\b|\bcontabilizar\b|\bcomptabiliser\b|\benregistrer\b/;
 
 const isoDate = (d: Date): string => d.toISOString().slice(0, 10);
 const atNoon = (y: number, m: number, day: number) => new Date(Date.UTC(y, m - 1, day, 12));
@@ -558,12 +612,45 @@ const atNoon = (y: number, m: number, day: number) => new Date(Date.UTC(y, m - 1
  */
 export function extractReportPeriod(norm: string, text: string, now: Date = new Date()): PlannedReportPeriod {
   const today = atNoon(now.getFullYear(), now.getMonth() + 1, now.getDate());
-  const mk = (from: Date, to: Date, labelAr: string, assumed = false): PlannedReportPeriod => ({
+  const f = foldSearchText(text);
+  const mk = (from: Date, to: Date, labelAr: string, assumed = false, labelEn?: string): PlannedReportPeriod => ({
     fromDate: isoDate(from),
     toDate: isoDate(to),
     labelAr,
+    ...(labelEn ? { labelEn } : {}),
     assumed,
   });
+
+  // Multilingual named periods (English/French/Spanish on accent-folded text).
+  const lastNLatin = f.match(/\b(?:last|previous)\s+(\d{1,3})\s+days\b|\bderniers?\s+(\d{1,3})\s+jours\b|\bultimos\s+(\d{1,3})\s+dias\b/);
+  if (lastNLatin) {
+    const rawN = Number(lastNLatin[1] ?? lastNLatin[2] ?? lastNLatin[3]);
+    const n = Math.min(366, Math.max(1, rawN || 30));
+    const from = new Date(today);
+    from.setUTCDate(from.getUTCDate() - (n - 1));
+    return mk(from, today, `آخر ${n} يوماً`, false, `last ${n} days`);
+  }
+  if (/\b(?:yesterday)\b|\bhier\b|\bayer\b/.test(f)) {
+    const y = new Date(today);
+    y.setUTCDate(y.getUTCDate() - 1);
+    return mk(y, y, 'أمس', false, 'yesterday');
+  }
+  if (/\b(?:today|tonight)\b|\baujourd\s*hui\b|\bhoy\b/.test(f)) return mk(today, today, 'اليوم', false, 'today');
+  if (/\b(?:this\s+month|current\s+month)\b|\bce\s+mois\b|\bmois\s+en\s+cours\b|\beste\s+mes\b/.test(f)) {
+    return mk(atNoon(today.getUTCFullYear(), today.getUTCMonth() + 1, 1), today, 'الشهر الحالي', false, 'current month to date');
+  }
+  if (/\b(?:last\s+month|previous\s+month)\b|\bmois\s+dernier\b|\bmois\s+precedent\b|\bmes\s+pasado\b|\bmes\s+anterior\b/.test(f)) {
+    const from = atNoon(today.getUTCFullYear(), today.getUTCMonth(), 1);
+    const to = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + 1, 0, 12));
+    return mk(from, to, 'الشهر الماضي', false, 'last month');
+  }
+  if (/\b(?:last\s+year|previous\s+year)\b|\bannee\s+derniere\b|\bexercice\s+precedent\b|\bano\s+pasado\b|\bejercicio\s+anterior\b/.test(f)) {
+    const y = today.getUTCFullYear() - 1;
+    return mk(atNoon(y, 1, 1), atNoon(y, 12, 31), 'السنة الماضية', false, 'last fiscal/calendar year');
+  }
+  if (/\b(?:this\s+year|year\s+to\s+date|ytd)\b|\bcette\s+annee\b|\beste\s+ano\b|\bejercicio\s+actual\b/.test(f)) {
+    return mk(atNoon(today.getUTCFullYear(), 1, 1), today, 'السنة الحالية', false, 'this year to date');
+  }
 
   // Explicit range "من 2026-01-01 إلى 2026-03-31" (Latin or Arabic digits).
   const latin = toLatinDigits(text);
@@ -629,29 +716,33 @@ const GROUP_BY_RE = /حسب\s+(العميل|عميل|الصنف|صنف|المن�
  * turn is a write / general chat. `now` injectable for tests.
  */
 export function detectReportRead(norm: string, text: string, now: Date = new Date()): PlannedReport | null {
-  if (REPORT_BLOCK_RE.test(norm)) return null;
+  const f = foldSearchText(text);
+  if (REPORT_BLOCK_RE.test(norm) || REPORT_BLOCK_LATIN_RE.test(f)) return null;
   const isReport =
-    REPORT_READ_RE.test(norm) || KPI_QUESTION_RE.test(norm) || WHY_ANALYSIS_RE.test(norm);
+    REPORT_READ_RE.test(norm) || KPI_QUESTION_RE.test(norm) || WHY_ANALYSIS_RE.test(norm) ||
+    REPORT_LATIN_RE.test(f) || KPI_LATIN_RE.test(f);
   if (!isReport) return null;
 
   const compareWithPrevious =
-    /قارن|مقارن|بالماضي|بالشهر الماضي|بالسنه الماضيه|الفتره السابقه|الفترة السابقة|من قبل/.test(norm);
-  const chartRequested = /رسم|شارت|بياني|منحنى|chart|graph/i.test(text);
+    /قارن|مقارن|بالماضي|بالشهر الماضي|بالسنه الماضيه|الفتره السابقه|الفترة السابقة|من قبل/.test(norm) ||
+    /\b(?:compare|comparison|versus|vs|previous\s+period)\b|\bcompar(?:er|er\s+avec|er)\b|\bcomparar\b/.test(f);
+  const chartRequested = /رسم|شارت|بياني|منحنى|chart|graph|graphique|grafico/i.test(text);
   const exportRequested: PlannedReport['exportRequested'] =
-    /اطبع|طباعه|طباعة|print/i.test(text)
+    /اطبع|طباعه|طباعة|print|imprimer|imprimir/i.test(text)
       ? 'print'
-      : /pdf|تصدير|صدّر|صدر|تنزيل|حمل/i.test(text)
-        ? 'pdf'
-        : /excel|اكسل|إكسل/i.test(text)
-          ? 'excel'
+      : /excel|اكسل|إكسل|xlsx/i.test(text)
+        ? 'excel'
+        : /pdf|تصدير|صدّر|صدر|تنزيل|حمل|export|exporter|exportar|download/i.test(text)
+          ? 'pdf'
           : null;
   const groupMatch = norm.match(GROUP_BY_RE);
+  const groupLatin = f.match(/\bby\s+(customer|product|item|month|warehouse|account|employee|supplier|branch|category|payment\s+method)\b|\bpar\s+(client|produit|mois|entrepot|compte|fournisseur)\b|\bpor\s+(cliente|producto|mes|almacen|cuenta|proveedor)\b/);
   return {
     period: extractReportPeriod(norm, text, now),
     compareWithPrevious,
     chartRequested,
     exportRequested,
-    groupByHint: groupMatch ? groupMatch[1].replace(/^ال/, '') : null,
+    groupByHint: groupMatch ? groupMatch[1].replace(/^ال/, '') : groupLatin ? groupLatin[1] : null,
   };
 }
 
@@ -668,21 +759,18 @@ export function planRequest(rawText: string): PlannedRequest {
       plan: 'generic',
     };
   }
-  const intent = detectIntent(norm);
-  // Report-read fast path (2026-12-26): a report/KPI/analysis question is a
-  // READ with computed defaults — never a write plan and never a reason to
-  // ask. This runs BEFORE the question gate below: "كم مبيعاتنا؟" used to
-  // fall to 'generic' where the model improvised (and asked and asked).
+  const f = foldSearchText(text);
+  const intent = detectIntent(norm, text);
   const report = detectReportRead(norm, text);
   if (report) {
     const entityRequests: EntityRequest[] = [];
-    if (/حركه|حركات/.test(norm)) {
-      entityRequests.push({ text: extractEntityQuery(text), kind: 'product' });
-    } else if (/حساب/.test(norm)) {
-      entityRequests.push({
-        text: extractEntityQuery(text),
-        kind: intent === 'purchases.invoice' ? 'supplier' : 'customer',
-      });
+    const isMovement = /حركه|حركات|product\s+ledger|item\s+movement|stock\s+movement|mouvement\s+de\s+stock|movimiento\s+de/.test(`${norm} ${f}`);
+    const isPartyBalance = /حساب|رصيد\s+(?:ال)?عميل|رصيد\s+(?:ال)?مورد|statement|customer\s+balance|supplier\s+balance|solde\s+(?:(?:du|de)\s+)?(?:client|fournisseur)|saldo\s+(?:del\s+|de\s+)?(?:cliente|proveedor)/.test(`${norm} ${f}`);
+    const wantsSupplier = /مورد|supplier|fournisseur|proveedor/.test(`${norm} ${f}`);
+    if (isMovement) {
+      entityRequests.push(...extractPlannedEntityRequests(text, 'generic', ['product']));
+    } else if (isPartyBalance) {
+      entityRequests.push(...extractPlannedEntityRequests(text, 'generic', [wantsSupplier ? 'supplier' : 'customer']));
     }
     return {
       intent: 'report.read',
@@ -694,33 +782,50 @@ export function planRequest(rawText: string): PlannedRequest {
       report,
     };
   }
-  // Question gate: "ما رصيد العميل؟" / "بكم الكنافة؟" mention entities but
-  // order nothing — planning a write (and injecting binding IDs) for a pure
-  // question pushes the model toward unprompted creation. Terse verb-less
-  // COMMANDS ("فاتورة نقدية من أبو العز") keep their intent; only an
-  // explicit question form without any action verb falls back to generic.
-  if (intent !== 'generic' && QUESTION_RE.test(norm) && !ACTION_RE.test(norm)) {
+  const isQuestion = QUESTION_RE.test(norm) || text.includes('?') || /^(?:what|whats|how\s+much|how\s+many|which|when|where|why|quel|quelle|combien|cuando|cuanto|cuanta|cual|quien)\b/.test(f);
+  const hasAction = ACTION_RE.test(norm) || /\b(?:create|make|add|register|record|post|book|delete|remove|edit|update|issue|pay|receive|créer|creer|cree|enregistrer|ajouter|supprimer|modifier|payer|crear|registrar|anadir|agregar|pagar|contabilizar|eliminar)\b/.test(f);
+  if (intent !== 'generic' && isQuestion && !hasAction) {
+    // Information question about an entity — never a write plan, but still
+    // pre-resolve the mentioned party/item so the model can answer in one call.
+    const qKinds: EntityKind[] = /مورد|supplier|fournisseur|proveedor/.test(`${norm} ${f}`)
+      ? ['supplier']
+      : /عميل|زبون|customer|client/.test(`${norm} ${f}`)
+        ? ['customer']
+        : /منتج|صنف|product|produit|producto/.test(`${norm} ${f}`)
+          ? ['product']
+          : [];
+    const entityRequests = qKinds.length ? extractPlannedEntityRequests(text, 'generic', qKinds) : [];
     return {
       intent: 'generic',
       writeTool: null,
       slots: { quantities: [], prices: [], lines: [], journalLegs: [] },
-      entityRequests: [],
+      entityRequests,
       missing: [],
       plan: 'generic',
     };
   }
   if (intent === 'generic') {
+    // Pure read questions that fell through report detection still benefit
+    // from pre-resolved party/item IDs — but ONLY when explicitly marked.
+    const hasExplicitParty = /(?:العميل|لعميل|زبون|customer|cliente|client|مورد|supplier|fournisseur|proveedor)\s+[^\s]{2,}/i.test(text);
+    const entityRequests = hasExplicitParty
+      ? extractPlannedEntityRequests(text, 'generic', [
+          /(?:مورد|supplier|fournisseur|proveedor)/i.test(text) ? 'supplier' : 'customer',
+        ])
+      : [];
     return {
       intent,
       writeTool: null,
       slots: { quantities: [], prices: [], lines: [], journalLegs: [] },
-      entityRequests: [],
+      entityRequests,
       missing: [],
       plan: 'generic',
     };
   }
 
-  const isCash = CASH_RE.test(norm);
+  const isCash =
+    CASH_RE.test(norm) ||
+    /\b(?:cash|paid\s+cash|cash\s+only|en\s+especes|au\s+comptant|comptant|en\s+effectif|en\s+efectivo|al\s+contado|contado)\b/.test(f);
   const slots: PlannedRequest['slots'] = { quantities: [], prices: [], lines: [], journalLegs: [] };
   const isInvoiceLike =
     intent === 'sales.invoice' ||
@@ -755,7 +860,7 @@ export function planRequest(rawText: string): PlannedRequest {
     slots.lines = paired.lines;
   }
   if (intent === 'manufacturing.work_order_status') {
-    slots.workOrderStatus = /مكتمل|اكتمل|انهاء|اغلاق/.test(norm)
+    slots.workOrderStatus = /مكتمل|اكتمل|انهاء|اغلاق/.test(norm) || /\b(?:completed|complete|finished|done|termine|terminer|completado|completar)\b/.test(f)
       ? 'completed'
       : 'in_progress';
   }
@@ -763,7 +868,7 @@ export function planRequest(rawText: string): PlannedRequest {
     // Fiscal year travels with the plan — the model must not re-parse it
     // per turn ("اقفل السنة 2025" → 2025, never an amount). Up to two words
     // may sit between ("السنة المالية 2025").
-    const m = text.match(/(?:سنة|سنه|عام|فتره|فترة)(?:\s+\S+){0,2}\s*(\d{4})|(\d{4})\s*(?:سنة|سنه|عام)/);
+    const m = text.match(/(?:سنة|سنه|عام|فتره|فترة)(?:\s+\S+){0,2}\s*(\d{4})|(\d{4})\s*(?:سنة|سنه|عام)/) || text.match(/\b(20\d{2}|19\d{2})\b/);
     const y = m ? Number(m[1] ?? m[2]) : NaN;
     if (Number.isInteger(y) && y >= 2000 && y <= 2100) slots.fiscalYear = y;
   }
@@ -783,25 +888,18 @@ export function planRequest(rawText: string): PlannedRequest {
   // reads (no action verb at all) resolve only the kind actually named:
   // movement → product; account statement → the party side; anything else
   // → no pre-resolution (the model searches mid-chain itself).
-  const isReportRead = /كشف|تقرير|اعرض|اظهر|بيان|ملخص/.test(norm) && !ACTION_RE.test(norm);
+  const isReportRead = (/كشف|تقرير|اعرض|اظهر|بيان|ملخص/.test(norm) && !ACTION_RE.test(norm)) || (REPORT_LATIN_RE.test(f) && !hasAction);
   if (isReportRead) {
     kinds.length = 0;
-    if (/حركه|حركات/.test(norm)) kinds.push('product');
-    else if (/حساب/.test(norm)) kinds.push(intent === 'purchases.invoice' ? 'supplier' : 'customer');
+    if (/حركه|حركات|movement|ledger/.test(`${norm} ${f}`)) kinds.push('product');
+    else if (/حساب|statement|solde|saldo/.test(`${norm} ${f}`)) kinds.push(intent === 'purchases.invoice' ? 'supplier' : 'customer');
   }
-  // Cash invoices need the treasury too — same full-text blob, the box
-  // family scores it independently (no name segmentation attempted).
-  if ((intent === 'sales.invoice' || intent === 'purchases.invoice') && slots.paymentType === 'cash') {
+  // Cash boxes / warehouses are pre-resolved ONLY when explicitly named
+  // (entityRequestExtractor filters unmarked cash_box/warehouse requests).
+  if ((intent === 'sales.invoice' || intent === 'purchases.invoice' || intent === 'pos.sale') && slots.paymentType === 'cash' && !kinds.includes('cash_box')) {
     kinds.push('cash_box');
-  }  // Journal legs resolve per-leg (each account text independently) — one
-  // blob request could never separate three accounts. Leg texts are already
-  // short; other kinds go through the short-query extractor so command/doc
-  // words never dilute the fuzzy score ("فاتورة ابو العز هي فاتورة
-  // مشتريات" → "ابو العز").
-  const entityRequests: EntityRequest[] =
-    intent === 'accounting.journal' && slots.journalLegs.length > 0
-      ? slots.journalLegs.map((l) => ({ text: l.accountText, kind: 'account' as const }))
-      : kinds.map((kind) => ({ text: extractEntityQuery(text), kind }));
+  }
+  const entityRequests: EntityRequest[] = extractPlannedEntityRequests(text, intent, kinds, slots.journalLegs);
 
   // Plan-time gaps only (resolution gaps come from entityService scores).
   // NOTE (live 2026-10-02): a missing unit price is NOT a gap — the tools
@@ -812,16 +910,16 @@ export function planRequest(rawText: string): PlannedRequest {
   const missing: MissingField[] = [];
   if (isInvoiceLike) {
     if (slots.quantities.length === 0) {
-      missing.push({ field: 'quantity', questionAr: 'ما الكمية المطلوبة؟' });
+      missing.push({ field: 'quantity', questionAr: 'ما الكمية المطلوبة؟', questionEn: 'What quantity is needed for each line item?' });
     }
   }
   if (intent === 'manufacturing.work_order' && slots.quantities.length === 0) {
-    missing.push({ field: 'quantity', questionAr: 'ما كمية الإنتاج المطلوبة؟' });
+    missing.push({ field: 'quantity', questionAr: 'ما كمية الإنتاج المطلوبة؟', questionEn: 'What production quantity is needed?' });
   }
   if (intent === 'accounting.receipt' || intent === 'accounting.payment') {
     const numbers = extractDocumentNumbers(text);
     if (numbers.length === 0) {
-      missing.push({ field: 'amount', questionAr: 'ما مبلغ السند؟' });
+      missing.push({ field: 'amount', questionAr: 'ما مبلغ السند؟', questionEn: 'What is the voucher amount?' });
     } else {
       slots.prices = numbers;
     }
@@ -831,11 +929,13 @@ export function planRequest(rawText: string): PlannedRequest {
       missing.push({
         field: 'legs',
         questionAr: 'ما أطراف القيد؟ (اذكر كل طرف بمبلغه وحسابه، مثال: مدين 500000 الصندوق الرئيسي، دائن 500000 رأس المال)',
+        questionEn: 'What are the journal legs (account and debit/credit amount for each)?',
       });
     } else if (!journalSplit.balanced) {
       missing.push({
         field: 'legs',
         questionAr: `أطراف القيد غير متوازنة (مدين ${journalSplit.totalDebit} مقابل دائن ${journalSplit.totalCredit}) — صحّح المبالغ أو الحسابات ثم أعد الطلب`,
+        questionEn: `The journal is unbalanced (debit ${journalSplit.totalDebit} vs credit ${journalSplit.totalCredit}) — ask the user to confirm corrected amounts; never invent a plug.`,
       });
     }
   }
@@ -877,22 +977,24 @@ export function renderPlannedSlots(planned: PlannedRequest): string | null {
   if (planned.plan === 'report-read' && planned.report) {
     const r = planned.report;
     const lines = [
-      `📊 **خطة تقرير محسومة من النظام (إلزامية — نفّذ الآن ولا تسأل أي سؤال توضيحي عن الفترة أو الحالة أو الحد):**`,
-      `- **الفترة**: من ${r.period.fromDate} إلى ${r.period.toDate} (${r.period.labelAr})${r.period.assumed ? ' — مفترضة لأن المستخدم لم يحدد فترة؛ اذكرها بسطر واحد ("الفترة: الشهر الحالي افتراضياً") واستمر' : ''} — مرّر fromDate/toDate كما هما`,
-      `- **الحالة**: posted افتراضياً (تجاهل المسودات) ما لم يطلب المستخدم غير ذلك صراحة`,
-      ...(r.groupByHint ? [`- **التجميع المطلوب**: حسب ${r.groupByHint} — groupBy في أدوات التحليلات، أو أداة التقرير التفصيلية المقابلة`] : []),
+      `<report_plan>`,
+      `Execute this report NOW with computed defaults — do NOT ask clarifying questions about period, status or limit, and present the result in the user's reply language.`,
+      `- Period: fromDate=${r.period.fromDate}, toDate=${r.period.toDate} (${r.period.labelEn ?? r.period.labelAr})${r.period.assumed ? ' — assumed because none was named; mention this briefly in one line' : ''}. Pass fromDate/toDate verbatim where supported.`,
+      `- Status: posted by default (exclude drafts unless the user asked for drafts/all statuses).`,
+      ...(r.groupByHint ? [`- Grouping: group by ${r.groupByHint} (use groupBy in analytics tools or the matching detailed report).`] : []),
       ...(r.compareWithPrevious
-        ? [`- **المقارنة مطلوبة**: استخدم analytics.compare بنفس المواصفة على فترتين (الحالية والسابقة بنفس الطول) واعرض التغير % لكل مجموعة`]
+        ? [`- Comparison requested: use analytics.compare with the same spec over two equal-length periods (current vs previous of equal length) and report % change per group.`]
         : []),
       ...(r.chartRequested
-        ? [`- **الرسم البياني مطلوب**: بطاقة النتيجة تعرض رسماً مناسباً تلقائياً من البيانات — اطلب/سمِّ النوع إن أردت تحديداً (أعمدة/خطي/دائري) وإلا فالشكل التلقائي يكفي`]
+        ? [`- Chart requested: result report cards render a suitable chart automatically; state a chart type briefly only if helpful.`]
         : []),
       ...(r.exportRequested
-        ? [`- **التصدير مطلوب (${r.exportRequested === 'print' ? 'طباعة' : r.exportRequested === 'pdf' ? 'PDF' : 'Excel'})**: أزرار الطباعة/PDF/Excel موجودة على بطاقة التقرير نفسها وتطبع هذا الرد تحديداً — نفّذ التقرير أولاً ثم أشر للمستخدم أن الزر جاهز على البطاقة`]
+        ? [`- Export requested (${r.exportRequested}): run the report first — print/PDF/Excel buttons on the report card export THIS reply's card; tell the user the button is ready (never claim you already downloaded a file).`]
         : []),
-      `- **الكيانات المرشحة**: إن تعددت المرشحات اختر الأعلى مطابقة واذكر افتراضك بسطر واحد ثم أكمل — السؤال يعطّل التقرير`,
-      `- للتقرير المركّب متعدد الأقسام استخدم analytics.multi_query (حتى 6 أقسام متوازية) بدل استدعاءات متسلسلة`,
-      `- صيغة الرد: ملخص تنفيذي (أرقام رئيسية + افتراضات) ← أهم 5-10 صفوف ← رؤى ← توصيات فقط إن طُلبت تحليل/استشارة`,
+      `- Entity candidates: for reads you may use the strongest matching candidate and state your assumption briefly; never block a report with multi-question interrogation.`,
+      `- Multi-section reports: prefer analytics.multi_query (up to 6 parallel sections) and analytics.compare instead of many serial calls.`,
+      `- Answer shape: direct answer / executive summary → key KPIs & top rows → brief data-backed insights (recommendations only if analysis/advice was requested).`,
+      `</report_plan>`,
     ];
     return lines.join('\n');
   }
@@ -901,36 +1003,31 @@ export function renderPlannedSlots(planned: PlannedRequest): string | null {
   if (planned.slots.lines.length > 0) {
     const bits = planned.slots.lines.map((l) =>
       l.unitPrice === undefined
-        ? `${l.quantity} × (السعر من بطاقة الصنف عبر البحث)`
-        : `${l.quantity} × بسعر ${l.unitPrice}`,
+        ? `${l.quantity} × (unit price from item card / party last price — omit unitPrice or use tool default)`
+        : `${l.quantity} × unitPrice ${l.unitPrice}`,
     );
-    parts.push(`- **البنود المستخرجة**: ${bits.join('؛ ')}`);
+    parts.push(`- Extracted line slots: ${bits.join('; ')}. Verify each line's productId matches its own mentioned item (do not cross-assign names between lines).`);
   }
-  if (planned.slots.journalLegs.length > 0) {    const bits = planned.slots.journalLegs.map((l) =>
+  if (planned.slots.journalLegs.length > 0) {
+    const bits = planned.slots.journalLegs.map((l) =>
       l.debit !== undefined
-        ? `مدين ${l.debit} ← ${l.accountText}`
+        ? `debit ${l.debit} → ${l.accountText}`
         : l.credit !== undefined
-          ? `دائن ${l.credit} ← ${l.accountText}`
-          : `${l.accountText} (يُحسب)`,
+          ? `credit ${l.credit} → ${l.accountText}`
+          : `${l.accountText} (balancing)`,
     );
-    parts.push(
-      `- **أطراف القيد المستخرجة (متوازنة — استخدمها كما هي في entries مع معرفات الكتلة أعلاه)**: ${bits.join('؛ ')}`,
-    );
+    parts.push(`- Extracted balanced journal legs: ${bits.join('; ')} — copy these debit/credit sides and amounts into entries with accountIds from the resolution block.`);
   }
-  if (planned.slots.date) parts.push(`- **التاريخ**: ${planned.slots.date}`);
+  if (planned.slots.date) parts.push(`- Date: ${planned.slots.date} (pass as date).`);
   if (planned.slots.fiscalYear) {
-    parts.push(`- **السنة المالية**: ${planned.slots.fiscalYear} — استخدمها في أدوات الفترات/الإقفال كما هي`);
+    parts.push(`- Fiscal year: ${planned.slots.fiscalYear} (use in period/closing tools).`);
   }
   if (planned.slots.workOrderStatus) {
-    parts.push(
-      planned.slots.workOrderStatus === 'completed'
-        ? '- **الحالة المستهدفة**: مكتمل (completed) — مرّر workOrderId من الكتلة أعلاه لأداة update_work_order_status'
-        : '- **الحالة المستهدفة**: قيد التنفيذ (in_progress) — مرّر workOrderId من الكتلة أعلاه لأداة update_work_order_status',
-    );
+    parts.push(`- Target work-order status: ${planned.slots.workOrderStatus} (use with the resolved workOrderId).`);
   }
   if (planned.slots.paymentType === 'cash') {
-    parts.push('- **الدفع**: نقدي — مرّر paymentType=cash مع cashBoxId من الكتلة أعلاه، لا فاتورة آجلة (القاعدة 28)');
+    parts.push('- Payment: cash — pass paymentType="cash" with a valid cashBoxId (from the resolution block or search.cash_boxes). If only one cash box exists, use it and mention its name; never leave a cash sale as credit.');
   }
   if (parts.length === 0) return null;
-  return `📋 **معطيات مستخرجة من الطلب (استخدمها كما هي، لا تُعد حسابها):**\n${parts.join('\n')}`;
+  return `<extracted_slots>\n${parts.join('\n')}\n</extracted_slots>`;
 }

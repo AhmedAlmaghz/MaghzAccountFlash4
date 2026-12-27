@@ -78,7 +78,7 @@ describe('executeToolCall post gate', () => {
   it('refuses a posting tool when postRequested is absent', async () => {
     const out = await executeToolCall('sales.post_invoice', { invoiceId: 'x' }, ctx);
     expect(out.ok).toBe(false);
-    expect(String(out.error)).toContain('الترحيل ممنوع');
+    expect(String(out.error)).toContain('POST BLOCKED');
     expect(postTool.execute).not.toHaveBeenCalled();
   });
 
@@ -149,7 +149,7 @@ describe('runToolCallsStage post gate', () => {
     expect(cont).toBe(true);
     expect(cards).toHaveLength(0);
     expect(toolResults).toHaveLength(1);
-    expect(toolResults[0].content).toContain('الترحيل ممنوع');
+    expect(toolResults[0].content).toContain('POST BLOCKED');
   });
 
   it('cards the draft-create sibling while refusing only the posting call', async () => {
@@ -157,7 +157,7 @@ describe('runToolCallsStage post gate', () => {
     const cont = await runToolCallsStage(deps, [tcCreate, tcPost], 0);
     expect(cont).toBe(false); // stopped for confirmation of the write card
     expect(cards).toHaveLength(1);
-    expect(toolResults.some((r) => r.content.includes('الترحيل ممنوع'))).toBe(true);
+    expect(toolResults.some((r) => r.content.includes('POST BLOCKED'))).toBe(true);
   });
 
   it('allows the posting call when explicit intent is stamped', async () => {

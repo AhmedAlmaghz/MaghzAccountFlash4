@@ -20,6 +20,7 @@ import {
   type EntityMatch,
   type EntityType,
 } from '../entityResolver';
+import { analyzeEntityQuery } from './entityMatching';
 
 export type EntityKind =
   | 'customer'
@@ -60,7 +61,7 @@ export interface ResolvedEntity {
   /** Local fuzzy score of the best candidate (0–1). */
   score: number;
   /** Top candidates for the single clarifying question / create suggestion. */
-  candidates: Array<{ id: string; name: string; score: number }>;
+  candidates: Array<{ id: string; name: string; score: number; code?: string; phone?: string }>;
 }
 
 /** Approved thresholds: ≥0.85 auto, <0.55 missing, between → confirm once. */
@@ -68,8 +69,13 @@ export const ENTITY_SAME_THRESHOLD = 0.85;
 export const ENTITY_MISSING_THRESHOLD = 0.55;
 /** Rival within this gap of the winner forces 'confirm' (never guess). */
 const AMBIGUITY_GAP = 0.05;
-/** JEV fallback promotes to 'same' only at/above this confidence. */
-const JEV_PROMOTE_CONFIDENCE = 0.7;
+/**
+ * JEV fallback promotion bar — raised from 0.70: an advisory classifier at
+ * 0.70 must NEVER bind a write to one of two competing entities. Without a
+ * rival 0.85 suffices; with a near-tie rival it needs ≥0.90.
+ */
+const JEV_PROMOTE_CONFIDENCE = 0.85;
+const JEV_RIVAL_PROMOTE_CONFIDENCE = 0.9;
 
 const KIND_TO_TYPES: Record<EntityKind, EntityType[]> = {
   customer: ['customer'],
@@ -93,6 +99,11 @@ const KIND_TO_TYPES: Record<EntityKind, EntityType[]> = {
   asset: ['asset'],
 };
 
+/** Public mapping helper (used by entityArgResolver for single-reference lookups). */
+export function entityTypesForKind(kind: EntityKind): EntityType[] {
+  return KIND_TO_TYPES[kind] ?? [];
+}
+
 const KIND_LABEL_AR: Record<EntityKind, string> = {
   customer: 'عميل',
   supplier: 'مورد',
@@ -115,6 +126,28 @@ const KIND_LABEL_AR: Record<EntityKind, string> = {
   asset: 'أصل ثابت',
 };
 
+const KIND_LABEL_EN: Record<EntityKind, string> = {
+  customer: 'customer',
+  supplier: 'supplier',
+  product: 'product',
+  account: 'account',
+  cash_box: 'cash box',
+  warehouse: 'warehouse',
+  employee: 'employee',
+  lead: 'lead',
+  opportunity: 'opportunity',
+  invoice: 'sales invoice',
+  purchaseInvoice: 'purchase invoice',
+  quotation: 'quotation',
+  receiptVoucher: 'receipt voucher',
+  paymentVoucher: 'payment voucher',
+  workOrder: 'work order',
+  bom: 'BOM',
+  task: 'task',
+  activity: 'activity',
+  asset: 'fixed asset',
+};
+
 export function entityKindLabel(kind: EntityKind): string {
   return KIND_LABEL_AR[kind] ?? kind;
 }
@@ -128,52 +161,18 @@ export function normalizeEntityKey(kind: string, text: string): string {
   return `${normalizeArabic(kind)}::${normalizeArabic(text)}`;
 }
 
-function toCandidates(matches: EntityMatch[], limit = 3): ResolvedEntity['candidates'] {
-  return matches.slice(0, limit).map((m) => ({
-    id: m.id,
-    name: m.name,
-    score: Math.round(m.confidence * 100) / 100,
-  }));
-}
-
-/**
- * JEV fallback for the ambiguous band only. Resolves via a single Choice call
- * over the local shortlist — never a fresh DB fan-out. Returns the winner's
- * confidence, or null when JEV is unavailable/misses (caller → 'confirm').
- */
-async function jevFallbackWinner(
-  companyId: string,
-  label: string,
-  token: string,
-  matches: EntityMatch[],
-): Promise<{ winner: EntityMatch; confidence: number } | null> {
-  try {
-    const { jevLinkGroups } = await import('../jev/jevEntityLinker');
-    const links = await jevLinkGroups(
-      companyId,
-      [
-        {
-          token: `${label}: ${token}`,
-          candidates: matches.slice(0, 5).map((m) => ({ id: m.id, name: m.name })),
-        },
-      ],
-      'entity-service-fallback',
-    );
-    const link = links?.[0];
-    if (!link || link.choice === '__none__') return null;
-    // Phase-0 contract fix: the linker keys Choice criteria by candidate
-    // NAME and returns the name (jevEntityLinker.ts), never the id. The old
-    // `m.id === link.choice` match could therefore NEVER hit — the JEV
-    // fallback was silently dead. Match by name, and refuse when two
-    // distinct entities share that name (ambiguous by construction).
-    const byName = matches.filter((m) => m.name === link.choice);
-    if (byName.length !== 1) return null;
-    return typeof link.confidence === 'number'
-      ? { winner: byName[0], confidence: link.confidence }
-      : null;
-  } catch {
-    return null;
-  }
+function toCandidates(matches: EntityMatch[], limit = 4): ResolvedEntity['candidates'] {
+  return matches.slice(0, limit).map((m) => {
+    const code = m.code || (typeof m.data?.code === 'string' ? m.data.code : undefined);
+    const phone = typeof m.data?.phone === 'string' ? m.data.phone : undefined;
+    return {
+      id: m.id,
+      name: m.name,
+      score: Math.round(m.confidence * 100) / 100,
+      ...(code ? { code } : {}),
+      ...(phone ? { phone } : {}),
+    };
+  });
 }
 
 export interface EntityDecision {
@@ -204,106 +203,96 @@ export function decideEntityStatus(matches: EntityMatch[]): EntityDecision {
   return { status: 'confirm', winner: null, rival };
 }
 
-async function resolveOne(
+interface LocalResolution {
+  result: ResolvedEntity;
+  matches: EntityMatch[];
+  rival: boolean;
+  genericOnly: boolean;
+}
+
+async function resolveLocal(
   req: EntityRequest,
   companyId: string,
-  opts?: { jevFallback?: boolean; rbacFilter?: boolean },
-): Promise<ResolvedEntity> {
+  rbacFilter: boolean,
+): Promise<LocalResolution> {
   const text = req.text?.trim() ?? '';
-  if (!text) {
-    return { request: req, status: 'missing', id: null, name: null, score: 0, candidates: [] };
-  }
-  // Live 2026-10-02: a 40-task message arrived as ONE product request whose
-  // text was the whole message — scoring it yields a bogus "missing" verdict
-  // that forbids searching ("ممنوع استدعاء أي أداة search"). A blob this
-  // long is a task LIST, not an entity name: skip it (no verdict) so the
-  // batch flow handles it via search tools instead.
-  if (text.length > 400) {
-    return { request: req, status: 'skip', id: null, name: null, score: 0, candidates: [] };
-  }
+  const base = (status: ResolveStatus, extra: Partial<ResolvedEntity> = {}): ResolvedEntity => ({
+    request: req,
+    status,
+    id: null,
+    name: null,
+    score: 0,
+    candidates: [],
+    ...extra,
+  });
+  if (!text) return { result: base('missing'), matches: [], rival: false, genericOnly: false };
+  // Long blobs are task lists, not names — skip instead of fake-missing.
+  if (text.length > 400) return { result: base('skip'), matches: [], rival: false, genericOnly: false };
+
   const types = KIND_TO_TYPES[req.kind] ?? [];
   let matches: EntityMatch[] = [];
   try {
-    // Engine pass (rbacFilter:false): every callable tool is RBAC-gated at
-    // the executor, so filtering here would only break typo fixing (same
-    // rationale as resolveEntitiesInText). The ai.resolve_entities TOOL
-    // path passes rbacFilter:true — a mid-chain model call must not resolve
-    // entity types the user cannot view.
-    matches = await searchEntities(text, companyId, types, { rbacFilter: opts?.rbacFilter === true });
+    // RBAC-filtered by default: entity names from modules the user cannot view
+    // must not leak into model context just because downstream tools are gated.
+    matches = await searchEntities(text, companyId, types, { rbacFilter });
   } catch {
     matches = [];
   }
   if (matches.length === 0) {
-    return { request: req, status: 'missing', id: null, name: null, score: 0, candidates: [] };
+    return { result: base('missing'), matches, rival: false, genericOnly: analyzeEntityQuery(text).genericOnly };
   }
+
   const decision = decideEntityStatus(matches);
   const best = matches[0];
+  const genericOnly = analyzeEntityQuery(text).genericOnly;
 
-  if (decision.status === 'same' && decision.winner) {
+  // Generic suffix alone ("للتجارة" / "company") never binds to one entity.
+  const status: 'same' | 'confirm' | 'missing' =
+    genericOnly
+      ? (best.confidence >= ENTITY_MISSING_THRESHOLD ? 'confirm' : 'missing')
+      : decision.status;
+
+  if (status === 'same' && decision.winner && !genericOnly) {
     return {
-      request: req,
-      status: 'same',
-      id: decision.winner.id,
-      name: decision.winner.name,
-      score: decision.winner.confidence,
-      candidates: toCandidates(matches),
-    };
-  }
-  if (decision.status === 'missing') {
-    return {
-      request: req,
-      status: 'missing',
-      id: null,
-      name: null,
-      score: best.confidence,
-      candidates: toCandidates(matches),
-    };
-  }
-  // Ambiguous band (0.55–0.85) or near-tie: single JEV fallback, then confirm.
-  if (opts?.jevFallback !== false) {
-    const picked = await jevFallbackWinner(
-      companyId,
-      KIND_LABEL_AR[req.kind] ?? req.kind,
-      text,
-      matches,
-    );
-    // Promote the JEV WINNER's own id/name (the old code returned best.id
-    // even when JEV picked a different candidate). A rival no longer vetoes
-    // here: disambiguating a near-tie is precisely this fallback's job —
-    // the confidence bar (0.70) is the gate.
-    if (picked && picked.confidence >= JEV_PROMOTE_CONFIDENCE) {
-      return {
-        request: req,
-        status: 'same',
-        id: picked.winner.id,
-        name: picked.winner.name,
-        score: picked.winner.confidence,
+      result: base('same', {
+        id: decision.winner.id,
+        name: decision.winner.name,
+        score: decision.winner.confidence,
         candidates: toCandidates(matches),
-      };
-    }
+      }),
+      matches,
+      rival: false,
+      genericOnly,
+    };
+  }
+  if (status === 'missing') {
+    return {
+      result: base('missing', {
+        score: best.confidence,
+        candidates: toCandidates(matches, 3),
+      }),
+      matches,
+      rival: decision.rival,
+      genericOnly,
+    };
   }
   return {
-    request: req,
-    status: 'confirm',
-    id: null,
-    name: null,
-    score: best.confidence,
-    candidates: toCandidates(matches),
+    result: base('confirm', {
+      score: best.confidence,
+      candidates: toCandidates(matches, 4),
+    }),
+    matches,
+    rival: decision.rival,
+    genericOnly,
   };
 }
 
 /**
- * Resolve a batch of entity requests with per-entity error isolation: one
- * failing type never rejects the whole batch (the old Promise.all fan-out
- * collapsed to [] on a single API failure).
- *
- * Bounded parallelism (3): requests are independent (different kinds, no
- * shared state), so the old sequential for-await paid 2-3× fetch latency
- * for a cash invoice for nothing. Order of the returned array still matches
- * the input order. JEV fallbacks inside resolveOne stay rare (ambiguous
- * band only) and also run within the bound.
+ * Resolve a batch of entity requests with per-entity error isolation and
+ * ONE batched JEV fallback call for all ambiguous entries (previously each
+ * ambiguous entity fired its own separate JEV network call in parallel).
  */
-const RESOLVE_CONCURRENCY = 3;
+const RESOLVE_CONCURRENCY = 4;
 
 export async function resolveEntities(
   requests: EntityRequest[],
@@ -311,7 +300,9 @@ export async function resolveEntities(
   opts?: { jevFallback?: boolean; rbacFilter?: boolean },
 ): Promise<ResolvedEntity[]> {
   if (!companyId || requests.length === 0) return [];
+  const rbacFilter = opts?.rbacFilter !== false; // default TRUE (fail-closed RBAC)
   const out: ResolvedEntity[] = new Array(requests.length);
+  const localByIdx = new Map<number, LocalResolution>();
   const missingFor = (req: EntityRequest): ResolvedEntity => ({
     request: req,
     status: 'missing',
@@ -320,6 +311,7 @@ export async function resolveEntities(
     score: 0,
     candidates: [],
   });
+
   for (let i = 0; i < requests.length; i += RESOLVE_CONCURRENCY) {
     const slice = requests
       .map((req, idx) => ({ req, idx }))
@@ -327,39 +319,94 @@ export async function resolveEntities(
     const settled = await Promise.all(
       slice.map(async ({ req, idx }) => {
         try {
-          return { idx, r: await resolveOne(req, companyId, opts) };
+          const r = await resolveLocal(req, companyId, rbacFilter);
+          localByIdx.set(idx, r);
+          return { idx, res: r.result };
         } catch {
-          return { idx, r: missingFor(req) };
+          return { idx, res: missingFor(req) };
         }
       }),
     );
-    for (const { idx, r } of settled) out[idx] = r;
+    for (const { idx, res } of settled) out[idx] = res;
   }
+
+  // Single batched JEV advisory pass over ambiguous, non-generic queries.
+  if (opts?.jevFallback !== false) {
+    const pendingIdx = [...localByIdx.entries()]
+      .filter(([, l]) => l.result.status === 'confirm' && !l.genericOnly && l.matches.length > 0)
+      .map(([idx]) => idx);
+    if (pendingIdx.length > 0) {
+      try {
+        const { jevLinkGroups } = await import('../jev/jevEntityLinker');
+        const groups = pendingIdx.map((idx) => {
+          const l = localByIdx.get(idx)!;
+          return {
+            token: `${KIND_LABEL_EN[l.result.request.kind] ?? l.result.request.kind}: ${l.result.request.text}`,
+            candidates: l.matches.slice(0, 5).map((m) => ({ id: m.id, name: m.name })),
+          };
+        });
+        const links = await jevLinkGroups(companyId, groups, 'entity-service-fallback');
+        pendingIdx.forEach((idx, gi) => {
+          const link = links?.[gi];
+          const l = localByIdx.get(idx)!;
+          if (!link || link.choice === '__none__' || typeof link.confidence !== 'number') return;
+          const bar = l.rival ? JEV_RIVAL_PROMOTE_CONFIDENCE : JEV_PROMOTE_CONFIDENCE;
+          if (link.confidence < bar) return;
+          const byName = l.matches.filter((m) => m.name === link.choice);
+          if (byName.length !== 1) return;
+          const winner = byName[0];
+          out[idx] = {
+            request: l.result.request,
+            status: 'same',
+            id: winner.id,
+            name: winner.name,
+            score: link.confidence,
+            candidates: toCandidates(l.matches),
+          };
+        });
+      } catch {
+        // Advisory fallback only — keep local confirm verdicts.
+      }
+    }
+  }
+
   return out;
 }
 
+function formatCandidateLine(c: ResolvedEntity['candidates'][number]): string {
+  const meta = [c.code ? `code=${c.code}` : '', c.phone ? `phone=${c.phone}` : ''].filter(Boolean).join(', ');
+  return `id="${c.id}" "${c.name}"${meta ? ` (${meta})` : ''} [score ${(c.score * 100).toFixed(0)}%]`;
+}
+
 /**
- * Render the authoritative entity block injected into the LLM context.
- * Same shape as the JEV block so prompt rule 52 ("المعرفات نهائية وملزمة")
- * stays valid whichever path produced it.
+ * Render the model-only entity resolution block (English canonical reference).
+ * - `same`: safe id to use directly — do not re-search this entity.
+ * - `confirm`: candidates with distinguishing metadata; for writes ask ONE
+ *   concise question in the user's language unless user context already
+ *   disambiguates; never silently guess a rival.
+ * - `missing`: NOT proof of non-existence — allows ONE refined lookup with a
+ *   shorter fragment / transliteration / code before concluding not-found.
  */
 export function renderEntityBlock(resolved: ResolvedEntity[]): string | null {
   const shown = resolved.filter((r) => r.status !== 'skip');
   if (shown.length === 0) return null;
   const lines: string[] = [];
   for (const r of shown) {
-    const label = KIND_LABEL_AR[r.request.kind] ?? r.request.kind;
+    const label = KIND_LABEL_EN[r.request.kind] ?? r.request.kind;
     if (r.status === 'same' && r.id && r.name) {
-      lines.push(`- **${label}**: "${r.name}" (id: ${r.id}) — ثقة ${(r.score * 100).toFixed(0)}%`);
+      lines.push(`- ${label} ("${r.request.text}") → RESOLVED id="${r.id}" name="${r.name}" (confidence ${(r.score * 100).toFixed(0)}%). Use this id directly; do not re-search it.`);
     } else if (r.status === 'confirm' && r.candidates.length > 0) {
       lines.push(
-        `- **${label} "${r.request.text}"**: مرشحون (تحقق بسؤال واحد فقط، ولا تنشئ كياناً جديداً قبل سؤال المستخدم): ${r.candidates.map((c) => `"${c.name}"`).join('، ')}`,
+        `- ${label} ("${r.request.text}") → AMBIGUOUS candidates: ${r.candidates.map(formatCandidateLine).join('; ')}. For a WRITE: use one id ONLY if details elsewhere in the user message uniquely identify it; otherwise ask ONE concise question in the user's reply language listing these options. Never create a duplicate entity with a similar name. For a READ/report: prefer the strongest candidate and state the assumption briefly, or show the top candidates.`,
       );
     } else {
+      const nearby = r.candidates.length > 0
+        ? ` Weak partial hints (unverified): ${r.candidates.slice(0, 2).map(formatCandidateLine).join('; ')}.`
+        : '';
       lines.push(
-        `- **${label} "${r.request.text}"**: غير موجود — أخبر المستخدم واسأله "أتريد إنشاءه؟"، ولا تكرر البحث.`,
+        `- ${label} ("${r.request.text}") → NO CONFIDENT MATCH for this exact query (best score ${(r.score * 100).toFixed(0)}%). This is NOT proof that the entity does not exist. Before concluding missing, you MAY do ONE refined lookup via ai.resolve_entities (shorter distinctive fragment, Arabic/Latin transliteration, code/phone/SKU) or the matching search.* tool. If still unmatched, say so honestly in the user's language and ask whether to create it — NEVER create a master record implicitly.${nearby}`,
       );
     }
   }
-  return `⚡ **حلّ الكيانات تلقائياً:**\n${lines.join('\n')}\n\n_المعرفات ذات الثقة العالية نهائية وملزمة — ممنوع استدعاء أي أداة search.* لها. ابحث فقط عن كيانات غير مذكورة أعلاه._`;
+  return `<entity_resolution>\n${lines.join('\n')}\n</entity_resolution>`;
 }

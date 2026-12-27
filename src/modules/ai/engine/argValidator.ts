@@ -17,7 +17,7 @@
  * Unknown (undeclared) keys are NOT rejected here — aliases are legitimate;
  * the wire schema additionally advertises `additionalProperties:false`
  * (registry.toLlmTools) to steer the model toward declared spellings.
- * Issues are returned as Arabic, model-actionable messages so one failed
+ * Issues are returned as canonical English model-actionable messages so one failed
  * call self-corrects instead of executing with dropped/garbage args.
  */
 
@@ -38,26 +38,26 @@ function typeIssue(field: string, expected: string, value: unknown): string | nu
     case 'number':
     case 'integer': {
       if (typeof value === 'number') {
-        return Number.isFinite(value) ? null : `الحقل "${field}" يجب أن يكون رقماً (وُصل ${String(value)})`;
+        return Number.isFinite(value) ? null : `Field "${field}" must be a number (received ${String(value)})`;
       }
       // Same parser the sanitizer uses: Arabic-Indic digits, decimal commas
       // and parentheses negatives are numbers (Number('١٢٠٠') is NaN and used
       // to false-reject perfectly good model output here).
       if (typeof value === 'string' && parseFlexibleNumber(value) !== undefined) return null;
-      return `الحقل "${field}" يجب أن يكون رقماً لا ${Array.isArray(value) ? 'مصفوفة' : typeof value}`;
+      return `Field "${field}" must be a number, not ${Array.isArray(value) ? 'array' : typeof value}`;
     }
     case 'array':
-      return Array.isArray(value) ? null : `الحقل "${field}" يجب أن يكون مصفوفة (array)`;
+      return Array.isArray(value) ? null : `Field "${field}" must be an array`;
     case 'object':
-      return asRecord(value) ? null : `الحقل "${field}" يجب أن يكون كائناً (object)`;
+      return asRecord(value) ? null : `Field "${field}" must be an object`;
     case 'string':
       return value !== null && typeof value === 'object'
-        ? `الحقل "${field}" يجب أن يكون نصاً لا ${Array.isArray(value) ? 'مصفوفة' : 'كائناً'}`
+        ? `Field "${field}" must be a string, not ${Array.isArray(value) ? 'array' : 'object'}`
         : null;
     case 'boolean':
       if (typeof value === 'boolean') return null;
       if (typeof value === 'string' && ['true', 'false', '1', '0'].includes(value.trim().toLowerCase())) return null;
-      return `الحقل "${field}" يجب أن يكون قيمة منطقية (true/false)`;
+      return `Field "${field}" must be a boolean (true/false)`;
     default:
       return null;
   }
@@ -103,14 +103,14 @@ function checkRecordCrossFields(
     && !isMissing(rec.unitId)
     && !isMissing(rec.unitName)
   ) {
-    issues.push(`الحقل "${label('unitId')}" و"${label('unitName')}" لا يُمرَّران معاً — اختر واحداً فقط (unitId الدقيق من search.product_units، أو unitName نصاً)`);
+    issues.push(`Pass either "${label('unitId')}" or "${label('unitName')}", not both — use exact unitId (from search.product_units) or unitName text`);
   }
 
   // Payment allocation without its invoice is meaningless (receipt tools
   // enforce this inside execute(); catching it here saves the round-trip).
   const applied = numericValue(rec.amountApplied);
   if (declares('amountApplied') && declares('invoiceId') && applied !== undefined && applied > 0 && isMissing(rec.invoiceId)) {
-    issues.push(`الحقل "${label('amountApplied')}" يتطلب "${label('invoiceId')}" — للدفعة على الحساب اترك الحقلين فارغين`);
+    issues.push(`Field "${label('amountApplied')}" requires "${label('invoiceId')}" — omit both for an unallocated payment on account`);
   }
 }
 
@@ -130,13 +130,13 @@ function checkTopLevelCrossFields(
   const declares = (f: string) => Object.prototype.hasOwnProperty.call(properties, f);
 
   if (declares('paymentType') && declares('cashBoxId') && normScalar(args.paymentType) === 'cash' && isMissing(args.cashBoxId)) {
-    issues.push('الحقل "cashBoxId" مطلوب عند paymentType="cash" — استخدم search.cash_boxes أولاً لتحديد الخزنة');
+    issues.push('Field "cashBoxId" is required when paymentType="cash" — call search.cash_boxes to get the box id');
   }
 
   if (declares('cashAmount') && declares('cashBoxId')) {
     const cash = numericValue(args.cashAmount);
     if (cash !== undefined && cash > 0 && isMissing(args.cashBoxId)) {
-      issues.push('الحقل "cashBoxId" مطلوب عندما يكون الجزء النقدي أكبر من صفر — استخدم search.cash_boxes أولاً');
+      issues.push('Field "cashBoxId" is required when cashAmount > 0 — call search.cash_boxes first');
     }
   }
 }
@@ -155,7 +155,7 @@ export function validateToolArgs(parameters: unknown, args: Record<string, unkno
   for (const field of required) {
     if (typeof field !== 'string') continue;
     if (isMissing(args[field])) {
-      issues.push(`الحقل الإلزامي "${field}" مفقود أو فارغ`);
+      issues.push(`Required field "${field}" is missing or empty`);
     }
   }
 
@@ -195,7 +195,7 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
     const ok = prop.enum.some((e) => e === value || norm(e) === norm(value));
     if (!ok) {
       const allowed = prop.enum.slice(0, 8).map((e) => String(e)).join('، ');
-      issues.push(`الحقل "${path}" يجب أن يكون أحد: ${allowed}`);
+      issues.push(`Field "${path}" must be one of: ${allowed}`);
       return; // enum failure subsumes type noise for this field
     }
   }
@@ -213,27 +213,27 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
   // deep inside an API with a worse error).
   const numValue = typeof value === 'number' ? value : parseFlexibleNumber(value);
   if (typeof prop.minimum === 'number' && numValue !== undefined && numValue < prop.minimum) {
-    issues.push(`الحقل "${path}" يجب أن يكون ${prop.minimum} على الأقل (وُصل ${numValue})`);
+    issues.push(`Field "${path}" must be at least ${prop.minimum} (received ${numValue})`);
     return;
   }
   if (typeof prop.maximum === 'number' && numValue !== undefined && numValue > prop.maximum) {
-    issues.push(`الحقل "${path}" يجب أن يكون ${prop.maximum} على الأكثر (وُصل ${numValue})`);
+    issues.push(`Field "${path}" must be at most ${prop.maximum} (received ${numValue})`);
     return;
   }
   if (typeof prop.maxLength === 'number' && typeof value === 'string' && value.length > prop.maxLength) {
-    issues.push(`الحقل "${path}" طويل جداً (الحد الأقصى ${prop.maxLength} حرف)`);
+    issues.push(`Field "${path}" is too long (max ${prop.maxLength} chars)`);
     return;
   }
   if (typeof prop.minLength === 'number' && typeof value === 'string' && value.trim() !== '' && value.length < prop.minLength) {
-    issues.push(`الحقل "${path}" قصير جداً (الحد الأدنى ${prop.minLength} حرف)`);
+    issues.push(`Field "${path}" is too short (min ${prop.minLength} chars)`);
     return;
   }
   if (typeof prop.maxItems === 'number' && Array.isArray(value) && value.length > prop.maxItems) {
-    issues.push(`الحقل "${path}" يحتوي عناصر أكثر من الحد (${prop.maxItems})`);
+    issues.push(`Field "${path}" has too many items (max ${prop.maxItems})`);
     return;
   }
   if (typeof prop.minItems === 'number' && Array.isArray(value) && value.length < prop.minItems) {
-    issues.push(`الحقل "${path}" يحتاج ${prop.minItems} عناصر على الأقل`);
+    issues.push(`Field "${path}" requires at least ${prop.minItems} items`);
     return;
   }
 
@@ -261,7 +261,7 @@ function checkValue(path: string, prop: SchemaRecord, value: unknown, issues: st
     if (Array.isArray(prop.required)) {
       for (const f of prop.required) {
         if (typeof f === 'string' && isMissing(rec[f])) {
-          issues.push(`الحقل الإلزامي "${path}.${f}" مفقود أو فارغ`);
+          issues.push(`Required field "${path}.${f}" is missing or empty`);
         }
       }
     }

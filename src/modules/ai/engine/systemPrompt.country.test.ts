@@ -3,44 +3,45 @@ import { buildSystemPrompt } from './systemPrompt';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 
-describe('buildSystemPrompt — tax country context + rules 47-49', () => {
+describe('buildSystemPrompt — tax country, POS, tax period & fixed assets rules', () => {
   beforeEach(() => {
     useAuthStore.getState().logout();
     useAppStore.setState({ activeCompany: { id: 'c1', name: 'شركة', currency: 'YER' } });
   });
 
-  it('shows the tax country from liveContext alongside the VAT rate', () => {
+  it('shows tax country from liveContext alongside VAT rate and tax.country_code source rule', () => {
     const prompt = buildSystemPrompt({ tools: [], liveContext: { vatRate: 15, countryCode: 'SA' } });
     expect(prompt).toContain('SA');
     expect(prompt).toContain('15%');
     expect(prompt).toContain('tax.country_code');
   });
 
-  it('asks for the country when liveContext lacks it (no 15% assumption)', () => {
+  it('asks for country when liveContext lacks it (never defaulting to 15%; YE 0% valid)', () => {
     const prompt = buildSystemPrompt({ tools: [] });
-    expect(prompt).toContain('غير محددة');
+    expect(prompt).toContain('not set');
     expect(prompt).toContain('tax.country_code');
-    expect(prompt).toContain('YE اليمن 0%');
+    expect(prompt).toContain('YE Yemen 0%');
+    expect(prompt).toContain('valid configured');
   });
 
-  it('carries the POS rule (47): open shift first, never invent shiftId', () => {
+  it('carries POS rule: check active shift first and never invent shiftId', () => {
     const prompt = buildSystemPrompt({ tools: [] });
     expect(prompt).toContain('pos.get_active_shift');
-    expect(prompt).toMatch(/لا تخترع shiftId/);
+    expect(prompt).toContain('shiftId never invented');
     expect(prompt).toContain('CASH');
   });
 
-  it('carries the tax-country rule (48): single source, YE 0% valid, JE-leg returns', () => {
+  it('carries VAT return JE-leg rule and closed-period rejection rule', () => {
     const prompt = buildSystemPrompt({ tools: [] });
-    expect(prompt).toContain('tax.country_code) هي المصدر الوحيد');
-    expect(prompt).toContain('أرجل القيود');
+    expect(prompt).toContain('tax.vat_return');
+    expect(prompt).toContain('posted journal legs');
     expect(prompt).toContain('الفترة المغلقة');
   });
 
-  it('carries the fixed-assets / year-end rule (49): preview first, close irreversible', () => {
+  it('carries fixed-assets / year-end rule: previewOnly=true first, irreversible close, depreciation tool', () => {
     const prompt = buildSystemPrompt({ tools: [] });
     expect(prompt).toContain('previewOnly=true');
-    expect(prompt).toContain('لا رجعة فيه');
+    expect(prompt).toContain('IRREVERSIBLE');
     expect(prompt).toContain('accounting.run_depreciation');
   });
 });

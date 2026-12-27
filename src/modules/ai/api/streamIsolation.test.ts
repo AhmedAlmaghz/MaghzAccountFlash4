@@ -7,8 +7,13 @@ vi.mock('@/core/database/adapters', () => ({
   isElectronPg: vi.fn(() => false),
 }));
 
-import { aiApi } from './index';
+import { aiApi as staticAiApi } from './index';
 import type { LlmMessage } from '../types';
+
+// `aiApi` pins the transport bridge for the page session (production design).
+// Each test installs a DIFFERENT fake bridge, so each needs a fresh module
+// instance — otherwise tests 2+ would keep talking to test 1's bridge.
+let aiApi: typeof staticAiApi;
 
 interface CapturedSub {
   id: string;
@@ -58,9 +63,11 @@ describe('aiApi.startStream — per-stream isolation', () => {
   // jsdom: the bridge is read off the real window object.
   const win = window as unknown as { electronAI?: unknown };
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetAllMocks();
+    vi.resetModules();
     delete win.electronAI;
+    ({ aiApi } = await import('./index'));
   });
 
   afterEach(() => {

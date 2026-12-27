@@ -39,11 +39,18 @@ describe('regionalFluency skill', () => {
     expect(c).toContain('15%');
     expect(c).toContain('5%');
     expect(c).toContain('14%');
-    expect(c).toContain('طبّق إعداد الشركة الفعلي');
+    expect(c).toMatch(/apply the company's actual VAT setting/i);
+    // Canonical skill reference is English, while example dialect phrases stay Arabic.
+    expect(c).toContain('## Regional Dialects');
   });
 
-  it('requires confirming hijri-converted dates on critical documents', () => {
-    expect(regionalFluencySkill.content).toContain('اطلب تأكيده');
+  it('documents Hijri-to-Gregorian date disclosure on critical documents', () => {
+    expect(regionalFluencySkill.content).toContain('Hijri');
+    expect(regionalFluencySkill.content).toMatch(/state the converted Gregorian date/i);
+  });
+
+  it('replies in the user language even for Maghrebi French/Arabic code-switching', () => {
+    expect(regionalFluencySkill.content).toMatch(/if the message is primarily French, reply in French/i);
   });
 
   it('registers through the standard skills bootstrap', () => {

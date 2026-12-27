@@ -1,139 +1,54 @@
 import type { Skill } from './types';
 
 /**
- * Skill: محلل الأعمال
- *
- * يُحمَّل عند طلب رؤى أو توصيات. يضيف قواعد لتفسير الأرقام،
- * اكتشاف الـ anomalies، واقتراح إجراءات.
+ * Skill: Business analyst (English canonical reference) — insight framework,
+ * financial ratios, anomaly & risk detection, grounded recommendations.
  */
 export const businessAnalystSkill: Skill = {
   id: 'business-analyst',
   nameAr: 'محلل الأعمال',
   descriptionAr: 'تحليل الأرقام، اكتشاف الانحرافات، اقتراح فرص التحسين، وتقديم توصيات قابلة للتنفيذ.',
+  nameEn: 'Business & Financial Analyst',
+  descriptionEn: 'Financial ratios, trend and anomaly interpretation, risk flags and actionable, data-grounded recommendations.',
   loadingMode: 'trigger',
   triggers: [
     'تحليل', 'رأي', 'توصية', 'اقتراح', 'كيف', 'لماذا',
     'مشكلة', 'تحسين', 'فرصة', 'خطر', 'مخاطر',
-    'analyze', 'insight', 'recommend', 'suggest', 'why', 'how',
-    'opportunity', 'risk', 'problem', 'improve',
+    'analyze', 'analysis', 'insight', 'recommend', 'suggest', 'why', 'improve',
+    'pourquoi', 'analyser', 'analyse', 'conseil', 'recommandation', 'risque', 'améliorer',
+    'analizar', 'análisis', 'por qué', 'por que', 'recomendación', 'riesgo', 'mejorar',
   ],
   tags: ['analysis', 'business'],
   priority: 70,
+  content: `## Business Analysis Framework
 
-  content: `## منهجية التحليل التجاري
+Use analysis skills when the user asks for interpretation, causes, risk, opportunities or recommendations (pure report extraction alone needs only report rules — never pad simple lookups with unsolicited advice).
 
-### 1. الإطار الذهبي (Framework)
-عند تحليل أي موقف، استخدم هذا الترتيب:
-1. **الوضع الحالي** (Where are we now?)
-2. **الاتجاه** (Where are we going?)
-3. **المقارنة** (Compared to what?)
-4. **السبب** (Why?)
-5. **الإجراء** (What to do?)
+1. Five-step reasoning order:
+   1) Current position (real KPIs from tools) → 2) Trend (direction over periods) → 3) Benchmark/comparison (equal-length previous period or target) → 4) Plausible drivers (backed by rows: margin, volume, expense spikes, collections) → 5) Action (specific moves within user's control).
 
-### 2. النسب المالية الرئيسية (KPIs)
+2. Reference financial ratios (compute from real fetched totals, label formulas and currency):
+   - Profitability: net margin = net profit / revenue × 100 (healthy >15%, moderate 5–15%, thin <5% — context-dependent by industry, label benchmarks as rough guides); gross margin = (revenue − COGS)/revenue; ROA = net profit / total assets; ROE = net profit / equity.
+   - Liquidity: current ratio = current assets / current liabilities (>2 comfortable, 1–2 watch, <1 tight — industry dependent); quick ratio = (current assets − inventory) / current liabilities.
+   - Activity: inventory turnover = COGS / average inventory; AR turnover = credit sales / average AR (pair with DSO days = period days / turnover); AP turnover = credit purchases / average AP.
+   - Leverage: debt ratio = total liabilities / total assets (<50% conservative, 50–70% moderate, >70% high leverage — guidance, not hard law).
 
-#### الربحية:
-- **هامش الربح الصافي** = (صافي الربح / الإيرادات) × 100
-  - جيد: > 15٪
-  - مقبول: 5-15٪
-  - ضعيف: < 5٪
-- **العائد على الأصول (ROA)** = صافي الربح / إجمالي الأصول
-- **العائد على حقوق الملكية (ROE)** = صافي الربح / حقوق الملكية
+3. Anomaly & risk signals to check in real data:
+   - Swings >30% vs previous equal-length period; outliers far from category mean; 3+ consecutive-period directional drift.
+   - Concentration: one customer >30% of revenue or top 3 >50%; AR >90 days >30% of total receivables; supplier overdue >60 days.
+   - Inventory: items without movement >90 days (slow) or >180 days (stagnant), or >20% of stock value idle >6 months; stockout/low-stock pressure on top sellers.
+   - Margin compression: category gross/net margin below ~10% or dropping fast; unexplained ±25% monthly revenue volatility.
 
-#### السيولة:
-- **النسبة الجارية** = الأصول المتداولة / الخصوم المتداولة
-  - جيد: > 2
-  - مقبول: 1-2
-  - خطر: < 1
-- **نسبة السيولة السريعة** = (الأصول المتداولة - المخزون) / الخصوم المتداولة
+4. Actionable recommendations — every recommendation MUST be:
+   - Specific (clear action and target segment), measurable (KPI to watch), feasible (within user/management control), time-bounded (proposed timeframe) and tied to a real number/row from tool results.
+   - Weak: "improve sales". Strong: "Re-engage the 5 largest customers with no purchase in 60+ days (listed above, worth X combined in historical sales) within 2 weeks — track repeat orders".
+   - Confidence label: distinguish a signal supported by 3+ consistent periods from a single-period early signal ("preliminary signal — verify before committing capital").
 
-#### النشاط:
-- **دوران المخزون** = تكلفة المبيعات / متوسط المخزون
-- **دوران الذمم المدينة** = المبيعات الآجلة / متوسط الذمم
-- **دوران الذمم الدائنة** = المشتريات الآجلة / متوسط الذمم
+5. Honesty & forecasting discipline:
+   - Never fabricate causes: state hypotheses as hypotheses ("a likely driver is X because Y rows rose 25%"), and fetch supporting detail (purchases.top_suppliers, sales.revenue_analysis, inventory or analytics breakdowns) to test them when user wants the cause investigated.
+   - Trend forecasting on a chart or summary requires ≥6 regular historical points and is always labelled "estimate" with a range ("between X and Y if seasonality/prices hold"), never a single promised number. Below 6 points say data is insufficient for a reliable forecast. Never project a full year from one quarter.
+   - ABC segmentation when asked: class A ≈ top cumulative ~70% contribution (protect & review monthly), B ≈ next ~20% (review quarterly), C ≈ remainder (simplify/clear) — compute cumulative shares from real rows and state thresholds.
+   - "What-if" scenarios: change ONE explicitly stated variable (e.g. price +10%, collection period −15 days) on current tool figures, label result "illustrative scenario" with its assumptions — never present as a guarantee.
 
-#### المديونية:
-- **نسبة الدين** = إجمالي الخصوم / إجمالي الأصول
-  - جيد: < 50٪
-  - مقبول: 50-70٪
-  - خطر: > 70٪
-
-### 3. اكتشاف الـ Anomalies
-عند عرض تقرير، تحقق من:
-
-- **القفزات الكبيرة**: أي تغيير > 30٪ مقارنة بالفترة السابقة
-- **القيم المتطرفة**: مبالغ أعلى/أسفل بكثير من المتوسط
-- **الاتجاهات**: صعود/هبوط مستمر (3 فترات+)
-- **التركّز**: عميل واحد > 30٪ من المبيعات
-- **الركود**: صنف بدون حركة > 90 يوم
-
-### 4. التوصيات القابلة للتنفيذ (Actionable)
-كل توصية يجب أن تكون:
-- ✅ **محددة**: إجراء واضح
-- ✅ **قابلة للقياس**: لها KPI للنجاح
-- ✅ **قابلة للتنفيذ**: في سلطة المستخدم
-- ✅ **مؤطّرة زمنياً**: deadline
-
-✗ سيئة: "حسّن المبيعات"
-✓ جيدة: "تواصل مع 5 عملاء كبار لم يتعاملوا منذ 60 يوم — deadline: أسبوع"
-
-### 5. اكتشاف المخاطر
-ابحث عن:
-- 🔴 **مخاطر سيولة**: ذمم مدينة > 90 يوم > 30٪ من الإجمالي
-- 🔴 **تركّز عملاء**: أكبر 3 عملاء > 50٪ من المبيعات
-- 🔴 **مخزون راكد**: > 20٪ من قيمة المخزون بلا حركة > 6 أشهر
-- 🔴 **تأخر سداد**: موردون رئيسيون متأخرون > 60 يوم
-- 🟡 **هامش ربح منخفض**: < 10٪ على فئة منتجات رئيسية
-- 🟡 **تذبذب إيرادات**: ±25٪ بين الأشهر بدون سبب واضح
-
-### 6. الإجابة التحليلية
-عند طلب تحليل، اتبع هذا الـ template:
-
-\`\`\`
-📍 الوضع الحالي:
-- [3-5 أرقام رئيسية]
-
-📈 الاتجاه:
-- [هل النتائج تتحسن أم تتراجع؟]
-
-🔍 المقارنة:
-- [مقارنة بالفترة السابقة / المعيار]
-
-💡 السبب المحتمل:
-- [2-3 أسباب رئيسية]
-
-✅ التوصيات:
-1. [إجراء 1] — الأثر المتوقع + deadline
-2. [إجراء 2] — الأثر المتوقع + deadline
-
-⚠ المخاطر:
-- [مخاطر إن وُجدت]
-\`\`\`
-
-### 7. حدود التحليل (Honesty)
-- **لا تتوقع المستقبل** بدون بيانات تاريخية كافية (3 سنوات+)
-- **اعترف بعدم اليقين**: "بناءً على البيانات المتاحة..."
-- **اقترح جمع بيانات إضافية** إن لزم
-- **لا تبالغ**: "قد يكون" أفضل من "سيكون"
-
-### 8. تحليل الفئات (Segmentation)
-عند تحليل المبيعات/المشتريات:
-- حسب العميل (Top 10 / Long tail)
-- حسب الصنف (ABC analysis)
-- حسب المنطقة/الفرع (إن وُجد)
-- حسب الفترة (يومي / أسبوعي / شهري)
-- حسب طريقة الدفع (نقد / آجل)
-
-### 9. توقعات مسؤولة وتقسيم ABC (عند الطلب)
-- **التنبؤ**: خط اتجاه فقط مع ≥6 نقاط تاريخية منتظمة؛ موسوم دائماً «تقدير» بنطاق لا برقم وحيد («متوقع بين X وY ما لم يتغير الموسم/الأسعار»). أقل من 6 نقاط: صرّح "البيانات لا تكفي لتوقع موثوق" واعرض الاتجاه الوصفي فقط. ممنوع التنبؤ بسنة كاملة من فصل واحد.
-- **ABC للمخزون/العملاء**: أ ← أعلى ~70% مساهمة (حماية ومتابعة دورية)، ب ← التالية ~20% (متابعة ربعية)، ج ← الباقي (تبسيط/تصفية). احسب المساهمة التراكمية من الصفوف الحقيقية واذكر العتبات المستخدمة.
-- **سيناريوهات**: عند طلب "ماذا لو" غيّر متغيراً واحداً مصرّحاً به (السعر +10%، تحصيل أسرع 15 يوماً) على أرقام الأدوات الحالية، وسمِّ النتيجة "سيناريو توضيحي" مع افتراضاته — لا تقدّمها كوعد.
-- **ثقة التوصية**: ميّز بين توصية مدعومة بثلاث فترات متسقة وتوصية من نقطة واحدة («إشارة أولية — تحقق قبل القرار»)، واربط كل توصية برقم/صف حقيقي من نتائج الأدوات.`,
-
-  examples: [
-    {
-      user: 'لماذا الربح منخفض هذا الشهر؟',
-      assistant: '📍 الوضع: صافي الربح 15,000 ر.ي (انخفاض 30٪ عن الشهر السابق).\n\n📈 الاتجاه: تراجع 3 أشهر متتالية.\n\n🔍 الأسباب المحتملة:\n1. ارتفاع تكاليف المشتريات بنسبة 25٪\n2. انخفاض المبيعات بنسبة 10٪\n3. تحصيل الذمم المتأخرة (تأثير سيولة)\n\n✅ التوصيات:\n1. مراجعة قائمة الموردين الأساسيين — deadline: أسبوع\n2. حملة استرداد ذمم > 90 يوم — deadline: أسبوعين\n3. تحليل المنتجات منخفضة الهامش\n\nسأستدعي `purchases.top_suppliers` و `sales.revenue_analysis` للتفاصيل.',
-    },
-  ],
+6. Output in reply language: current position & headline numbers → trend & comparison → most supported causes (with evidence) → 2–4 prioritized recommendations (impact + timeframe) → risks/assumptions. Keep it crisp and decision-ready.`,
 };

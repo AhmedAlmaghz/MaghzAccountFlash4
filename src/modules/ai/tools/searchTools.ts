@@ -9,7 +9,8 @@ import { fixedAssetsApi } from '@/modules/accounting/assets';
 import { manufacturingApi } from '@/modules/manufacturing/api';
 import type { Account } from '@/modules/accounting/types';
 import * as settingsApi from '@/core/api';
-import { normalizeArabic, findAllFuzzyMatches, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
+import { findAllFuzzyMatches } from '@/core/utils/normalizeArabic';
+import { rankEntityList } from '../engine/entityMatching';
 import { toLatinDigits } from '../engine/argNormalizers';
 
 /**
@@ -21,15 +22,11 @@ import { toLatinDigits } from '../engine/argNormalizers';
 const FUZZY_FETCH_LIMIT = 200;
 
 /**
- * Token-aware fuzzy search over an in-memory list.
- *
- * An item matches when the FULL query or ANY individual token (≥2 chars)
- * scores ≥ `threshold` against its key. Multi-word Arabic requests
- * ("اشتراك انترنت") almost never appear verbatim inside entity names
- * ("مصروفات الإنترنت والاتصالات") — per-token scoring is what makes them
- * findable while exact/prefix hits still rank highest.
- *
- * Returns best-first matches capped at `limit`.
+ * Multilingual partial-name + code search over an in-memory list, powered by
+ * the shared `entityMatching` scorer (order-insensitive token coverage,
+ * Arabic orthography fold + Latin diacritic fold, generic-word down-weighting).
+ * Unlike the old "ANY single token ≥ 0.35" OR rule, a query with two specific
+ * tokens no longer ranks a row that matched only the generic word first.
  */
 function fuzzySearch<T>(
   query: string,
@@ -38,23 +35,10 @@ function fuzzySearch<T>(
   limit = 8,
   threshold = 0.35,
 ): Array<{ item: T; score: number }> {
-  const nq = normalizeArabic(query);
-  if (!nq) return [];
-  const tokens = [...new Set(nq.split(/\s+/).filter((t) => t.length >= 2))];
-
-  return items
-    .map((item) => {
-      const key = normalizeArabic(keyFn(item));
-      let best = fuzzyMatchScore(nq, key);
-      for (const t of tokens) {
-        const s = fuzzyMatchScore(t, key);
-        if (s > best) best = s;
-      }
-      return { item, score: best };
-    })
-    .filter((m) => m.score >= threshold)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+  const q = String(query ?? '').trim();
+  if (!q) return [];
+  return rankEntityList(q, items, (item) => ({ name: keyFn(item) }), limit, threshold)
+    .map(({ item, score }) => ({ item, score }));
 }
 
 /**

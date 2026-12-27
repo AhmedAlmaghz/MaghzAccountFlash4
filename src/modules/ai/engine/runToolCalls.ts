@@ -32,6 +32,7 @@ import { resolveArgsForCard, resolveBatchPlanForCard } from './cardResolvers';
 import { buildIdempotencyKey } from './batchQueue';
 import { preflightResumeBatch } from '../api/batch';
 import { isPostingToolName, isPostingTool, POST_BLOCKED_MESSAGE } from './postGate';
+import { resolveWriteEntityArgs, formatUnresolvedEntitiesForModel } from './entityArgResolver';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage, PendingToolCall, ToolContext } from '../types';
 
@@ -75,7 +76,7 @@ export async function runToolCallsStage(
     if (!tc.argsTruncated) continue;
     deps.pushToolResultAfterPartner(
       tc.id,
-      `⛔ استدعاء "${tc.name}" بُتر أثناء الإخراج (تجاوز سقف إنتاج النموذج) فلم يُنفَّذ منه شيء ووسائطه غير مكتملة. أعد الإرسال بأجزاء أصغر: للقوائم الطويلة افتح مسودة بـ ai.plan_batch ثم ألحق بـ ai.append_batch (≤40 عنصراً في الاستدعاء) واعتمد بـ ai.commit_batch في النهاية — ولا تحشر القائمة كلها في استدعاء واحد.`,
+      `TRUNCATED ARGS — call "${tc.name}" was cut off at the model output limit; nothing executed and arguments are incomplete. Re-emit in smaller chunks: for long lists use ai.plan_batch then ai.append_batch (≤40 items per call) and finish with ai.commit_batch — never cram a huge list into one call.`,
     );
   }
   if (toolCalls.length > 0 && viableCalls.length === 0) {
@@ -163,7 +164,7 @@ export async function runToolCallsStage(
         // escalates the directive when it repeats anyway.
         const dup = (entry.dupCount ?? 0) + 1;
         const cachedText = entry.resultText
-          ?? '🔁 كررت نفس الاستدعاء بنفس المعطيات دون أي عملية كتابة بينهما — النتيجة السابقة في سياق المحادثة صالحة. إن كان الكيان غير موجود فأخبر المستخدم بذلك واسأله "أتريد إنشاءه؟"، ولا تكرر البحث — أكمل الجزء الممكن من الطلب أو اقترح الخطوة التالية.';
+          ?? '[DUPLICATE_READ_REPLAY] Identical read repeated with unchanged arguments and no write in between — the previous result in context is still valid. Move to the next execution step or answer the user in their reply language; if a target was not found, at most one short refined fragment lookup is allowed before stating it honestly.';
         deps.setReadCacheEntry(key, entry.sinceWrite, entry.resultText, dup);
         dedupedReads.push({ tc, cachedText, dup });
         continue;
@@ -243,12 +244,12 @@ export async function runToolCallsStage(
       : outcome?.ok ? summarizeResult(outcome.result) : (outcome?.error ?? 'خطأ');
     const replayDirective = isReplay
       ? ((dup ?? 1) >= 2
-          ? `\n\n⛔ كررت نفس الاستدعاء ${dup} مرات — البيانات كاملة أمامك الآن ولن تتغير. الاستدعاء التالي يجب أن يكون خطوة تنفيذية مختلفة (أداة الكشف/التقرير التي تحتاجها أو عرض النتيجة للمستخدم) — تكرار هذا البحث لن يضيف شيئاً.`
-          : '\n\n🔁 كررت نفس الاستدعاء بنفس المعطيات — هذه نتيجته المخزّنة وهي صالحة كاملة. لا تعيد هذا الاستدعاء؛ نفّذ الخطوة التالية من الطلب مباشرة بأداة مختلفة.')
+          ? `\n\n[DUPLICATE_READ_REPLAY ${dup}] You repeated the identical read ${dup} times — the data above is complete and will not change. Your next call MUST be a DIFFERENT execution step (the report/write tool you need or the final answer to the user), never this same lookup again.`
+          : '\n\n[DUPLICATE_READ_REPLAY] Identical read repeated — here is its cached result (complete and valid). Do not repeat this call; proceed directly to the next step of the request with a different tool.')
       : '';
     const forced =
       zeroResultSearches >= 3 && (outcome?.ok || isReplay)
-        ? '\n\n⚠️ توقفت عدة عمليات بحث بلا نتائج في هذا الطلب — توقف عن البحث الآن: أخبر المستخدم بالأسماء غير الموجودة واسأله "أتريد إنشاءها؟" ثم نفّذ الإنشاء عند موافقته، أو أكمل الجزء الممكن من الطلب. تكرار البحث لن يغير النتيجة.'
+        ? '\n\n[SEARCH_BUDGET_NUDGE] Several lookups in this request returned zero results — stop broad searching now. You may do at most ONE short refined fragment/transliteration/code lookup, then tell the user in their reply language exactly which name(s) were not found and ask whether to create them or provide an exact code — never create a master record implicitly. You may also complete the parts of the request that ARE resolvable.'
         : '';
 
     deps.addMessage({
@@ -279,7 +280,7 @@ export async function runToolCallsStage(
         ? cachedText! + replayDirective + forced
         : outcome?.ok
           ? compactToolResultForLlm(outcome.result) + forced
-          : `خطأ: ${outcome?.error ?? 'خطأ'}${outcome?.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : ''}`,
+          : `Error: ${outcome?.error ?? 'Tool failed'}${outcome?.errorClass ? `\n${renderErrorGuidance(outcome.errorClass)}` : ''}`,
       tool_call_id: tc.id,
     });
 
@@ -303,11 +304,41 @@ export async function runToolCallsStage(
   // the SAME arguments gets no more confirmation cards — surface
   // honest errors and stop instead of asking again.
   if (writeCalls.length > 0) {
+    // Deterministic entity-reference resolution BEFORE any confirmation card:
+    // non-UUID names/codes/SKUs in customerId/productId/accountId/… resolve to
+    // real UUIDs here so the card and idempotency key carry canonical ids.
+    // Ambiguous/unmatched references return as tool results (no card minted)
+    // and keep the loop alive so the model asks ONE question in user language.
+    const writeCallsResolved: typeof writeCalls = [];
+    for (const tc of writeCalls) {
+      if (myEpoch !== deps.currentEpoch()) return false;
+      const toolDef = resolveTool(tc.name);
+      if (!toolDef || toolDef.dangerLevel === 'read') {
+        // Fail-closed unknown names keep their original flow below.
+        writeCallsResolved.push(tc);
+        continue;
+      }
+      const res = await resolveWriteEntityArgs(tc.name, tc.arguments, deps.ctx).catch(() => ({
+        args: tc.arguments,
+        unresolved: [],
+      }));
+      if (myEpoch !== deps.currentEpoch()) return false;
+      if (res.unresolved.length > 0) {
+        deps.pushToolResultAfterPartner(tc.id, formatUnresolvedEntitiesForModel(res.unresolved));
+        continue;
+      }
+      writeCallsResolved.push(res.args === tc.arguments ? tc : { ...tc, arguments: res.args });
+    }
+    if (writeCallsResolved.length === 0) {
+      deps.touchProgress();
+      return true; // model answers with one concise disambiguation question
+    }
+
     deps.clearPendingWriteCalls();
     const exhausted: Array<{ callId: string; name: string; error: string }> = [];
     const confirmable: typeof writeCalls = [];
 
-    for (const tc of writeCalls) {
+    for (const tc of writeCallsResolved) {
       const key = writeAttemptKey(tc.name, tc.arguments);
       const failures = deps.failedWriteAttemptCount(key);
       if (failures >= WRITE_RETRY_LIMIT) {

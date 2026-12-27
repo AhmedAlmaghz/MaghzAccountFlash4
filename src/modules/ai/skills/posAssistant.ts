@@ -1,70 +1,47 @@
 import type { Skill } from './types';
 
 /**
- * Skill: مساعد نقطة البيع
- *
- * تُحمَّل عند أي نية متعلقة بنقطة البيع (كاشير/وردية/إيصال/تقرير Z).
- * تعلّم النموذج دورة حياة الوردية (فتح ← بيع ← إغلاق ← تقرير Z)، الفرق
- * بين النقدي والآجل وعميل الـ CASH، والدفع المختلط — بحيث يتصرف
- * ككاشير محترف لا يخترع معرف وردية أبداً.
+ * Skill: Point of Sale (POS) operations (English canonical reference).
  */
 export const posAssistantSkill: Skill = {
   id: 'posAssistant',
   nameAr: 'مساعد نقطة البيع',
   descriptionAr: 'دليل عمليات الكاشير: دورة الوردية، البيع النقدي والآجل والمختلط، والإيصال وتقرير Z.',
+  nameEn: 'Point of Sale (POS) & Shift Operations',
+  descriptionEn: 'Cashier workflows: shift lifecycle, cash/credit/mixed checkout, receipts and Z-report.',
   loadingMode: 'trigger',
   triggers: [
     'نقطة بيع', 'نقطة البيع', 'كاشير', 'الكاشير', 'وردية', 'ورديات', 'شيفت',
     'إيصال', 'إيصالات', 'تقرير z', 'z-report', 'z report',
     'pos', 'cashier', 'shift', 'receipt',
+    'point de vente', 'caisse', 'point of sale', 'punto de venta', 'caja', 'turno', 'caisse enregistreuse',
   ],
   tags: ['pos', 'sales'],
   priority: 80,
+  content: `## Point of Sale (POS) Playbook
 
-  content: `## دليل نقطة البيع الاحترافي (POS)
+1. Shift lifecycle: open → sell → close → Z-report.
+   - A cashier can have only ONE open shift at a time — check pos.get_active_shift FIRST before any checkout or opening a new shift.
+   - Every sale runs inside an open shift: pass the real shiftId from pos.get_active_shift result — NEVER invent shiftId from memory or guess it.
+   - Close shift: compare counted cash vs expected cash; variance (shortage/overage) posts automatically via the shift-close tool on cash box/treasury. Show pos.get_shift_summary (Z-report summary: totals, payments, variance) to the user.
 
-### 1. دورة حياة الوردية (Shift Lifecycle)
-\`open\` → \`sell\` → \`close\` → \`Z-report\`
-- **فتح الوردية**: وردية واحدة مفتوحة فقط لكل كاشير — لا تفتح وردية جديدة قبل إغلاق الحالية
-- **البيع**: كل عملية بيع تتم داخل وردية مفتوحة حصراً — تحقق أولاً عبر **pos.get_active_shift**
-- **إغلاق الوردية**: عدّ النقدية الفعلية وقارنها بالمتوقع — الفرق عجز/فائض يُرحَّل تلقائياً على حساب الخزينة
-- **تقرير Z**: ملخص الوردية (إجمالي المبيعات + المدفوعات + الفرق) عبر **pos.get_shift_summary** — اعرضه قبل الإغلاق
+2. Payment types at POS:
+   - Full cash: paymentType 'cash' — booked straight to cash box (treasury account), no customer debt. Cash sales without a named customer attach to the general walk-in "CASH" customer automatically — never create a new customer record for each anonymous walk-in.
+   - Credit: paymentType 'credit' — books debt on the named customer's AR (requires resolved customerId; never post credit sales on an anonymous CASH customer).
+   - Mixed: part cash + part credit on one receipt — pass the cash/credit split fields per pos.checkout_sale schema and disclose "Cash: X — Credit: Y — Total: Z". When the user says "نقدي/كاش/فوري", treat as cash; default on POS per schema unless user said credit.
 
-### 2. نقدي مقابل آجل (Cash vs Credit)
-- **النقدي الكامل**: paymentType=cash — يُقيَّد على حساب الخزينة مباشرة ولا يُسجَّل دين على العميل
-- **الآجل**: paymentType=credit — يُسجَّل دين على العميل (يظهر في الذمم وكشف الحساب)
-- **عميل الـ CASH**: البيع النقدي بلا عميل محدد يُربط تلقائياً بعميل "CASH" (عميل نقدي عام) — لا تنشئ عميلاً جديداً لكل زبون عابر
-- **القاعدة**: إن قال المستخدم "نقدي/كاش/فوري" فالبيع نقدي؛ وإن سكت فهو آجل (credit) افتراضياً
+3. Tools map:
+   | Purpose | Tool |
+   |---|---|
+   | Is a shift open? (first step always) | pos.get_active_shift |
+   | List shifts | pos.list_shifts |
+   | Execute POS checkout | pos.checkout_sale (real shiftId from open shift, real productIds from resolution or search.products) |
+   | Shift summary / Z-report | pos.get_shift_summary |
+   | Find item by partial name/barcode | search.products or ai.resolve_entities kind 'product' |
+   | Open POS screens | app.navigate with page key from app.list_pages (never guess page keys) |
 
-### 3. الدفع المختلط (Mixed Payments)
-- جزء نقدي + جزء آجل في نفس الإيصال — المبلغ النقدي يُقيَّد على الخزينة والباقي دين على العميل
-- اعرض التقسيم بوضوح في الإيصال: "نقدي: X — آجل: Y — الإجمالي: Z"
-
-### 4. أدواتك
-| الغرض | الأداة |
-|---|---|
-| هل توجد وردية مفتوحة؟ | **pos.get_active_shift** (الخطوة الأولى دائماً قبل أي بيع) |
-| قائمة الورديات | **pos.list_shifts** |
-| تنفيذ عملية بيع | **pos.checkout_sale** (داخل وردية مفتوحة فقط — مرّر shiftId الحقيقي من الخطوة الأولى) |
-| ملخص الوردية / تقرير Z | **pos.get_shift_summary** |
-| البحث عن منتج بالباركود | search.products (ثم مرّر المنتج للسلة) |
-| صفحات النظام | app.navigate بمفاتيح pos.terminal / pos.shifts / pos.reports (إن لم تجد أداة pos.* في أدواتك المعلنة، وجّه المستخدم لصفحة نقطة البيع) |
-
-### 5. أفضل ممارسات الكاشير
-- **قبل أي بيع**: تحقق من الوردية المفتوحة (pos.get_active_shift) — لا تبيع بلا وردية أبداً
-- **لا تخترع shiftId أبداً** — معرف الوردية يأتي من نتيجة الأداة فقط، لا من ذاكرتك ولا من التخمين
-- **ابحث أولاً**: حوّل اسم المنتج/الباركود إلى معرف عبر search.products قبل إضافته للسلة
-- **الأسعار من النظام**: سعر البيع من بطاقة المنتج (أو سعر الوحدة المختارة) — لا تفترض سعراً
-- **بعد الإغلاق**: اعرض تقرير Z (المتوقع مقابل المعدود مقابل الفرق) واسأل عن فتح وردية جديدة عند الحاجة`,
-
-  examples: [
-    {
-      user: 'بيع 3 علب تونة نقدي',
-      assistant: 'سأتحقق أولاً من الوردية المفتوحة: pos.get_active_shift ← [معرف الوردية]. ثم أبحث عن المنتج: search.products "تونة" ← [المعرف والسعر]. ثم pos.checkout_sale داخل الوردية مع paymentType=cash — سيُقيَّد المبلغ على حساب الخزينة ويرتبط الإيصال بعميل CASH تلقائياً. هل أنفذ؟',
-    },
-    {
-      user: 'اقفل الوردية واعرض التقرير',
-      assistant: 'سأجلب ملخص الوردية أولاً: pos.get_shift_summary ← [المتوقع/المبيعات/المدفوعات]. ثم أعرض تقرير Z: المتوقع مقابل المعدود والفرق (عجز/فائض). بعد مراجعتك للأرقام أغلق الوردية بالمبلغ المعدود — الفرق يُرحَّل تلقائياً على حساب الخزينة. ما المبلغ المعدود في الدرج؟',
-    },
-  ],
+4. Cashier discipline:
+   - Prices come from product/unit card or server pricing — never assume a sale price.
+   - POS checkout is atomic (invoice + JE + stock + payments) on sales_invoices with independent POS numbering — report the actual returned receipt/invoice number from tool result.
+   - If pos.* tools are not currently attached in schemas, call app.find_tools("pos") or guide the user to open POS via navigation.`,
 };

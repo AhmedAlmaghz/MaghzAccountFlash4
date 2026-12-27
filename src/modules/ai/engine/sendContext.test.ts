@@ -14,8 +14,8 @@ const resolvedSame: ResolvedEntity[] = [
   },
 ];
 
-describe('assembleSendContext (Phase-8 extraction)', () => {
-  it('entity block reaches BOTH model context and UI correction (P0-1 contract)', () => {
+describe('assembleSendContext (model-only English deterministic context)', () => {
+  it('entity block reaches model context WITHOUT polluting the UI with raw UUID bubbles', () => {
     const a = assembleSendContext({
       wantsSearch: true,
       resolved: resolvedSame,
@@ -24,34 +24,34 @@ describe('assembleSendContext (Phase-8 extraction)', () => {
     });
     expect(a.entityBlockText).toContain('cust-1');
     expect(a.modelContext).toContain('cust-1');
-    expect(a.correctionMsg).toContain('cust-1');
+    expect(a.correctionMsg).toBeNull();
   });
 
-  it('dialect note goes to the UI bubble only, never pollutes model context', () => {
+  it('dialect normalization never creates a fake assistant bubble or pollutes model context', () => {
     const a = assembleSendContext({
       wantsSearch: true,
       resolved: resolvedSame,
       planned: planRequest('مرحبا'),
       dialectChangedCount: 2,
     });
-    expect(a.correctionMsg).toContain('لهجة');
+    expect(a.correctionMsg).toBeNull();
     expect(a.modelContext).not.toContain('لهجة');
     expect(a.modelContext).toContain('cust-1');
   });
 
-  it('missing-field directive rides model context for ask plans', () => {
+  it('missing-field directive rides model context in English with missing-quantity question', () => {
     const a = assembleSendContext({
       wantsSearch: true,
       resolved: [],
       planned: planRequest('سجل فاتورة مبيعات للعميل محمد الأحمدي'),
       dialectChangedCount: 0,
     });
-    expect(a.missingDirective).toContain('حقول ناقصة');
-    expect(a.modelContext).toContain('الكمية');
-    expect(a.modelContext).toContain('لا تخمّنها');
+    expect(a.missingDirective).toContain('<missing_inputs>');
+    expect(a.modelContext).toContain('What quantity is needed');
+    expect(a.modelContext).toContain('Never invent');
   });
 
-  it('silent turn: nothing resolved, nothing planned, no dialect → all null', () => {
+  it('silent turn: nothing resolved, nothing planned → all null', () => {
     const a = assembleSendContext({
       wantsSearch: false,
       resolved: null,
@@ -67,7 +67,7 @@ describe('assembleSendContext (Phase-8 extraction)', () => {
     });
   });
 
-  it('planner slots hint reaches model context with extracted lines', () => {
+  it('planner slots hint reaches model context with extracted line quantities', () => {
     const a = assembleSendContext({
       wantsSearch: true,
       resolved: [],
@@ -75,6 +75,6 @@ describe('assembleSendContext (Phase-8 extraction)', () => {
       dialectChangedCount: 0,
     });
     expect(a.slotsHint).toContain('10');
-    expect(a.modelContext).toContain('البنود المستخرجة');
+    expect(a.modelContext).toContain('Extracted line slots');
   });
 });

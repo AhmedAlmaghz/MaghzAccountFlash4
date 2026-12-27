@@ -18,7 +18,8 @@ import { recordAssistantTurn as recordAssistantTurnFlow, finalizeText as finaliz
 import { ensureCompanyScopeGuard, requestStopWatchdog, consumeAbortWatchdog, touchProgressWatchdog, stallSignatureWatchdog, recoverStuckWatchdog, type CompanyScopeDeps, type WatchdogDeps } from './sessionGuards';
 import { runToolCallsStage, type ToolCallsDeps } from './runToolCalls';
 import { runLoopStage, type LoopOrchestrationDeps } from './loopOrchestration';
-import { llmTextOf } from './llmParts';
+import { llmTextOf, stripSystemContext } from './llmParts';
+import type { ResponseLanguageCode } from './languagePolicy';
 import { windowHistory } from './contextWindow';
 import { fetchLiveContext, clearLiveContextCache, peekLiveContext } from './liveContext';
 import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages';
@@ -203,6 +204,9 @@ class ChatEngine {
    */
   private lastPostRequested = false;
 
+  /** Resolved user-facing reply language of the active turn (set per send). */
+  private responseLanguage: ResponseLanguageCode = 'ar';
+
   /**
    * Phase-42: routing answer from this send's unified JEV preamble,
    * parked by sendTurn and consumed (single-use) by the first
@@ -225,6 +229,7 @@ class ChatEngine {
       ledger: this.ledger,
       requestHash: this.lastRequestHash ?? undefined,
       postRequested: this.lastPostRequested,
+      responseLanguage: this.responseLanguage,
     };
   }
 
@@ -284,7 +289,7 @@ class ChatEngine {
       const m = this.history[i];
       if (!m || m.role !== 'user') continue;
       try {
-        const t = llmTextOf(m.content);
+        const t = stripSystemContext(llmTextOf(m.content));
         if (t) recentUserTexts.push(t);
       } catch { /* ignore malformed content */ }
     }
@@ -360,6 +365,8 @@ class ChatEngine {
         initialPostRequested: this.lastPostRequested,
         setPostRequested: (v) => { this.lastPostRequested = v; },
         storePreambleRoute: (route) => { this.preambleRoute = route; },
+        getUiLanguage: () => useAppStore.getState().language,
+        setResponseLanguage: (lang) => { this.responseLanguage = lang; },
       },
       text,
       attachments,
@@ -824,6 +831,7 @@ class ChatEngine {
       },
       runLoop: () => this.runLoop(),
       touchProgress: () => this.touchProgress(),
+      getResponseLanguage: () => this.responseLanguage,
     };
   }
 
@@ -912,6 +920,7 @@ class ChatEngine {
       runToolCalls: (toolCalls, myEpoch) => this.runToolCalls(toolCalls, myEpoch),
       addMessage: (msg) => this.store().addMessage(msg),
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+      getResponseLanguage: () => this.responseLanguage,
     };
   }
 }

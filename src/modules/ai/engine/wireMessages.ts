@@ -92,9 +92,10 @@ export function buildWireMessages(history: LlmMessage[]): LlmMessage[] {
 
   // Gemini rejects requests ending with an assistant ("model") turn.
   // If the last message is assistant, append a synthetic user turn so
-  // the alternation is preserved.
+  // the alternation is preserved. Written in English so it never nudges a
+  // French/English/Spanish conversation back into Arabic.
   if (result.length > 0 && result[result.length - 1].role === 'assistant') {
-    result.push({ role: 'user', content: 'أكمل من فضلك.' });
+    result.push({ role: 'user', content: 'Continue from where you stopped, keeping the established reply language.' });
   }
 
   return pruneMediaForWire(result);

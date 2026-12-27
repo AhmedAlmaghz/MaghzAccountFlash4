@@ -4,6 +4,8 @@ import { useAuthStore } from '@/modules/auth/store';
 import { navigateTo } from '../engine/navigationBridge';
 import { getVisibleTools } from './registry';
 import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
+import { EN_TOOL_DESCRIPTIONS } from './toolDescriptionsEn';
+import { foldSearchText } from '../engine/entityMatching';
 
 /**
  * Navigation tools — the assistant can open any page in the app for the user.
@@ -152,10 +154,9 @@ export const navigationTools: ToolDefinition[] = [
   {
     name: 'app.find_tools',
     labelAr: 'البحث عن أداة',
+    descriptionEn: 'Search all RBAC-accessible tools by meaning (English keywords like "payroll" or "stock adjustment", Arabic, French, or Spanish terms, or English tool names). Returns best matching tool schemas — discovered tools become advertised on your next cycle. Use ai.resolve_entities or search.* for entity names, and app.list_pages for screens.',
     descriptionAr:
-      'يبحث في كل أدوات النظام المتاحة للمستخدم (بالمعنى العربي مثل "راتب" أو "تسوية مخزون"، أو بالاسم الإنجليزي مثل payroll / create_bom) ويعيد أفضل الأدوات مع مخطط معاملاتها الكامل. ' +
-      'استخدمه عندما لا تجد الأداة التي تحتاجها في قائمتك المعلنة، أو عند الشك في اسم أداة — ثم استدعِ الأداة الناتجة باسمها مباشرة في دورك التالي. ' +
-      'لبحث الكيانات (عميل/مورد/منتج/حساب) استخدم ai.resolve_entities، وللصفحات app.list_pages.',
+      'يبحث في كل أدوات النظام المتاحة للمستخدم (بالعربية أو الإنجليزية أو الفرنسية أو الإسبانية) ويعيد أفضل الأدوات مع مخطط معاملاتها الكامل. استخدمه عندما لا تجد الأداة في قائمتك المعلنة — ثم استدعها بالدورة التالية. لبحث الكيانات ai.resolve_entities و search.*، وللصفحات app.list_pages.',
     permission: 'core.view',
     dangerLevel: 'read',
     parameters: {
@@ -218,12 +219,12 @@ export const navigationTools: ToolDefinition[] = [
           name: t.name,
           labelAr: t.labelAr,
           dangerLevel: t.dangerLevel,
-          descriptionAr: t.descriptionAr,
+          description: t.descriptionEn || EN_TOOL_DESCRIPTIONS[t.name] || t.descriptionAr,
           parameters: t.parameters,
           score: Math.round(score * 100) / 100,
         })),
         toolNames: matches.map(({ tool: t }) => t.name),
-        note: 'الأدوات أعلاه أصبحت ضمن أدواتك المعلنة في الدورة التالية — استدعِ الأداة باسمها ومعاملاتها مباشرة.',
+        note: 'Discovered tools are auto-advertised with full schemas on your next loop cycle — call them directly by name then.',
       };
     },
   },
@@ -244,15 +245,36 @@ function stripDefiniteArticle(token: string): string {
  * tokens are ALSO compared pairwise — both sides stripped of the definite
  * article, since "الرواتب" never substring-matches "راتب".
  */
+const TOOL_QUERY_SYNONYMS: Record<string, string> = {
+  // Arabic stems
+  فاتورة: 'invoice', فواتير: 'invoice', مبيعات: 'sales', عميل: 'customer', عملاء: 'customer',
+  مورد: 'supplier', موردين: 'supplier', منتج: 'product', صنف: 'product', مخزون: 'stock', مخزن: 'warehouse',
+  مستودع: 'warehouse', راتب: 'payroll', رواتب: 'payroll', موظف: 'employee', موظفين: 'employee',
+  حضور: 'attendance', اجازه: 'leave', اجازات: 'leave', قيد: 'journal', قيود: 'journal', حساب: 'account',
+  حسابات: 'account', سند: 'voucher', قبض: 'receipt', صرف: 'payment', دفع: 'payment', مصروف: 'expense',
+  تقرير: 'report', تقارير: 'report', ضريبه: 'tax', ضريبة: 'tax', اقرار: 'return', اصل: 'asset', اصول: 'asset',
+  اهلاك: 'depreciation', انشاء: 'create', انشئ: 'create', تعديل: 'update', حذف: 'delete', ترحيل: 'post', رحل: 'post',
+  // French
+  facture: 'invoice', factures: 'invoice', client: 'customer', fournisseur: 'supplier', produit: 'product',
+  creer: 'create', ajouter: 'create', supprimer: 'delete', modifier: 'update', paiement: 'payment',
+  reglement: 'payment', encaisser: 'receipt', compte: 'account', ecriture: 'journal', salaire: 'payroll',
+  conge: 'leave', stock: 'stock', entrepot: 'warehouse', rapport: 'report', tva: 'tax',
+  // Spanish
+  factura: 'invoice', facturas: 'invoice', cliente: 'customer', proveedor: 'supplier', producto: 'product',
+  crear: 'create', eliminar: 'delete', modificar: 'update', pago: 'payment', cobro: 'receipt', recibo: 'receipt',
+  cuenta: 'account', asiento: 'journal', nomina: 'payroll', almacen: 'warehouse', informe: 'report', impuesto: 'tax',
+};
+
 export function scoreToolForQuery(
   rawQuery: string,
-  tool: Pick<ToolDefinition, 'name' | 'labelAr' | 'descriptionAr'>,
+  tool: Pick<ToolDefinition, 'name' | 'labelAr' | 'descriptionAr'> & Partial<Pick<ToolDefinition, 'descriptionEn'>>,
 ): number {
   const q = normalizeArabic(rawQuery);
   if (!q) return 0;
   const name = normalizeArabic(tool.name);
   const label = normalizeArabic(tool.labelAr);
   const desc = normalizeArabic(tool.descriptionAr);
+  const descEn = normalizeArabic(tool.descriptionEn || EN_TOOL_DESCRIPTIONS[tool.name] || '');
 
   if (name === q || label === q) return 1;
 
@@ -266,6 +288,22 @@ export function scoreToolForQuery(
 
   for (const field of [label, name, desc]) {
     best = Math.max(best, fuzzyMatchScore(q, field));
+  }
+
+  // Multilingual bridge: translate non-English query tokens into tool-name
+  // tokens (e.g. French "créer facture" → create + invoice) and score against
+  // tool name segments & English descriptions.
+  const rawFolded = foldSearchText(rawQuery);
+  const bridgedTokens = new Set<string>();
+  for (const tok of rawFolded.split(/\s+/).filter(Boolean)) {
+    bridgedTokens.add(tok);
+    if (TOOL_QUERY_SYNONYMS[tok]) bridgedTokens.add(TOOL_QUERY_SYNONYMS[tok]);
+  }
+  const nameTokens = new Set(name.split(/[._\s]+/).filter(Boolean));
+  for (const bt of bridgedTokens) {
+    if (bt.length < 3) continue;
+    if (nameTokens.has(bt)) best = Math.max(best, 0.88);
+    else if (descEn.includes(bt)) best = Math.max(best, 0.55);
   }
 
   const fieldTokens = new Set<string>();

@@ -17,27 +17,26 @@ import { getJevConfig } from './jevConfig';
 import { jevSystemOne } from './jevClient';
 import { routeToolsForCycle as legacyRouteToolsForCycle, MAX_ADVERTISED_TOOLS, type RoutedTools } from '../engine/toolRouter';
 import { jevUsageFromResult, type JevReportedUsage } from './jevMetrics';
+import { stripSystemContext } from '../engine/llmParts';
 
 // ─── Intent taxonomy — 13 buckets covering every domain ────────────────────
 
 export const JEV_INTENT_CRITERIA = {
-  sales: 'إنشاء أو استعلام أو تعديل فاتورة بيع، عميل، عرض سعر، مردود مبيعات، ذمم مدينة، تحصيل',
-  purchases: 'فاتورة شراء، مورد، أمر شراء، مردود مشتريات، مديونية، أرصدة موردين، سداد',
-  inventory: 'مخزون، منتج، صنف، مستودع، جرد، تحويل مخزني، تسوية، كرتون/درزن/وحدات',
-  hr: 'موظف، راتب، مسير رواتب، حضور، انصراف، إجازة، دوام، علاوة، نهاية خدمة، قسم',
-  crm: 'عميل محتمل، فرصة، قمع مبيعات، مهمة، نشاط، متابعة، تحويل عميل، تأهيل',
-  manufacturing: 'تصنيع، إنتاج، أمر تشغيل، BOM، قائمة مواد، تكلفة إنتاج، منتج نهائي',
-  pos: 'نقطة بيع، كاشير، وردية، إيصال، تقرير Z، مبيعات نقدية',
-  settings: 'إعدادات، ثيم، ألوان، فرع، صندوق نقدية، مركز تكلفة، وحدة، نوع منتج، تسلسل',
-  accounting: 'قيود يومية، حساب، شجرة الحسابات، ميزان، أرباح وخسائر، سند قبض/صرف، مصروف',
-  tax: 'دولة ضريبية، إقرار ضريبي، فترة ضريبية، إعادة تقييم، فروق صرف، أصول ثابتة، إهلاك، إقفال سنة مالية',
-  reports: 'تقرير، تحليل، ملخص، إحصائيات، مقارنة، ترتيب، أفضل/أعلى/أقل، نمو، متوسط',
-  // Phase-0: analytics.* (v0.52.0 explorer + saved queries) had no intent
-  // bucket here either, so the JEV route could never surface it.
-  analytics: 'تحليل حر أو استعلام على مناظر جاهزة، مستكشف البيانات، تشغيل استعلام محفوظ',
-  navigation: 'انتقال، افتح صفحة، اذهب إلى، اعرض',
-  smalltalk: 'تحية، شكر، سؤال عام، دردشة، مساعدة عامة بلا إجراء محاسبي',
-  other: 'لا ينتمي لأي مما سبق أو طلب غير واضح',
+  sales: 'Sales invoice creation/query, customers, quotations, sales returns, accounts receivable, customer collections',
+  purchases: 'Purchase invoice, suppliers, purchase orders, purchase returns, payables, paying suppliers',
+  inventory: 'Stock/inventory, products/items, warehouses, stock counts, transfers, adjustments, pack units',
+  hr: 'Employees, payroll runs, salaries, attendance, leaves, departments, allowances, end of service',
+  crm: 'Leads, opportunities, sales pipeline, CRM tasks/activities, follow-ups, qualification',
+  manufacturing: 'Manufacturing, production, work orders, BOM bill of materials, production cost',
+  pos: 'Point of sale terminal, cashier, open/close shift, POS receipt, Z-report',
+  settings: 'App settings, UI theme, branches, cash boxes, cost centers, global units, document numbering',
+  accounting: 'Journal entries, chart of accounts, ledgers, trial balance, P&L, receipt/payment vouchers, expenses',
+  tax: 'Tax country, VAT return, tax periods, FX revaluation, fixed assets, depreciation, year-end close',
+  reports: 'Reports, summaries, comparisons, rankings, KPIs, financial or business analysis',
+  analytics: 'Ad-hoc analytics explorer, group-by queries on views, saved analytics queries',
+  navigation: 'Navigate to a page or open an app screen',
+  smalltalk: 'Greeting, thanks, small talk, general help without an ERP action',
+  other: 'None of the above or genuinely unclear intent',
 } as const;
 
 export type JevIntent = keyof typeof JEV_INTENT_CRITERIA;
@@ -172,8 +171,10 @@ function recentUserText(messages: LlmMessage[], lookback = 2): string {
     const m = messages[i];
     if (m.role !== 'user') continue;
     const c = m.content;
-    if (typeof c === 'string') texts.push(c);
-    else if (Array.isArray(c)) texts.push(c.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map((p) => p.text).join(' '));
+    const raw = typeof c === 'string' ? c
+      : Array.isArray(c) ? c.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map((p) => p.text).join(' ') : '';
+    const clean = stripSystemContext(raw);
+    if (clean) texts.push(clean);
   }
   return texts.join(' ').slice(0, 2000);
 }
@@ -245,7 +246,7 @@ export async function jevRouteToolsForCycle(
         questions: {
           intent: {
             type: 'choice',
-            instructions: 'ما نية المستخدم الرئيسية في هذه الرسالة؟ اختر الفئة الأقرب.',
+            instructions: 'Classify the user\'s main intent in this message (any language: Arabic, English, French, Spanish…). Pick the closest category key.',
             criteria: JEV_INTENT_CRITERIA as unknown as Record<string, string>,
           },
         },

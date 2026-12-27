@@ -22,6 +22,7 @@ import { checkBudget, formatUsage, type TokenUsage } from './usageMeter';
 import { traceSend } from './sendTrace';
 import { isAnyBatchActive } from './batchRunner';
 import { MAX_ITERATIONS, isTransientProviderError } from './runLoop';
+import { getNotice } from './noticeStrings';
 import type { StreamOutcome } from './streaming';
 import type { ChatMessage, LlmCompletionData, LlmTool } from '../types';
 
@@ -80,28 +81,21 @@ export interface LoopOrchestrationDeps {
   ) => Promise<boolean>;
   addMessage: (msg: Omit<ChatMessage, 'id' | 'createdAt'>) => string;
   sleep: (ms: number) => Promise<void>;
+  /** Current user-facing reply language code (for localized harness notices). */
+  getResponseLanguage?: () => string;
 }
 
-/** Honest partial-output notice when the user stops between iterations. */
 function emitStoppedNotice(deps: LoopOrchestrationDeps): void {
   deps.addMessage({
     role: 'assistant',
     kind: 'text',
-    content: '⏹️ أوقفت التنفيذ بطلبك. ما نُفِّذ فعلاً يظهر في بطاقات الأدوات أعلاه فقط.',
+    content: getNotice('stopped', deps.getResponseLanguage?.()),
   });
 }
 
-/**
- * Honest max-iterations notice — batch-aware. A generic scary message
- * while a batch is STILL running in the background misleads the user
- * into thinking data was lost. When a batch is active the notice
- * says so; otherwise it points at what landed and the resume path.
- */
 function emitMaxIterationsNotice(deps: LoopOrchestrationDeps): void {
-  const content = isAnyBatchActive()
-    ? '⏳ توقفت خطوات الرد بعد الحد الأقصى، لكن الدفعة ما زالت تعمل خلفياً وستكتمل تلقائياً — تقدمها يظهر على بطاقة الدفعة، ولا شيء مفقود.'
-    : '⏳ توقفت خطوات الرد بعد الحد الأقصى لخطوات التنفيذ. ما نُفِّذ فعلاً يظهر في بطاقات الأدوات أعلاه — قل "تابع" لإكمال بقية الطلب (السجل يحفظ ما تم وما تبقى).';
-  deps.addMessage({ role: 'assistant', kind: 'text', content });
+  const key = isAnyBatchActive() ? 'maxIterationsBatch' : 'maxIterationsPlain';
+  deps.addMessage({ role: 'assistant', kind: 'text', content: getNotice(key, deps.getResponseLanguage?.()) });
 }
 
 export async function runLoopStage(deps: LoopOrchestrationDeps): Promise<void> {
@@ -129,7 +123,7 @@ export async function runLoopStage(deps: LoopOrchestrationDeps): Promise<void> {
       deps.addMessage({
         role: 'assistant',
         kind: 'error',
-        content: `⏹️ تجاوزت هذه الجلسة ميزانية الـ tokens (${formatUsage(deps.sessionUsage())}) — توقفت قبل طلب جديد. ما نُفِّذ فعلاً محفوظ في البطاقات أعلاه؛ ابدأ جلسة جديدة للمتابعة.`,
+        content: `${getNotice('budgetExceeded', deps.getResponseLanguage?.())} (${formatUsage(deps.sessionUsage())})`,
       });
       return;
     }
@@ -166,7 +160,7 @@ export async function runLoopStage(deps: LoopOrchestrationDeps): Promise<void> {
         deps.addMessage({
           role: 'assistant',
           kind: 'text',
-          content: '⏳ ازدحام مؤقت لدى المزوّد — إعادة محاولة واحدة بعد 15 ثانية… (حالة الدفعة إن وُجدت محفوظة)',
+          content: getNotice('providerRetry', deps.getResponseLanguage?.()),
         });
         await deps.sleep(TRANSIENT_RETRY_DELAY_MS);
         if (myEpoch !== deps.epoch()) return;
