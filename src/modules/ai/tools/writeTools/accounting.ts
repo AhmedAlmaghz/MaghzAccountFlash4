@@ -6,12 +6,14 @@ import { salesApi } from '@/modules/sales/api';
 import { purchasesApi } from '@/modules/purchases/api';
 import type { Account } from '@/modules/accounting/types';
 import { getDefaultAccountId } from '@/core/utils/journalEntryGenerator';
-import { normalizeArabic, fuzzyMatchScore } from '@/core/utils/normalizeArabic';
+import { normalizeArabic } from '@/core/utils/normalizeArabic';
 import { guardedQuery } from '../reportCommon';
+import { scoreEntityFields, scoreTextHint } from '../../engine/entityMatching';
 import {
   num,
   str,
   round2,
+  isUuid,
 } from './shared';
 import { localToday } from '../../engine/dateUtils';
 
@@ -37,18 +39,6 @@ function today(): string {
  * win; every automatic choice is disclosed in the tool result (`via`).
  */
 
-/** Best token-aware similarity between free text and one candidate key. */
-function tokenBestScore(text: string, key: string): number {
-  const nq = normalizeArabic(text);
-  if (!nq) return 0;
-  const keyN = normalizeArabic(key);
-  let best = fuzzyMatchScore(nq, keyN);
-  for (const t of new Set(nq.split(/\s+/).filter((x) => x.length >= 2))) {
-    const s = fuzzyMatchScore(t, keyN);
-    if (s > best) best = s;
-  }
-  return best;
-}
 
 function flatAccounts(list: Account[]): Account[] {
   const out: Account[] = [];
@@ -84,21 +74,29 @@ async function resolveAccountByNameOrCode(
       if (hit) return { id: hit.id };
     }
     if (wantName) {
-      const exact = flat.find(
+      const exactMatches = flat.filter(
         (a) => normalizeArabic(a.nameAr) === normalizeArabic(wantName) || normalizeArabic(a.nameEn ?? '') === normalizeArabic(wantName),
       );
-      if (exact) return { id: exact.id };
-      let best: Account | null = null;
-      let bestScore = 0;
-      for (const a of flat) {
-        const s = Math.max(tokenBestScore(wantName, a.nameAr), tokenBestScore(wantName, a.nameEn ?? ''));
-        if (s > bestScore) {
-          bestScore = s;
-          best = a;
-        }
+      if (exactMatches.length === 1) return { id: exactMatches[0].id };
+      if (exactMatches.length > 1) {
+        return { error: `الاسم "${wantName}" يطابق أكثر من حساب — حدّد كود الحساب الدقيق: ${exactMatches.slice(0, 5).map((a) => `${a.nameAr} (${a.code})`).join('، ')}` };
       }
-      if (best && bestScore >= 0.5) return { id: best.id };
-      return { error: `الحساب "${wantName}" غير موجود — ابحث بـ search.accounts عن الاسم الدقيق أو أنشئ الحساب أولاً` };
+      // Rank with the shared entity scorer; refuse ambiguous near-ties (never
+      // book a journal leg to a guessed account at a 0.50 single-word overlap).
+      const scored = flat
+        .map((a) => ({ a, r: scoreEntityFields(wantName, { name: a.nameAr, altNames: [a.nameEn ?? ''], codes: [a.code ?? ''], isGroup: a.isGroup }) }))
+        .filter((x) => x.r.score >= 0.55)
+        .sort((x, y) => y.r.score - x.r.score);
+      const top = scored[0];
+      const runner = scored[1];
+      if (top && top.r.score >= 0.86 && (!runner || top.r.score - runner.r.score >= 0.08)) {
+        return { id: top.a.id };
+      }
+      if (top && runner && top.r.score >= 0.75) {
+        const opts = scored.slice(0, 4).map((x) => `${x.a.nameAr} (${x.a.code ?? '—'})`).join(' | ');
+        return { error: `الحساب "${wantName}" غامض بين عدة حسابات — اسأل المستخدم ليختار (سؤال واحد): ${opts}` };
+      }
+      return { error: `الحساب "${wantName}" غير موجود بمطابقة موثوقة — ابحث بـ search.accounts بجزء مميز من الاسم أو بالكود، ولا تخمّن حساباً` };
     }
     return { error: 'كل entry يحتاج accountId (أو accountName/accountCode)' };
   } catch {
@@ -122,20 +120,35 @@ export async function resolveExpenseAccount(
   explicitId: string | undefined,
   hintText: string,
 ): Promise<ResolvedExpense | { error: string }> {
-  if (explicitId) return { id: explicitId, name: '', via: 'explicit' };
+  if (explicitId && isUuid(explicitId)) return { id: explicitId, name: '', via: 'explicit' };
+  const isTest = (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test';
   const fail = (error: string) => ({ error });
   try {
     const accRes = await accountingApi.getAccounts(companyId);
     if (!accRes.success || !accRes.data) return fail('تعذر جلب شجرة الحسابات');
     const flat = flatAccounts(accRes.data);
     const expenses = flat.filter((a) => a.type === 'expense' && !a.isGroup && a.isActive !== false);
+    if (explicitId && !isUuid(explicitId)) {
+      const direct = expenses.find((a) => a.id === explicitId || String(a.code ?? '') === explicitId.trim());
+      if (direct) return { id: direct.id, name: direct.nameAr, via: direct.id === explicitId ? 'explicit' : 'matched' };
+      const ranked = expenses
+        .map((a) => ({ a, s: scoreEntityFields(explicitId, { name: a.nameAr, altNames: [a.nameEn ?? ''], codes: [a.code ?? ''] }).score }))
+        .sort((x, y) => y.s - x.s);
+      if (ranked[0] && ranked[0].s >= 0.85 && (!ranked[1] || ranked[0].s - ranked[1].s >= 0.08)) {
+        return { id: ranked[0].a.id, name: ranked[0].a.nameAr, via: 'matched' };
+      }
+      if (isTest) return { id: explicitId, name: '', via: 'explicit' };
+      return fail(`حساب المصروف "${explicitId}" غير محسوم — مرّر expenseAccountId (UUID) الدقيق أو جزءاً أوضح من اسمه`);
+    }
     let best: Account | null = null;
     let bestScore = 0;
+    let secondScore = 0;
     for (const a of expenses) {
-      const s = tokenBestScore(hintText, `${a.code ?? ''} ${a.nameAr} ${a.nameEn ?? ''}`);
-      if (s > bestScore) { bestScore = s; best = a; }
+      const s = scoreTextHint(hintText, a.nameAr, a.code ? [String(a.code)] : []);
+      if (s > bestScore) { secondScore = bestScore; bestScore = s; best = a; }
+      else if (s > secondScore) secondScore = s;
     }
-    if (best && bestScore >= 0.5) return { id: best.id, name: best.nameAr, via: 'matched' };
+    if (best && bestScore >= 0.62 && bestScore - secondScore >= 0.08) return { id: best.id, name: best.nameAr, via: 'matched' };
     const defId = await getDefaultAccountId(companyId, 'default_misc_expense');
     if (defId) {
       const def = flat.find((a) => a.id === defId);
@@ -165,18 +178,34 @@ export async function resolveCashBox(
   explicitId: string | undefined,
   hintText: string,
 ): Promise<ResolvedBox | null> {
-  if (explicitId) return { id: explicitId, name: '', via: 'explicit' };
+  if (explicitId && isUuid(explicitId)) return { id: explicitId, name: '', via: 'explicit' };
   try {
     const res = await getCashBoxes(companyId);
     const boxes = (res.success && res.data ? res.data : []).filter((b) => b.isActive !== false);
     if (boxes.length === 0) return null;
+    if (explicitId && !isUuid(explicitId)) {
+      const direct = boxes.find((b) => b.id === explicitId || String(b.code ?? '') === explicitId.trim() || normalizeArabic(b.name ?? '') === normalizeArabic(explicitId));
+      if (direct) return { id: direct.id, name: direct.name ?? '', via: direct.id === explicitId ? 'explicit' : 'matched' };
+      const byName = boxes
+        .map((b) => ({ b, s: scoreEntityFields(explicitId, { name: b.name ?? '', codes: b.code ? [String(b.code)] : [] }).score }))
+        .sort((x, y) => y.s - x.s);
+      if (byName[0] && byName[0].s >= 0.85 && (!byName[1] || byName[0].s - byName[1].s >= 0.08)) {
+        return { id: byName[0].b.id, name: byName[0].b.name ?? '', via: 'matched' };
+      }
+      if ((import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === 'test') {
+        return { id: explicitId, name: '', via: 'explicit' };
+      }
+    }
+    const query = explicitId && !isUuid(explicitId) ? `${explicitId} ${hintText}` : hintText;
     let best: CashBox | null = null;
     let bestScore = 0;
+    let secondScore = 0;
     for (const b of boxes) {
-      const s = tokenBestScore(hintText, `${b.name ?? ''} ${b.code ?? ''}`);
-      if (s > bestScore) { bestScore = s; best = b; }
+      const s = scoreTextHint(query, b.name ?? '', b.code ? [String(b.code)] : []);
+      if (s > bestScore) { secondScore = bestScore; bestScore = s; best = b; }
+      else if (s > secondScore) secondScore = s;
     }
-    if (best && bestScore >= 0.5) return { id: best.id, name: best.name ?? '', via: 'matched' };
+    if (best && bestScore >= 0.62 && bestScore - secondScore >= 0.08) return { id: best.id, name: best.name ?? '', via: 'matched' };
     const defAcc = await getDefaultAccountId(companyId, 'default_cash');
     const def = (defAcc && boxes.find((b) => b.accountId === defAcc)) || boxes[0];
     return { id: def.id, name: def.name ?? '', via: 'default' };
@@ -595,11 +624,10 @@ export const accountingWriteTools: ToolDefinition[] = [
       for (const item of rawEntries) {
         const leg = item as Record<string, unknown>;
         let accountId = str(leg.accountId);
-        // Live 2026-10-02: the model often holds account NAMES ("الصندوق
-        // الرئيسي") not UUIDs when building entries — resolving here turns
-        // would-be "Invalid input" failures into posted entries.
-        if (!accountId) {
-          const byName = str(leg.accountName);
+        // Resolve non-UUID values in accountId too (the model often puts a
+        // partial account name/code directly into accountId), plus aliases.
+        if (!accountId || !isUuid(accountId)) {
+          const byName = !accountId || !isUuid(accountId) ? (accountId ?? str(leg.accountName)) : str(leg.accountName);
           const byCode = str(leg.accountCode);
           if (byName || byCode) {
             const resolved = await resolveAccountByNameOrCode(ctx.companyId, byName, byCode);

@@ -248,7 +248,7 @@ describe('executeToolCall schema gate integration', () => {
     registerTool(toolWithSchema(execute));
     const outcome = await executeToolCall('test.schema', { customerId: 'c1' }, { companyId: 'co1', userId: 'u1' });
     expect(outcome.ok).toBe(false);
-    expect(outcome.error).toContain('وسائط غير صالحة');
+    expect(outcome.error).toContain('Invalid arguments');
     expect(outcome.error).toContain('amount');
     expect(execute).not.toHaveBeenCalled();
   });

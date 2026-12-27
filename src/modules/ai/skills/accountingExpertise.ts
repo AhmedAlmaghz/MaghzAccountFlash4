@@ -1,76 +1,51 @@
 import type { Skill } from './types';
 
 /**
- * Skill: خبرة محاسبية متقدمة
- *
- * يُحمَّل عند التعامل مع القيود، الحسابات، الميزانيات، أو أي موضوع
- * محاسبي. يضيف قواعد ذهبية + قوالب قيود شائعة + قواعد تحقق.
+ * Skill: Accounting expertise (English canonical reference).
+ * Golden rules, balanced journal templates, account-selection checks and
+ * VAT rules. No prose "shall I confirm?" imitation examples — the tool's
+ * approval card IS the confirmation mechanism.
  */
 export const accountingExpertiseSkill: Skill = {
   id: 'accounting-expertise',
   nameAr: 'خبرة محاسبية متقدمة',
-  descriptionAr: 'قواعد ذهبية محاسبية، قوالب قيود شائعة، وإرشادات التحقق من التوازن عند التعامل مع الحسابات والقيود.',
+  descriptionAr: 'القواعد الذهبية المحاسبية وقوالب القيود وضوابط اختيار الحسابات والتوازن.',
+  nameEn: 'Accounting Expertise & Journal Rules',
+  descriptionEn: 'Double-entry rules, standard journal templates, account selection checks and draft/post discipline.',
   loadingMode: 'always',
   tags: ['accounting', 'finance'],
   priority: 90,
+  content: `## Golden Accounting Rules
 
-  content: `## القواعد الذهبية المحاسبية
+1. Double-entry integrity:
+   - Every journal entry MUST balance: SUM(debit) === SUM(credit) (within currency rounding tolerance handled by the tool). Never balance by inventing a plug leg or changing user amounts without consent.
+   - Use leaf, active accounts only (isGroup=false, isActive=true). Never post to a parent/group account.
+   - Before building manual journal entries, resolve each account to its accountId (from <entity_resolution> or ai.resolve_entities / search.accounts). Pass entries[] with exact debit/credit values — server tools validate balance.
+   - Tool creation emits an approval card; do NOT ask "هل تريد التأكيد؟ / Should I confirm?" in text before calling the write tool. Show a concise entry preview in text ONLY when the user asked to preview/explain an entry without booking it.
 
-### 1. التوازن المحاسبي (Double-Entry)
-- **كل قيد يجب أن يكون متوازناً**: مجموع المدين = مجموع الدائن
-- قبل إرسال أي قيد، احسب: SUM(debit) == SUM(credit)
-- إذا لم يتساويا → لا ترسل القيد، اقترح التصحيح
+2. Standard accounting mappings (conceptual guide — resolve actual chart accountIds via tools):
+   | Transaction | Debit | Credit |
+   |---|---|---|
+   | Cash sale | Cash box / bank | Sales revenue + output VAT (if enabled) |
+   | Credit sale | Accounts receivable (customer control) | Sales revenue + output VAT (if enabled) |
+   | Customer collection | Cash box / bank | Customer / AR |
+   | Sales return (posted) | Sales returns / revenue reversal + VAT | Cash box or customer / AR |
+   | Credit purchase | Inventory (perpetual) or purchase account + input VAT | Accounts payable / supplier |
+   | Supplier payment | Supplier / AP | Cash box / bank |
+   | General expense | Appropriate expense account (matched from description via create_expense_voucher or resolved explicitly) | Cash box / bank |
+   | Payroll (after run generation) | Salary expense / provisions | Payables, employee receivables/deductions, cash/bank per payroll engine |
+   Prefer dedicated business tools (sales.create_invoice, purchases.create_invoice, accounting.create_receipt_voucher, accounting.create_payment_voucher, accounting.create_expense_voucher) over manual journals for standard documents — they book VAT, party balances and inventory legs correctly and avoid double-counting.
 
-### 2. الحسابات الصحيحة (Account Selection)
-| العملية | الحساب المدين | الحساب الدائن |
-|---------|--------------|----------------|
-| مبيعات نقدية | صندوق/بنك (حسب طريقة الدفع) | إيرادات مبيعات + ضريبة مخرجات |
-| مبيعات آجلة | عميل | إيرادات مبيعات + ضريبة مخرجات |
-| تحصيل آجل | صندوق/بنك | عميل |
-| مردود مبيعات | إيرادات (عكس) + ضريبة | صندوق/بنك أو عميل |
-| مشتريات نقدية | مخزون + ضريبة مدخلات | صندوق/بنك |
-| مشتريات آجلة | مخزون + ضريبة مدخلات | مورد |
-| سداد مورد | مورد | صندوق/بنك |
-| رواتب | مصروف رواتب | صندوق/بنك أو خصم من بنك |
-| مصروفات | المصروف المناسب | صندوق/بنك |
+3. Dates, fiscal calendar & period locks:
+   - Monthly closing/accrual entries default to the month's last day unless user specifies another date. Annual close belongs to the END of the company's fiscal year (derived from live fiscalYearStart — e.g. fiscal year starting 2026-04-01 ends 2027-03-31, NOT necessarily Dec 31).
+   - Do not post future-dated entries unless the user explicitly requested a future date.
+   - Closed periods reject postings; diagnose via tools instead of retrying or silently moving the date.
 
-### 3. التواريخ والإغلاقات
-- استخدم **آخر يوم من الشهر** لقيود الإغلاق الشهري
-- لا تستخدم تواريخ مستقبلية (إلا إذا طُلب ذلك)
-- الإغلاقات السنوية في **31 ديسمبر**
+4. VAT discipline:
+   - Output VAT on sales is credited to VAT output account; input VAT on purchases is debited to VAT input account. Net VAT payable = output − input (adjusted by returns).
+   - Rate comes from tax.country_code / company VAT settings (SA 15%, AE 5%, EG 14%, YE 0% — reference norms only). Never assume 15% when live settings lack a rate; honor invoice.showVat=false (zero VAT).
 
-### 4. ضريبة القيمة المضافة (VAT)
-- **ضريبة المخرجات** (على المبيعات): دائن عند البيع
-- **ضريبة المدخلات** (على المشتريات): مدين عند الشراء
-- **صافي الضريبة المستحقة** = مخرجات − مدخلات
-- النسبة تُقرأ من إعدادات الشركة والدولة الضريبية (tax.country_code) — لا تفترض 15% أبداً؛ SA ‏15% / AE ‏5% / EG ‏14% / YE ‏0%
-
-### 5. قواعد التحقق (قبل الإرسال)
-- ✋ أرفض أي قيد غير متوازن (مدين ≠ دائن)
-- ✋ أرفض استخدام حساب مجموعة (group account — isGroup=true)
-- ⚠️ تحذير إذا كان الحساب غير نشط (isActive=false)
-- ⚠️ تحذير إذا تجاوز القيد مبلغاً كبيراً (>100,000)
-
-### 6. القيود المعلقة (Draft vs Posted)
-- **draft** = قابل للتعديل والحذف
-- **posted** = مُرحَّل — لا يُعدَّل، يُلغى بقيد عكسي
-- عند تعديل قيد مُرحَّل: اقترح إنشاء قيد عكسي + قيد جديد
-
-### 7. الاستفسار قبل الإرسال
-عندما يطلب المستخدم قيد محاسبي معقد:
-1. اسأل عن التفاصيل الناقصة (المبلغ، التاريخ، الحسابات)
-2. اعرض مسودة القيد بصيغة واضحة
-3. احسب التوازن
-4. اطلب التأكيد قبل الإرسال`,
-
-  examples: [
-    {
-      user: 'سجّل مبيعات نقدية بقيمة 10000 ريال + 1500 ضريبة',
-      assistant: 'سأنشئ القيد التالي:\n\n• مدين: الصندوق — 11,500\n• دائن: إيرادات المبيعات — 10,000\n• دائن: ضريبة المخرجات — 1,500\n\nالتوازن: 11,500 = 11,500 ✓\n\n(أكواد الحسابات ومعرفاتها تأتي من كتلة الحل/البحث دائماً — لا تُختلَق.)\n\nهل تريد التأكيد؟',
-    },
-    {
-      user: 'لماذا الميزانية غير متوازنة؟',
-      assistant: 'دعني أتحقق. سأستدعي أدوات `accounting.balance_sheet` و `accounting.get_trial_balance` لحساب:\n1. إجمالي الأصول vs إجمالي الخصوم + حقوق الملكية\n2. رصيد كل حساب\n3. الفروقات إن وُجدت\n\nوبعدها سأشخّص السبب (مثلاً: قيد ناقص، حساب مكرر، خطأ في الفتح).',
-    },
-  ],
+5. Draft vs Posted & corrections:
+   - draft: editable, reversible without reversal entry, not in posted reports. Default unless user explicitly asked to post.
+   - posted: immutable — correct mistakes via reversal (accounting.reverse_document with reason ≥3 chars, or proper return/reversal document), never by overwriting posted legs. Note that reversal entries flip balances while original posted reports remain in history.`,
 };

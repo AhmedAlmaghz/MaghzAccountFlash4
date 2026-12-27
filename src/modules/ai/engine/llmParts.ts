@@ -25,6 +25,18 @@ export function llmTextOf(content: LlmMessage['content']): string {
     .join('\n');
 }
 
+/**
+ * Strip model-only `<system_context>` tails appended to a user message so
+ * intent keyword routers, skill triggers and JEV classifiers see ONLY the
+ * user's own words (never entity names/slots/planner text injected for context).
+ */
+export function stripSystemContext(text: string): string {
+  return (text ?? '')
+    .replace(/<system_context>[\s\S]*?<\/system_context>/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 /** Canonical extraction block appended by the engine (not the textarea). */
 export function attachmentContextBlock(
   name: string,

@@ -2,16 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { planRequest, renderPlannedSlots, extractJournalLegs, extractEntityQuery } from './requestPlanner';
 
 describe('requestPlanner — deterministic per-request planning', () => {
-  it('plans a cash sales invoice: intent + tool + cash + qty/price + 3 entity requests', () => {
+  it('plans a cash sales invoice: intent + tool + cash + qty/price + clean entity requests', () => {
     const p = planRequest('أنشئ فاتورة مبيعات نقدية لعميل محمد الأحمدي 10 وحدات كرتون بـ 500 ريال');
     expect(p.intent).toBe('sales.invoice');
     expect(p.writeTool).toBe('sales.create_invoice');
     expect(p.slots.paymentType).toBe('cash');
     expect(p.slots.quantities).toEqual([10]);
     expect(p.slots.prices).toEqual([500]);
-    expect(p.entityRequests.map((e) => e.kind).sort()).toEqual(
-      ['cash_box', 'customer', 'product'].sort(),
-    );
+    // Clean kind-specific spans — no polluted cash_box lookup when no box is named.
+    expect(p.entityRequests).toEqual([
+      { text: 'محمد الأحمدي', kind: 'customer' },
+      { text: 'كرتون', kind: 'product' },
+    ]);
     expect(p.missing).toEqual([]);
     expect(p.plan).toBe('single-write');
   });
@@ -27,7 +29,7 @@ describe('requestPlanner — deterministic per-request planning', () => {
     const p = planRequest('أنشئ فاتورة مبيعات للعميل محمد 10 وحدات كرتون');
     expect(p.plan).toBe('single-write');
     expect(p.slots.lines).toEqual([{ quantity: 10 }]);
-    expect(renderPlannedSlots(p)).toContain('بطاقة الصنف');
+    expect(renderPlannedSlots(p)).toContain('unit price from item card');
   });
 
   it('asks quantity (not a bogus qty=500 line) when only a price is said', () => {
@@ -83,15 +85,15 @@ describe('requestPlanner — deterministic per-request planning', () => {
       { quantity: 10, unitPrice: 500 },
       { quantity: 5 },
     ]);
-    expect(renderPlannedSlots(p)).toContain('بطاقة الصنف');
+    expect(renderPlannedSlots(p)).toContain('unit price from item card');
   });
 
-  it('plans manufacturing work orders with product + warehouse (no price asked)', () => {
+  it('plans manufacturing work orders with a clean product span (no warehouse lookup without a named warehouse)', () => {
     const p = planRequest('أنشئ أمر تشغيل 100 علبة زبادي');
     expect(p.intent).toBe('manufacturing.work_order');
     expect(p.writeTool).toBe('manufacturing.create_work_order');
     expect(p.slots.quantities).toEqual([100]);
-    expect(p.entityRequests.map((e) => e.kind).sort()).toEqual(['product', 'warehouse'].sort());
+    expect(p.entityRequests).toEqual([{ text: 'علبة زبادي', kind: 'product' }]);
     expect(p.plan).toBe('single-write');
   });
 
@@ -129,11 +131,11 @@ describe('requestPlanner — deterministic per-request planning', () => {
 
   it('renderPlannedSlots surfaces lines, date and cash hints (nothing discarded)', () => {
     const p = planRequest('فاتورة نقدية للعميل محمد 10 كرتون بـ 500 و5 علب بـ 200 بتاريخ 2026-10-02');
-    const hint = renderPlannedSlots(p);
-    expect(hint).toContain('10 × بسعر 500');
-    expect(hint).toContain('5 × بسعر 200');
+    const hint = renderPlannedSlots(p)!;
+    expect(hint).toContain('10 × unitPrice 500');
+    expect(hint).toContain('5 × unitPrice 200');
     expect(hint).toContain('2026-10-02');
-    expect(hint).toContain('نقدي');
+    expect(hint).toContain('paymentType="cash"');
   });
 
   it('renderPlannedSlots stays silent for generic plans and empty slots', () => {
@@ -161,13 +163,11 @@ describe('requestPlanner — deterministic per-request planning', () => {
     expect(planRequest('سند قبض من غدرة ب 50000').intent).toBe('accounting.receipt');
   });
 
-  it('plans POS terminal sales with product + customer + till', () => {
+  it('plans POS terminal sales with clean product span (customer/box omitted when unmentioned)', () => {
     const p = planRequest('بيع في الكاشير 2 شوكلاتة');
     expect(p.intent).toBe('pos.sale');
     expect(p.writeTool).toBe('pos.checkout_sale');
-    expect(p.entityRequests.map((e) => e.kind).sort()).toEqual(
-      ['cash_box', 'customer', 'product'].sort(),
-    );
+    expect(p.entityRequests.map((e) => e.kind)).toEqual(['product']);
   });
 
   it('routes asset/period/settings texts away from invoice fallback', () => {
@@ -192,14 +192,16 @@ describe('requestPlanner — deterministic per-request planning', () => {
     expect(planRequest('إضافة وحدة جديدة').intent).toBe('settings.manage');
   });
 
-  it('routes HR batch operations to hr.operations with employees only (never invoice lines)', () => {
+  it('routes HR batch operations to hr.operations without fake collective employee lookups (never invoice lines)', () => {
     const p = planRequest('سجل حضور شهر 9 كاملاً لكل الموظفين واصدر كشف الراتب لشهر 9');
     expect(p.intent).toBe('hr.operations');
     expect(p.writeTool).toBeNull();
-    expect(p.entityRequests.map((e) => e.kind)).toEqual(['employee']);
-    // The bug: invoice slots rendered garbage lines on HR text.
+    expect(p.entityRequests).toEqual([]);
     expect(p.slots.lines).toEqual([]);
     expect(renderPlannedSlots(p)).toBeNull();
+    // A single named employee in HR ops still pre-resolves cleanly.
+    const single = planRequest('سجل إجازة للموظف أحمد غداً');
+    expect(single.entityRequests).toEqual([{ text: 'أحمد', kind: 'employee' }]);
   });
 
   it('extractEntityQuery strips command/doc words to the bare name', () => {
@@ -228,7 +230,7 @@ describe('requestPlanner — deterministic per-request planning', () => {
     const done = planRequest('حوله ايضا إلى مكتمل');
     expect(done.intent).toBe('manufacturing.work_order_status');
     expect(done.slots.workOrderStatus).toBe('completed');
-    expect(renderPlannedSlots(done)).toContain('مكتمل');
+    expect(renderPlannedSlots(done)).toContain('completed');
   });
 
   it('splits the live-session journal deterministically with a balancing figure', () => {
@@ -247,7 +249,7 @@ describe('requestPlanner — deterministic per-request planning', () => {
       { text: 'محفظه جيب', kind: 'account' },
       { text: 'راس المال', kind: 'account' },
     ]);
-    expect(renderPlannedSlots(p)).toContain('متوازنة');
+    expect(renderPlannedSlots(p)).toContain('balanced journal legs');
   });
 
   it('asks once for unbalanced journals instead of inventing a plug', () => {

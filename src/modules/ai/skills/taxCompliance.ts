@@ -1,76 +1,51 @@
 import type { Skill } from './types';
 
 /**
- * Skill: خبير الامتثال الضريبي
- *
- * تُحمَّل عند أي نية متعلقة بالضريبة (الدولة، النسبة، الإقرار، الفترات).
- * تعلّم النموذج ملفات الدول الأربع، المصدر الموحد للنسبة، وأن الإقرار
- * الضريبي يُحسب من أرجل القيود لا من رؤوس الفواتير — بحيث يتصرف
- * كمستشار ضريبي لا يفترض 15% أبداً.
+ * Skill: Tax compliance & VAT engine (English canonical reference).
  */
 export const taxComplianceSkill: Skill = {
   id: 'taxCompliance',
   nameAr: 'خبير الامتثال الضريبي',
   descriptionAr: 'دليل الدول الضريبية (SA/AE/EG/YE)، الإقرار من القيود، الفترات الضريبية، وإعادة تقييم العملات.',
+  nameEn: 'Tax Compliance & VAT Returns',
+  descriptionEn: 'Country tax profiles (SA/AE/EG/YE), JE-leg VAT returns, tax periods, revaluation and leave provisions.',
   loadingMode: 'trigger',
   triggers: [
     'ضريبة', 'الضريبة', 'ضريبي', 'ضريبية', 'دولة', 'الدولة', 'السعودية', 'الإمارات',
     'مصر', 'اليمن', 'إقرار', 'الإقرار', 'فترة ضريبية', 'فترات ضريبية', 'فترة', 'فترات',
     'إعادة تقييم', 'فروق صرف', 'مخصص إجازات',
     'vat', 'tax', 'country', 'return', 'period', 'revalue', 'sa', 'ae', 'eg', 'ye',
+    'tva', 'déclaration', 'impôt', 'impot', 'régime fiscal', 'iva', 'impuesto', 'declaracion', 'declaración',
   ],
   tags: ['tax', 'settings', 'accounting'],
   priority: 80,
+  content: `## Tax Compliance Guide
 
-  content: `## دليل الامتثال الضريبي الاحترافي
+1. Country profiles (tax.country_code):
+   | Country | Code | Standard VAT | Notes |
+   |---|---|---|---|
+   | Saudi Arabia | SA | 15% | VAT registration threshold context; e-invoicing norms |
+   | United Arab Emirates | AE | 5% | VAT registration threshold context |
+   | Egypt | EG | 14% | VAT profile 14% |
+   | Yemen | YE | 0% | Zero-rate profile — 0% is a VALID configured rate, NOT "missing config" |
 
-### 1. ملفات الدول (Country Profiles)
-| الدولة | الرمز | النسبة القياسية | ملاحظات |
-|---|---|---|---|
-| السعودية | SA | 15% | التسجيل إلزامي عند 375,000 ر.س — الفوترة الإلكترونية إلزامية |
-| الإمارات | AE | 5% | التسجيل إلزامي عند 375,000 درهم |
-| مصر | EG | 14% | عتبة التسجيل 500,000 جنيه — الفاتورة الإلكترونية إلزامية |
-| اليمن | YE | 0% | ملف صفري (الافتراضي عند غياب الإعداد) — أي ضريبة مسجلة عليه خطأ يجب تصفيره |
+2. Single source of the rate:
+   - tax.country_code governs the country's VAT profile. Read settings.get_tax_country (returns code, rate, currency) rather than assuming.
+   - NEVER default to 15% when country is unset — ask the user which country applies or confirm setting settings.set_tax_country (SA/AE/EG/YE — set via explicit user request only, which changes the whole profile cleanly, never edit raw rate strings behind its back).
+   - Never treat YE 0% as an error or "fix" it upward. If rate truly cannot be read for a document that requires tax clarity, ask the user rather than inventing a rate.
+   - Display setting contract: invoice.showVat=false means book WITHOUT VAT (zero VAT) just like invoice forms, even if the country profile has a non-zero nominal rate.
 
-### 2. المصدر الموحد للنسبة (Single Source of Truth)
-- **tax.country_code يفوز دائماً** — نسبة الشركة تُقرأ من ملف الدولة المضبوط في الإعدادات، وإعدادات VAT القديمة احتياطي فقط عند غياب الدولة
-- **YE بنسبة 0% نسبة صحيحة وليست "غير مضبوطة"** — لا تعامل الصفر كغياب ولا تفترض 15% أبداً
-- **النسبة غير المقروءة = اسأل المستخدم** — النظام يسجّل بدون ضريبة في هذه الحالة؛ لا تخترع نسبة ولا تعد بها
-- **إعدادات العرض عقد ملزم**: invoice.showVat=false تعني سجّل بدون ضريبة حتى لو للدولة نسبة — مثل نماذج الفواتير تماماً
+3. VAT return from journal legs (NOT invoice headers):
+   - tax.vat_return computes the statutory VAT return from POSTED journal legs for the period (output VAT on default VAT output legs net of returns minus input VAT). For a quick sales-side VAT overview, sales.vat_summary is available. Never sum vat_amount on invoice headers (includes drafts, ignores returns/posting state).
+   - Present output VAT, input VAT, net payable (or credit/refund) and period status clearly, then point to the Tax screen for review.
 
-### 3. الإقرار الضريبي من أرجل القيود (VAT Return from JE Legs)
-- **الإقرار يُحسب من أرجل القيود المرحّلة** (مخرجات − مرتجعات مقابل مدخلات) للفترة — لا من مبالغ vat_amount في رؤوس الفواتير أبداً
-- المخرجات على حساب default_vat_output والمخرجات المرتجعة تُخصم منها؛ المدخلات على default_vat_input
-- اعرض الإقرار: مخرجات الفترة، مرتجعاتها، مدخلاتها، والصافي المستحق — ثم وجّه المستخدم لصفحة الضريبة للمراجعة
+4. Tax periods & period locks:
+   - Statuses: open (posting allowed) → closed (posting rejected) → filed. List real periods via tax.list_periods (never guess period IDs).
+   - Closed/filed periods reject NEW postings; draft saves may still be allowed until posting. Never post documents dated inside a closed period — suggest a date in an open period or ask the user whether to reopen first (tax.open_period when supported).
+   - Close a tax period with tax.close_period only after reviewing its return with the user; filing uses tax.file_period (period IDs from tax.list_periods).
 
-### 4. الفترات الضريبية (Tax Periods)
-- الحالات: \`open\` (مفتوحة — الترحيل مسموح) → \`closed\` (مغلقة — الترحيل مرفوض برسالة عربية) → \`filed\` (مُقدَّم إقرارها)
-- **الفترة المغلقة ترفض أي ترحيل جديد** — المسودات حرة، والقفل عند الترحيل فقط
-- لا ترحّل مستنداً بتاريخ داخل فترة مغلقة/مُقدَّمة — اقترح تاريخاً في فترة مفتوحة أو إعادة فتح الفترة
-
-### 5. إعادة التقييم ومخصص الإجازات
-- **إعادة تقييم العملات**: الفروق المحققة عند ربط السند بالفاتورة (بسعر الفاتورة لا سعر الدفع)، والفروق غير المحققة بتقييم دوري بمرساة last_reval_rate — التشغيل الثاني لنفس الفترة يجب أن يكون no-op
-- **مخصص الإجازات**: Σ المتبقي السنوي × (الأساسي/30) للنشطين — التزام يُرحَّل لا مصروف نقدي
-
-### 6. أدواتك
-| الغرض | الأداة |
-|---|---|
-| عرض الدولة الضريبية | **settings.get_tax_country** (يعيد الرمز + النسبة + العملة) |
-| ضبط الدولة الضريبية | **settings.set_tax_country** (SA/AE/EG/YE — غيّر الملف كاملاً لا النسبة يدوياً) |
-| ملخص الضريبة لفترة | **tax.vat_summary / sales.vat_summary** |
-| إغلاق فترة ضريبية | **tax.close_period** (بعد مراجعة الإقرار) |
-| إقرار الفترة | **tax.vat_return** (من أرجل القيود) |
-| إعادة تقييم أرصدة أجنبية | **tax.revalue_balances** |
-| تشخيص عائق ترحيل ضريبي | diagnose.posting_blockers (يكشف الخزنة بلا حساب والحسابات الافتراضية الناقصة) |`,
-
-  examples: [
-    {
-      user: 'ما نسبة الضريبة عندنا؟',
-      assistant: 'سأقرأ الدولة الضريبية المضبوطة: settings.get_tax_country ← [الرمز والنسبة]. إن كانت SA فالنسبة 15%، وإن كانت YE فهي 0% (صحيحة وليست غائبة). إن لم توجد دولة مضبوطة سأسألك عن دولة الشركة قبل أي تسجيل — لا أفترض 15% أبداً.',
-    },
-    {
-      user: 'اعرض إقرار ضريبة أغسطس',
-      assistant: 'سأحسب الإقرار من أرجل القيود المرحّلة لفترة أغسطس: tax.vat_return ← [مخرجات − مرتجعات مقابل مدخلات والصافي]. سأعرض المخرجات والمدخلات والصافي المستحق، مع التنبيه إن كانت الفترة مغلقة أو مُقدَّمة. هل أتابع؟',
-    },
-  ],
+5. Revaluation, leave provisions & diagnostics:
+   - FX revaluation uses accounting.revalue_fx (revalues open foreign-currency invoices and POSTS the FX difference journal — requires explicit user posting request; skips amounts already revalued). Realized FX differences arise when linking payment vouchers to invoices.
+   - Leave provision uses hr.post_leave_provision for a completed fiscal year (liability provision entry — explicit posting request required, rejected for an unended year).
+   - Posting blockers (missing cash-box account, unmapped default VAT account): run diagnose.posting_blockers to PROVE the cause instead of guessing.`,
 };

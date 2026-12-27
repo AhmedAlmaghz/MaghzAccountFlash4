@@ -139,7 +139,11 @@ describe('ChatEngine', () => {
     const payload = mocks.complete.mock.calls[0][0];
     expect(payload.companyId).toBe('00000000-0000-0000-0000-000000000001');
     expect(payload.messages[0].role).toBe('system');
-    expect(payload.messages[1]).toEqual({ role: 'user', content: 'ما إجمالي المبيعات؟' });
+    expect(payload.messages[1]).toEqual({
+      role: 'user',
+      content: expect.stringContaining('ما إجمالي المبيعات؟'),
+    });
+    expect(String(payload.messages[1].content)).toContain('<system_context>');
     expect(useAiStore.getState().messages).toEqual([
       expect.objectContaining({ role: 'user', kind: 'text', content: 'ما إجمالي المبيعات؟' }),
       expect.objectContaining({ role: 'assistant', kind: 'text', content: 'إجمالي المبيعات 1000 ر.ي' }),
@@ -698,7 +702,7 @@ describe('ChatEngine', () => {
       const secondCall = mocks.complete.mock.calls[1][0];
       const last = secondCall.messages[secondCall.messages.length - 1];
       expect(last.role).toBe('user');
-      expect(String(last.content)).toContain('تنبيه نظام');
+      expect(String(last.content)).toContain('[System guard');
     });
 
     it('corrects replies that only IMITATE tool-call blocks textually', async () => {
@@ -783,7 +787,7 @@ describe('ChatEngine', () => {
       const last = messages[messages.length - 1];
       expect(last.content).toContain('PV-000123');
       // …and it was NOT replaced by a fabrication correction
-      expect(String(last.content)).not.toContain('تنبيه نظام');
+      expect(String(last.content)).not.toContain('[System guard');
       expect(mocks.executeToolCall).toHaveBeenCalledTimes(1);
     });
 
@@ -824,7 +828,7 @@ describe('ChatEngine', () => {
       const messages = useAiStore.getState().messages;
       const last = messages[messages.length - 1];
       expect(last.content).toContain('شركة الأمل');
-      expect(String(last.content)).not.toContain('تنبيه نظام');
+      expect(String(last.content)).not.toContain('[System guard');
       expect(mocks.executeToolCall).toHaveBeenCalledTimes(1);
     });
 
@@ -946,7 +950,10 @@ describe('ChatEngine', () => {
 
     const secondPayload = mocks.complete.mock.calls[1][0];
     expect(secondPayload.messages).toHaveLength(2);
-    expect(secondPayload.messages[1]).toEqual({ role: 'user', content: 'الثانية' });
+    expect(secondPayload.messages[1]).toEqual({
+      role: 'user',
+      content: expect.stringContaining('الثانية'),
+    });
     expect(useAiStore.getState().messages).toHaveLength(2);
   });
 
@@ -1169,8 +1176,8 @@ describe('ChatEngine', () => {
     const history = (getChatEngine() as unknown as { history: Array<{ role: string; tool_call_id?: string; content?: string }> }).history;
     const nudged = history.find((m) => m.role === 'tool' && m.tool_call_id === 'r2');
     expect(nudged).toBeDefined();
-    expect(String(nudged!.content)).toContain('كررت نفس الاستدعاء');
-    expect(String(nudged!.content)).toContain('أتريد إنشاءه؟');
+    expect(String(nudged!.content)).toContain('DUPLICATE_READ_REPLAY');
+    expect(String(nudged!.content)).toContain('Move to the next execution step');
   });
 
   it('re-executes a repeated read after a successful write changed the data', async () => {
@@ -1220,6 +1227,6 @@ describe('ChatEngine', () => {
     const history = (getChatEngine() as unknown as { history: Array<{ role: string; tool_call_id?: string; content?: string }> }).history;
     const second = history.find((m) => m.role === 'tool' && m.tool_call_id === 'r2');
     expect(second).toBeDefined();
-    expect(String(second!.content)).not.toContain('كررت نفس الاستدعاء');
+    expect(String(second!.content)).not.toContain('DUPLICATE_READ_REPLAY');
   });
 });

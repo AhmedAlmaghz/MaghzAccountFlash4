@@ -13,6 +13,8 @@ import { regionalFluencySkill } from './regionalFluency';
 import { themeDesignerSkill } from './themeDesigner';
 import { analyticsViewsExpertSkill } from './analyticsViewsExpert';
 import { reportVisualizationSkill } from './reportVisualization';
+import { documentLifecycleWorkflowsSkill } from './documentLifecycleWorkflows';
+import { batchWorkflowsSkill } from './batchWorkflows';
 
 /**
  * All built-in skills. Import this module once (side effect) before the chat
@@ -41,6 +43,8 @@ export function ensureSkillsRegistered(): void {
     themeDesignerSkill,
     analyticsViewsExpertSkill,
     reportVisualizationSkill,
+    documentLifecycleWorkflowsSkill,
+    batchWorkflowsSkill,
   ]);
   registered = true;
 }

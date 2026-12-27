@@ -227,6 +227,13 @@ export interface ToolContext {
    * worker from the persisted batch intent — never model-controlled.
    */
   postRequested?: boolean;
+  /**
+   * Target user-facing reply language for the current turn (ISO 639-1 code,
+   * e.g. 'ar' | 'en' | 'fr' | 'es'). Resolved deterministically by
+   * languagePolicy from the user's message with UI-language fallback; used
+   * for localized deterministic harness notices — never model-controlled.
+   */
+  responseLanguage?: string;
 }
 
 /**
@@ -248,7 +255,15 @@ export function isWriteDanger(level: ToolDangerLevel | undefined): boolean {
 export interface ToolDefinition {
   /** Unique tool name sent to the LLM, e.g. 'sales.get_invoices'. */
   name: string;
-  /** Arabic description sent to the LLM (the app is Arabic-first). */
+  /**
+   * Optional canonical English description for the LLM wire schema.
+   * When omitted, `toLlmTools` uses the central English description overlay
+   * (`toolDescriptionsEn.ts`); `descriptionAr` remains the Arabic admin/audit text.
+   */
+  descriptionEn?: string;
+  /** Optional short English label (display / discovery). */
+  labelEn?: string;
+  /** Arabic description (admin UI, cards, audit and contract gates). */
   descriptionAr: string;
   /** Short Arabic label shown in the UI when the tool runs. */
   labelAr: string;

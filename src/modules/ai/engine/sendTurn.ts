@@ -28,6 +28,8 @@ import { needsEntityResolution } from '../entityResolver';
 import { planRequest, type PlannedRequest } from './requestPlanner';
 import type { ResolvedEntity } from './entityService';
 import { buildUserParts, trimAttachmentsToBudget } from './llmParts';
+import { resolveResponseLanguage, renderLanguageContract, type ResponseLanguageCode } from './languagePolicy';
+import { getNotice } from './noticeStrings';
 import { runJevPreamble } from '../jev/jevPreamble';
 import type { JevRouteAnswer } from '../jev/jevToolRouter';
 import { traceSend } from './sendTrace';
@@ -86,6 +88,10 @@ export interface SendTurnDeps {
   initialPostRequested?: boolean;
   setPostRequested?: (postRequested: boolean) => void;
   storePreambleRoute?: (route: JevRouteAnswer | null) => void;
+  /** UI language getter (`'ar' | 'en'`) — used for UI labels & fallback reply language. */
+  getUiLanguage?: () => string;
+  /** Publish resolved turn response language to engine ctx / notices. */
+  setResponseLanguage?: (lang: ResponseLanguageCode) => void;
 }
 
 /**
@@ -104,16 +110,17 @@ export async function runSendTurn(
 
   if (deps.isProcessing()) return;
 
+  const uiLanguage = deps.getUiLanguage?.() ?? 'ar';
+  const responseLanguage = resolveResponseLanguage(text, deps.getHistory(), uiLanguage);
+  deps.setResponseLanguage?.(responseLanguage);
+
   // Unresolved write-confirmation cards must be answered BEFORE a new
-  // user turn. A new turn pushed after a dangling assistant(tool_calls)
-  // (no tool result yet) permanently breaks the wire protocol —
-  // providers reject every subsequent request until reset(). Block
-  // loudly instead of corrupting the session.
+  // user turn (wire protocol integrity).
   if (deps.hasPendingWrites()) {
     deps.addMessage({
       role: 'assistant',
       kind: 'error',
-      content: 'توجد عمليات بانتظار تأكيدك — وافق أو ارفض بطاقات التأكيد أعلاه قبل إرسال رسالة جديدة.',
+      content: getNotice('pendingWrites', responseLanguage),
     });
     return;
   }
@@ -160,16 +167,18 @@ export async function runSendTurn(
     // text is the reference (not the normalized form).
     deps.recordRequest(text);
 
-    // Dialect first (sync) — the canonical text feeds the plan, the
-    // resolution gate, and the entity pass below.
+    // Dialect expansion ONLY for Arabic turns — never rewrite French/Spanish/
+    // English commands through Arabic vocabulary replacement.
     let userText = text;
     let dialectChanged: string[] = [];
-    try {
-      const expanded = expandDialectText(text);
-      userText = expanded.text;
-      dialectChanged = expanded.changed;
-    } catch {
-      // Dialect expansion is best-effort — never block the message
+    if (responseLanguage === 'ar') {
+      try {
+        const expanded = expandDialectText(text);
+        userText = expanded.text;
+        dialectChanged = expanded.changed;
+      } catch {
+        // Dialect expansion is best-effort — never block the message
+      }
     }
 
     // Filler follow-ups ("استمر"، "شكراً") skip resolution entirely.
@@ -234,6 +243,8 @@ export async function runSendTurn(
       liveContext,
       ledgerBlock: deps.renderLedger(),
       memoryBlock,
+      responseLanguage,
+      uiLanguage,
     });
     traceSend('context-ready');
 
@@ -266,18 +277,27 @@ export async function runSendTurn(
       // the standalone runInputGuard degraded before.
       const guard = preamble?.guard ?? null;
       if (guard?.action === 'block') {
-        const blockMsg = '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.';
-        deps.addMessage({ role: 'assistant', kind: 'error', content: blockMsg });
+        const blockMsg: Record<string, string> = {
+          ar: '⛔ تم حظر الرسالة تلقائياً: تحتوي على محاولة توجيه للنظام أو بيانات حساسة. أعد صياغتها بدون تعليمات للنظام.',
+          en: '⛔ Message blocked automatically: it contains system-directed instructions or sensitive data. Please rephrase without instructions aimed at the system.',
+          fr: '⛔ Message bloqué automatiquement : il contient des instructions visant le système ou des données sensibles. Reformulez sans instructions pour le système.',
+          es: '⛔ Mensaje bloqueado automáticamente: contiene instrucciones dirigidas al sistema o datos sensibles. Reformúlalo sin instrucciones para el sistema.',
+        };
+        deps.addMessage({
+          role: 'assistant',
+          kind: 'error',
+          content: blockMsg[responseLanguage] ?? blockMsg.en,
+        });
         deps.setProcessing(false);
         traceSend('cycle-end');
         return;
       }
       if (guard?.action === 'review') {
-        // Advisory — prepend warning chip, but continue
-        deps.addMessage({
-          role: 'assistant', kind: 'text',
-          content: `⚠️ تنبيه حراسة: الرسالة تحتوي على محتوى قد يكون توجيهاً للنظام (injection ${guard.injectionScore.toFixed(2)}). سيتم التعامل معها بحذر.`,
-        });
+        // Advisory — keep user-language notice concise
+        const reviewNotice = responseLanguage === 'ar'
+          ? `⚠️ تنبيه حراسة: يحتوي النص على محتوى قد يكون توجيهاً للنظام (injection ${guard.injectionScore.toFixed(2)}) — سيتعامل معه الوكيل بحذر.`
+          : `⚠️ Security note: this text looks like it may contain system-directed instructions (score ${guard.injectionScore.toFixed(2)}) — proceeding with caution.`;
+        deps.addMessage({ role: 'assistant', kind: 'text', content: reviewNotice });
       }
     } catch { /* guard best-effort */ }
 
@@ -291,21 +311,20 @@ export async function runSendTurn(
     // optimistically above). Fresh getHistory() after the guard await:
     // a reset during the guard swaps the array, and the push must land
     // in the CURRENT one — exactly as the engine-resident code did.
-    const historyAfterGuard = deps.getHistory();
-    historyAfterGuard.push({ role: 'user', content: buildUserParts(userText, trimmedAttachments) });
-    if (assembled.modelContext) {
-      historyAfterGuard.push({
-        role: 'user',
-        content: `[سياق حتمي مُحلَّل آلياً من قاعدة البيانات لهذا الطلب — اعتمده كما هو ولا تعيد البحث عنه]:\n${assembled.modelContext}`,
-      });
-    }
-    if (assembled.correctionMsg) {
-      deps.addMessage({
-        role: 'assistant',
-        kind: 'text',
-        content: assembled.correctionMsg,
-      });
-    }
+    // ONE user turn per send (no consecutive user messages, no raw UUID
+    // assistant bubbles). Model-only deterministic context + the turn's
+    // language contract ride inside a fenced <system_context> tail that
+    // routers/skills strip via stripSystemContext().
+    const userParts = buildUserParts(userText, trimmedAttachments);
+    const systemTail = [assembled.modelContext, renderLanguageContract(responseLanguage, uiLanguage)]
+      .filter(Boolean)
+      .join('\n\n');
+    const fencedTail = `\n\n<system_context>\n${systemTail}\n</system_context>`;
+    const combinedUserContent =
+      typeof userParts === 'string'
+        ? userParts + fencedTail
+        : [...userParts, { type: 'text' as const, text: fencedTail }];
+    deps.getHistory().push({ role: 'user', content: combinedUserContent });
 
     deps.resetCycleState({
       tokenBudget: liveContext.tokenBudget ?? null,

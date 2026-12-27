@@ -26,6 +26,8 @@ import { crmApi } from '@/modules/crm/api';
 import type { ToolContext } from '../types';
 import { aiApi } from '../api/index';
 import { summarizeBatchPlan } from './batchQueue';
+import { getCachedEntityMatch } from '../entityResolver';
+import type { EntityType } from '../entityResolver';
 
 /** Display label for an id, or null when it cannot be resolved. */
 type IdResolver = (id: string, ctx: ToolContext) => Promise<string | null>;
@@ -75,39 +77,70 @@ async function cachedResolve(
   return label;
 }
 
+/** Short-circuit via the shared entity cache (covers entities beyond page 1). */
+function cachedLabel(type: EntityType, id: string, companyId: string, prefix: string, withCode = false): string | null {
+  const m = getCachedEntityMatch(companyId, type, id);
+  if (!m) return null;
+  return `${prefix}: ${m.name}${withCode && m.code ? ` (${m.code})` : ''}`;
+}
+
 /** Per-entity resolvers — every one returns a HUMAN label, never an id. */
 const RESOLVERS: Record<string, IdResolver> = {
   customerId: async (id, ctx) => cachedResolve(ctx.companyId, 'customer', id, async () => {
+    const cached = cachedLabel('customer', id, ctx.companyId, 'عميل');
+    if (cached) return cached;
     const res = await salesApi.getCustomersPaginated(ctx.companyId, 1, 200);
     if (!res.success || !res.data) return null;
     const c = res.data.items.find((x) => x.id === id);
     return c ? `عميل: ${c.name}` : null;
   }),
   supplierId: async (id, ctx) => cachedResolve(ctx.companyId, 'supplier', id, async () => {
+    const cached = cachedLabel('supplier', id, ctx.companyId, 'مورد');
+    if (cached) return cached;
     const res = await purchasesApi.getSuppliersPaginated(ctx.companyId, 1, 200);
     if (!res.success || !res.data) return null;
     const s = res.data.items.find((x) => x.id === id);
     return s ? `مورد: ${s.name}` : null;
   }),
   employeeId: async (id, ctx) => cachedResolve(ctx.companyId, 'employee', id, async () => {
+    const cached = cachedLabel('employee', id, ctx.companyId, 'موظف');
+    if (cached) return cached;
     const res = await hrApi.getEmployeeById(id, ctx.companyId);
     return res.success && res.data ? `موظف: ${res.data.fullName}` : null;
   }),
   leadId: async (id, ctx) => cachedResolve(ctx.companyId, 'lead', id, async () => {
+    const cached = cachedLabel('lead', id, ctx.companyId, 'عميل محتمل');
+    if (cached) return cached;
     const res = await crmApi.getLeadById(id, ctx.companyId);
     return res.success && res.data ? `عميل محتمل: ${res.data.name}` : null;
   }),
   opportunityId: async (id, ctx) => cachedResolve(ctx.companyId, 'opportunity', id, async () => {
+    const cached = cachedLabel('opportunity', id, ctx.companyId, 'فرصة');
+    if (cached) return cached;
     const res = await crmApi.getOpportunitiesPaginated(ctx.companyId, 1, 200);
     if (!res.success || !res.data) return null;
     const o = res.data.items.find((x) => x.id === id);
     return o ? `فرصة: ${o.name}` : null;
   }),
   productId: async (id, ctx) => cachedResolve(ctx.companyId, 'product', id, async () => {
+    const cached = cachedLabel('product', id, ctx.companyId, 'منتج', true);
+    if (cached) return cached;
     const res = await inventoryApi.getProductsPaginated(ctx.companyId, 1, 200);
     if (!res.success || !res.data) return null;
     const p = res.data.items.find((x) => x.id === id);
     return p ? `${p.nameAr}${p.code ? ` (${p.code})` : ''}` : null;
+  }),
+  accountId: async (id, ctx) => {
+    const cached = cachedLabel('account', id, ctx.companyId, 'حساب');
+    if (cached) return cached;
+    return null;
+  },
+  warehouseId: async (id, ctx) => cachedResolve(ctx.companyId, 'warehouse', id, async () => {
+    const cached = cachedLabel('warehouse', id, ctx.companyId, 'مستودع');
+    if (cached) return cached;
+    const res = await inventoryApi.getWarehouses(ctx.companyId);
+    const w = res.success && res.data ? res.data.find((x) => x.id === id) : null;
+    return w ? `مستودع: ${w.name}` : null;
   }),
 };
 
@@ -133,6 +166,7 @@ async function resolveUnitRow(unitRowId: string, productId: string | undefined, 
 /** Fields whose values are UUID ids to resolve (per tool arg name). */
 const ID_FIELDS = new Set([
   'customerId', 'supplierId', 'employeeId', 'leadId', 'opportunityId', 'productId',
+  'accountId', 'expenseAccountId', 'warehouseId',
 ]);
 
 /**
@@ -153,7 +187,7 @@ export async function resolveArgsForCard(
     const id = typeof value === 'string' && value.trim() ? value.trim() : '';
     if (!id || seen.has(`${key}:${id}`)) continue;
     seen.add(`${key}:${id}`);
-    const resolver = RESOLVERS[key];
+    const resolver = key === 'expenseAccountId' ? RESOLVERS.accountId : RESOLVERS[key];
     if (!resolver) continue;
     jobs.push(
       resolver(id, ctx).then((label) => {

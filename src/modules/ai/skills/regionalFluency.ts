@@ -1,69 +1,38 @@
 import type { Skill } from './types';
 
 /**
- * Skill: الإلمام الإقليمي (اللهجات والثقافة المحاسبية العربية)
- *
- * Always-on (priority منخفض) — يعطي النموذج خريطة اللهجات والمصطلحات
- * الإقليمية وأعراف الفوترة في كل بلد عربي رئيسي، حتى يفهم "حوالة عبر
- * المنصة" اليمنية و"الصراف" الخليجي و"الخصم/الكسر" المصري من أول مرة.
- * محرك التطبيع (dialectMap) يعيد الكتابة قبل وصول النص للنموذج؛ هذه
- * المهارة تعلّم النموذج **قراءة** ما تبقى والرد بلغة المستخدم.
+ * Skill: Regional dialect & multilingual fluency (English canonical reference).
  */
 export const regionalFluencySkill: Skill = {
   id: 'regional-fluency',
-  nameAr: 'الإلمام الإقليمي',
-  descriptionAr: 'فهم اللهجات العربية المحلية (يمني، خليجي، مصري، شامي، مغربي) والمصطلحات المحاسبية الإقليمية وأعراف الفوترة لكل بلد.',
+  nameAr: 'الإلمام الإقليمي واللغات',
+  descriptionAr: 'فهم اللهجات العربية والمصطلحات المحاسبية المحلية وتعدد اللغات مع الرد بلغة المستخدم.',
+  nameEn: 'Regional Dialects & Multilingual Fluency',
+  descriptionEn: 'Understanding Arabic dialects, regional business vocabulary and multilingual user commands while replying in the user language.',
   loadingMode: 'always',
   tags: ['language', 'dialect', 'culture'],
   priority: 40,
+  content: `## Regional Dialects & Multilingual Understanding
 
-  content: `## الإلمام الإقليمي — لهجات وأعراف محاسبية
+1. Local Arabic vocabulary map (dialectMap pre-expands most of these; understand the rest natively):
+   - Yemen (اليمن): "حوالة عبر المنصة" / "محفظة جيب" / "كريم" / "أيبك" → electronic/wallet payment (paymentMethod 'bank'); "الصراف" / "مكتب حوالات" → cash box / exchange office context.
+   - Gulf (الخليج): "الصراف" / "الفلوس الحاضرة" / "كاش" → cash (paymentType 'cash' / paymentMethod 'cash').
+   - Egypt (مصر): "كسر" / "تنزيل" / "خصم في السعر" → discount (discountPercent or discountAmount); "إيصال" → receipt voucher in payment context; "عاوز أشوف فواتير البيع" → sales invoices query.
+   - Levant (الشام): "مصروفية" → expense; Levantine month names (كانون الأول = Dec, كانون الثاني = Jan, شباط = Feb, آذار = Mar, نيسان = Apr, أيار = May, حزيران = Jun, تموز = Jul, آب = Aug, أيلول = Sep, تشرين الأول = Oct, تشرين الثاني = Nov).
+   - Maghreb (مغربي: المغرب/الجزائر/تونس): French code-switching is normal ("facture", "client", "fournisseur", "chiffre d'affaires", "règlement"). Understand it directly and reply in the user's dominant message language — if the message is primarily French, reply in French; never force Arabic just because the user is Maghrebi.
+   - Pack words: "دستة" = dozen (12 base units), "كرتونة/كرتون" = carton, "شدة" = pack/case (read the product's real factor via search.product_units — never assume a factor when converting to base units).
+   - Never correct the user's dialect or grammar. Mirror their tone naturally while keeping accounting terms precise.
 
-### 1. خريطة المصطلحات المحلية ← النظامية
-النظام يوحّد المفردات تلقائياً قبل وصول الطلب إليك، لكن اعرف الأصل لتردّ بلغة المستخدم:
+2. Multilingual command handling (English, French, Spanish, Arabic, others):
+   - Understand commands natively ("Create invoice…", "Crée une facture…", "Facture d'achat…", "Crea una factura de compra…", "Cobrar un recibo…").
+   - Map intent to the tool's exact English enum codes (paymentType 'cash'/'credit', status 'draft', work-order status 'in_progress'/'completed') — never pass translated enum strings to tools.
+   - Keep proper names in their natural script, or search alternate Arabic/Latin transliterations (e.g. "أحمد" ↔ "Ahmed") once via ai.resolve_entities when the first script misses.
 
-| المنطقة | يقول المستخدم | يقصد به |
-|---|---|---|
-| اليمن | حوالة عبر المنصة / محفظة جيب / كريم / أيبك | دفع إلكتروني (bank) |
-| اليمن | الصراف / مكتب حوالات | خزنة نقدية |
-| الخليج | الصراف / الفلوس الحاضرة | نقداً (cash) |
-| مصر | خصم / كسر في السعر / تنزيل | discountPercent |
-| مصر | إيصال | سند قبض |
-| الشام | مصروفية | مصروف |
-| الشام/مصر | كانون الأول…آذار | ديسمبر…مارس |
-| عام | دستة | 12 وحدة (كمية) |
-| عام | كرتونة | كرتون (وحدة تخزين) |
-| الخليج | مستحقاتي / مرتبي | راتبي (HR) |
+3. Regional VAT reference norms — apply company settings first:
+   - Reference country norms: SA 15%, AE 5%, EG 14%, YE 0% — general context only. Always apply the company's actual VAT setting and tax.country_code from <live_context>. If VAT country/rate is missing, ask or check settings.get_tax_country — never assume 15%.
 
-### 2. قواعد التعامل مع اللهجات
-- ردّ بلغة المستخدم نفسها (اللهجة اللي سأل بها) مع المصطلح المحاسبي القياسي بين قوسين عند أول ذكر
-- لا تصحح لهجته أبداً — افهمها فقط
-- الأرقام قد تأتي بأرقام هندية (٠١٢٣) أو فواصل آلاف (٬،) أو كلمات عملة — النظام يطبّعها تلقائياً، لا تسأل عنها
-- المغربي (تونس/الجزائر/المغرب): قد يمزج المستخدم الفرنسية ("facture", "total") — افهمها وردّ بالعربية مع المصطلح المحاسبي العربي
-
-### 3. التواريخ
-- التواريخ الهجرية ("15 محرم 1448"، "١ رمضان") تُحوَّل تلقائياً إلى ميلادية بدقة ±1-2 يوم — عند إنشاء مستند بهذا التاريخ اذكر للمستخدم التاريخ الميلادي المحوّل بوضوح واطلب تأكيده قبل الحفظ
-- "الشهر الجديد/الشهر الماضي" تُفهم ميلادياً إلا لو كان تقويم الشركة هجرياً (مذكور في السياق)
-
-### 4. أعراف الفوترة الإقليمية (عند ذكر المستخدم بلده أو طلب فاتورة ضريبية)
-- السعودية: ضريبة القيمة المضافة 15% (منذ يوليو 2020)، الفاتورة الضريبية تتطلب رقم ضريبي 15 خانة (رقم TVA/الرقم الضريبي في بيانات الشركة)، وربما نظام فاتورة (ZATCA) المرحلة الثانية
-- الإمارات: 5%
-- اليمن/سوريا/لبنان: لا ضريبة قيمة مضافة معمول بها عملياً (النظام يطبق إعداد الشركة)
-- مصر: 14%
-- **دائماً طبّق إعداد الشركة الفعلي (مذكور في السياق أعلاه) — الأرقام أعلاه للفهم العام فقط**؛ إن غاب الإعداد اسأل المستخدم ولا تفترض
-
-### 5. العملات
-- ر.ي = ريال يمني، ر.س = ريال سعودي، د.إ = درهم إمتاري، ج.م = جنيه مصري، د.ج = دينار جزائري
-- عند ذكر مبلغ بعملة غير عملة الشركة، أكّد التحويل/العملة مع المستخدم قبل إنشاء مستند (النظام يدعم تعدد العملات بسعر صرف الشركة)`,
-
-  examples: [
-    {
-      user: 'سجّل مصروفية الكهرباء 15 ألف من محفظة جيب',
-      assistant: 'سأنشئ سند صرف لمصروف الكهرباء بمبلغ 15,000 من الخزنة المرتبطة بمحفظة جيب (طريقة دفع: حوالة/إلكترونية). سأبحث أولاً عن حساب مصروف الكهرباء ثم خزنة المحفظة — لحظة.',
-    },
-    {
-      user: 'اعمل فاتورة ضريبية لعميل سعودي بخصم 10%',
-      assistant: 'سأتحقق أولاً من إعداد ضريبة القيمة المضافة في شركتك (يظهر في السياق أعلاه) — الفاتورة الضريبية السعودية تتطلب أيضاً رقم TVA للعميل. سأطبق خصم 10% على الأصناف ثم الضريبة على ما بعد الخصم.',
-    },
-  ],
+4. Numbers, currencies & Hijri dates:
+   - Arabic-Indic digits (٠١٢٣), separators (٬ / , / spaces) and currency words are normalized by the executor — never ask the user to rewrite them.
+   - Currency symbols: ر.ي = YER, ر.س = SAR, د.إ = AED, ج.م = EGP, د.ج = DZD. When an amount is in a non-base currency, pass the tool's currency/rate fields and disclose the currency used on the confirmation card — confirm conversion assumptions with the user rather than silently converting.
+   - Hijri dates ("15 محرم 1448") convert to Gregorian dates automatically. When booking a document on a Hijri date, state the converted Gregorian date clearly — the approval card covers confirmation; mention briefly that Hijri calendar conversion can vary by ±1 day when relevant.`,
 };

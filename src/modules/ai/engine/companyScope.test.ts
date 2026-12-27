@@ -118,7 +118,10 @@ describe('ensureCompanyScope — tenant switch guard', () => {
     const secondMessages = mocks.complete.mock.calls[1][0].messages;
     const userTurns = secondMessages.filter((m: { role: string }) => m.role === 'user');
     expect(userTurns).toHaveLength(1);
-    expect(userTurns[0].content).toBe('مرحبا');
+    // The user turn carries a model-only <system_context> tail; the user's own
+    // text stays first and company A's turn is absent.
+    expect(String(userTurns[0].content).startsWith('مرحبا')).toBe(true);
+    expect(String(userTurns[0].content)).not.toContain('أهلاً');
   });
 
   it('P1: switching companies detaches the persisted sessionId (no cross-tenant save)', () => {

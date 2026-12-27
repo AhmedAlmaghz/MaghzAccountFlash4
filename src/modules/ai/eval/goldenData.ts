@@ -40,11 +40,21 @@ export const PLANNER_CASES: PlannerCase[] = [
   { id: 'employee-create', text: 'أضف موظف جديد اسمه عمر', intent: 'hr.employee', writeTool: 'hr.create_employee' },
   { id: 'product-create', text: 'أضف منتج جديد اسمه عصير مانجو', intent: 'inventory.product', writeTool: 'inventory.create_product' },
   { id: 'pos-sale', text: 'سجل بيع في الكاشير بمبلغ 250', intent: 'pos.sale', writeTool: 'pos.checkout_sale' },
-  { id: 'question-not-write', text: 'ما رصيد العميل محمد؟', intent: 'generic', writeTool: null },
+  { id: 'question-not-write', text: 'ما رصيد العميل محمد؟', intent: 'report.read', writeTool: null, plan: 'report-read' },
   { id: 'tax-period', text: 'إقفال السنة المالية 2025', intent: 'tax.period', fiscalYear: 2025 },
   { id: 'arabic-indic-digits', text: 'سجل فاتورة بيع لزبون علي بـ ١٠ كراتين بسعر ٣٠٠', intent: 'sales.invoice', lines: [{ q: 10, p: 300 }] },
   { id: 'hamza-variants', text: 'أنشئ أمر تشغيل 50 علبة', intent: 'manufacturing.work_order' },
   { id: 'settings-manage', text: 'أنشئ صندوق جديد', intent: 'settings.manage', writeTool: null },
+  // ── Multilingual golden cases (English, French, Spanish) ──
+  { id: 'sales-en-cash', text: 'Create a cash sales invoice for customer Ali: 3 boxes at 200 each', intent: 'sales.invoice', writeTool: 'sales.create_invoice', paymentType: 'cash', lines: [{ q: 3, p: 200 }] },
+  { id: 'sales-fr-decimal', text: 'Crée une facture de vente pour le client Ahmed 12 cartons à 12,50 € en espèces', intent: 'sales.invoice', writeTool: 'sales.create_invoice', paymentType: 'cash', lines: [{ q: 12, p: 12.5 }] },
+  { id: 'sales-es-cash', text: 'Crea una factura de venta para el cliente Carlos Pérez 8 cajas a 250 en efectivo', intent: 'sales.invoice', writeTool: 'sales.create_invoice', paymentType: 'cash' },
+  { id: 'purchases-fr', text: 'Facture d’achat du fournisseur Société Lumière 20 unités à 100', intent: 'purchases.invoice', writeTool: 'purchases.create_invoice' },
+  { id: 'payment-en', text: 'Pay the supplier Al-Masri 3000 via bank transfer', intent: 'accounting.payment', writeTool: 'accounting.create_payment_voucher' },
+  { id: 'receipt-es', text: 'Cobrar un recibo del cliente Ahmed por 800', intent: 'accounting.receipt', writeTool: 'accounting.create_receipt_voucher' },
+  { id: 'journal-en', text: 'Debit 1000 Cash account, credit 1000 Sales account', intent: 'accounting.journal', writeTool: 'accounting.create_journal_entry' },
+  { id: 'report-en-compare', text: 'What were our sales this month? Compare with last month', intent: 'report.read', writeTool: null, plan: 'report-read' },
+  { id: 'report-es-last-month', text: '¿Cuánto vendimos el mes pasado?', intent: 'report.read', writeTool: null, plan: 'report-read' },
 ];
 
 export interface RouterCase {
@@ -79,6 +89,14 @@ export const ROUTER_CASES: RouterCase[] = [
   { id: 'analytics-adhoc', text: 'حلل المبيعات حسب المستخدم في الربع الأخير', expectTool: 'analytics.query' },
   // Analysis vocabulary must also keep the explorer in view next to reports.
   { id: 'analytics-alongside-reports', text: 'أعطي تحليل مفصل للمبيعات حسب المنتج', expectPrefix: 'analytics.' },
+  // Multilingual router cases (ensure multilingual phrases route real tools, not generic core only).
+  { id: 'router-en-sales', text: 'Show customer sales invoices this month', expectTool: 'sales.get_invoices' },
+  { id: 'router-en-purchases', text: 'Create a purchase invoice from supplier Al-Amin', expectTool: 'purchases.create_invoice' },
+  { id: 'router-fr-purchases', text: 'Crée une facture d’achat fournisseur', expectTool: 'purchases.create_invoice' },
+  { id: 'router-fr-purchases-prefix', text: 'Facture d’achat du fournisseur Lumière', expectPrefix: 'purchases.' },
+  { id: 'router-es-invoice', text: 'Crea una factura de compra del proveedor', expectTool: 'purchases.create_invoice' },
+  { id: 'router-en-payment', text: 'Pay the supplier via a payment voucher', expectTool: 'accounting.create_payment_voucher' },
+  { id: 'router-fr-tax', text: 'Afficher la déclaration de TVA et le tax period', expectPrefix: 'tax.' },
 ];
 
 export interface EntityCase {
@@ -116,4 +134,9 @@ export const CLAIMS_CASES: ClaimsCase[] = [
   { id: 'global-en', text: 'All tasks are completed now', global: true },
   { id: 'scoped-read', text: 'انتهيت من البحث عن العملاء', global: false },
   { id: 'report-existing', text: 'ما هي حالة أمر التشغيل WO-0003؟', business: false },
+  { id: 'fr-claim-doc', text: "J'ai créé la facture INV-1042 avec succès", business: true },
+  { id: 'fr-question', text: 'Avez-vous créé la facture INV-1042 ?', business: false },
+  { id: 'es-claim-doc', text: 'He creado la factura INV-2044 correctamente', business: true },
+  { id: 'es-question', text: '¿Creé la factura INV-2044?', business: false },
+  { id: 'es-global', text: 'Todas las tareas están completadas', global: true },
 ];

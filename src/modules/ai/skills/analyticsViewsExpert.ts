@@ -1,61 +1,54 @@
 import type { Skill } from './types';
 
 /**
- * Skill: خبير المناظر التحليلية (analytics.*)
- * يُحمَّل عند الاستعلامات التحليلية الحرة «حسب كذا» ويعلّم النموذج اكتشاف
- * المنظر ووصفه ثم الاستعلام منه بالمواصفة المُقيدة — دون SQL حر أبداً.
+ * Skill: Analytics views expert (analytics.*) — English canonical reference.
  */
 export const analyticsViewsExpertSkill: Skill = {
   id: 'analytics-views-expert',
   nameAr: 'خبير المناظر التحليلية',
-  descriptionAr: 'اكتشاف مناظر قاعدة البيانات (66 منظراً) ووصف أعمدتها والاستعلام منها بتجميعات وفلاتر آمنة لأي سؤال تحليلي حر.',
+  descriptionAr: 'اكتشاف مناظر قاعدة البيانات ووصف أعمدتها والاستعلام منها بتجميعات وفلاتر آمنة لأي سؤال تحليلي حر.',
+  nameEn: 'Analytics Views & Constrained Queries',
+  descriptionEn: 'Discover analytics views, inspect their columns, and run safe grouped/aggregated queries without raw SQL.',
   loadingMode: 'trigger',
   triggers: [
     'منظر', 'مناظر', 'استكشف', 'مستكشف', 'حلّل حسب', 'حلل حسب', 'اعرض حسب',
     'حسب العميل', 'حسب المورد', 'حسب الصنف', 'حسب الحساب', 'حسب الشهر', 'حسب الفرع',
     'أعمار الديون', 'كشف حساب جار', 'استعلام محفوظ',
     'analytics', 'explorer', 'group by', 'breakdown',
+    'by customer', 'by product', 'by month', 'by branch', 'by supplier', 'aging',
+    'par client', 'par produit', 'par mois', 'répartition', 'repartition',
+    'por cliente', 'por producto', 'por mes', 'desglose',
   ],
   tags: ['reporting', 'analysis'],
   priority: 88,
   appliesWithTools: (tools) => tools.some((t) => t.name.startsWith('analytics.')),
-  content: `## قواعد المناظر التحليلية (analytics.*)
+  content: `## Analytics Views Rules (analytics.* — NO raw SQL ever)
 
-### سير العمل الإلزامي لأي سؤال تحليلي حر
-1. \`analytics.list_views\` (اختيارياً بـ domain) لاكتشاف المنظر المناسب — لا تخمّن الاسم.
-2. \`analytics.describe_view\` لأسماء الأعمدة وأدوارها قبل الاستعلام — **لا تخترع أعمدة**.
-3. \`analytics.query\` بالمواصفة: \`view\` + (أعمدة عرض \`columns\` **أو** \`groupBy\`+ \`measures\`) + \`filters\` + فترة \`fromDate/toDate\` + \`limit\` (افتراضي 50، أقصى 200).
+1. Mandatory discovery workflow for ad-hoc questions:
+   1) analytics.list_views (optionally filtered by domain) to find the right view — never guess a view name when unsure.
+   2) analytics.describe_view for exact column names, types and roles BEFORE querying an unfamiliar view — NEVER invent column names or filter keys.
+   3) analytics.query with spec: view + (display columns OR groupBy + measures) + filters + fromDate/toDate + limit (default 50, max 200). Prefer minimal needed columns to save tokens.
 
-### خريطة سريعة للمناظر
-| السؤال | المنظر |
-|---|---|
-| فواتير المبيعات/المشتريات بتفاصيلها وحالة الدفع والاستحقاق | \`v_sales_invoices_full\` / \`v_purchase_invoices_full\` |
-| بنود فواتير المبيعات وربحيتها | \`v_sales_invoice_lines_full\` (gross_profit_line, margin_pct) |
-| «حسب العميل/المورد/الصنف/الشهر» | منظر التفاصيل + groupBy، أو الجاهزة: \`v_monthly_sales_summary\`, \`v_monthly_sales_by_product\`, \`v_product_performance\` |
-| كشف حساب طرف برصيد جارٍ | \`v_customer_ledger\` / \`v_supplier_ledger\` |
-| أعمار الذمم | \`v_ar_aging\` / \`v_ap_aging\` (سلال 0-30.../+180) |
-| حركة حساب/ميزان فترة | \`v_account_monthly_movements\`, \`v_account_ledger\`, \`v_monthly_financial_summary\` |
-| كل المستندات بأنواعها | \`v_business_documents\` (doc_type + channel) |
-| دفتر صنف/حركة مخزون | \`v_product_ledger\`, \`v_stock_movements_full\` |
-| ضريبة VAT | \`v_vat_operations\` (صافي شهري بالأساسي) |
-| رواتب/موظفون | \`v_payroll_lines_full\`, \`v_employees_full\` (صلاحية hr) |
+2. Quick view map (verify columns via describe_view on unfamiliar fields):
+   | Question | View |
+   |---|---|
+   | Sales / purchase invoices with payment & due status | v_sales_invoices_full / v_purchase_invoices_full |
+   | Invoice line items & profitability | v_sales_invoice_lines_full (gross_profit_line, margin_pct — confirm via describe_view) |
+   | "By customer / supplier / item / month" | detail view + groupBy, or ready views v_monthly_sales_summary, v_monthly_sales_by_product, v_product_performance |
+   | Party statement with running balance | v_customer_ledger / v_supplier_ledger |
+   | Receivables / payables aging buckets | v_ar_aging / v_ap_aging |
+   | Account monthly movement / ledger | v_account_monthly_movements, v_account_ledger, v_monthly_financial_summary |
+   | All business documents | v_business_documents (doc_type + channel) |
+   | Item ledger / stock movement | v_product_ledger, v_stock_movements_full |
+   | VAT operations | v_vat_operations |
+   | Payroll / employees (requires HR permission) | v_payroll_lines_full, v_employees_full |
 
-### قواعد المبالغ والحالة (حرجة)
-- **العملة الأساسية أولاً**: عند أي إجمالي اذكر العملة؛ المجمل عبر عملات مختلطة بلا تحويل خطأ. أعمدة \`base_*\` معادل أساسي جاهز.
-- المناظر المجمّعة (operational) محسوبة من **المرحّل فقط** فتقارن بها بأمان؛ مناظر التفاصيل تشمل المسودات موسومة is_draft.
-- **المحذوف والملغي مخفيان افتراضياً** في كل استعلام. لا تمرّر includeDeleted إلا إذا طلب المستخدم «المحذوف» صراحة — ويتطلب صلاحية تدقيق وسيُتجاهل بتحذير إن غابت.
-- النتائج تعيد \`totals\` على **كامل المجموعة المفلترة** (لا الصفحة) و\`count\` الكلي — اعتمدها في الخلاصة لا تجمع الصفوف المعروضة.
-- للمقارنة بفترة سابقة: نفّذ استعلامين بنفس المواصفة وغيّر fromDate/toDate وقارن totals.
-- الاستعلامات المحفوظة من الشاشة: \`analytics.run_saved_query\` بالاسم أو id بدل إعادة بناء المواصفة.
-- رتّب بـ sort على عمود معروض، وحدّ من الأعمدة المطلوبة (columns/groupBy) لاقتصاد التوكنز.`,
-  examples: [
-    {
-      user: 'اعرض مبيعاتنا حسب العميل هذا الشهر وما المستحق على كل عميل؟',
-      assistant: 'سأستعلم من v_monthly_sales_summary بتجميع شهري لكل عميل مع إجمالي الشهر الحالي ومستحقه بالعملة الأساسية، وأعرض الصفوف مرتبة بالمستحق تنازلياً مع المجاميع الكلية.',
-    },
-    {
-      user: 'ما ربحية كل صنف هذا الربع؟',
-      assistant: 'أستخدم v_product_performance (مبني على لقطات تكلفة البنود) أو v_monthly_sales_by_product للفترة المطلوبة، وأعرض gross_profit وهامش كل صنف مرتبة بالأعلى ربحاً مع الإشارة أن الأرقام للمرحّل فقط.',
-    },
-  ],
+3. Critical money, status & totals rules:
+   - Base currency first: state currency on every total; never sum mixed currencies without conversion — use base_* columns when provided.
+   - Aggregated/operational summary views count POSTED data only (safe to compare); detail views include drafts flagged with is_draft — filter or disclose when drafts are present.
+   - Deleted and cancelled rows are excluded by default. Never pass includeDeleted unless the user explicitly asks for deleted records (requires audit permission; ignored with warning otherwise).
+   - Results return totals and count computed over the ENTIRE filtered set (not just the displayed page) — quote those server totals in your summary; NEVER sum only the visible rows and present that as the grand total.
+   - Period comparison: prefer analytics.compare, or run analytics.query twice with identical spec and only fromDate/toDate changed (equal-length periods) and compare totals.
+   - Saved queries from the UI: run analytics.run_saved_query by name or id instead of rebuilding specs from memory.
+   - Sort on a returned/displayed column and bound limit sensibly.`,
 };

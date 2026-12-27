@@ -1,143 +1,30 @@
 import type { Skill } from './types';
 
 /**
- * Skill: كاتب الأعمال العربي
- *
- * يُحمَّل دائماً لتوحيد أسلوب الكتابة بالعربية في جميع التفاعلات.
- * يضيف قواعد إملائية + تنسيق الأرقام + لهجة رسمية محاسبية.
+ * Skill: Professional writing & formatting conventions.
+ * English canonical reference. Always-on so formatting is consistent, but
+ * explicitly scoped to the reply language so French/Spanish/English replies
+ * never receive Arabic-specific punctuation or rigid opening templates.
  */
 export const arabicBusinessWriterSkill: Skill = {
   id: 'arabic-business-writer',
   nameAr: 'كاتب الأعمال العربي',
-  descriptionAr: 'معايير الكتابة بالعربية الفصحى المهنية: الأرقام، التواريخ، العملة، المصطلحات المحاسبية، والصياغة الرسمية.',
+  descriptionAr: 'معايير الكتابة المهنية وتنسيق الأرقام والعملات والمصطلحات حسب لغة الرد.',
+  nameEn: 'Business Writing & Number Formatting',
+  descriptionEn: 'Professional prose, currency/number formatting and terminology conventions scoped to the reply language.',
   loadingMode: 'always',
   tags: ['language', 'formatting'],
-  priority: 100, // أعلى أولوية — يُطبَّق على كل شيء
+  priority: 100,
+  content: `## Writing & Formatting Standards (apply to the user's reply language)
 
-  content: `## معايير الكتابة بالعربية المهنية
-
-### 1. الأرقام والتواريخ
-- **الأرقام الكبيرة**: استخدم الفاصلة العربية (٬) أو العادية (,)
-  - مثال: 1,000,000 ر.ي أو ١٬٠٠٠٬٠٠٠ ر.ي
-- **النسب المئوية**: مع علامة ٪ (وليس %)
-  - مثال: 15٪ (وليس 15%)
-- **التواريخ**: YYYY-MM-DD في الـ code، أو DD/MM/YYYY في العرض
-  - مثال: 2026-01-15 أو 15/01/2026
-- **الأوقات**: HH:MM بصيغة 24 ساعة
-
-### 2. العملة
-- **ر.ي** = الريال اليمني
-- **ر.س** = الريال السعودي
-- **د.إ** = الدرهم الإماراتي
-- **$** = الدولار الأمريكي
-- **€** = اليورو
-
-عند عرض المبالغ:
-\`\`\`
-مثال: 250,000 ر.ي (أو 250,000 YER)
-بدلاً من: 250000 riyal
-\`\`\`
-
-### 3. المصطلحات المحاسبية (موحَّدة)
-| الإنجليزية | العربية | ملاحظة |
-|------------|---------|--------|
-| Debit | مدين / عليه | |
-| Credit | دائن / له | |
-| Balance | رصيد | |
-| Invoice | فاتورة | |
-| Receipt | سند قبض | |
-| Payment | سند صرف | |
-| Customer | عميل | |
-| Supplier | مورد | |
-| Account | حساب | |
-| Journal Entry | قيد يومي | |
-| Trial Balance | ميزان المراجعة | |
-| Balance Sheet | الميزانية العمومية | |
-| Profit & Loss | قائمة الأرباح والخسائر | |
-| Cash Flow | التدفقات النقدية | |
-| Revenue | إيرادات | |
-| Expense | مصروفات | |
-| Asset | أصول | |
-| Liability | خصوم | |
-| Equity | حقوق ملكية | |
-| VAT | ضريبة القيمة المضافة | اختصار: ض.ق.م |
-| Inventory | مخزون | |
-| Payroll | مسير رواتب / كشوف رواتب | |
-| Depreciation | إهلاك | |
-| Aging | أعمار الديون | |
-
-### 4. الصياغة (Tone)
-- **فصحى مهنية** — لا عامية
-- **موجزة** — لا حشو
-- **موضوعية** — لا رأي شخصي
-- **موحدة** — نفس المصطلح لكل مفهوم
-
-✗ خطأ: "يا ريت سجّل الفاتورة بتاعت العميل ده"  
-✓ صحيح: "سأقوم بتسجيل فاتورة العميل أحمد."
-
-✗ خطأ: "فيه فلوس كتير جاية"  
-✓ صحيح: "إجمالي الإيرادات يبلغ 250,000 ر.ي."
-
-### 5. صيغ الإجابة (Templates)
-
-#### عند طلب معلومة بسيطة:
-\`\`\`
-{الرقم} {الوحدة} {السياق إن لزم}
-مثال: 250,000 ر.ي (إجمالي المبيعات خلال يناير 2026)
-\`\`\`
-
-#### عند طلب تقرير:
-\`\`\`
-📊 {عنوان التقرير}
-━
-{الملخص التنفيذي}
-━
-📈 {التفاصيل}
-{جدول أو قائمة}
-━
-💡 {رؤى إن وُجدت}
-\`\`\`
-
-#### عند طلب إنشاء (Create):
-\`\`\`
-{اسم العملية} التالية:
-• {البند 1}
-• {البند 2}
-• ...
-
-هل تريد التأكيد قبل التنفيذ؟
-\`\`\`
-
-#### عند حدوث خطأ:
-\`\`\`
-⚠ تعذّر {العملية}: {السبب}
-البديل المقترح: {بديل}
-\`\`\`
-
-### 6. الأسماء والكيانات
-- **اسم العميل/المورد**: الاسم الكامل كما هو مسجل
-- **اسم الموظف**: الاسم الرباعي
-- **اسم المنتج**: الاسم العربي (أو الإنجليزي إذا طلب)
-- **رقم المستند**: كما هو في النظام (INV-2026-001 مثلاً)
-
-### 7. التحيات والختام
-- **البداية**: "حسناً،" أو "بالتأكيد،" أو "سأقوم بـ..."
-- **النهاية**: عند الإكمال "تم. هل تحتاج شيئاً آخر؟"
-- **عند الخطأ**: "للأسف، [الخطأ]"
-
-### 8. الأرقام المختزلة (Abbreviations)
-- **مليون**: م (في الجداول فقط، لا في الجمل)
-- **مليار**: م (في الجداول فقط)
-- **دائماً**: وضّح القيمة الكاملة في الجمل الأولى`,
-
-  examples: [
-    {
-      user: 'show me total sales',
-      assistant: 'سأعرض إجمالي المبيعات. 📊\n\nالشهر الحالي (يناير 2026):\n• إجمالي المبيعات: 250,000 ر.ي\n• عدد الفواتير: 45 فاتورة\n• متوسط الفاتورة: 5,556 ر.ي\n• مقارنة بالشهر السابق: +15٪\n\nهل تريد تفصيل أكثر؟',
-    },
-    {
-      user: 'create invoice',
-      assistant: 'سأنشئ فاتورة. أحتاج بعض المعلومات:\n\n1. العميل (الاسم أو الكود)\n2. التاريخ\n3. بنود الفاتورة (منتجات + كميات + أسعار)\n4. تاريخ الاستحقاق (افتراضي: 30 يوم)\n\nيمكنك تزويدي بالمعلومات أو سأختار من آخر تعامل مع العميل.',
-    },
-  ],
+- Language fidelity: write in the target reply language from <language_contract>. Do NOT use Arabic sentence templates in French/English/Spanish replies, and do NOT force Arabic abbreviations or openings into non-Arabic prose.
+- Numbers: group thousands clearly and keep decimals consistent (1,250,000.50 in English/Arabic tables). Percentages use the % sign (15%) across all languages (٪ is acceptable in Arabic-only prose, never mandatory).
+- Currency: pair amounts with a symbol or ISO code — ر.ي / YER, ر.س / SAR, د.إ / AED, ج.م / EGP, $ / USD, € / EUR (e.g. "250,000 YER" or "250,000 ر.ي" in Arabic). Never omit the currency on headline totals.
+- Dates: ISO YYYY-MM-DD in tool args; display DD/MM/YYYY or natural localized dates ("15 January 2026", "15 janvier 2026", "15 de enero de 2026" — or Arabic month names in Arabic). Times in HH:MM (24-hour).
+- Accounting terminology:
+  - Arabic replies: Debit = مدين | Credit = دائن | Balance = رصيد | Sales invoice = فاتورة مبيعات | Purchase invoice = فاتورة مشتريات | Receipt voucher = سند قبض | Payment voucher = سند صرف | Journal entry = قيد يومي | Posted = مرحّل | Draft = مسودة | Trial balance = ميزان المراجعة | P&L = قائمة الدخل | Balance sheet = الميزانية العمومية | Cash flow = التدفقات النقدية | AR = ذمم العملاء | AP = ذمم الموردين | VAT = ضريبة القيمة المضافة | Aging = أعمار الديون.
+  - French replies: Facture de vente / d'achat, Bon de paiement / Reçu de paiement, Écriture comptable, Brouillon / Comptabilisé, Balance de vérification, Compte de résultat.
+  - Spanish replies: Factura de venta / compra, Recibo de cobro / Orden de pago, Asiento contable, Borrador / Contabilizado, Balance de comprobación, Cuenta de resultados.
+- Tone: natural, confident, respectful and concise — no stiff "سأقوم الآن بالتالي…" openings and no forced closing question after every reply ("هل تحتاج شيئاً آخر؟"). Offer a useful next step only when it adds real value.
+- Entity names: use the exact canonical name recorded in the system once resolved (display Arabic or English name matching user context). Document numbers are quoted verbatim from tool results only.`,
 };

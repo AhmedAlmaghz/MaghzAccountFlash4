@@ -25,6 +25,7 @@ import { BatchProgressCard } from './BatchProgressCard';
 import { ChatReportCard } from './ChatReportCard';
 import { buildSpecFromAssistantText, hasReportTable } from '../engine/reportExport';
 import { RichText } from './RichText';
+import { detectTextLanguage } from '../engine/languagePolicy';
 import { formatAttachmentSize, hasAttachmentBlob, type AttachmentKind } from '../attachments';
 
 function chipIcon(kind: AttachmentKind) {
@@ -44,10 +45,9 @@ function chipIcon(kind: AttachmentKind) {
  * Arabic (incl. digits/punct) → 'ar', Latin → 'en', fallback → null (no TTS).
  */
 function detectSpeechLang(text: string): string | null {
-  const arabic = (text.match(/[\u0600-\u06FF]/g) ?? []).length;
-  const latin = (text.match(/[A-Za-z]/g) ?? []).length;
-  if (arabic === 0 && latin === 0) return null;
-  return arabic >= latin ? 'ar' : 'en';
+  const lang = detectTextLanguage(text);
+  if (lang === 'ar' || lang === 'en' || lang === 'fr' || lang === 'es') return lang;
+  return lang ? 'en' : null;
 }
 
 /** Strip markdown artifacts so the synthesizer reads clean prose. */
@@ -178,7 +178,7 @@ export const MessageBubble = memo(function MessageBubble({
 
     const lang = detectSpeechLang(speakableText) ?? 'ar';
     const utter = new SpeechSynthesisUtterance(speakableText);
-    utter.lang = lang === 'ar' ? 'ar-YE' : 'en-US';
+    utter.lang = lang === 'ar' ? 'ar-YE' : lang === 'fr' ? 'fr-FR' : lang === 'es' ? 'es-ES' : 'en-US';
     utter.rate = 1.0;
     utter.pitch = 1.0;
 

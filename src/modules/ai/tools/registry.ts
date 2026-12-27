@@ -1,5 +1,6 @@
 import type { LlmTool, ToolDefinition } from '../types';
 import { useAuthStore } from '@/modules/auth/store';
+import { toLlmToolDefinition } from './toolDescriptionsEn';
 
 /**
  * Central tool registry for the AI Harness.
@@ -35,23 +36,13 @@ export function getVisibleTools(): ToolDefinition[] {
   );
 }
 
-/** Convert tool definitions to the OpenAI-compatible wire format. */
+/**
+ * Convert tool definitions to the OpenAI-compatible wire format.
+ * Tool and parameter descriptions are canonical English (descriptionAr remains
+ * for UI/audit). Top-level object schemas are closed (`additionalProperties:false`).
+ */
 export function toLlmTools(defs: ToolDefinition[]): LlmTool[] {
-  return defs.map((t) => ({
-    type: 'function',
-    function: {
-      name: t.name,
-      description: t.descriptionAr,
-      // Phase-1: advertise closed schemas so the model stops inventing
-      // properties (typo'd args were silently dropped by execute()s). The
-      // executor's validator stays lenient about undeclared alias keys —
-      // this only steers generation toward the declared spellings.
-      parameters:
-        t.parameters && (t.parameters as { type?: unknown }).type === 'object'
-          ? { ...t.parameters, additionalProperties: false }
-          : t.parameters,
-    },
-  }));
+  return defs.map(toLlmToolDefinition);
 }
 
 /** Test helper — clears the registry between test runs. */

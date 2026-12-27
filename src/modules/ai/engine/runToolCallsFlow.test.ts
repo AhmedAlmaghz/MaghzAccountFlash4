@@ -100,7 +100,7 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     );
     expect(state.history[0]?.role).toBe('tool');
     expect(state.history[0]?.tool_call_id).toBe('c1');
-    expect(String(state.history[0]?.content)).not.toContain('كررت نفس الاستدعاء');
+    expect(String(state.history[0]?.content)).not.toContain('DUPLICATE_READ_REPLAY');
   });
 
   it('unknown tool name fails closed to a confirmation card (never executes unattended)', async () => {
@@ -124,8 +124,8 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     const cont = await runToolCallsStage(deps, [tc()], 7);
     expect(cont).toBe(true);
     expect(mocks.executeToolCall).not.toHaveBeenCalled();
-    expect(String(state.history[0]?.content)).toContain('كررت نفس الاستدعاء');
-    expect(String(state.history[0]?.content)).toContain('نتيجته المخزّنة');
+    expect(String(state.history[0]?.content)).toContain('DUPLICATE_READ_REPLAY');
+    expect(String(state.history[0]?.content)).toContain('cached result');
     // Replay is a SUCCESS card (the data is valid) — an error card taught
     // weak models to retry the same call forever.
     expect(deps.addMessage).toHaveBeenCalledWith(
@@ -145,7 +145,7 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     expect(mocks.executeToolCall).not.toHaveBeenCalled();
     const content = String(state.history[0]?.content);
     expect(content).toContain('بيانات الصنف السابقة كاملة');
-    expect(content).toContain('⛔ كررت نفس الاستدعاء 2 مرات');
+    expect(content).toContain('[DUPLICATE_READ_REPLAY 2]');
     expect(deps.setReadCacheEntry).toHaveBeenCalledWith(expect.any(String), 5, 'بيانات الصنف السابقة كاملة', 2);
   });
 
@@ -186,7 +186,7 @@ describe('runToolCallsStage flow (Phase-20 extraction)', () => {
     state.zero = 2;
     await runToolCallsStage(deps, [tc()], 7);
     expect(deps.addZeroResultSearches).toHaveBeenCalledWith(1);
-    expect(String(state.history[0]?.content)).toContain('توقفت عدة عمليات بحث بلا نتائج');
+    expect(String(state.history[0]?.content)).toContain('[SEARCH_BUDGET_NUDGE]');
   });
 
   it('write confirmable: pending card minted with summary + thought signature, enrichment lands', async () => {
@@ -326,7 +326,7 @@ describe('runToolCallsStage — limit escalation & resume preflight', () => {
     const cont = await runToolCallsStage(deps, [tc({ arguments: { limit: 100 } })], 7);
     expect(cont).toBe(true);
     expect(mocks.executeToolCall).toHaveBeenCalledWith('read.balance', { limit: 100 }, expect.anything());
-    expect(String(state.history[0]?.content)).not.toContain('كررت نفس الاستدعاء');
+    expect(String(state.history[0]?.content)).not.toContain('DUPLICATE_READ_REPLAY');
   });
 
   it('a non-truncated cached read still replays (no extra DB hit)', async () => {

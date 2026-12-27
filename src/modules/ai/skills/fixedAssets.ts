@@ -1,16 +1,14 @@
 import type { Skill } from './types';
 
 /**
- * Skill: خبير الأصول الثابتة والإقفال السنوي
- *
- * تُحمَّل عند أي نية متعلقة بالأصول (تسجيل/إهلاك/استبعاد) أو الإقفال
- * السنوي. تعلّم النموذج دورة حياة الأصل، أن الإقفال يُسبق بمعاينة وأن
- * الترحيل الفعلي لا رجعة فيه — بحيث يتصرف كمحاسب أصول محترف.
+ * Skill: Fixed assets, depreciation & year-end close (English canonical reference).
  */
 export const fixedAssetsSkill: Skill = {
   id: 'fixedAssets',
   nameAr: 'خبير الأصول والإقفال',
   descriptionAr: 'دليل الأصول الثابتة (تسجيل، إهلاك شهري، استبعاد) والإقفال السنوي والعكس وقفل الفترات.',
+  nameEn: 'Fixed Assets, Depreciation & Year-End Close',
+  descriptionEn: 'Asset capitalization, monthly depreciation, disposal, preview-first year-end closing and document reversals.',
   loadingMode: 'trigger',
   triggers: [
     'أصل', 'أصول', 'الأصول', 'أصل ثابت', 'أصول ثابتة', 'إهلاك', 'الإهلاك',
@@ -18,50 +16,38 @@ export const fixedAssetsSkill: Skill = {
     'إغلاق السنة', 'قفل الفترة', 'فترات محاسبية',
     'fixed asset', 'fixed assets', 'depreciation', 'depreciate', 'dispose',
     'year-end', 'year end', 'close', 'fiscal', 'closing',
+    'immobilisation', 'immobilisations', 'amortissement', 'clôture annuelle', 'cloture annuelle',
+    'activo fijo', 'activos fijos', 'depreciación', 'depreciacion', 'cierre anual',
   ],
   tags: ['accounting', 'assets'],
   priority: 80,
+  content: `## Fixed Assets & Year-End Close
 
-  content: `## دليل الأصول الثابتة والإقفال السنوي
+1. Asset lifecycle: register → monthly depreciation → dispose.
+   - Cost and purchase date lock after the first depreciation run — verify them before running depreciation.
+   - Mandatory capitalization entry at creation: accounting.create_fixed_asset creates the record AND its capitalization journal in the same transaction (Dr asset / Cr cash box, supplier/AP or opening equity). Ask for purchase date, depreciation method (straight-line / declining-balance) and funding source if missing rather than guessing them on a large asset.
+   - Monthly depreciation: accounting.run_depreciation by year/month (method straight-line or declining-balance per asset setup; idempotent by DEP reference — re-running the same month skips already-posted items).
+   - Disposal: accounting.dispose_fixed_asset (sale/scrap) closes the asset permanently (terminal) with gain/loss disposal entry — ask for proceeds/reason fields per schema.
 
-### 1. دورة حياة الأصل (Asset Lifecycle)
-\`register\` → \`depreciate monthly\` → \`dispose\`
-- **التسجيل**: التكلفة وتاريخ الشراء يُقفلان بعد أول إهلاك — دقّقهما قبل التشغيل الأول
-- **الرسملة إجبارية عند الإنشاء**: كل أصل يُنشأ بقيد رسملة في نفس المعاملة (مدين الأصل / دائن الخزينة أو الدائنين أو الافتتاحي) — سجل بلا قيد يُخفي الـ capex ويُبقي حساب الأصل صفراً
-- **الإهلاك شهري**: طريقة ثابتة أو متناقصة — التشغيل idempotent بمرجع DEP (إعادة التشغيل لنفس الشهر تتجاوزه تلقائياً)
-- **الاستبعاد**: بيع/تخريد — يُقفل الأصل نهائياً (terminal) مع قيد الفروق (ربح/خسارة استبعاد)
+2. Year-end close — ALWAYS preview first:
+   - Step 1 (safe read-like preview): accounting.close_fiscal_year with previewOnly=true. Show revenue, expenses and net income to the user.
+   - Step 2 (IRREVERSIBLE): accounting.close_fiscal_year with previewOnly=false ONLY after explicit user confirmation of that preview. The CLS entry transfers net income to retained earnings and locks the fiscal year.
+   - Preconditions: fiscal year must have ended, years closed in order (never close 2026 before 2025), and not already closed. After closing, postings dated inside the closed year are rejected by period lock.
 
-### 2. الإقفال السنوي (Year-End Close)
-\`preview\` → \`close (CLS)\`
-- **المعاينة أولاً دائماً**: accounting.close_fiscal_year مع previewOnly=true — اعرض الإيراد والمصروف والصافي على المستخدم قبل أي ترحيل
-- **الترحيل الفعلي لا رجعة فيه**: قيد CLS يرحّل النتيجة إلى الأرباح المبقاة ثم تُقفل السنة — أكّد مع المستخدم صراحة قبل previewOnly=false
-- **الشروط**: السنة يجب أن تكون منتهية، وبالترتيب (لا تقفل 2026 قبل 2025)، ولا تكرار لنفس السنة
-- **قفل الفترات المحاسبية**: بعد الإقفال تُقفل الفترة — أي ترحيل بتاريخ داخل سنة مقفلة مرفوض برسالة عربية تذكر الفترة
+3. True reversal (accounting.reverse_document with type + id + clear reason ≥3 characters):
+   - Manual journal → mirror reversing journal with REV reference.
+   - Invoice → real return document for remaining unreturned amount only (double reversal mathematically blocked).
+   - Voucher → mirror reversal of actual JE legs with reversed status transition (posted-only reports exclude mirrors).
+   - Always state the reason in the confirmation context.
 
-### 3. العكس الحقيقي (Reversal)
-- القيد اليدوي ← قيد عكسي مرآة بمرجع REV | الفاتورة ← مردود حقيقي مرحّل للباقي فقط (العكس المزدوج مستحيل رياضياً)
-- السند ← عكس أرجل القيد الفعلية مع قلب الحالة إلى معكوس — الصيغ المفلترة posted لا ترى المرآة
-- **العكس يتطلب سبباً واضحاً** (3 أحرف على الأقل) — اذكره في البطاقة
-
-### 4. أدواتك
-| الغرض | الأداة |
-|---|---|
-| قائمة الأصول | **accounting.list_fixed_assets** |
-| تسجيل أصل جديد (مع قيد الرسملة) | **accounting.create_fixed_asset** |
-| تشغيل إهلاك شهر | **accounting.run_depreciation** (السنة/الشهر — متجاوز المرحّل سابقاً) |
-| استبعاد أصل | **accounting.dispose_fixed_asset** |
-| معاينة الإقفال | **accounting.close_fiscal_year** مع previewOnly=true (الافتراضي الآمن) |
-| الترحيل الفعلي للإقفال | **accounting.close_fiscal_year** مع previewOnly=false (بعد موافقة صريحة) |
-| عكس مستند مرحّل | **accounting.reverse_document** (النوع + المعرف + السبب) |`,
-
-  examples: [
-    {
-      user: 'سجّل سيارة الشركة أصلاً بمليونين',
-      assistant: 'سأحتاج تاريخ الشراء وطريقة الإهلاك (ثابت/متناقص) وطريقة التمويل (خزنة/مورد/افتتاحي) — ثم accounting.create_fixed_asset الذي ينشئ السجل مع قيد الرسملة في نفس المعاملة. بعد أول إهلاك تُقفل التكلفة وتاريخ الشراء نهائياً، فدقّقهما معي أولاً.',
-    },
-    {
-      user: 'اقفل سنة 2025',
-      assistant: 'سأعاين أولاً: accounting.close_fiscal_year مع year=2025 وpreviewOnly=true ← [الإيراد/المصروف/الصافي]. سأعرض الأرقام عليك — والترحيل الفعلي (previewOnly=false) لا رجعة فيه ويقفل السنة نهائياً. لا أنفذ الترحيل إلا بموافقتك الصريحة بعد المعاينة.',
-    },
-  ],
+4. Tools map:
+   | Purpose | Tool |
+   |---|---|
+   | List fixed assets | accounting.list_fixed_assets |
+   | Register asset (with capitalization JE) | accounting.create_fixed_asset |
+   | Run monthly depreciation | accounting.run_depreciation |
+   | Dispose asset | accounting.dispose_fixed_asset |
+   | Preview year-end close | accounting.close_fiscal_year with previewOnly=true |
+   | Execute irreversible close | accounting.close_fiscal_year with previewOnly=false (explicit consent only) |
+   | Reverse a posted document | accounting.reverse_document (type, id, reason) |`,
 };

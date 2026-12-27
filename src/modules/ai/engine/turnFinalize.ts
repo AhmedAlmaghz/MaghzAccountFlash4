@@ -31,6 +31,7 @@ import { estimateJevCost, recordJevMetric } from '../jev/jevMetrics';
 import { deadlineOr } from './deadline';
 import { estimatedRawUsage, formatUsage, type RawUsage, type TokenUsage } from './usageMeter';
 import { persistUsageLog } from './usageLog';
+import { getNotice } from './noticeStrings';
 import type { TaskLedger } from './taskLedger';
 import type { ChatMessage, LlmCompletionData, LlmMessage } from '../types';
 
@@ -58,6 +59,8 @@ export interface TurnFinalizeDeps {
   bumpFabricationRetries: () => number;
   runLoop: () => Promise<void>;
   touchProgress: () => void;
+  /** Current user-facing reply language code (for localized harness notices). */
+  getResponseLanguage?: () => string;
 }
 
 /**
@@ -102,7 +105,7 @@ export function recordAssistantTurn(
     deps.addMessage({
       role: 'assistant',
       kind: 'text',
-      content: `⚠️ استهلكت هذه الجلسة ${formatUsage(sessionUsage)} (80% من الميزانية) — أكمل طلبك الحالي ثم ابدأ جلسة جديدة عند الحاجة.`,
+      content: `${getNotice('budgetWarn', deps.getResponseLanguage?.())} (${formatUsage(sessionUsage)})`,
     });
   }
   // Append assistant message to history (with tool_calls if present).
@@ -171,8 +174,7 @@ async function correctFabricatedReply(
     deps.addMessage({
       role: 'assistant',
       kind: 'error',
-      content:
-        'تعذّر تنفيذ العملية: أجاب المساعد دون استدعاء أدوات فعلية. لم يُسجَّل أي شيء. أعِد صياغة الطلب أو نفّذ العملية من الشاشات مباشرة.',
+      content: getNotice('fabricationFailure', deps.getResponseLanguage?.()),
     });
     return;
   }
@@ -271,7 +273,7 @@ export async function finalizeText(
   // Phase-25: disclose output-ceiling truncation instead of presenting a
   // cut-off reply as the complete answer.
   const truncationNote = data.textTruncated
-    ? '\n\n⚠️ نُشر هذا الرد مقطوعاً عند سقف إنتاج النموذج (لم يكتمل) — اطلب «أكمل» لمتابعته، أو اطلب تقسيم الردود الطويلة إلى أجزاء.'
+    ? getNotice('truncatedReply', deps.getResponseLanguage?.())
     : '';
   const cleaned = stripImitationToolBlocks(raw) + truncationNote;
   if (streamedContent && streamingId) {
