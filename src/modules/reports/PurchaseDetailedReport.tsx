@@ -88,8 +88,8 @@ export const PurchaseDetailedReport: React.FC = () => {
                 po.order_number AS purchase_order_number,
                 (SELECT COUNT(*)::int FROM purchase_invoice_lines l WHERE l.invoice_id = i.id) AS line_count
            FROM purchase_invoices i
-           LEFT JOIN suppliers s ON s.id = i.supplier_id
-           LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id
+           LEFT JOIN suppliers s ON s.id = i.supplier_id AND s.company_id = $1::uuid
+           LEFT JOIN purchase_orders po ON po.id = i.purchase_order_id AND po.company_id = $1::uuid
           WHERE i.company_id = $1::uuid
             AND i.status != 'cancelled' AND i.deleted_at IS NULL
             AND ($2::date IS NULL OR i.date >= $2::date)

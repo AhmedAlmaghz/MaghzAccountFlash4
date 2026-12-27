@@ -39,7 +39,7 @@ export const PayrollReportPage: React.FC = () => {
               pl.net_salary
          FROM payroll_lines pl
          JOIN payroll_runs pr ON pr.id = pl.payroll_run_id AND pr.company_id = $1
-         JOIN employees e ON e.id = pl.employee_id
+         JOIN employees e ON e.id = pl.employee_id AND e.company_id = $1
         WHERE pr.company_id = $1 AND pr.year = $2
           AND ($3::varchar IS NULL OR pr.status = $3::varchar)
         ORDER BY pr.year DESC, pr.month DESC, e.full_name`,

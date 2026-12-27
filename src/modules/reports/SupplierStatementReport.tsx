@@ -45,23 +45,23 @@ export const SupplierStatementReport: React.FC = () => {
       // cash invoices net to 0 / excluded. Known: *_returns carry no currency (base gap).
       let invQuery = `SELECT supplier_id, invoice_number, date, due_date,
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
-                         FROM purchase_invoices
-                        WHERE company_id = $1
-                          AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
-                          AND COALESCE(payment_type, 'credit') <> 'cash'
+                         FROM purchase_invoices pi
+                        WHERE pi.company_id = $1
+                          AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL
+                          AND COALESCE(pi.payment_type, 'credit') <> 'cash'
                         UNION ALL
-                        SELECT id AS supplier_id, 'OPENING' AS invoice_number,
-                               COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
-                               COALESCE(opening_balance, 0) AS outstanding
-                          FROM suppliers
-                         WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+                        SELECT sp.id AS supplier_id, 'OPENING' AS invoice_number,
+                               COALESCE(sp.opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
+                               COALESCE(sp.opening_balance, 0) AS outstanding
+                          FROM suppliers sp
+                         WHERE sp.company_id = $1 AND COALESCE(sp.opening_balance, 0) > 0
                         UNION ALL
-                        SELECT supplier_id, 'PAYMENT' AS invoice_number, date, NULL AS due_date,
-                               -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
-                          FROM payment_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+                        SELECT pv.supplier_id, 'PAYMENT' AS invoice_number, pv.date, NULL AS due_date,
+                               -GREATEST(COALESCE(pv.base_currency_amount, pv.amount, 0) - COALESCE(pv.base_currency_applied, pv.amount_applied, 0), 0) AS outstanding
+                          FROM payment_vouchers pv WHERE pv.company_id = $1 AND pv.status = 'posted' AND pv.deleted_at IS NULL
                         UNION ALL
-                        SELECT supplier_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
-                          FROM purchase_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
+                        SELECT pr.supplier_id, 'RETURN' AS invoice_number, pr.date, NULL AS due_date, -COALESCE(NULLIF(pr.base_currency_amount, 0), pr.total_amount, 0) AS outstanding
+                          FROM purchase_returns pr WHERE pr.company_id = $1 AND pr.status = 'posted' AND pr.deleted_at IS NULL`;
       // Aging-as-of: reference = asOfDate. Age everything up to asOfDate; never
       // drop `OPENING`. (fromDate/toDate no longer filter aging; asOfDate only.)
       if (asOfDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(asOfDate); }

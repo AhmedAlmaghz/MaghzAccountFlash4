@@ -425,7 +425,7 @@ export async function computeVatReturn(
               COUNT(*)::int AS cnt
          FROM journal_entries je
          JOIN transactions t ON t.id = je.transaction_id
-        WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
+        WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid)
           AND t.status = 'posted' AND t.date >= $4::date AND t.date <= $5::date
           AND t.reference NOT LIKE 'VATSET-%'
         GROUP BY je.account_id`,

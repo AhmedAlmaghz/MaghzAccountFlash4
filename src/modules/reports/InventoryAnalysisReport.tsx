@@ -63,16 +63,16 @@ export const InventoryAnalysisReport: React.FC = () => {
                 mov.first_out,
                 mov.last_out
            FROM stock s
-           JOIN products p ON p.id = s.product_id
-           JOIN warehouses w ON w.id = s.warehouse_id
+           JOIN products p ON p.id = s.product_id AND p.company_id = $1
+           JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = $1
            LEFT JOIN (
-             SELECT product_id,
-                    SUM(quantity) AS total_out,
-                    MIN(created_at) AS first_out,
-                    MAX(created_at) AS last_out
-               FROM stock_movements
-              WHERE company_id = $1 AND type = 'out'
-              GROUP BY product_id
+             SELECT smv.product_id,
+                    SUM(smv.quantity) AS total_out,
+                    MIN(smv.created_at) AS first_out,
+                    MAX(smv.created_at) AS last_out
+               FROM stock_movements smv
+              WHERE smv.company_id = $1 AND smv.type = 'out'
+              GROUP BY smv.product_id
            ) mov ON mov.product_id = s.product_id
           WHERE s.company_id = $1`,
         [companyId],

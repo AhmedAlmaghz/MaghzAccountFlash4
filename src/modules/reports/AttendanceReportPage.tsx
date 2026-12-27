@@ -34,16 +34,19 @@ export const AttendanceReportPage: React.FC = () => {
 
   const queryFn = useCallback(async () => {
     const adapter = await getDbAdapter();
+    // NOTE: the `attendance` table has no late_minutes column (only
+    // status='late' + check_in); referencing it made the whole report fail.
+    // The raw-SQL gate also forbids SQL comments, so this note stays in JS.
     const res = await adapter.query(
       `SELECT a.date, e.employee_number, e.full_name AS employee_name,
               a.status, a.notes,
               COALESCE((a.status = 'absent' OR a.status = 'on_leave'), false) AS is_absent,
-              COALESCE(a.late_minutes, 0) AS late_minutes,
+              0::int AS late_minutes,
               COALESCE(a.overtime_hours, 0) AS overtime_hours,
               COALESCE(a.status = 'late', false) AS is_late
          FROM attendance a
-         JOIN employees e ON e.id = a.employee_id
-        WHERE a.company_id = $1
+         JOIN employees e ON e.id = a.employee_id AND e.company_id = $1
+         WHERE a.company_id = $1
           AND ($2::date IS NULL OR a.date >= $2::date)
           AND ($3::date IS NULL OR a.date <= $3::date)
         ORDER BY a.date, e.full_name`,

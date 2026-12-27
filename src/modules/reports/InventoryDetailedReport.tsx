@@ -75,16 +75,16 @@ export const InventoryDetailedReport: React.FC = () => {
                 COALESCE(m.total_out, 0) AS total_out,
                 COALESCE(m.movement_count, 0) AS movement_count
            FROM stock s
-           JOIN products p ON p.id = s.product_id AND p.company_id = s.company_id
-           LEFT JOIN warehouses w ON w.id = s.warehouse_id
+           JOIN products p ON p.id = s.product_id AND p.company_id = $1::uuid
+           LEFT JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = $1::uuid
            LEFT JOIN (
-             SELECT product_id, warehouse_id,
-                    SUM(CASE WHEN type = 'in' THEN quantity ELSE 0 END) AS total_in,
-                    SUM(CASE WHEN type = 'out' THEN quantity ELSE 0 END) AS total_out,
+             SELECT sm.product_id, sm.warehouse_id,
+                    SUM(CASE WHEN sm.type = 'in' THEN sm.quantity ELSE 0 END) AS total_in,
+                    SUM(CASE WHEN sm.type = 'out' THEN sm.quantity ELSE 0 END) AS total_out,
                     COUNT(*)::int AS movement_count
-               FROM stock_movements
-              WHERE company_id = $1::uuid
-              GROUP BY product_id, warehouse_id
+               FROM stock_movements sm
+              WHERE sm.company_id = $1::uuid
+              GROUP BY sm.product_id, sm.warehouse_id
            ) m ON m.product_id = s.product_id AND m.warehouse_id = s.warehouse_id
           WHERE s.company_id = $1::uuid
           ORDER BY p.name_ar ASC, w.name ASC`,

@@ -158,7 +158,7 @@ export const accountingApi = {
           const filterResult = await adapter.query(
             `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
                FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-               WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
+               WHERE je.account_id = a.id AND je.company_id = $1 AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
              FROM accounts a WHERE a.company_id = $1 AND (a.created_by = $2 OR a.created_by IS NULL)`,
             [companyId, ownedByUserId]
           );
@@ -553,7 +553,7 @@ export const accountingApi = {
         const entriesResult = await adapter.query(
           `SELECT je.*, a.name_ar as account_name, a.code as account_code
           FROM journal_entries je
-          LEFT JOIN accounts a ON je.account_id = a.id
+          LEFT JOIN accounts a ON je.account_id = a.id AND a.company_id = $2
           WHERE je.transaction_id = $1 AND je.company_id = $2`,
           [id, companyId]
         );
@@ -799,9 +799,9 @@ export const accountingApi = {
       // entered the books silently.
       const cur = await adapter.query<{ status: string; dr: number; cr: number; n: number; date: string }>(
         `SELECT t.status, t.date,
-                COALESCE((SELECT SUM(je.debit) FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = t.company_id), 0) AS dr,
-                COALESCE((SELECT SUM(je.credit) FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = t.company_id), 0) AS cr,
-                (SELECT COUNT(*)::int FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = t.company_id) AS n
+                COALESCE((SELECT SUM(je.debit) FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = $2), 0) AS dr,
+                COALESCE((SELECT SUM(je.credit) FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = $2), 0) AS cr,
+                (SELECT COUNT(*)::int FROM journal_entries je WHERE je.transaction_id = t.id AND je.company_id = $2) AS n
            FROM transactions t WHERE t.id = $1 AND t.company_id = $2`,
         [id, companyId]
       );
@@ -942,7 +942,7 @@ export const accountingApi = {
       let sql = `
         SELECT rv.*, c.name as customer_name
         FROM receipt_vouchers rv
-        LEFT JOIN customers c ON rv.customer_id = c.id
+        LEFT JOIN customers c ON rv.customer_id = c.id AND c.company_id = $1
         WHERE rv.company_id = $1`;
       const params: unknown[] = [companyId];
       if (ownedByUserId) {
@@ -1703,8 +1703,8 @@ export const accountingApi = {
       let sql = `
         SELECT pv.*, c.name as supplier_name, a.name_ar as expense_account_name
         FROM payment_vouchers pv
-        LEFT JOIN suppliers c ON pv.supplier_id = c.id
-        LEFT JOIN accounts a ON pv.expense_account_id = a.id
+        LEFT JOIN suppliers c ON pv.supplier_id = c.id AND c.company_id = $1
+        LEFT JOIN accounts a ON pv.expense_account_id = a.id AND a.company_id = $1
         WHERE pv.company_id = $1`;
       const params: unknown[] = [companyId];
       if (ownedByUserId) {
@@ -2654,14 +2654,20 @@ export const accountingApi = {
       const adapter = await getDbAdapter();
       // Signed BS balance of code-prefix groups as of a date (inclusive).
       const bsAsOf = async (prefixes: string[], asOf: string, excludeRefs: string[] = []): Promise<number> => {
-        const like = prefixes.map((_p, i) => `a.code LIKE $${i + 4}`).join(' OR ');
-        const excl = excludeRefs.map((_r, i) => `AND t.reference NOT LIKE $${prefixes.length + 4 + i}`).join(' ');
+        // $1 company, $2 asOf, then prefix LIKE slots from $3 (and the
+        // exclusion slots after them). The slots used to start at $4, one
+        // past the last supplied parameter → node-postgres/PGlite rejected
+        // every non-desktop cash-flow call with "bind message supplies 3
+        // parameters, but prepared statement requires 4".
+        const like = prefixes.map((_p, i) => `a.code LIKE $${i + 3}`).join(' OR ');
+        const excl = excludeRefs.map((_r, i) => `AND t.reference NOT LIKE $${prefixes.length + 3 + i}`).join(' ');
         const res = await adapter.query(
           `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
              FROM journal_entries je
              JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+            WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND a.company_id = $1::uuid
+              AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date < ($2::date + INTERVAL '1 day')
               AND (${like}) ${excl}`,
           [companyId, asOf, ...prefixes.map((p) => `${p}%`), ...excludeRefs.map((r) => `${r}%`)]
@@ -2677,7 +2683,8 @@ export const accountingApi = {
              FROM journal_entries je
              JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+            WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND a.company_id = $1::uuid
+              AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND (${like}) ${extraWhere}`,
           [companyId, fromDate, toDate, ...prefixes.map((p) => `${p}%`), ...extraParams]
@@ -2705,7 +2712,7 @@ export const accountingApi = {
         const one = await adapter.query(
           `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+            WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND je.account_id = $4::uuid`,
           [companyId, fromDate, toDate, depId]
@@ -2718,7 +2725,8 @@ export const accountingApi = {
           `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS bal
              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
              JOIN accounts a ON a.id = je.account_id
-            WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+            WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND a.company_id = $1::uuid
+              AND t.status = 'posted' AND t.deleted_at IS NULL
               AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
               AND je.account_id = $4::uuid AND (a.code LIKE '526%' OR a.code LIKE '527%')`,
           [companyId, fromDate, toDate, depId]
@@ -2751,11 +2759,12 @@ export const accountingApi = {
       const capexMove = await movement(['12101']);
       const capex = capexMove.dr - capexMove.cr;
       const procRes = await adapter.query(
-        `SELECT COALESCE(SUM(je.debit), 0) AS inflow
+          `SELECT COALESCE(SUM(je.debit), 0) AS inflow
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
            JOIN accounts a ON a.id = je.account_id
-          WHERE je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND a.company_id = $1::uuid
+            AND t.status = 'posted' AND t.deleted_at IS NULL
             AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
             AND t.reference LIKE 'DSP-%' AND a.code LIKE '111%'`,
         [companyId, fromDate, toDate]

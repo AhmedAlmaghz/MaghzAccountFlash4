@@ -824,7 +824,13 @@ const SQL_MODULE_TABLE_RULES = [
 
 const TABLE_TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
 const WRITE_TARGET_PATTERN = /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+([a-z_][a-z0-9_]*)/gi;
-const CTE_NAME_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
+// A CTE name is only a definition after WITH or after a comma separating
+// sibling CTEs (`WITH a AS (...), b AS (...)`). Requiring a word boundary
+// before the comma missed every sibling CTE — the second and later names
+// leaked into extractTableNames as tables and were rejected as rule-less
+// tables ("SQL operation not permitted"). A comma can never precede an
+// identifier in `name AS (` form outside a CTE list, so this is exact.
+const CTE_NAME_PATTERN = /(?:\bwith|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
 const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set', 'unnest']);
 const RAW_SQL_FORBIDDEN_TABLES = new Set();
 const RAW_SQL_APPEND_ONLY_TABLES = new Set(['audit_logs']);
@@ -1642,8 +1648,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     },
     compose: (p, session) => ({
       sql: `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
-              FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-              WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
+              FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id AND t.company_id = $1::uuid
+              WHERE je.account_id = a.id AND je.company_id = $1::uuid AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
             FROM accounts a
            WHERE a.company_id = $1::uuid
              AND ($2::uuid IS NULL OR a.created_by = $2::uuid OR a.created_by IS NULL)
@@ -3619,45 +3625,117 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         return execQuery(pool, sql, params);
       };
       const scalarsRes = await run(
-        `SELECT (SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) FROM sales_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND status != 'cancelled' AND deleted_at IS NULL) AS revenue,
-                (SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) FROM purchase_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND status != 'cancelled' AND deleted_at IS NULL) AS expenses,
-                (SELECT COUNT(*)::int FROM sales_invoices WHERE company_id = $1 AND date >= $2 AND date <= $3 AND deleted_at IS NULL) AS invoices_count,
-                (SELECT COUNT(*)::int FROM customers WHERE company_id = $1) AS customers_count,
-                (SELECT COUNT(*)::int FROM suppliers WHERE company_id = $1) AS suppliers_count,
-                (SELECT COUNT(*)::int FROM employees WHERE company_id = $1) AS employees_count,
-                (SELECT COUNT(*)::int FROM products WHERE company_id = $1 AND is_active = true) AS products_count,
-                (SELECT COUNT(*)::int FROM sales_invoices WHERE company_id = $1 AND status NOT IN ('paid', 'cancelled') AND deleted_at IS NULL AND due_date < CURRENT_DATE AND paid_amount < total_amount) AS overdue_count,
-                (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1 AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_count`,
+        // Dashboard P&L definitions mirror ProfitAnalysisReport:
+        //   revenue  = posted sales net of VAT (base currency)
+        //   expenses = COGS from posted sale lines (base qty x frozen unit_cost)
+        //            + posted journal legs on `expense` accounts, excluding the
+        //              default COGS account (COGS already carries it).
+        // Previously expenses summed purchase_invoices only, so cost of goods
+        // and every voucher/payroll/depreciation expense never reached the
+        // dashboard card. Every joined tenant table is company-scoped (and
+        // default_accounts is aliased) for the raw-SQL tenant gate.
+        `SELECT (SELECT COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) FROM sales_invoices si WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL) AS revenue,
+                (SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) FROM sales_invoice_lines sil JOIN sales_invoices si ON si.id = sil.invoice_id WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL) + (SELECT COALESCE(SUM(je.debit - je.credit), 0) FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id JOIN accounts a ON a.id = je.account_id WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1 AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL AND t.date >= $2 AND t.date <= $3 AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))) AS expenses,
+                (SELECT COUNT(*)::int FROM sales_invoices si WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.deleted_at IS NULL) AS invoices_count,
+                (SELECT COUNT(*)::int FROM customers c WHERE c.company_id = $1) AS customers_count,
+                (SELECT COUNT(*)::int FROM suppliers s WHERE s.company_id = $1) AS suppliers_count,
+                (SELECT COUNT(*)::int FROM employees e WHERE e.company_id = $1) AS employees_count,
+                (SELECT COUNT(*)::int FROM products p WHERE p.company_id = $1 AND p.is_active = true) AS products_count,
+                (SELECT COUNT(*)::int FROM sales_invoices si WHERE si.company_id = $1 AND si.status NOT IN ('paid', 'cancelled') AND si.deleted_at IS NULL AND si.due_date < CURRENT_DATE AND si.paid_amount < si.total_amount) AS overdue_count,
+                (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1 AND s.company_id = $1 AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_count`,
         [companyId, String(p.from), String(p.to)],
       );
+      // Series buckets aggregate each source in its own CTE: the previous
+      // months x sales x purchases join fanned out and multiplied both sums
+      // whenever a bucket held more than one invoice of each kind.
       const seriesSql = monthly
         ? `WITH months AS (
              SELECT generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS m
+           ),
+           rev AS (
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+               FROM sales_invoices si
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           cogs AS (
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           exp AS (
+             SELECT to_char(t.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(je.debit - je.credit), 0) AS exp
+               FROM journal_entries je
+               JOIN transactions t ON t.id = je.transaction_id
+               JOIN accounts a ON a.id = je.account_id
+              WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+                AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+                AND t.date >= $2 AND t.date <= $3
+                AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+              GROUP BY 1
            )
-           SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
-                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-                  COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+           SELECT to_char(months.m, 'YYYY-MM') AS month,
+                  COALESCE(rev.revenue, 0) AS revenue,
+                  COALESCE(cogs.cogs, 0) + COALESCE(exp.exp, 0) AS expenses
              FROM months
-             LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month' AND si.status != 'cancelled' AND si.deleted_at IS NULL
-             LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month' AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-            GROUP BY months.m ORDER BY months.m`
+             LEFT JOIN rev ON rev.ym = to_char(months.m, 'YYYY-MM')
+             LEFT JOIN cogs ON cogs.ym = to_char(months.m, 'YYYY-MM')
+             LEFT JOIN exp ON exp.ym = to_char(months.m, 'YYYY-MM')
+            ORDER BY months.m`
         : `WITH days AS (
              SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+           ),
+           rev AS (
+             SELECT si.date::date AS day,
+                    COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+               FROM sales_invoices si
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           cogs AS (
+             SELECT si.date::date AS day,
+                    COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+               FROM sales_invoice_lines sil
+               JOIN sales_invoices si ON si.id = sil.invoice_id
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+              GROUP BY 1
+           ),
+           exp AS (
+             SELECT t.date::date AS day,
+                    COALESCE(SUM(je.debit - je.credit), 0) AS exp
+               FROM journal_entries je
+               JOIN transactions t ON t.id = je.transaction_id
+               JOIN accounts a ON a.id = je.account_id
+              WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+                AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+                AND t.date >= $2 AND t.date <= $3
+                AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+              GROUP BY 1
            )
-           SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
-                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-                  COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+           SELECT to_char(days.d, 'YYYY-MM-DD') AS day,
+                  COALESCE(rev.revenue, 0) AS revenue,
+                  COALESCE(cogs.cogs, 0) + COALESCE(exp.exp, 0) AS expenses
              FROM days
-             LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
-             LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-            GROUP BY days.d ORDER BY days.d`;
+             LEFT JOIN rev ON rev.day = days.d
+             LEFT JOIN cogs ON cogs.day = days.d
+             LEFT JOIN exp ON exp.day = days.d
+            ORDER BY days.d`;
       const seriesRes = await run(seriesSql, [companyId, String(p.from), String(p.to)]);
       const topRes = await run(
         `SELECT p.name_ar AS name, COALESCE(SUM(COALESCE(sil.base_currency_line_total, sil.line_total)), 0) AS value
            FROM products p
            JOIN sales_invoice_lines sil ON sil.product_id = p.id
            JOIN sales_invoices si ON sil.invoice_id = si.id
-          WHERE p.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.status != 'cancelled' AND si.deleted_at IS NULL
+          WHERE p.company_id = $1 AND si.company_id = $1 AND si.date >= $2 AND si.date <= $3 AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
           GROUP BY p.id, p.name_ar ORDER BY value DESC LIMIT 5`,
         [companyId, String(p.from), String(p.to)],
       );
@@ -3666,19 +3744,19 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         [companyId],
       );
       const arBucketsRes = await run(
-        `SELECT customer_id, date::text AS date, due_date::text AS due_date,
-                (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding, invoice_number
-           FROM sales_invoices
-          WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
+        `SELECT si.customer_id, si.date::text AS date, si.due_date::text AS due_date,
+                (COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.base_currency_paid, si.paid_amount, 0)) AS outstanding, si.invoice_number
+           FROM sales_invoices si
+          WHERE si.company_id = $1 AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL AND COALESCE(si.payment_type, 'credit') <> 'cash'
           UNION ALL
-          SELECT id, COALESCE(opening_date, DATE '1900-01-01')::text, NULL, COALESCE(opening_balance,0), 'OPENING'
-            FROM customers WHERE company_id = $1 AND COALESCE(opening_balance,0) > 0
+          SELECT c.id, COALESCE(c.opening_date, DATE '1900-01-01')::text, NULL, COALESCE(c.opening_balance,0), 'OPENING'
+            FROM customers c WHERE c.company_id = $1 AND COALESCE(c.opening_balance,0) > 0
           UNION ALL
-          SELECT customer_id, date::text, NULL, -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0), 'RECEIPT'
-            FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+          SELECT rv.customer_id, rv.date::text, NULL, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0), 'RECEIPT'
+            FROM receipt_vouchers rv WHERE rv.company_id = $1 AND rv.status = 'posted' AND rv.deleted_at IS NULL
           UNION ALL
-          SELECT customer_id, date::text, NULL, -COALESCE(NULLIF(base_currency_amount,0), total_amount,0), 'RETURN'
-            FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`,
+          SELECT sr.customer_id, sr.date::text, NULL, -COALESCE(NULLIF(sr.base_currency_amount,0), sr.total_amount,0), 'RETURN'
+            FROM sales_returns sr WHERE sr.company_id = $1 AND sr.status = 'posted' AND sr.deleted_at IS NULL`,
         [companyId],
       );
       const cashSql = monthly
@@ -3690,8 +3768,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                   COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
              FROM months
              LEFT JOIN journal_entries je ON je.company_id = $1
-                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
-             LEFT JOIN accounts a ON je.account_id = a.id
+                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL) AND date_trunc('month', je.created_at) = months.m
+             LEFT JOIN accounts a ON je.account_id = a.id AND a.company_id = $1
                    AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
             WHERE je.id IS NULL OR a.id IS NOT NULL
             GROUP BY months.m ORDER BY months.m`
@@ -3703,22 +3781,66 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                   COALESCE(SUM(je.debit) FILTER (WHERE je.debit > 0), 0) AS outflow
              FROM days
              LEFT JOIN journal_entries je ON je.company_id = $1
-                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
-             LEFT JOIN accounts a ON je.account_id = a.id
+                  AND EXISTS (SELECT 1 FROM transactions t WHERE t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL) AND je.created_at::date = days.d
+             LEFT JOIN accounts a ON je.account_id = a.id AND a.company_id = $1
                    AND (a.name_ar ILIKE '%صندوق%' OR a.name_ar ILIKE '%نقد%' OR a.name_ar ILIKE '%خزينة%' OR a.name_en ILIKE '%cash%' OR a.name_en ILIKE '%treasury%')
             GROUP BY days.d ORDER BY days.d`;
       const cashRes = await run(cashSql, [companyId, String(p.from), String(p.to)]);
+      // Trend buckets: sales = posted net revenue; purchases = posted purchase
+      // invoices; profit = sales - COGS - operating expenses (same basis as
+      // the KPI cards). Separate CTEs prevent the join fan-out the old
+      // sales x purchases join produced whenever a day held both.
       const trendRes = await run(
         `WITH days AS (
            SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+         ),
+         sales AS (
+           SELECT si.date::date AS day,
+                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS sales
+             FROM sales_invoices si
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         purch AS (
+           SELECT pi.date::date AS day,
+                  COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
+             FROM purchase_invoices pi
+            WHERE pi.company_id = $1 AND pi.date >= $2 AND pi.date <= $3
+              AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         cogs AS (
+           SELECT si.date::date AS day,
+                  COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+             FROM sales_invoice_lines sil
+             JOIN sales_invoices si ON si.id = sil.invoice_id
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         exp AS (
+           SELECT t.date::date AS day,
+                  COALESCE(SUM(je.debit - je.credit), 0) AS exp
+             FROM journal_entries je
+             JOIN transactions t ON t.id = je.transaction_id
+             JOIN accounts a ON a.id = je.account_id
+            WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+              AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+              AND t.date >= $2 AND t.date <= $3
+              AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+            GROUP BY 1
          )
-         SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
-              COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS sales,
-              COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
+         SELECT to_char(days.d, 'YYYY-MM-DD') AS day,
+                COALESCE(sales.sales, 0) AS sales,
+                COALESCE(purch.purchases, 0) AS purchases,
+                COALESCE(sales.sales, 0) - COALESCE(cogs.cogs, 0) - COALESCE(exp.exp, 0) AS profit
            FROM days
-           LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
-           LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-          GROUP BY days.d ORDER BY days.d`,
+           LEFT JOIN sales ON sales.day = days.d
+           LEFT JOIN purch ON purch.day = days.d
+           LEFT JOIN cogs ON cogs.day = days.d
+           LEFT JOIN exp ON exp.day = days.d
+          ORDER BY days.d`,
         [companyId, String(p.trendFrom), String(p.to)],
       );
       const catRes = await run(
@@ -3727,8 +3849,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            FROM stock s
            JOIN products p ON s.product_id = p.id
            LEFT JOIN product_product_categories ppc ON ppc.product_id = p.id
-           LEFT JOIN product_categories pc ON ppc.category_id = pc.id
-          WHERE p.company_id = $1
+           LEFT JOIN product_categories pc ON ppc.category_id = pc.id AND pc.company_id = $1
+          WHERE p.company_id = $1 AND s.company_id = $1
           GROUP BY pc.name ORDER BY value DESC LIMIT 6`,
         [companyId],
       );
@@ -3830,12 +3952,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
            JOIN accounts a ON a.id = je.account_id
-          WHERE a.company_id = $1
+          WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
             AND a.type = 'expense'
             AND t.status = 'posted' AND t.deleted_at IS NULL
             AND t.date >= $2
             AND t.date <= $3
-            AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+            AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
           GROUP BY je.account_id`,
         params,
       );
@@ -3848,7 +3970,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            FROM products p
            JOIN sales_invoice_lines sil ON sil.product_id = p.id
            JOIN sales_invoices si ON si.id = sil.invoice_id
-          WHERE p.company_id = $1
+          WHERE p.company_id = $1 AND si.company_id = $1
             AND si.date >= $2
             AND si.date <= $3
             AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
@@ -3865,11 +3987,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                FROM generate_series(date_trunc('month', $2::date), date_trunc('month', $3::date), '1 month'::interval) AS d
            ),
            rev AS (
-             SELECT to_char(date, 'YYYY-MM') AS ym,
-                    COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)), 0) AS revenue
-               FROM sales_invoices
-              WHERE company_id = $1 AND date >= $2 AND date <= $3
-                AND status IN ('posted','partially_paid','paid') AND deleted_at IS NULL
+             SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                    COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+               FROM sales_invoices si
+              WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                AND si.status IN ('posted','partially_paid','paid') AND si.deleted_at IS NULL
               GROUP BY 1
            ),
            cogs AS (
@@ -3887,12 +4009,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                FROM journal_entries je
                JOIN transactions t ON t.id = je.transaction_id
                JOIN accounts a ON a.id = je.account_id
-              WHERE a.company_id = $1
+              WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
                 AND a.type = 'expense'
                 AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND t.date >= $2
                 AND t.date <= $3
-                AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))
+                AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
               GROUP BY 1
            )
            SELECT months.ym,
