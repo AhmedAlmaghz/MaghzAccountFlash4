@@ -114,15 +114,17 @@ describe('salesApi.getCustomerStatement', () => {
     expect(params).toEqual([CUSTOMER_ID, COMPANY_ID]);
   });
 
-  it('excludes cash invoices from the statement but keeps a POS-cash credit leg', async () => {
+  it('includes cash invoices as settled movements but keeps a POS-cash credit leg', async () => {
     const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
     const res = await salesApi.getCustomerStatement(CUSTOMER_ID, COMPANY_ID);
     expect(res.success).toBe(true);
     const [sql] = adapter.query.mock.calls[0];
-    // cash sales are settled at once — they are not receivables
-    expect(sql).toMatch(/COALESCE\(payment_type, 'credit'\) <> 'cash'/);
+    // Cash invoices show as settled movements (debit=total, credit=paid → net
+    // zero) so cash-heavy customers' statements are not all-zero empty.
+    // (Receivables aging still excludes cash — see getCustomerArAging.)
+    expect(sql).toMatch(/CASE WHEN COALESCE\(payment_type, 'credit'\) = 'cash' THEN COALESCE\(paid_amount, 0\) ELSE 0 END/);
     // mixed POS sales: the cash part arrives as a statement credit leg
     expect(sql).toMatch(/FROM pos_payments pp/);
     expect(sql).toMatch(/pp\.method = 'cash'/);

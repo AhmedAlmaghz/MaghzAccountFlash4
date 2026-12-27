@@ -19,7 +19,7 @@ export const CustomerStatementReport: React.FC = () => {
   const direction = useAppStore((s) => s.language) === 'en' ? 'ltr' : 'rtl';
   const [customers, setCustomers] = useState<ReturnType<typeof aggregateCustomerAging>>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [_error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -44,29 +44,35 @@ export const CustomerStatementReport: React.FC = () => {
       // + NOT-cash + -ON-ACCOUNT receipt (amount - applied) + -return + opening.
       // NOT (base NOT minus paid AND -receipt) [double]; NOT (base-paid AND -full receipt) [over-subtract];
       // cash invoices net to 0 / excluded. Known: *_returns carry no currency (base gap).
+      // Aliased tables are load-bearing: the Electron tenant gate scopes
+      // per alias in multi-table statements — unaliased company_id here was
+      // rejected wholesale and the page silently rendered all-zero buckets.
       let invQuery = `SELECT customer_id, invoice_number, date, due_date,
                               (COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)) AS outstanding
-                         FROM sales_invoices
-                        WHERE company_id = $1
+                         FROM sales_invoices si
+                        WHERE si.company_id = $1
                           AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL
                           AND COALESCE(payment_type, 'credit') <> 'cash'
                         UNION ALL
                         SELECT id AS customer_id, 'OPENING' AS invoice_number,
                                COALESCE(opening_date, DATE '1900-01-01') AS date, NULL AS due_date,
                                COALESCE(opening_balance, 0) AS outstanding
-                          FROM customers
-                         WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
+                          FROM customers c
+                         WHERE c.company_id = $1 AND COALESCE(opening_balance, 0) > 0
                         UNION ALL
                         SELECT customer_id, 'RECEIPT' AS invoice_number, date, NULL AS due_date,
                                -GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0) AS outstanding
-                          FROM receipt_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+                          FROM receipt_vouchers rv WHERE rv.company_id = $1 AND status = 'posted' AND deleted_at IS NULL
                         UNION ALL
                         SELECT customer_id, 'RETURN' AS invoice_number, date, NULL AS due_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS outstanding
-                          FROM sales_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
+                          FROM sales_returns sr WHERE sr.company_id = $1 AND status = 'posted' AND deleted_at IS NULL`;
       // Aging-as-of: reference = asOfDate. Age everything up to asOfDate; never
       // drop `OPENING`. (fromDate/toDate no longer filter aging; asOfDate only.)
       if (asOfDate) { invQuery = `SELECT * FROM (${invQuery}) aged WHERE date <= $${params.length + 1} OR invoice_number = 'OPENING'`; params.push(asOfDate); }
       const invResult = await adapter.query(invQuery, params);
+      if (invResult.success === false) {
+        throw new Error(invResult.error || 'Failed to load customer statement');
+      }
       const rows = (invResult.rows || []) as Array<{ customer_id: string; invoice_number: string; date: string; due_date: string | null; outstanding: number }>;
       const aged = aggregateCustomerAging(
         rows.map((r) => ({ customer_id: r.customer_id, date: r.date, due_date: r.due_date, outstanding: r.outstanding, invoice_number: r.invoice_number })),
@@ -156,21 +162,25 @@ export const CustomerStatementReport: React.FC = () => {
 
   if (!customers.length) {
     return (
-      <EmptyState
-        icon="search"
-        title={t('reports.customerStatement.emptyTitle')}
-        description={t('reports.customerStatement.emptyDesc')}
+      <div className="space-y-4">
+        {error && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{error}</Card>}
+        <EmptyState
+          icon="search"
+          title={t('reports.customerStatement.emptyTitle')}
+          description={t('reports.customerStatement.emptyDesc')}
         action={
           <Button variant="secondary" onClick={clearFilters} leftIcon={<RotateCcw size={16} />}>
             {t('reports.clearFilter')}
           </Button>
         }
-      />
+        />
+      </div>
     );
   }
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {error && <Card className="p-3 bg-rose-50 dark:bg-rose-900/20 text-rose-600">{error}</Card>}
       <PageHeader
         icon={<Users size={22} />}
         title={t('reports.customerStatement.title')}

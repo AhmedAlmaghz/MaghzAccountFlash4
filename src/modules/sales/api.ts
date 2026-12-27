@@ -438,6 +438,11 @@ export const salesApi = {
           : { success: false, error: result.error };
       }
       const adapter = await getDbAdapter();
+      // Cash invoices are INCLUDED as settled movements (debit = total,
+      // credit = paid) so cash-heavy customers show their statement instead
+      // of an all-zero empty page; credit invoices keep debit-only here and
+      // settle via receipt vouchers / POS-cash legs below. (Aging excludes
+      // cash — receivables only — by design; the statement is activity.)
       const result = await adapter.query(
         `WITH entries AS (
           SELECT COALESCE(c.opening_date, DATE '1900-01-01') AS date, 'رصيد افتتاحي'::varchar as document_type, 'OPENING'::varchar as document_number,
@@ -448,10 +453,11 @@ export const salesApi = {
           WHERE c.id = $1::uuid AND c.company_id = $2::uuid AND c.opening_balance <> 0
           UNION ALL
           SELECT date, 'فاتورة'::varchar as document_type, invoice_number as document_number,
-                 total_amount as debit, 0::numeric as credit, notes,
+                 total_amount as debit,
+                 CASE WHEN COALESCE(payment_type, 'credit') = 'cash' THEN COALESCE(paid_amount, 0) ELSE 0 END as credit, notes,
                  1 as sort_type
           FROM sales_invoices
-          WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
+          WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL
           UNION ALL
           SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number,
                  0::numeric as debit, pp.amount as credit, NULL::text as notes,
