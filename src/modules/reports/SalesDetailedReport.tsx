@@ -97,7 +97,7 @@ export const SalesDetailedReport: React.FC = () => {
                 c.tax_number AS customer_tax_number,
                 (SELECT COUNT(*)::int FROM sales_invoice_lines l WHERE l.invoice_id = i.id) AS line_count
            FROM sales_invoices i
-           LEFT JOIN customers c ON c.id = i.customer_id
+           LEFT JOIN customers c ON c.id = i.customer_id AND c.company_id = $1::uuid
           WHERE i.company_id = $1::uuid
             AND i.status != 'cancelled' AND i.deleted_at IS NULL
             AND ($2::date IS NULL OR i.date >= $2::date)

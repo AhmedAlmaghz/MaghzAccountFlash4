@@ -34,17 +34,17 @@ export const RepPerformancePage: React.FC = () => {
   const queryFn = useCallback(async () => {
     const adapter = await getDbAdapter();
     const res = await adapter.query(
-      `SELECT a.id AS user_id, u.username AS rep_name,
+      `SELECT a.id AS user_id, a.username AS rep_name,
               COUNT(o.id) AS deals,
-              COALESCE(SUM(CASE WHEN o.status = 'won' THEN 1 ELSE 0 END), 0) AS won,
-              COALESCE(SUM(CASE WHEN o.status = 'lost' THEN 1 ELSE 0 END), 0) AS lost,
+              COALESCE(SUM(CASE WHEN o.stage = 'won' THEN 1 ELSE 0 END), 0) AS won,
+              COALESCE(SUM(CASE WHEN o.stage = 'lost' THEN 1 ELSE 0 END), 0) AS lost,
               COALESCE(SUM(o.probability * COALESCE(o.value, 0)) / NULLIF(COUNT(o.id), 0), 0) AS pipeline,
-              COALESCE(SUM(CASE WHEN o.status = 'won' THEN COALESCE(o.value, 0) ELSE 0 END), 0) AS wonValue,
-              COALESCE(SUM(CASE WHEN o.status = 'lost' THEN COALESCE(o.value, 0) ELSE 0 END), 0) AS lossValue
+              COALESCE(SUM(CASE WHEN o.stage = 'won' THEN COALESCE(o.value, 0) ELSE 0 END), 0) AS wonValue,
+              COALESCE(SUM(CASE WHEN o.stage = 'lost' THEN COALESCE(o.value, 0) ELSE 0 END), 0) AS lossValue
          FROM users a
-         LEFT JOIN opportunities o ON o.assigned_to = a.id AND o.company_id = a.company_id
+         LEFT JOIN opportunities o ON o.assigned_to = a.id AND o.company_id = $1
         WHERE a.company_id = $1 AND a.role IN ('sales_rep', 'manager', 'admin', 'sales')
-        GROUP BY a.id, u.username
+        GROUP BY a.id, a.username
         HAVING COUNT(o.id) > 0
         ORDER BY deals DESC`,
       [companyId]

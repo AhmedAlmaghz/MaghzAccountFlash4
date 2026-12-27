@@ -37,7 +37,7 @@ export const InventoryItemLedgerPage: React.FC = () => {
               COALESCE(w.name, '') AS warehouse_name
          FROM stock_movements sm
          JOIN products p ON p.id = sm.product_id AND p.company_id = $1
-         LEFT JOIN warehouses w ON w.id = sm.warehouse_id
+         LEFT JOIN warehouses w ON w.id = sm.warehouse_id AND w.company_id = $1
         WHERE sm.company_id = $1
           AND ($2::varchar IS NULL OR sm.product_id = $2::varchar::uuid)
           AND ($3::date IS NULL OR sm.created_at::date >= $3::date)

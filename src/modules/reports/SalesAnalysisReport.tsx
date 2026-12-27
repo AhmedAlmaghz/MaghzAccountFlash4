@@ -105,9 +105,9 @@ export const SalesAnalysisReport: React.FC = () => {
                   p.name_ar AS product_name,
                   p.name_en AS product_name_en
              FROM sales_invoices i
-             LEFT JOIN customers c ON c.id = i.customer_id
+             LEFT JOIN customers c ON c.id = i.customer_id AND c.company_id = $1
              LEFT JOIN sales_invoice_lines l ON l.invoice_id = i.id
-             LEFT JOIN products p ON p.id = l.product_id
+             LEFT JOIN products p ON p.id = l.product_id AND p.company_id = $1
             WHERE i.company_id = $1
               AND i.status != 'cancelled' AND i.deleted_at IS NULL
               AND ($2::date IS NULL OR i.date >= $2::date)

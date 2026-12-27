@@ -48,11 +48,12 @@ export class AccountingService extends BaseService {
           COALESCE(SUM(je.debit - je.credit), 0) as balance
         FROM accounts a
         LEFT JOIN journal_entries je ON je.account_id = a.id
+          AND je.company_id = $1::uuid
           AND je.transaction_id IN (
-            SELECT id FROM transactions
-            WHERE company_id = $1::uuid
-            AND date <= $2
-            AND status = 'posted' AND deleted_at IS NULL
+            SELECT t.id FROM transactions t
+            WHERE t.company_id = $1::uuid
+            AND t.date <= $2
+            AND t.status = 'posted' AND t.deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
         GROUP BY a.id, a.code, a.name_ar, a.name_en, a.type, a.nature
@@ -89,11 +90,12 @@ export class AccountingService extends BaseService {
           COALESCE(SUM(je.debit - je.credit), 0) as balance
         FROM accounts a
         LEFT JOIN journal_entries je ON je.account_id = a.id
+          AND je.company_id = $1::uuid
           AND je.transaction_id IN (
-            SELECT id FROM transactions
-            WHERE company_id = $1::uuid
-            AND date <= $2
-            AND status = 'posted' AND deleted_at IS NULL
+            SELECT t.id FROM transactions t
+            WHERE t.company_id = $1::uuid
+            AND t.date <= $2
+            AND t.status = 'posted' AND t.deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
           AND a.type IN ('asset', 'liability', 'equity')
@@ -130,11 +132,12 @@ export class AccountingService extends BaseService {
           COALESCE(SUM(je.debit - je.credit), 0) as balance
         FROM accounts a
         LEFT JOIN journal_entries je ON je.account_id = a.id
+          AND je.company_id = $1::uuid
           AND je.transaction_id IN (
-            SELECT id FROM transactions
-            WHERE company_id = $1::uuid
-            AND date BETWEEN $2 AND $3
-            AND status = 'posted' AND deleted_at IS NULL
+            SELECT t.id FROM transactions t
+            WHERE t.company_id = $1::uuid
+            AND t.date BETWEEN $2 AND $3
+            AND t.status = 'posted' AND t.deleted_at IS NULL
           )
         WHERE a.company_id = $1::uuid
           AND a.type IN ('revenue', 'expense')

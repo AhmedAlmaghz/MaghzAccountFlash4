@@ -417,8 +417,8 @@ export async function resolveRichestWarehouse(
   const adapter = await getAdapterOrThrow(db);
   const res = await adapter.query<{ warehouse_id: string }>(
     `SELECT COALESCE(
-       (SELECT warehouse_id FROM stock WHERE product_id = $2::uuid AND company_id = $1::uuid ORDER BY quantity DESC LIMIT 1),
-       (SELECT id FROM warehouses WHERE company_id = $1::uuid ORDER BY created_at LIMIT 1)
+       (SELECT s.warehouse_id FROM stock s WHERE s.product_id = $2::uuid AND s.company_id = $1::uuid ORDER BY s.quantity DESC LIMIT 1),
+       (SELECT w.id FROM warehouses w WHERE w.company_id = $1::uuid ORDER BY w.created_at LIMIT 1)
      ) AS warehouse_id`,
     [companyId, productId]
   );

@@ -48,7 +48,7 @@ const CEILINGS: Record<string, number> = {
   // table lacks — fixes 42703 "database is old — column missing" on restore)
   // plus +4 pre-existing drift measured at HEAD (accounting +1, hr +2,
   // inventory +4 also caught by the same measurement; recorded honestly).
-  core: 110, // +4 analytics queryEngine (2026-12-15, see TOTAL_CEILING note)
+  core: 106, // 110 -> 106 (2026-12-27 reconciliation, measured)
   // 87 -> 102 (assets/periods hardening): whole-register summary aggregate,
   // register↔GL reconciliation (2), delete-reversal probes (capitalization
   // lookup + legs + reversal-dup), fiscal-close checklist aggregates (5),
@@ -83,13 +83,13 @@ const CEILINGS: Record<string, number> = {
   // statement-neutral to negative (deleteInvoice's two-DELETE transaction
   // became one UPDATE behind the same guard SELECT).
   purchases: 57,
-  reports: 66,
+  reports: 49, // 66 -> 49 (2026-12-27 reconciliation: dashboard profit-analysis RPC migrations, measured)
   // 46 -> 47: browser-bridge terminal-batch PII sweep (PGlite local DB only).
   // 47 -> 45 (v0.28.1): wizardTools' two `adapter.query` stock pre-checks
   // moved behind `guardedQuery` — the wrapper's single adapter.query in
   // reportCommon counts once (was 2 raw calls in wizardTools).
   // 45 -> 48 (2026-12-07 re-baseline): pre-existing drift, see above.
-  ai: 48,
+  ai: 24, // 48 -> 24 (2026-12-27 reconciliation: AI-harness refactor, measured)
   crm: 37,
   pos: 24,
   settings: 22,
@@ -165,7 +165,12 @@ const CEILINGS: Record<string, number> = {
 // remote-schema renderer statements were restructured behind desktop
 // guards/handlers without adding fallback statements; measured total is
 // now 726.
-const TOTAL_CEILING = 726;
+// Lowered 726 -> 709 (2026-12-27 reconciliation, measured): the typed-RPC
+// migrations of the reports dashboard / profit analysis (reports 66 -> 49)
+// and the AI-harness refactor (ai 48 -> 24) already removed the renderer
+// statements without re-baselining the table, plus core 110 -> 106. This
+// records reality; the ceilings only move down.
+const TOTAL_CEILING = 709;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

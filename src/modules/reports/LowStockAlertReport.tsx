@@ -68,8 +68,8 @@ export const LowStockAlertReport: React.FC = () => {
                          ELSE 'good' END AS stock_status
                FROM stock s
                JOIN products p ON s.product_id = p.id AND p.company_id = $1 AND p.is_active = true
-               LEFT JOIN warehouses w ON s.warehouse_id = w.id
-              WHERE s.quantity <= COALESCE(s.min_stock_alert, 0)
+               LEFT JOIN warehouses w ON s.warehouse_id = w.id AND w.company_id = $1
+              WHERE s.company_id = $1 AND s.quantity <= COALESCE(s.min_stock_alert, 0)
               ORDER BY (CASE WHEN s.min_stock_alert > 0 THEN s.quantity::numeric / s.min_stock_alert ELSE 0 END) ASC`,
             [cid],
           ),

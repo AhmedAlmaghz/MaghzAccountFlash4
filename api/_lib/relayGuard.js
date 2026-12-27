@@ -175,7 +175,7 @@ const SQL_MODULE_TABLE_RULES = [
 
 const TABLE_TARGET_PATTERN = /\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*)/gi;
 const WRITE_TARGET_PATTERN = /\b(?:insert\s+into|update|delete\s+from|merge\s+into)\s+([a-z_][a-z0-9_]*)/gi;
-const CTE_NAME_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
+const CTE_NAME_PATTERN = /(?:\bwith|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
 const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set', 'unnest']);
 const RAW_SQL_FORBIDDEN_TABLES = new Set();
 const RAW_SQL_APPEND_ONLY_TABLES = new Set(['audit_logs']);

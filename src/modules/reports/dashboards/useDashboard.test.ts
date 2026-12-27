@@ -44,4 +44,36 @@ describe('useDashboard web-fallback error surfacing', () => {
     expect(result.current.error).toBeNull();
     expect(result.current.data!.current.totalRevenue).toBe(0);
   });
+
+  it('expenses = COGS + operating expenses (not purchase invoices), revenue = posted net', async () => {
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('AS cogs') && sql.includes('AS opex')) {
+        return { success: true, rows: [{ cogs: 250, opex: 100 }] };
+      }
+      if (!sql.includes('WITH') && sql.includes('AS revenue') && sql.includes('vat_amount')) {
+        return { success: true, rows: [{ revenue: 1000 }] };
+      }
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue({ query } as never);
+    const { result } = renderHook(() => useDashboard(COMPANY_ID, FILTERS));
+    await waitFor(() => expect(result.current.data).not.toBeNull());
+    const current = result.current.data!.current;
+    expect(current.totalRevenue).toBe(1000);
+    expect(current.totalExpenses).toBe(350);
+    expect(current.netProfit).toBe(650);
+
+    const sqls = query.mock.calls.map((c) => String(c[0]));
+    const expensesSql = sqls.find((s) => s.includes('AS cogs') && s.includes('AS opex'));
+    expect(expensesSql, 'expenses query issued').toBeDefined();
+    // Cost of goods from posted sale lines at frozen unit_cost …
+    expect(expensesSql).toContain('sales_invoice_lines');
+    expect(expensesSql).toContain('unit_cost');
+    // … plus posted journal legs on expense accounts, excluding the COGS account
+    expect(expensesSql).toContain("a.type = 'expense'");
+    expect(expensesSql).toContain('journal_entries');
+    expect(expensesSql).toContain("function_key = 'default_cogs'");
+    // Purchase invoices are no longer the expense source of the card
+    expect(sqls.some((s) => /AS expenses/.test(s) && /FROM purchase_invoices/.test(s))).toBe(false);
+  });
 });

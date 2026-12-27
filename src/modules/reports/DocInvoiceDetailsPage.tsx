@@ -36,7 +36,7 @@ export const DocInvoiceDetailsPage: React.FC = () => {
               i.payment_type AS payment_type, i.status,
               CASE WHEN i.attachments IS NULL THEN 0 ELSE COALESCE(jsonb_array_length(i.attachments), 0) END AS attachment_count
          FROM sales_invoices i
-         LEFT JOIN customers c ON c.id = i.customer_id
+         LEFT JOIN customers c ON c.id = i.customer_id AND c.company_id = $1
         WHERE i.company_id = $1 AND i.is_pos = false AND i.deleted_at IS NULL
           AND ($2::varchar IS NULL OR i.status = $2::varchar)
         ORDER BY i.date DESC`,

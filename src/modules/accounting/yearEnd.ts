@@ -173,7 +173,7 @@ async function probeClsLegsAndRefs(
     const legsRes = await adapter.query(
       `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
          FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-        WHERE je.company_id = $1::uuid AND t.status = 'posted'
+        WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.status = 'posted'
           AND (t.reference = $2 OR t.reference LIKE $3)
         GROUP BY je.account_id`,
       [companyId, reference, `${reference}-%`]
@@ -527,7 +527,7 @@ export async function previewFiscalClose(
                 COALESCE(SUM(je.debit - je.credit), 0) AS exp_net
            FROM accounts a
            JOIN journal_entries je ON je.account_id = a.id AND je.company_id = $1::uuid
-           JOIN transactions t ON t.id = je.transaction_id AND t.status = 'posted'
+           JOIN transactions t ON t.id = je.transaction_id AND t.company_id = $1::uuid AND t.status = 'posted'
                                 AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')
                                 AND t.reference NOT LIKE 'CLS-%'
           WHERE a.company_id = $1::uuid AND a.type IN ('revenue', 'expense')
@@ -678,7 +678,7 @@ export async function getFiscalCloseChecklist(
     const trial = await adapter.query(
       `SELECT COALESCE(SUM(je.debit - je.credit), 0) AS diff
          FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-        WHERE je.company_id = $1::uuid AND t.status = 'posted'
+        WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.status = 'posted'
           AND t.date >= $2::date AND t.date < ($3::date + INTERVAL '1 day')`,
       [companyId, startDate, endDate]
     );

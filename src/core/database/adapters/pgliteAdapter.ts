@@ -1322,8 +1322,8 @@ export const pgliteAdapter: DbAdapter = {
     // single source of truth for financial balances (see AGENTS.md Phase 72).
     const result = await this.query(
       `SELECT a.*, COALESCE((SELECT SUM(je.debit - je.credit)
-         FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id
-         WHERE je.account_id = a.id AND t.company_id = a.company_id AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
+         FROM journal_entries je JOIN transactions t ON je.transaction_id = t.id AND t.company_id = $1
+         WHERE je.account_id = a.id AND je.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL), 0) AS running_balance
        FROM accounts a WHERE a.company_id = $1 ORDER BY a.code`,
       [companyId],
     );

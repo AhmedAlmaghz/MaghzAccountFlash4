@@ -694,7 +694,7 @@ export const fixedAssetsApi = {
         const legs = await adapter.query(
           `SELECT je.account_id, COALESCE(SUM(je.debit), 0) AS dr, COALESCE(SUM(je.credit), 0) AS cr
              FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id
-            WHERE je.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
+            WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND je.account_id IN ($2::uuid, $3::uuid) AND t.status = 'posted'
             GROUP BY je.account_id`,
           [companyId, accs.ids.fixedAssets, accs.ids.accumulated]
         );

@@ -75,7 +75,7 @@ const POSTED_SALES = "status IN ('posted', 'partially_paid', 'paid') AND deleted
 /** Net revenue (base currency) excluding output VAT — VAT is not revenue. */
 const NET_REVENUE_BASE = 'COALESCE(base_currency_amount, total_amount) - COALESCE(vat_amount * NULLIF(exchange_rate, 0), vat_amount, 0)';
 /** Exclude the COGS expense account from operating expenses (COGS added separately). */
-const NOT_COGS_ACCOUNT = "AND NOT (a.code = '51101' OR a.id IN (SELECT account_id FROM default_accounts WHERE company_id = $1 AND function_key = 'default_cogs' AND account_id IS NOT NULL))";
+const NOT_COGS_ACCOUNT = "AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))";
 
 function toNumber(v: unknown): number {
   if (typeof v === 'number') return v;

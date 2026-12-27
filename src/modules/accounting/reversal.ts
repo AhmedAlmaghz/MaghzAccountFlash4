@@ -513,7 +513,7 @@ export async function reverseVoucher(
         `SELECT je.account_id, je.debit, je.credit, je.memo
            FROM journal_entries je
            JOIN transactions t ON t.id = je.transaction_id
-          WHERE t.company_id = $1::uuid AND t.reference = $2 AND t.status = 'posted'
+          WHERE je.company_id = $1::uuid AND t.company_id = $1::uuid AND t.reference = $2 AND t.status = 'posted'
           ORDER BY je.id`,
         [companyId, voucherNumber]
       );

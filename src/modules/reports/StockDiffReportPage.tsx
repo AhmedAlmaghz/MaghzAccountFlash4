@@ -35,17 +35,17 @@ export const StockDiffReportPage: React.FC = () => {
     const res = await adapter.query(
       `SELECT p.name_ar AS product_name, s.product_id, s.warehouse_id, w.name AS warehouse_name,
               COALESCE(SUM(CASE WHEN sm.created_at < $2::timestamptz THEN sm.quantity ELSE 0 END), 0) AS qty_before,
-              COALESCE(SUM(CASE WHEN sm.created_at >= $2::timestamptz THEN sm.quantity ELSE 0 END), 0) AS qty_after
+              COALESCE(SUM(CASE WHEN $3::date IS NULL OR sm.created_at < ($3::date + INTERVAL '1 day') THEN sm.quantity ELSE 0 END), 0) AS qty_after
          FROM stock s
          JOIN products p ON p.id = s.product_id AND p.company_id = $1
-         LEFT JOIN warehouses w ON w.id = s.warehouse_id
+         LEFT JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = $1
          LEFT JOIN stock_movements sm ON sm.product_id = s.product_id AND sm.warehouse_id = s.warehouse_id AND sm.company_id = $1
         WHERE s.company_id = $1
           AND ($4::varchar IS NULL OR s.warehouse_id = $4::varchar::uuid)
         GROUP BY s.product_id, s.warehouse_id, w.name, p.name_ar
-        HAVING COALESCE(SUM(CASE WHEN sm.created_at >= $2::timestamptz THEN sm.quantity ELSE 0 END), 0)
+        HAVING COALESCE(SUM(CASE WHEN $3::date IS NULL OR sm.created_at < ($3::date + INTERVAL '1 day') THEN sm.quantity ELSE 0 END), 0)
              - COALESCE(SUM(CASE WHEN sm.created_at < $2::timestamptz THEN sm.quantity ELSE 0 END), 0) != 0
-        ORDER BY ABS(COALESCE(SUM(CASE WHEN sm.created_at >= $2::timestamptz THEN sm.quantity ELSE 0 END), 0)
+        ORDER BY ABS(COALESCE(SUM(CASE WHEN $3::date IS NULL OR sm.created_at < ($3::date + INTERVAL '1 day') THEN sm.quantity ELSE 0 END), 0)
              - COALESCE(SUM(CASE WHEN sm.created_at < $2::timestamptz THEN sm.quantity ELSE 0 END), 0)) DESC`,
       [companyId, fromDate || null, toDate || null, warehouseId || null]
     );

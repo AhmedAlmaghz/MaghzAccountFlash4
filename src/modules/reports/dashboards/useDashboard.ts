@@ -273,12 +273,16 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
       inflow: toNum(r.inflow),
       outflow: toNum(r.outflow),
     }));
-    const salesTrend: DashboardData['salesTrend'] = ((d.salesTrend || []) as Array<Record<string, unknown>>).map((r) => ({
+    const trendRows = (d.salesTrend || []) as Array<Record<string, unknown>>;
+    const salesTrend: DashboardData['salesTrend'] = trendRows.map((r) => ({
       date: String(r.day),
       sales: toNum(r.sales),
       purchases: toNum(r.purchases),
     }));
-    const profitTrend: DashboardData['profitTrend'] = salesTrend.map((t) => ({ date: t.date, profit: t.sales - t.purchases }));
+    const profitTrend: DashboardData['profitTrend'] = trendRows.map((r) => ({
+      date: String(r.day),
+      profit: r.profit != null ? toNum(r.profit) : toNum(r.sales) - toNum(r.purchases),
+    }));
     const categoryShare: DashboardData['categoryShare'] = ((d.categoryShare || []) as Array<Record<string, unknown>>).map((r) => ({
       name: String(r.name || 'غير مصنف'),
       value: toNum(r.value),
@@ -323,19 +327,36 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   };
 
   // 1. Period totals (revenue, expenses, profit)
+  // Same P&L definitions as ProfitAnalysisReport:
+  //   revenue  = posted sales net of VAT (base currency)
+  //   expenses = COGS from posted sale lines (base qty x frozen unit_cost)
+  //            + posted journal legs on `expense` accounts, excluding the
+  //              default COGS account (COGS already carries it)
+  // Expenses previously summed purchase invoices only, so cost of goods and
+  // every expense booked through vouchers/payroll/depreciation never reached
+  // the dashboard card. Tenant tables are alias-scoped for the raw-SQL gate.
   const [revResult, expResult, invResult] = await Promise.all([
     q<{ revenue: string | number }>(
-      `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS revenue
-         FROM sales_invoices
-        WHERE company_id = $1 AND date >= $2 AND date <= $3
-          AND status != 'cancelled' AND deleted_at IS NULL`,
+      `SELECT COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+         FROM sales_invoices si
+        WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+          AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL`,
       [companyId, fromStr, toStr],
     ),
-    q<{ expenses: string | number }>(
-      `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount)), 0) AS expenses
-         FROM purchase_invoices
-        WHERE company_id = $1 AND date >= $2 AND date <= $3
-          AND status != 'cancelled' AND deleted_at IS NULL`,
+    q<{ cogs: string | number; opex: string | number }>(
+      `SELECT (SELECT COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0)
+                 FROM sales_invoice_lines sil
+                 JOIN sales_invoices si ON si.id = sil.invoice_id
+                WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+                  AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL) AS cogs,
+              (SELECT COALESCE(SUM(je.debit - je.credit), 0)
+                 FROM journal_entries je
+                 JOIN transactions t ON t.id = je.transaction_id
+                 JOIN accounts a ON a.id = je.account_id
+                WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+                  AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+                  AND t.date >= $2 AND t.date <= $3
+                  AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))) AS opex`,
       [companyId, fromStr, toStr],
     ),
     q<{ cnt: string | number }>(
@@ -346,7 +367,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     ),
   ]);
   const totalRevenue = toNum(revResult.rows?.[0]?.revenue);
-  const totalExpenses = toNum(expResult.rows?.[0]?.expenses);
+  const totalExpenses = toNum(expResult.rows?.[0]?.cogs) + toNum(expResult.rows?.[0]?.opex);
   const netProfit = totalRevenue - totalExpenses;
   const invoicesCount = toNum(invResult.rows?.[0]?.cnt);
 
@@ -401,7 +422,10 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
       }))
     : []);
 
-  // 3. Monthly revenue (only when period spans >60 days, otherwise daily)
+  // 3. Series buckets (monthly when the period spans >60 days, otherwise daily)
+  // Each source aggregates in its own CTE (revenue = posted net; expenses =
+  // COGS + operating expenses). The old months x sales x purchases join
+  // fanned out and multiplied both sums when a bucket held several invoices.
   const showMonthly = days > 60;
   const monthlyRevenue: DashboardData['monthlyRevenue'] = [];
   const seriesRes = await (showMonthly
@@ -412,32 +436,86 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
              date_trunc('month', $3::date),
              '1 month'::interval
            ) AS m
+         ),
+         rev AS (
+           SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+             FROM sales_invoices si
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         cogs AS (
+           SELECT to_char(si.date, 'YYYY-MM') AS ym,
+                  COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+             FROM sales_invoice_lines sil
+             JOIN sales_invoices si ON si.id = sil.invoice_id
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         exp AS (
+           SELECT to_char(t.date, 'YYYY-MM') AS ym,
+                  COALESCE(SUM(je.debit - je.credit), 0) AS exp
+             FROM journal_entries je
+             JOIN transactions t ON t.id = je.transaction_id
+             JOIN accounts a ON a.id = je.account_id
+            WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+              AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+              AND t.date >= $2 AND t.date <= $3
+              AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+            GROUP BY 1
          )
-         SELECT TO_CHAR(months.m, 'YYYY-MM') AS month,
-                COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-                COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+         SELECT to_char(months.m, 'YYYY-MM') AS month,
+                COALESCE(rev.revenue, 0) AS revenue,
+                COALESCE(cogs.cogs, 0) + COALESCE(exp.exp, 0) AS expenses
            FROM months
-           LEFT JOIN sales_invoices si ON si.company_id = $1
-                 AND si.date >= months.m AND si.date < months.m + INTERVAL '1 month'
-                 AND si.status != 'cancelled' AND si.deleted_at IS NULL
-            LEFT JOIN purchase_invoices pi ON pi.company_id = $1
-                 AND pi.date >= months.m AND pi.date < months.m + INTERVAL '1 month'
-                 AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-          GROUP BY months.m
+           LEFT JOIN rev ON rev.ym = to_char(months.m, 'YYYY-MM')
+           LEFT JOIN cogs ON cogs.ym = to_char(months.m, 'YYYY-MM')
+           LEFT JOIN exp ON exp.ym = to_char(months.m, 'YYYY-MM')
           ORDER BY months.m`,
         [companyId, fromStr, toStr],
       )
     : q<{ day: string; revenue: string | number; expenses: string | number }>(
         `WITH days AS (
            SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+         ),
+         rev AS (
+           SELECT si.date::date AS day,
+                  COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS revenue
+             FROM sales_invoices si
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         cogs AS (
+           SELECT si.date::date AS day,
+                  COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+             FROM sales_invoice_lines sil
+             JOIN sales_invoices si ON si.id = sil.invoice_id
+            WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+              AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+            GROUP BY 1
+         ),
+         exp AS (
+           SELECT t.date::date AS day,
+                  COALESCE(SUM(je.debit - je.credit), 0) AS exp
+             FROM journal_entries je
+             JOIN transactions t ON t.id = je.transaction_id
+             JOIN accounts a ON a.id = je.account_id
+            WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+              AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+              AND t.date >= $2 AND t.date <= $3
+              AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+            GROUP BY 1
          )
-         SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
-                COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS revenue,
-                COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS expenses
+         SELECT to_char(days.d, 'YYYY-MM-DD') AS day,
+                COALESCE(rev.revenue, 0) AS revenue,
+                COALESCE(cogs.cogs, 0) + COALESCE(exp.exp, 0) AS expenses
            FROM days
-           LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
-           LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-          GROUP BY days.d
+           LEFT JOIN rev ON rev.day = days.d
+           LEFT JOIN cogs ON cogs.day = days.d
+           LEFT JOIN exp ON exp.day = days.d
           ORDER BY days.d`,
         [companyId, fromStr, toStr],
       ));
@@ -456,7 +534,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
        JOIN sales_invoices si ON sil.invoice_id = si.id AND si.company_id = $1
       WHERE p.company_id = $1
         AND si.date >= $2 AND si.date <= $3
-        AND si.status != 'cancelled' AND si.deleted_at IS NULL
+        AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
       GROUP BY p.id, p.name_ar
       ORDER BY value DESC
       LIMIT 5`,
@@ -540,31 +618,76 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const cfRows = (cfRes.rows || []) as Array<Record<string, unknown>>;
   cashFlow.push(...cfRows.map((r) => ({ month: String(r.month ?? r.day ?? ''), inflow: toNum(r.inflow), outflow: toNum(r.outflow) })));
 
-  // 7. Sales trend (daily, last min(30, days) days)
+  // 7. Trend (daily, last min(30, days) days): sales = posted net revenue,
+  // purchases = posted purchase invoices, profit = sales - COGS - operating
+  // expenses (KPI basis). Separate CTEs prevent join fan-out per day.
   const trendDays = Math.min(30, days);
   const trendFrom = new Date(range.to);
   trendFrom.setDate(trendFrom.getDate() - trendDays + 1);
   const trendFromStr = formatDate(trendFrom);
-  const trendResult = await q<{ day: string; sales: string | number; purchases: string | number }>(
+  const trendResult = await q<{ day: string; sales: string | number; purchases: string | number; profit: string | number }>(
     `WITH days AS (
        SELECT generate_series($2::date, $3::date, '1 day'::interval)::date AS d
+     ),
+     sales AS (
+       SELECT si.date::date AS day,
+              COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount) - COALESCE(si.vat_amount * NULLIF(si.exchange_rate, 0), si.vat_amount, 0)), 0) AS sales
+         FROM sales_invoices si
+        WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+          AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+        GROUP BY 1
+     ),
+     purch AS (
+       SELECT pi.date::date AS day,
+              COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
+         FROM purchase_invoices pi
+        WHERE pi.company_id = $1 AND pi.date >= $2 AND pi.date <= $3
+          AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL
+        GROUP BY 1
+     ),
+     cogs AS (
+       SELECT si.date::date AS day,
+              COALESCE(SUM(COALESCE(NULLIF(sil.base_quantity, 0), sil.quantity) * COALESCE(sil.unit_cost, 0)), 0) AS cogs
+         FROM sales_invoice_lines sil
+         JOIN sales_invoices si ON si.id = sil.invoice_id
+        WHERE si.company_id = $1 AND si.date >= $2 AND si.date <= $3
+          AND si.status IN ('posted', 'partially_paid', 'paid') AND si.deleted_at IS NULL
+        GROUP BY 1
+     ),
+     exp AS (
+       SELECT t.date::date AS day,
+              COALESCE(SUM(je.debit - je.credit), 0) AS exp
+         FROM journal_entries je
+         JOIN transactions t ON t.id = je.transaction_id
+         JOIN accounts a ON a.id = je.account_id
+        WHERE je.company_id = $1 AND t.company_id = $1 AND a.company_id = $1
+          AND a.type = 'expense' AND t.status = 'posted' AND t.deleted_at IS NULL
+          AND t.date >= $2 AND t.date <= $3
+          AND NOT (a.code = '51101' OR a.id IN (SELECT da.account_id FROM default_accounts da WHERE da.company_id = $1 AND da.function_key = 'default_cogs' AND da.account_id IS NOT NULL))
+        GROUP BY 1
      )
-       SELECT TO_CHAR(days.d, 'YYYY-MM-DD') AS day,
-            COALESCE(SUM(COALESCE(si.base_currency_amount, si.total_amount)), 0) AS sales,
-            COALESCE(SUM(COALESCE(pi.base_currency_amount, pi.total_amount)), 0) AS purchases
+     SELECT to_char(days.d, 'YYYY-MM-DD') AS day,
+            COALESCE(sales.sales, 0) AS sales,
+            COALESCE(purch.purchases, 0) AS purchases,
+            COALESCE(sales.sales, 0) - COALESCE(cogs.cogs, 0) - COALESCE(exp.exp, 0) AS profit
        FROM days
-       LEFT JOIN sales_invoices si ON si.company_id = $1 AND si.date = days.d AND si.status != 'cancelled' AND si.deleted_at IS NULL
-       LEFT JOIN purchase_invoices pi ON pi.company_id = $1 AND pi.date = days.d AND pi.status != 'cancelled' AND pi.deleted_at IS NULL
-      GROUP BY days.d
+       LEFT JOIN sales ON sales.day = days.d
+       LEFT JOIN purch ON purch.day = days.d
+       LEFT JOIN cogs ON cogs.day = days.d
+       LEFT JOIN exp ON exp.day = days.d
       ORDER BY days.d`,
     [companyId, trendFromStr, toStr],
   );
-  const salesTrend: DashboardData['salesTrend'] = (trendResult.rows || []).map((r) => ({
+  const trendRows = (trendResult.rows || []) as Array<Record<string, unknown>>;
+  const salesTrend: DashboardData['salesTrend'] = trendRows.map((r) => ({
     date: String(r.day),
     sales: toNum(r.sales),
     purchases: toNum(r.purchases),
   }));
-  const profitTrend: DashboardData['profitTrend'] = salesTrend.map((t) => ({ date: t.date, profit: t.sales - t.purchases }));
+  const profitTrend: DashboardData['profitTrend'] = trendRows.map((r) => ({
+    date: String(r.day),
+    profit: r.profit != null ? toNum(r.profit) : toNum(r.sales) - toNum(r.purchases),
+  }));
 
   // 8. Category share (top 6 by stock value, joining product_categories)
   const catResult = await q<{ name: string; value: string | number }>(

@@ -6,7 +6,7 @@ slug: "en/14-reports/index"
 group: "Reports & Analytics"
 language: "en"
 created: 2026-09-12
-version: "1.19.0"
+version: "1.20.0"
 author: "Ahmed Almaghz"
 ---
 

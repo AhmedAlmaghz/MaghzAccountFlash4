@@ -80,7 +80,7 @@ export const OpportunityPipelineReport: React.FC = () => {
            COALESCE(SUM(o.value), 0) AS total_value,
            COALESCE(SUM(o.value * o.probability / 100.0), 0) AS weighted_value
          FROM opportunities o
-         LEFT JOIN users u ON o.assigned_to = u.id
+         LEFT JOIN users u ON o.assigned_to = u.id AND u.company_id = $1
          WHERE o.company_id = $1 AND o.stage NOT IN ('won', 'lost')
          GROUP BY u.full_name
          ORDER BY total_value DESC`,
