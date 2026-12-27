@@ -6,7 +6,7 @@ slug: "en/99-appendix/02-permissions-matrix"
 group: "Appendices"
 language: "en"
 created: 2026-09-12
-version: "1.19.0"
+version: "1.20.0"
 author: "Ahmed Almaghz"
 ---
 
