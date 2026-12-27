@@ -359,7 +359,7 @@ export const detailedReportTools: ToolDefinition[] = [
       type: 'object', properties: {
         fromDate: { type: 'string' }, toDate: { type: 'string' },
         supplierId: { type: 'string' },
-        status: { type: 'string', enum: ['draft', 'confirmed', 'invoiced', 'cancelled'] },
+        status: { type: 'string', enum: ['draft', 'sent', 'partially_received', 'received', 'invoiced', 'cancelled'] },
         createdBy: { type: 'string' },
         sortDir: { type: 'string', enum: ['asc', 'desc'] }, limit: { type: 'number' },
       },

@@ -131,6 +131,21 @@ function redactDatabaseUrl(url) {
  *     keyed on the constraint name (matches both drizzle-kit forms, with
  *     and without ONLY; indented lines inside existing DO blocks are left
  *     alone because the pattern anchors at line start).
+ *   - CREATE OR REPLACE VIEW <name> AS … → wrapped in a shape-aware DO block:
+ *     Postgres refuses to rename/retype/reorder/drop columns of an existing
+ *     view ("cannot drop columns from view", SQLSTATE 42P16), which broke
+ *     replaying 0019 over a database whose view was already upgraded by a
+ *     later migration (0021 appends source_type/source_id) or provisioned
+ *     from an older/newer definition. The DO block builds the desired shape
+ *     under a scratch name, then:
+ *       · missing view            → CREATE VIEW
+ *       · identical columns/types → CREATE OR REPLACE (body update only)
+ *       · existing is a newer strict superset (prefix matches) → keep it
+ *       · anything else           → DROP … CASCADE, recreate, and restore
+ *         every dependent view (captured with pg_get_viewdef, replayed by
+ *         dependency depth) so a partial replay never loses downstream views.
+ *     A view body with no semicolons is assumed (all repo views are single
+ *     SELECTs).
  */
 function normalizeIdempotent(rawSql) {
   let sql = String(rawSql || '');
@@ -150,7 +165,87 @@ function normalizeIdempotent(rawSql) {
     last = m.index + m[0].length;
   }
   guarded.push(sql.slice(last));
-  return guarded.join('\n');
+  sql = guarded.join('\n');
+  return sql.replace(VIEW_RE, (_match, _indent, name, body) => wrapViewStatement(name, body));
+}
+
+/**
+ * Replaces `CREATE OR REPLACE VIEW <name> AS <body>;` with a resilient
+ * DO block (see normalizeIdempotent). Kept dependency-free and idempotent:
+ * the emitted text never has a line starting with `CREATE OR REPLACE VIEW`,
+ * so re-normalizing the output is a no-op.
+ */
+const VIEW_RE = /^([ \t]*)CREATE OR REPLACE VIEW\s+([A-Za-z_][\w]*)\s+AS\b([\s\S]*?);/gm;
+
+function wrapViewStatement(name, body) {
+  return `DO $maghz_view$
+DECLARE
+  _vname text := '${name}';
+  _body text := $maghz_body$${body}$maghz_body$;
+  _shape text := '${name}__maghz_shape';
+  _new_sig text[];
+  _old_sig text[];
+  _target oid;
+  _relkind "char";
+  _defs text := '';
+  _dep record;
+BEGIN
+  EXECUTE 'DROP VIEW IF EXISTS ' || quote_ident(_shape) || ' CASCADE';
+  EXECUTE 'CREATE VIEW ' || quote_ident(_shape) || ' AS ' || _body;
+  SELECT array_agg(a.attname::text || ':' || format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum)
+    INTO _new_sig
+    FROM pg_attribute a
+   WHERE a.attrelid = to_regclass(quote_ident(_shape)) AND a.attnum > 0 AND NOT a.attisdropped;
+  EXECUTE 'DROP VIEW IF EXISTS ' || quote_ident(_shape);
+  _target := to_regclass(quote_ident(_vname));
+  IF _target IS NULL THEN
+    EXECUTE 'CREATE VIEW ' || quote_ident(_vname) || ' AS ' || _body;
+    RETURN;
+  END IF;
+  SELECT c.relkind INTO _relkind FROM pg_class c WHERE c.oid = _target;
+  SELECT array_agg(a.attname::text || ':' || format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum)
+    INTO _old_sig
+    FROM pg_attribute a
+   WHERE a.attrelid = _target AND a.attnum > 0 AND NOT a.attisdropped;
+  IF _relkind = 'v' AND _old_sig IS NOT DISTINCT FROM _new_sig THEN
+    EXECUTE 'CREATE OR REPLACE VIEW ' || quote_ident(_vname) || ' AS ' || _body;
+    RETURN;
+  END IF;
+  IF _relkind = 'v' AND _old_sig IS NOT NULL AND _new_sig IS NOT NULL
+     AND cardinality(_old_sig) > cardinality(_new_sig)
+     AND _old_sig[1:cardinality(_new_sig)] = _new_sig THEN
+    -- Existing view belongs to a later migration that appended columns — keep it.
+    RETURN;
+  END IF;
+  FOR _dep IN
+    WITH RECURSIVE deps(oid, depth) AS (
+      SELECT r.ev_class, 1
+        FROM pg_depend d
+        JOIN pg_rewrite r ON r.oid = d.objid
+       WHERE d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+         AND d.refobjid = _target AND r.ev_class <> _target
+      UNION
+      SELECT r.ev_class, deps.depth + 1
+        FROM deps
+        JOIN pg_depend d ON d.refobjid = deps.oid AND d.classid = 'pg_rewrite'::regclass AND d.refclassid = 'pg_class'::regclass
+        JOIN pg_rewrite r ON r.oid = d.objid
+       WHERE r.ev_class <> deps.oid
+    )
+    SELECT c.oid, max(deps.depth) AS depth, n.nspname AS ns, c.relname AS nm
+      FROM deps
+      JOIN pg_class c ON c.oid = deps.oid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+     GROUP BY c.oid, n.nspname, c.relname
+     ORDER BY 2, 4
+  LOOP
+    _defs := _defs || format('CREATE OR REPLACE VIEW %I.%I AS %s;', _dep.ns, _dep.nm, btrim(rtrim(btrim(pg_get_viewdef(_dep.oid, true)), ';'))) || E'\\n';
+  END LOOP;
+  EXECUTE 'DROP VIEW IF EXISTS ' || quote_ident(_vname) || ' CASCADE';
+  EXECUTE 'CREATE VIEW ' || quote_ident(_vname) || ' AS ' || _body;
+  IF _defs <> '' THEN
+    EXECUTE _defs;
+  END IF;
+END $maghz_view$;`;
 }
 
 /**

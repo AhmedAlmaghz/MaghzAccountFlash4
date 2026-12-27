@@ -9,6 +9,7 @@ import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useQuotationsPaginated } from '../hooks/useSales';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 import { salesApi } from '../api';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
@@ -61,6 +62,10 @@ export const QuotationsPage: React.FC = () => {
   const { showToggle: showOwnerToggle, isOwnOnly, toggleOwnOnly } = useOwnerFilter([], 'sales');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  // A query containing a digit is a document-number/reference lookup: pushed
+  // to the server so it matches rows beyond the current page.
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
   const {
     quotations,
     total,
@@ -73,13 +78,15 @@ export const QuotationsPage: React.FC = () => {
     update,
     remove,
     convertToInvoice,
-  } = useQuotationsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]));
+  } = useQuotationsPaginated(activeCompany?.id || '', useMemo(() => ({ status: statusFilter || undefined, quotationNumber: numberSearch || undefined }), [statusFilter, numberSearch]));
 
   const filteredQuotations = useMemo(() => {
+    // The server already matched the number/reference ILIKE across all pages.
+    if (numberSearch) return quotations;
     const q = search.trim().toLowerCase();
     if (!q) return quotations;
     return quotations.filter((qt) => (qt.quotationNumber?.toLowerCase() || '').includes(q) || (qt.customer?.name?.toLowerCase() || '').includes(q));
-  }, [quotations, search]);
+  }, [quotations, search, numberSearch]);
   const hasFilters = !!(search || statusFilter);
   const { getNextNumber } = useDocumentSequence();
   const { settings } = useSettings(activeCompany?.id || '');
@@ -499,11 +506,11 @@ export const QuotationsPage: React.FC = () => {
             }
             setViewing(row); setDetailOpen(true);
           }}
-          onEdit={row.status !== 'converted' ? () => handleEditRow(row) : undefined}
+          onEdit={row.status === 'draft' ? () => handleEditRow(row) : undefined}
           onDelete={row.status !== 'converted' ? () => handleDelete(row) : undefined}
           onPrint={() => handlePrint(row)}
           showView
-          showEdit={row.status !== 'converted'}
+          showEdit={row.status === 'draft'}
           showDelete={row.status !== 'converted'}
           showPrint
         />
@@ -544,7 +551,7 @@ export const QuotationsPage: React.FC = () => {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={t('search')}
+        searchPlaceholder={`${t('search')} — ${t('sales.quotation.number')} / ${t('common.reference')}`}
         filterOptions={[
           { key: '', label: t('sales.filter.all') },
           { key: 'draft', label: t('sales.status.draft') },

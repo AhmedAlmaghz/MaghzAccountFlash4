@@ -340,6 +340,12 @@ export interface ElectronDB extends PreloadDB {
     createQuotation(payload: { quotationNumber: string; customerId: string; date?: string | null; expiryDate?: string | null; totalAmount: number; status?: string; paymentType?: string; cashBoxId?: string | null; bankAccountId?: string | null; notes?: string | null; lines?: Array<{ productId: string; quantity: number; unitPrice: number; discountPercent?: number; lineTotal?: number }> }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
     updateQuotation(payload: { data: Record<string, unknown> }): Promise<{ success: boolean; error?: string }>;
     /**
+     * Guarded draft→sent transition behind "Save & Send". `updateQuotation`
+     * only edits draft rows and refuses any status but 'draft', so the send
+     * cannot go through it.
+     */
+    sendQuotation(payload: { id: string }): Promise<{ success: boolean; rows?: Record<string, unknown>[]; error?: string }>;
+    /**
      * Guarded quotation→invoice claim. `updateQuotation` cannot do this: it
      * refuses any status but 'draft' and only edits draft rows, so routing a
      * conversion through it silently failed on Electron.

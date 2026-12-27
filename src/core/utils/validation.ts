@@ -354,7 +354,7 @@ export const createPurchaseOrderSchema = z.object({
   totalAmount: currencyAmountSchema,
   paymentType: z.enum(['cash', 'credit']).optional(),
   cashBoxId: uuidSchema.optional(),
-  status: z.enum(['draft', 'sent', 'confirmed', 'received', 'invoiced', 'cancelled']).default('draft'),
+  status: z.enum(['draft', 'sent', 'partially_received', 'received', 'invoiced', 'cancelled']).default('draft'),
   notes: z.string().max(2000).optional(),
   lines: z.array(z.object({
     productId: uuidSchema.optional(),

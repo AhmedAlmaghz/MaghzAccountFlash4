@@ -543,7 +543,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
         orderId: { type: 'string', description: 'معرف أمر الشراء (UUID)' },
         notes: { type: 'string', description: 'ملاحظات (اختياري)' },
         reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
-        status: { type: 'string', enum: ['draft', 'confirmed', 'cancelled'], description: 'الحالة (اختياري)' },
+        status: { type: 'string', enum: ['draft', 'sent', 'cancelled'], description: 'الحالة (اختياري)' },
       },
       required: ['orderId'],
     },
@@ -552,11 +552,11 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const orderId = str(args.orderId);
       if (!orderId) return { error: 'orderId مطلوب — استخدم purchases.get_purchase_orders أولاً' };
       const data: Record<string, unknown> = {};
-      if (args.notes !== undefined) if (args.reference !== undefined) data.reference = str(args.reference);
-      data.notes = str(args.notes);
+      if (args.notes !== undefined) data.notes = str(args.notes);
+      if (args.reference !== undefined) data.reference = str(args.reference);
       if (args.status !== undefined) {
         const s = str(args.status);
-        if (s && !['draft', 'confirmed', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو confirmed أو cancelled' };
+        if (s && !['draft', 'sent', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو sent أو cancelled' };
         data.status = s;
       }
       if (Object.keys(data).length === 0) return { error: 'يجب تمرير حقل واحد على الأقل للتعديل' };
@@ -594,7 +594,7 @@ export const purchasesWriteTools: ToolDefinition[] = [
   {
     name: 'purchases.update_return',
     labelAr: 'تعديل مردود مشتريات',
-    descriptionAr: 'يُعدّل بيانات مردود مشتريات موجود (ملاحظات، الحالة). استخدم purchases.get_returns أولاً لإيجاد returnId.',
+    descriptionAr: 'يُعدّل ملاحظات/مرجع مردود مشتريات موجود. الترحيل عبر purchases.post_return، والإلغاء ليس تعديلاً حراً.',
     permission: 'purchases.edit',
     dangerLevel: 'write',
     parameters: {
@@ -603,7 +603,6 @@ export const purchasesWriteTools: ToolDefinition[] = [
         returnId: { type: 'string', description: 'معرف مردود المشتريات (UUID)' },
         notes: { type: 'string', description: 'ملاحظات (اختياري)' },
         reference: { type: 'string', description: 'رقم المرجع الورقي (اختياري)' },
-        status: { type: 'string', enum: ['draft', 'cancelled'], description: 'الحالة (اختياري)' },
       },
       required: ['returnId'],
     },
@@ -612,13 +611,8 @@ export const purchasesWriteTools: ToolDefinition[] = [
       const returnId = str(args.returnId);
       if (!returnId) return { error: 'returnId مطلوب — استخدم purchases.get_returns أولاً' };
       const data: Record<string, unknown> = {};
-      if (args.notes !== undefined) if (args.reference !== undefined) data.reference = str(args.reference);
-      data.notes = str(args.notes);
-      if (args.status !== undefined) {
-        const s = str(args.status);
-        if (s && !['draft', 'cancelled'].includes(s)) return { error: 'الحالة يجب أن تكون draft أو cancelled' };
-        data.status = s;
-      }
+      if (args.notes !== undefined) data.notes = str(args.notes);
+      if (args.reference !== undefined) data.reference = str(args.reference);
       if (Object.keys(data).length === 0) return { error: 'يجب تمرير حقل واحد على الأقل للتعديل' };
       const res = await purchasesApi.updateReturn(returnId, ctx.companyId, data);
       if (!res.success) return { error: res.error || 'فشل تعديل المردود' };

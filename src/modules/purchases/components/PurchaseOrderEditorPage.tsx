@@ -174,7 +174,10 @@ export const PurchaseOrderEditorPage: React.FC = () => {
         cashBoxId: paymentType === 'cash' ? cashBoxId || undefined : undefined,
         reference: reference || undefined,
         notes: notes || undefined,
-        status: post ? 'posted' : 'draft',
+        // Orders have NO accounting posting — 'posted' is not a valid order
+        // status. The row is created/updated as a draft; "send" is a separate
+        // status transition (draft → sent) performed after the save.
+        status: 'draft',
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,
@@ -191,18 +194,36 @@ export const PurchaseOrderEditorPage: React.FC = () => {
         vatAmount: totals.vatAmount,
         totalAmount: totals.totalAmount,
       };
-      const result =
-        isEdit && id
-          ? await purchasesApi.updateOrder(id, companyId, payload as never, user?.id)
-          : await purchasesApi.createOrder(payload as never, user?.id);
-      setSaving(false);
-      if (result?.success) {
+      try {
+        const result =
+          isEdit && id
+            ? await purchasesApi.updateOrder(id, companyId, payload as never, user?.id)
+            : await purchasesApi.createOrder(payload as never, user?.id);
+        if (!result?.success) {
+          addToast('error', (result?.error as string) || t('common.error'));
+          return;
+        }
+        const savedId = (('id' in result && result.id ? String(result.id) : id) ?? undefined) || undefined;
+        if (post) {
+          if (!savedId) {
+            addToast('error', t('purchases.order.sendFailed'));
+            return;
+          }
+          // Second step is a real transition on the saved draft row.
+          const sent = await purchasesApi.updateOrder(savedId, companyId, { status: 'sent' }, user?.id);
+          if (!sent.success) {
+            addToast('error', sent.error || t('purchases.order.sendFailed'));
+            if (!isEdit) navigate(`/purchases/orders/${savedId}`, { replace: true });
+            return;
+          }
+          addToast('success', t('purchases.order.updated'));
+        } else {
+          addToast('success', t('common.saved'));
+        }
         clearDraft();
-        addToast('success', t('common.saved'));
-        void 0;
         navigate(backPath);
-      } else {
-        addToast('error', (result?.error as string) || t('common.error'));
+      } finally {
+        setSaving(false);
       }
     },
     [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
@@ -217,7 +238,7 @@ export const PurchaseOrderEditorPage: React.FC = () => {
       </Button>
       {(!isEdit || status === 'draft') && (
         <Button variant="outline" leftIcon={<Send size={16} />} onClick={() => save(true)} isLoading={saving}>
-          {t('common.post')}
+          {t('purchases.order.send')}
         </Button>
       )}
     </>

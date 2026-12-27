@@ -4,6 +4,7 @@ import { ClipboardList, Plus, Printer, ArrowRightLeft, Layers, Clock, PackageChe
 import { printDocument } from '@/core/utils/printDocument';
 import { logAudit } from '@/core/utils/auditLogger';
 import { useSettings } from '@/core/utils/useSettings';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 import { Card, Button, Modal, Pagination, Can, DynamicTable, PageHeader, StatsGrid, FilterBar } from '@/core/ui/components';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
@@ -25,7 +26,11 @@ export const PurchaseOrdersPage: React.FC = () => {
   const user = useAuthStore(state => state.user);
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [search, setSearch] = useState('');
-  const orderFilters = useMemo(() => ({ status: statusFilter || undefined }), [statusFilter]);
+  const debouncedSearch = useDebouncedValue(search, 300);
+  // Numeric queries (document numbers/references) run server-side across all
+  // pages; free-text supplier/status/total matching stays on the loaded rows.
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
+  const orderFilters = useMemo(() => ({ status: statusFilter || undefined, orderNumber: numberSearch || undefined }), [statusFilter, numberSearch]);
   const { orders, total, page, pageSize, isLoading, goToPage, changePageSize, remove, convertToInvoice } = usePurchaseOrdersPaginated(activeCompany?.id || '', orderFilters);
   const { settings } = useSettings(activeCompany?.id || '');
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
@@ -57,7 +62,12 @@ export const PurchaseOrdersPage: React.FC = () => {
   const handleDelete = useCallback((id: string) => setConfirmDelete(id), []);
   const confirmDeleteAction = useCallback(async () => {
     if (!confirmDelete || !activeCompany?.id) return;
-    await remove(confirmDelete);
+    const result = await remove(confirmDelete);
+    if (!result?.success) {
+      addToast('error', result?.error || t('purchases.order.deleteFailed'));
+      setConfirmDelete(null);
+      return;
+    }
     addToast('success', t('purchases.order.deleted'));
     await logAudit({ userId: user?.id || '', action: 'delete', tableName: 'purchase_orders', recordId: confirmDelete, companyId: activeCompany.id });
     setConfirmDelete(null);
@@ -67,7 +77,16 @@ export const PurchaseOrdersPage: React.FC = () => {
   const confirmConvertAction = useCallback(async () => {
     if (!confirmConvert || !activeCompany?.id) return;
     setConvertingId(confirmConvert);
-    await convertToInvoice(confirmConvert);
+    // The API refuses non-convertible orders and returns a specific Arabic
+    // reason (cancelled / already invoiced / concurrent change) — surface it
+    // instead of claiming success.
+    const result = await convertToInvoice(confirmConvert);
+    if (!result?.success) {
+      addToast('error', result?.error || t('purchases.order.convertFailed'));
+      setConvertingId(null);
+      setConfirmConvert(null);
+      return;
+    }
     addToast('success', t('purchases.order.converted'));
     await logAudit({ userId: user?.id || '', action: 'post', tableName: 'purchase_orders', recordId: confirmConvert, companyId: activeCompany.id });
     setConvertingId(null);
@@ -162,7 +181,7 @@ export const PurchaseOrdersPage: React.FC = () => {
               showPrint
               showExport={false}
             />
-            {order.status === 'draft' && (
+            {(order.status === 'draft' || order.status === 'sent' || order.status === 'partially_received' || order.status === 'received') && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -187,6 +206,8 @@ export const PurchaseOrdersPage: React.FC = () => {
   }, [orders]);
 
   const visibleOrders = useMemo(() => {
+    // Server already applied the numeric number filter (ILIKE) — don't hide its rows.
+    if (numberSearch) return orders;
     const q = search.trim().toLowerCase();
     if (!q) return orders;
     return orders.filter((o) =>
@@ -195,7 +216,7 @@ export const PurchaseOrdersPage: React.FC = () => {
       o.status?.toLowerCase().includes(q) ||
       String(o.totalAmount || '').includes(q)
     );
-  }, [orders, search]);
+  }, [orders, search, numberSearch]);
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -226,7 +247,7 @@ export const PurchaseOrdersPage: React.FC = () => {
       <FilterBar
         search={search}
         onSearchChange={setSearch}
-        searchPlaceholder={t('search') + '...'}
+        searchPlaceholder={`${t('search')} — ${t('purchases.orderNumber')} / ${t('common.reference')}`}
         filterOptions={[
           { key: '', label: t('purchases.filter.all') },
           { key: 'draft', label: t('purchases.filter.draft') },

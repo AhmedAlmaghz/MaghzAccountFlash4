@@ -1905,6 +1905,101 @@ describe('salesApi.convertQuotationToInvoice (claim before create)', () => {
   });
 });
 
+describe('salesApi.sendQuotation (guarded draft → sent)', () => {
+  const QUO_ID = '00000000-0000-0000-0000-000000000040';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isElectronPg).mockReturnValue(false);
+    (window as unknown as { electronDB?: unknown }).electronDB = undefined;
+  });
+
+  it('Electron path uses the dedicated sendQuotation channel, not updateQuotation', async () => {
+    // The regression: "Save & Send" called updateQuotation({status:'sent'}),
+    // which on Electron refuses any status but 'draft' — the quotation stayed
+    // draft while the UI reported success.
+    const calls: string[] = [];
+    (window as unknown as { electronDB?: unknown }).electronDB = {
+      sales: {
+        sendQuotation: async (p: { id: string }) => {
+          calls.push(`sendQuotation:${p.id}`);
+          return { success: true, rows: [{ id: QUO_ID, current_status: 'sent' }] };
+        },
+        updateQuotation: async () => {
+          calls.push('updateQuotation');
+          return { success: true };
+        },
+      },
+    };
+    vi.mocked(isElectronPg).mockReturnValue(true);
+
+    const res = await salesApi.sendQuotation(QUO_ID, COMPANY_ID);
+
+    expect(res).toEqual({ success: true });
+    expect(calls).toEqual([`sendQuotation:${QUO_ID}`]);
+  });
+
+  it('Electron path surfaces a refused transition instead of reporting success', async () => {
+    (window as unknown as { electronDB?: unknown }).electronDB = {
+      sales: { sendQuotation: async () => ({ success: true, rows: [{ id: null, current_status: 'converted' }] }) },
+    };
+    vi.mocked(isElectronPg).mockReturnValue(true);
+
+    const res = await salesApi.sendQuotation(QUO_ID, COMPANY_ID);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('Only draft quotations');
+    expect(res.error).toContain('converted');
+  });
+
+  it('web fallback conditionally flips only a draft row and explains a lost race', async () => {
+    const sqls: string[] = [];
+    let updated = true;
+    const adapter = makeMockAdapter(async (sql) => {
+      sqls.push(sql);
+      if (/UPDATE quotations SET status = 'sent'/i.test(sql)) return { success: true, rows: updated ? [{ id: QUO_ID }] : [] };
+      if (/SELECT status FROM quotations/i.test(sql)) return { success: true, rows: [{ status: 'accepted' }] };
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const ok = await salesApi.sendQuotation(QUO_ID, COMPANY_ID);
+    expect(ok).toEqual({ success: true });
+    const updSql = sqls.find((s) => /UPDATE quotations SET status = 'sent'/i.test(s));
+    expect(updSql, 'the transition must be a guarded conditional UPDATE').toMatch(/AND status = 'draft'/);
+
+    updated = false;
+    const blocked = await salesApi.sendQuotation(QUO_ID, COMPANY_ID);
+    expect(blocked.success).toBe(false);
+    expect(blocked.error).toContain('accepted');
+  });
+
+  it('updateQuotation refuses status writes on the web fallback (desktop parity)', async () => {
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateQuotation(QUO_ID, COMPANY_ID, { status: 'sent' } as never);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Use the quotation workflow to change status');
+    expect(adapter.transaction).not.toHaveBeenCalled();
+  });
+
+  it('updateQuotation refuses to edit a non-draft quotation on the web fallback', async () => {
+    const adapter = makeMockAdapter(async (sql) => {
+      if (/SELECT status FROM quotations/i.test(sql)) return { success: true, rows: [{ status: 'sent' }] };
+      return { success: true, rows: [] };
+    });
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+
+    const res = await salesApi.updateQuotation(QUO_ID, COMPANY_ID, { notes: 'x' } as never);
+
+    expect(res.success).toBe(false);
+    expect(res.error).toBe('Only draft quotations can be updated');
+    expect(adapter.transaction).not.toHaveBeenCalled();
+  });
+});
+
 describe('salesApi.deleteCustomer — refuses before touching the row (0039)', () => {
   beforeEach(() => {
     // Two later tests in this file flip isElectronPg to true and vi does not

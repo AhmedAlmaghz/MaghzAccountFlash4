@@ -10,6 +10,7 @@ import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { ActionButtons } from '@/core/ui/components/ActionButtons';
 import { EmptyState } from '@/core/ui/components/EmptyState';
 import { useInvoicesPaginated } from '../hooks/useSales';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 import { useAppStore } from '@/core/store';
 import { useToastStore } from '@/core/store/toastStore';
 import { useAuthStore } from '@/modules/auth/store';
@@ -48,6 +49,11 @@ export const InvoicesPage: React.FC = () => {
   const [showDeleted, setShowDeleted] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SalesInvoice | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<SalesInvoice | null>(null);
+  // A query containing a digit is treated as a document-number/reference
+  // lookup and pushed to the server (ASCII codes), so it reaches rows beyond
+  // the current page instead of filtering only the loaded window.
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
   const {
     invoices,
     total,
@@ -63,8 +69,9 @@ export const InvoicesPage: React.FC = () => {
   } = useInvoicesPaginated(activeCompany?.id || '', useMemo(() => ({
     createdBy: isOwnOnly ? currentUser?.id : undefined,
     status: statusFilter || undefined,
+    invoiceNumber: numberSearch || undefined,
     includeDeleted: showDeleted,
-  }), [isOwnOnly, currentUser?.id, statusFilter, showDeleted]));
+  }), [isOwnOnly, currentUser?.id, statusFilter, numberSearch, showDeleted]));
   const { settings } = useSettings(activeCompany?.id || '');
   const { formatCurrency, formatDate } = useFormatters(activeCompany?.id || '');
   const { getUserName } = useUserMap();
@@ -416,10 +423,12 @@ export const InvoicesPage: React.FC = () => {
   }, [aggregates, invoices]);
 
   const filteredInvoices = useMemo(() => {
+    // The server already matched the number/reference ILIKE across all pages.
+    if (numberSearch) return invoices;
     const q = search.trim().toLowerCase();
     if (!q) return invoices;
     return invoices.filter((inv) => (inv.invoiceNumber?.toLowerCase() || '').includes(q) || (inv.customer?.name?.toLowerCase() || '').includes(q) || inv.customerId.toLowerCase().includes(q));
-  }, [invoices, search]);
+  }, [invoices, search, numberSearch]);
 
   const hasFilters = !!(search || statusFilter);
 

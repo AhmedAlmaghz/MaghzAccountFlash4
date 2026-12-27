@@ -6,6 +6,7 @@ import { printDocument } from '@/core/utils/printDocument';
 import { todayIso } from '@/core/utils/aging';
 import { exportToExcel, exportToPDF } from '@/core/utils/exportEngine';
 import { useSettings } from '@/core/utils/useSettings';
+import { useDebouncedValue } from '@/core/hooks/useDebouncedValue';
 import { useFormatters } from '@/core/utils/useFormatters';
 import { useUserMap } from '@/core/utils/useUserMap';
 import { logAudit } from '@/core/utils/auditLogger';
@@ -38,7 +39,12 @@ export const PurchaseInvoicesPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [showDeleted, setShowDeleted] = useState(false);
   const [search, setSearch] = useState('');
-  const invoiceFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted }), [statusFilter, showDeleted]);
+  const debouncedSearch = useDebouncedValue(search, 300);
+  // Document numbers/references always contain digits: numeric queries go to
+  // the server so a match on another page is found; free-text supplier/status/
+  // total matching stays on the loaded rows.
+  const numberSearch = /\d/.test(debouncedSearch) ? debouncedSearch.trim() : '';
+  const invoiceFilters = useMemo(() => ({ status: statusFilter || undefined, includeDeleted: showDeleted, invoiceNumber: numberSearch || undefined }), [statusFilter, showDeleted, numberSearch]);
   const {
     invoices,
     total,
@@ -431,6 +437,9 @@ export const PurchaseInvoicesPage: React.FC = () => {
   }, [aggregates, invoices]);
 
   const visibleInvoices = useMemo(() => {
+    // A numeric query was already applied server-side (number/reference ILIKE)
+    // — filtering again locally would hide reference-only matches.
+    if (numberSearch) return invoices;
     const q = search.trim().toLowerCase();
     if (!q) return invoices;
     return invoices.filter((i) =>
@@ -439,7 +448,7 @@ export const PurchaseInvoicesPage: React.FC = () => {
       i.status?.toLowerCase().includes(q) ||
       String(i.totalAmount || '').includes(q)
     );
-  }, [invoices, search]);
+  }, [invoices, search, numberSearch]);
 
   return (
     <div className="space-y-5 animate-fade-in">
