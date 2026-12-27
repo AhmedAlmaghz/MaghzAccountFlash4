@@ -145,9 +145,10 @@ export const relayHttpAdapter: DbAdapter = {
   },
 
   async getLedger(payload: { accountId: string; companyId: string; startDate?: string | null; endDate?: string | null }) {
-    // NOTE: neonHttpAdapter.getLedger queries the LOCAL PGlite database by
-    // mistake (pre-existing). The relay rebinds the PGlite implementation so
-    // the statement runs against the remote through this adapter.
+    // Rebind the shared PGlite implementation to this adapter so the
+    // statement runs against the RELAY database through this.query (the
+    // relay guard requires je.company_id + t.company_id predicates — both
+    // present in the shared statement). Neon now rebinds the same way.
     return pgliteAdapter.getLedger.call(relayHttpAdapter, payload);
   },
 
