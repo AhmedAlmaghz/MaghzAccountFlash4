@@ -6,7 +6,7 @@ slug: "en/Examples/05-services-payroll"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "1.18.1"
+version: "1.19.0"
 author: "Ahmed Almaghz"
 ---
 
