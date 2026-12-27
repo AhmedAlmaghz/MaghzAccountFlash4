@@ -6,7 +6,7 @@ slug: "en/15-ai-assistant/index"
 group: "\"Maghz\" AI Assistant"
 language: "en"
 created: 2026-09-12
-version: "1.18.0"
+version: "1.18.1"
 author: "Ahmed Almaghz"
 ---
 
