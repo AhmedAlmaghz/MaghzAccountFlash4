@@ -227,9 +227,12 @@ export const neonHttpAdapter: DbAdapter = {
   },
 
   async getLedger(payload: { accountId: string; companyId: string; startDate?: string | null; endDate?: string | null }) {
-    // One SQL definition for every local driver: the statement is plain
-    // PostgreSQL, so Neon runs the exact text PGlite runs.
-    return pgliteAdapter.getLedger(payload);
+    // One SQL definition for every driver: the statement is plain
+    // PostgreSQL, so Neon runs the exact text PGlite runs — REBOUND to this
+    // adapter (`.call(this, …)`), otherwise the PGlite implementation reads
+    // the LOCAL embedded database and every ledger comes back empty/zero
+    // (the previous bare call was exactly that bug).
+    return pgliteAdapter.getLedger.call(this, payload);
   },
 
   async getCompany() {

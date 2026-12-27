@@ -6,7 +6,7 @@ slug: "en/16-multicurrency/index"
 group: "Multi-Currency"
 language: "en"
 created: 2026-09-12
-version: "1.18.0"
+version: "1.18.1"
 author: "Ahmed Almaghz"
 ---
 

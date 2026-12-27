@@ -6,7 +6,7 @@ slug: "ar/14-reports/01-dashboard"
 group: "التقارير"
 language: "ar"
 created: 2026-09-12
-version: "1.18.0"
+version: "1.18.1"
 author: "Ahmed Almaghz"
 ---
 

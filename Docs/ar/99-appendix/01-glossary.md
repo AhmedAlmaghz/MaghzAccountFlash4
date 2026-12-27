@@ -6,7 +6,7 @@ slug: "ar/99-appendix/01-glossary"
 group: "الملاحق"
 language: "ar"
 created: 2026-09-12
-version: "1.18.0"
+version: "1.18.1"
 author: "Ahmed Almaghz"
 ---
 

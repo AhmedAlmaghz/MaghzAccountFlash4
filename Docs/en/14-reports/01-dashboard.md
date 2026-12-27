@@ -6,7 +6,7 @@ slug: "en/14-reports/01-dashboard"
 group: "Reports & Analytics"
 language: "en"
 created: 2026-09-12
-version: "1.18.0"
+version: "1.18.1"
 author: "Ahmed Almaghz"
 ---
 

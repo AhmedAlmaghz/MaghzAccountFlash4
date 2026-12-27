@@ -86,6 +86,31 @@ describe('query', () => {
   });
 });
 
+describe('getLedger (regression: must run on NEON, not local PGlite)', () => {
+  it('rebinds the shared statement to this adapter and scopes je+t by company', async () => {
+    const seen: string[] = [];
+    mockNeon.mockReturnValue(
+      fakeSql(async (sqlText) => {
+        seen.push(sqlText);
+        return [];
+      }),
+    );
+    configureNeonHttp(URL);
+    const r = await neonHttpAdapter.getLedger({
+      accountId: '00000000-0000-0000-0000-0000000000aa',
+      companyId: '00000000-0000-0000-0000-000000000001',
+    });
+    expect(r.success).toBe(true);
+    // The statement MUST reach the Neon driver (fakeSql capture). The old
+    // bare `pgliteAdapter.getLedger(payload)` call queried the local
+    // embedded DB instead — every account statement came back empty/zero.
+    expect(seen.length).toBeGreaterThan(0);
+    const sql = seen.join('\n');
+    expect(sql).toMatch(/je\.company_id\s*=\s*\$2/);
+    expect(sql).toMatch(/t\.company_id\s*=\s*\$2/);
+  });
+});
+
 describe('transaction', () => {
   it('runs as a single driver transaction', async () => {
     const fn = fakeSql(async (s) => [{ ran: s }]);

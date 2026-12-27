@@ -1737,6 +1737,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               FROM journal_entries je
               JOIN transactions t ON je.transaction_id = t.id
               WHERE je.account_id = $1::uuid
+                AND je.company_id = $2::uuid
                 AND t.company_id = $2::uuid
                 AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND ($3::date IS NULL OR t.date >= $3::date)
@@ -1747,6 +1748,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               FROM journal_entries je
               JOIN transactions t ON je.transaction_id = t.id
               WHERE je.account_id = $1::uuid
+                AND je.company_id = $2::uuid
                 AND t.company_id = $2::uuid
                 AND t.status = 'posted' AND t.deleted_at IS NULL
                 AND $3::date IS NOT NULL
