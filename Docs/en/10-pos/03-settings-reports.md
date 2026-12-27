@@ -6,7 +6,7 @@ slug: "en/10-pos/03-settings-reports"
 group: "Point of Sale (POS)"
 language: "en"
 created: 2026-09-12
-version: "1.17.0"
+version: "1.18.0"
 author: "Ahmed Almaghz"
 ---
 

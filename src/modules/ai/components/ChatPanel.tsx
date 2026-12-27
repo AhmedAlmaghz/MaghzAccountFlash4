@@ -10,7 +10,8 @@ import { useNavigate } from 'react-router-dom';
 import { MessageBubble } from './MessageBubble';
 import { ChatInput } from './ChatInput';
 import { ProcessingStatus } from './ProcessingStatus';
-import { Bot, History, Play, Sparkles, Trash2, X } from 'lucide-react';
+import { Bot, Eye, EyeOff, History, Play, Sparkles, Trash2, X } from 'lucide-react';
+import { computeStepVisibility } from '../engine/stepVisibility';
 import { findResumableBatches, clearQueue } from '../api/batch';
 import { useToastStore } from '@/core/store/toastStore';
 import { isBatchActive } from '../engine/batchRunner';
@@ -79,6 +80,14 @@ export function ChatPanel() {
   // conversation on close with no hint why the history drawer is empty.
   // Sticky banner — cleared only when a later save succeeds.
   const [saveFailed, setSaveFailed] = useState(false);
+
+  // Work-steps visibility (2026-12-27 directive): by DEFAULT the user sees
+  // only the final result of each turn — intermediate thinking/search steps
+  // and mid-turn narration fold away. The toggle re-shows every step for
+  // users who want the machinery visible. Errors and write confirmations
+  // stay visible in both modes (enforced in MessageBubble).
+  const [showSteps, setShowSteps] = useState(false);
+  const stepVisibility = useMemo(() => computeStepVisibility(messages), [messages]);
   const runAutosave = useCallback(() => {
     void aiPersistence.saveCurrentSession().then((ok) => {
       setSaveFailed(!ok);
@@ -344,6 +353,23 @@ export function ChatPanel() {
           {t('ai.errors.saveFailed')}
         </div>
       )}
+      {/* Work-steps toggle — final results only by default; opt-in to reveal */}
+      <div className="flex justify-end px-3 pt-2">
+        <button
+          type="button"
+          onClick={() => setShowSteps((v) => !v)}
+          aria-pressed={showSteps}
+          className={cn(
+            'inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-full border transition-colors',
+            showSteps
+              ? 'border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/40 text-primary-700 dark:text-primary-300'
+              : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/80 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100',
+          )}
+        >
+          {showSteps ? <EyeOff size={12} /> : <Eye size={12} />}
+          {t(showSteps ? 'ai.steps.hide' : 'ai.steps.show')}
+        </button>
+      </div>
       {/* Messages scroll area — centered column, full width on mobile */}
       <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto min-h-0">
         <div className="max-w-3xl w-full mx-auto px-3 sm:px-4 py-4 space-y-5">
@@ -367,6 +393,9 @@ export function ChatPanel() {
               onRegenerate={idx + hiddenCount === lastAssistantIndex && !isProcessing ? handleRegenerate : undefined}
               suggestions={idx + hiddenCount === lastAssistantIndex ? lastAssistantSuggestions : undefined}
               onSuggestion={handleSuggestion}
+              showSteps={showSteps}
+              intermediate={!showSteps && stepVisibility.intermediateTextIds.has(msg.id)}
+              hideReportCard={!showSteps && !!msg.toolCall?.report && !stepVisibility.finalReportIds.has(msg.id)}
             />
           ))}
 

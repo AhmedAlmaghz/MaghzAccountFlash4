@@ -633,6 +633,10 @@
       "speak": "Read aloud",
       "stopSpeaking": "Stop reading"
     },
+    "steps": {
+      "show": "Work steps",
+      "hide": "Hide steps"
+    },
     "report": {
       "print": "Print this reply",
       "exportPdf": "Export PDF",
