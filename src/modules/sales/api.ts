@@ -1305,6 +1305,14 @@ export const salesApi = {
       { subtotal: baseTriple.sub, vatAmount: baseTriple.vat, totalAmount: baseTriple.total });
 
       const txQueries: { sql: string; params: unknown[] }[] = [
+        // Atomic draft gate FIRST (same sentinel pattern as purchases
+        // postInvoice): flip + NULL-transaction sentinel in one statement —
+        // a concurrent poster/deleter aborts the whole batch instead of
+        // committing orphan JE/stock/balance effects.
+        {
+          sql: `WITH flip AS (UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          params: [id, companyId, safeUserIdValue, accounts.ids.default_inventory],
+        },
         ...postingStmts.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),
         // Ensure stock rows exist for all products in the invoice (perpetual inventory)
         {
@@ -1363,10 +1371,6 @@ export const salesApi = {
                   ) sub
                  WHERE s.company_id = $2::uuid AND s.product_id = sub.product_id AND s.warehouse_id = sub.warehouse_id`,
           params: [id, companyId, preferredWh],
-        },
-        {
-          sql: `UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
-          params: [id, companyId, safeUserIdValue],
         },
       ];
       // Phase 1: freeze posting-time unit costs on the lines FIRST so the
@@ -2304,14 +2308,16 @@ export const salesApi = {
         return { success: false, error: posting.error };
       }
 
+      const pretSentinelAccount = (await getDefaultAccountId(companyId, 'default_inventory').catch(() => undefined)) || safeUserIdValue;
       const txQueries: { sql: string; params: unknown[] }[] = [
+        // Atomic draft gate FIRST (sentinel pattern, see postInvoice above).
+        {
+          sql: `WITH flip AS (UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          params: [id, companyId, safeUserIdValue, pretSentinelAccount],
+        },
         ...posting.statements.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),
         // FIFO restoration layers ride the same atomic batch.
         ...fifoRestores,
-        {
-          sql: `UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL`,
-          params: [id, companyId, safeUserIdValue],
-        },
       ];
       if (totalAmount !== 0) {
         txQueries.push({

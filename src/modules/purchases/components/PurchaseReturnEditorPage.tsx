@@ -52,6 +52,8 @@ export const PurchaseReturnEditorPage: React.FC = () => {
   const [cashBoxId, setCashBoxId] = useState('');
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
+  const [invoiceId, setInvoiceId] = useState('');
+  const [supplierInvoices, setSupplierInvoices] = useState<Array<{ id: string; invoiceNumber: string; status: string }>>([]);
   const [lines, setLines] = useState<DocumentLine[]>([emptyLine]);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(Boolean(id));
@@ -60,9 +62,9 @@ export const PurchaseReturnEditorPage: React.FC = () => {
   const [docVersion, setDocVersion] = useState(1);
 
   const backPath = '/purchases/returns';
-  const draft = useMemo(() => ({ customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines }), [customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines]);
+  const draft = useMemo(() => ({ customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, invoiceId, lines }), [customerId, supplierName, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, invoiceId, lines]);
   const { blocked, proceed, reset, guardNavigate, clearDraft, isDirty } = useDocumentEditorGuard('purchase-return', draft, loading, isEdit, saving, !loading && currenciesLoaded);
-  const draftSetters = useMemo(() => ({ customerId: setCustomerId, date: setDate, dueDate: setDueDate, currencyCode: setCurrencyCode, exchangeRate: setExchangeRate, paymentType: setPaymentType, cashBoxId: setCashBoxId, reference: setReference, notes: setNotes, lines: setLines }), []);
+  const draftSetters = useMemo(() => ({ customerId: setCustomerId, date: setDate, dueDate: setDueDate, currencyCode: setCurrencyCode, exchangeRate: setExchangeRate, paymentType: setPaymentType, cashBoxId: setCashBoxId, reference: setReference, notes: setNotes, invoiceId: setInvoiceId, lines: setLines }), []);
   useRestoreDraft('purchase-return', isEdit, draftSetters);
 
   useEffect(() => {
@@ -70,6 +72,42 @@ export const PurchaseReturnEditorPage: React.FC = () => {
     const cur = currencies.find((c) => c.code === currencyCode);
     if (cur?.exchangeRate) setExchangeRate(cur.exchangeRate);
   }, [currencyCode, currencies]);
+
+  // Original-invoice picker options: this supplier's posted invoices.
+  useEffect(() => {
+    if (!companyId || !customerId) { setSupplierInvoices([]); return; }
+    let cancelled = false;
+    (async () => {
+      const res = await purchasesApi.getInvoices(companyId);
+      if (cancelled || !res.success || !res.data) return;
+      setSupplierInvoices(
+        res.data
+          .filter((inv) => inv.supplierId === customerId && ['posted', 'partially_paid', 'paid'].includes(String(inv.status)))
+          .map((inv) => ({ id: inv.id, invoiceNumber: inv.invoiceNumber, status: String(inv.status) })),
+      );
+    })();
+    return () => { cancelled = true; };
+  }, [companyId, customerId]);
+
+  const handleInvoicePick = useCallback(async (pickedId: string) => {
+    setInvoiceId(pickedId);
+    if (!pickedId || !companyId) return;
+    const res = await purchasesApi.getInvoiceById(pickedId, companyId);
+    if (res?.success && res.data?.lines?.length) {
+      setLines(res.data.lines.map((l) => ({
+        productId: l.productId ?? '',
+        productName: l.productName ?? '',
+        productCode: l.productCode,
+        unitId: l.unitId,
+        unitFactor: l.unitFactor,
+        baseQuantity: l.baseQuantity,
+        unitName: l.unitName,
+        quantity: l.quantity ?? 1,
+        unitPrice: l.unitPrice ?? 0,
+        priceManual: true,
+      })));
+    }
+  }, [companyId]);
 
   // Reserve the document number: the create* schema requires it and the API
   // never generates one — a missing number fails validation and the save
@@ -95,8 +133,9 @@ export const PurchaseReturnEditorPage: React.FC = () => {
       if (cancelled) return;
       setLoading(false);
       if (res?.success && res.data) {
-        const inv = res.data as unknown as { customerId?: string; supplier?: { name?: string }; returnNumber?: string; supplierId?: string; date?: string; dueDate?: string; expiryDate?: string; expectedDate?: string; currencyCode?: string; exchangeRate?: number; paymentType?: string; cashBoxId?: string; reference?: string; notes?: string; reason?: string; status?: string; lines?: Array<{ productId?: string; productName?: string; productCode?: string; unitId?: string; unitFactor?: number; baseQuantity?: number; unitName?: string; quantity?: number; unitPrice?: number }>; };
+        const inv = res.data as unknown as { customerId?: string; supplier?: { name?: string }; returnNumber?: string; supplierId?: string; invoiceId?: string; date?: string; dueDate?: string; expiryDate?: string; expectedDate?: string; currencyCode?: string; exchangeRate?: number; paymentType?: string; cashBoxId?: string; reference?: string; notes?: string; reason?: string; status?: string; lines?: Array<{ productId?: string; productName?: string; productCode?: string; unitId?: string; unitFactor?: number; baseQuantity?: number; unitName?: string; quantity?: number; unitPrice?: number }>; };
         setCustomerId(inv.supplierId ?? '');
+        setInvoiceId(inv.invoiceId ?? '');
         setSupplierName(inv.supplier?.name ?? '');
         setDate(inv.date ?? todayIso());
         setDueDate(inv.dueDate ?? '');
@@ -165,6 +204,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
       returnNumber: docNumber,
         expectedVersion: isEdit ? docVersion : undefined,
         supplierId: customerId || undefined,
+        invoiceId: invoiceId || undefined,
         date,
         dueDate: dueDate || undefined,
         currencyCode,
@@ -181,6 +221,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,
+          description: (l as DocumentLine & { description?: string }).description,
           quantity: l.quantity ?? 1,
           unitId: l.unitId,
           unitFactor: l.unitFactor,
@@ -227,7 +268,7 @@ export const PurchaseReturnEditorPage: React.FC = () => {
         setSaving(false);
       }
     },
-    [companyId, customerId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
+    [companyId, customerId, invoiceId, date, dueDate, currencyCode, exchangeRate, paymentType, cashBoxId, reference, notes, lines, totals, isEdit, id, user?.id, addToast, t, navigate, clearDraft, docNumber, docVersion]
   );
 
   const title = isEdit ? t('purchases.return.edit') : t('purchases.return.new');
@@ -273,10 +314,25 @@ export const PurchaseReturnEditorPage: React.FC = () => {
           <SupplierSelect
                 companyId={companyId}
                 value={customerId || undefined}
-                onChange={(v) => setCustomerId(v ?? '')}
+                onChange={(v) => { setCustomerId(v ?? ''); setInvoiceId(''); }}
                 onSupplierChange={(x) => setSupplierName(x.name)}
                 selectedLabel={supplierName || undefined}
               />
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">{t('purchases.return.originalInvoice')}</label>
+            <select
+              value={invoiceId}
+              onChange={(e) => void handleInvoicePick(e.target.value)}
+              disabled={!customerId}
+              className="w-full min-h-11 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm"
+              aria-label={t('purchases.return.originalInvoice')}
+            >
+              <option value="">{t('purchases.return.noInvoice')}</option>
+              {supplierInvoices.map((inv) => (
+                <option key={inv.id} value={inv.id}>{inv.invoiceNumber}</option>
+              ))}
+            </select>
+          </div>
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
           <CurrencySelect companyId={companyId} value={currencyCode} onChange={(v) => setCurrencyCode(v ?? YER_CODE)} />

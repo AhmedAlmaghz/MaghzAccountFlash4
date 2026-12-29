@@ -2255,6 +2255,7 @@
       "emptyTitle": "No Returns",
       "emptyDesc": "You can create a new purchase return now",
       "originalInvoice": "Original Invoice",
+      "noInvoice": "No original invoice",
       "reason": "Return Reason",
       "details": "Return Details",
       "total": "Total Returns",

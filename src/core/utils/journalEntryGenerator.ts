@@ -309,16 +309,22 @@ export function buildSalesInvoicePostingStatements(
   const bVat = Math.round((Number(base?.vatAmount ?? invoice.vatAmount) || 0) * 100) / 100;
   const bTotal = Math.round((Number(base?.totalAmount ?? invoice.totalAmount) || 0) * 100) / 100;
   const discount = toMoney(invoice.discountAmount);
-  const gross = toMoney(invoice.grossSubtotal ?? (bSub + discount));
-  assertDiscountLeg(discount, gross, ids.discount, 'allowed');
+  const grossTxn = toMoney(invoice.grossSubtotal ?? (invoice.subtotal + discount));
+  assertDiscountLeg(discount, grossTxn, ids.discount, 'allowed');
+  // Ledger legs are base-currency: the discount/gross legs must convert at
+  // the same implied rate as the base split, or the entry unbalances
+  // whenever exchange_rate ≠ 1 (txn-currency discount vs base totals).
+  const impliedRate = invoice.totalAmount > 0 ? bTotal / invoice.totalAmount : 1;
+  const discountBase = Math.round(discount * impliedRate * 100) / 100;
+  const grossBase = Math.round((bSub + discountBase) * 100) / 100;
   const entries: JournalEntryLine[] = [
     { accountId: debitAccount, debit: bTotal, credit: 0, memo: `فاتورة مبيعات ${invoice.invoiceNumber}${isCash ? ' نقدية' : ''}` },
   ];
   if (discount > 0 && ids.discount) {
-    entries.push({ accountId: ids.discount, debit: discount, credit: 0, memo: `خصم مسموح به ${invoice.invoiceNumber}` });
+    entries.push({ accountId: ids.discount, debit: discountBase, credit: 0, memo: `خصم مسموح به ${invoice.invoiceNumber}` });
   }
   entries.push(
-    { accountId: ids.sales, debit: 0, credit: discount > 0 ? gross : bSub, memo: `إيرادات مبيعات ${invoice.invoiceNumber}` },
+    { accountId: ids.sales, debit: 0, credit: discount > 0 ? grossBase : bSub, memo: `إيرادات مبيعات ${invoice.invoiceNumber}` },
     { accountId: ids.vat, debit: 0, credit: bVat, memo: `ضريبة مبيعات ${invoice.invoiceNumber}` },
   );
   const cogsAmt = toMoney(invoice.cogsAmount);
@@ -383,10 +389,16 @@ export function buildPosSalePostingStatements(
     debitLines.push({ accountId: ids.debtors, debit: 0, credit: 0, memo: `نقطة بيع ${receiptNumber}` });
   }
   const discount = toMoney(sale.discountAmount);
-  const gross = toMoney(sale.grossSubtotal ?? (bSub + discount));
-  assertDiscountLeg(discount, gross, ids.discount, 'allowed');
+  const grossTxn = toMoney(sale.grossSubtotal ?? (sale.subtotal + discount));
+  assertDiscountLeg(discount, grossTxn, ids.discount, 'allowed');
+  // Base-currency legs (see buildSalesInvoicePostingStatements): convert the
+  // discount/gross legs at the implied base rate or the entry unbalances
+  // whenever exchange_rate ≠ 1.
+  const impliedRate = sale.totalAmount > 0 ? bTotal / sale.totalAmount : 1;
+  const discountBase = Math.round(discount * impliedRate * 100) / 100;
+  const grossBase = Math.round((bSub + discountBase) * 100) / 100;
   if (discount > 0 && ids.discount) {
-    debitLines.push({ accountId: ids.discount, debit: discount, credit: 0, memo: `خصم مسموح به ${receiptNumber}` });
+    debitLines.push({ accountId: ids.discount, debit: discountBase, credit: 0, memo: `خصم مسموح به ${receiptNumber}` });
   }
   const statements: TxStatement[] = [
     buildJournalEntryStatement(companyId, {
@@ -396,7 +408,7 @@ export function buildPosSalePostingStatements(
       totalAmount: bTotal,
       entries: [
         ...debitLines,
-        { accountId: ids.sales, debit: 0, credit: discount > 0 ? gross : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
+        { accountId: ids.sales, debit: 0, credit: discount > 0 ? grossBase : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
         { accountId: ids.vat, debit: 0, credit: bVat, memo: `ضريبة نقطة بيع ${receiptNumber}` },
       ],
       sourceType: 'sales_invoice',
@@ -411,7 +423,7 @@ export function buildPosSalePostingStatements(
     ];
     const baseEntries = [
       ...debitLines,
-      { accountId: ids.sales, debit: 0, credit: discount > 0 ? gross : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
+      { accountId: ids.sales, debit: 0, credit: discount > 0 ? grossBase : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
       { accountId: ids.vat, debit: 0, credit: bVat, memo: `ضريبة نقطة بيع ${receiptNumber}` },
       ...cogsEntries,
     ];
@@ -503,12 +515,18 @@ export function buildPurchaseInvoicePostingStatements(
   const bVat = base ? Math.round((Number(base.vatAmount) || 0) * 100) / 100 : undefined;
   const bTotal = base ? Math.round((Number(base.totalAmount) || 0) * 100) / 100 : undefined;
   const discount = toMoney(invoice.discountAmount);
-  const gross = toMoney(invoice.grossSubtotal ?? ((bSub ?? invoice.subtotal) + discount));
-  assertDiscountLeg(discount, gross, ids.discount, 'earned');
-  const inventoryAmount = standard ? Math.round((Number(standard.inventoryAmount) || 0) * 100) / 100 : gross;
-  const variance = standard ? Math.round((Number(standard.varianceAmount) || 0) * 100) / 100 : 0;
+  const grossTxn = toMoney(invoice.grossSubtotal ?? (invoice.subtotal + discount));
+  assertDiscountLeg(discount, grossTxn, ids.discount, 'earned');
   const bVatFinal = bVat !== undefined ? bVat : Math.round((Number(invoice.vatAmount) || 0) * 100) / 100;
   const bTotalFinal = bTotal !== undefined ? bTotal : Math.round((Number(invoice.totalAmount) || 0) * 100) / 100;
+  // Inventory/discount legs are booked in base currency: convert them at the
+  // implied base rate (bTotal/total) — booking the txn-currency gross
+  // against base VAT/creditors unbalanced the entry whenever rate ≠ 1.
+  const impliedRate = invoice.totalAmount > 0 ? bTotalFinal / invoice.totalAmount : 1;
+  const discountBase = Math.round(discount * impliedRate * 100) / 100;
+  const grossBase = Math.round(((bSub ?? invoice.subtotal) + discountBase) * 100) / 100;
+  const inventoryAmount = standard ? Math.round((Number(standard.inventoryAmount) || 0) * 100) / 100 : grossBase;
+  const variance = standard ? Math.round((Number(standard.varianceAmount) || 0) * 100) / 100 : 0;
   const entries: JournalEntryLine[] = [
     { accountId: ids.inventory, debit: inventoryAmount, credit: 0, memo: `مشتريات ${invoice.invoiceNumber}${standard ? ' (بالكلفة المعيارية)' : ''}` },
   ];
@@ -523,7 +541,7 @@ export function buildPurchaseInvoicePostingStatements(
     entries.push({ accountId: standard.varianceAccount, debit: 0, credit: -variance, memo: `وفرات أسعار شراء ${invoice.invoiceNumber}` });
   }
   if (discount > 0 && ids.discount) {
-    entries.push({ accountId: ids.discount, debit: 0, credit: discount, memo: `خصم مكتسب ${invoice.invoiceNumber}` });
+    entries.push({ accountId: ids.discount, debit: 0, credit: discountBase, memo: `خصم مكتسب ${invoice.invoiceNumber}` });
   }
   return [
     buildJournalEntryStatement(companyId, {
@@ -570,12 +588,17 @@ export async function buildSalesReturnPostingStatements(
   const vatAmount = Math.round((Number(base?.vatAmount ?? costing?.vatAmount ?? 0) || 0) * 100) / 100;
   const costTotal = Math.round((Number(costing?.costTotal ?? ret.cogsReversal ?? 0) || 0) * 100) / 100;
   const total = Math.round((subtotal + vatAmount) * 100) / 100;
-  const salesDebit = discount > 0 ? gross : subtotal;
+  // Base-currency legs: convert discount/gross at the implied base rate or
+  // the entry unbalances whenever exchange_rate ≠ 1.
+  const docTotalTxn = ret.amount + (costing?.vatAmount ?? 0);
+  const impliedRate = docTotalTxn > 0 ? total / docTotalTxn : 1;
+  const discountBase = Math.round(discount * impliedRate * 100) / 100;
+  const salesDebit = discount > 0 ? Math.round((subtotal + discountBase) * 100) / 100 : subtotal;
   const entries: JournalEntryLine[] = [
     { accountId: salesReturnsId, debit: salesDebit, credit: 0, memo: `مردود مبيعات ${ret.returnNumber}` },
   ];
   if (discount > 0 && discountId) {
-    entries.push({ accountId: discountId, debit: 0, credit: discount, memo: `عكس خصم مسموح به ${ret.returnNumber}` });
+    entries.push({ accountId: discountId, debit: 0, credit: discountBase, memo: `عكس خصم مسموح به ${ret.returnNumber}` });
   }
   if (vatAmount > 0) {
     entries.push({ accountId: vatOutputId, debit: vatAmount, credit: 0, memo: `عكس ضريبة مخرجات ${ret.returnNumber}` });
@@ -868,7 +891,7 @@ export interface PurchaseReturnCosting {
 /** JE + stock-movement statements for a purchase return (goods out of stock). */
 export async function buildPurchaseReturnPostingStatements(
   companyId: string,
-  ret: { id?: string; returnNumber: string; date: string; supplier: string; amount: number; discountAmount?: number; grossAmount?: number },
+  ret: { id?: string; returnNumber: string; date: string; supplier: string; amount: number; discountAmount?: number; grossAmount?: number; paymentType?: string; cashAccountSubstitute?: string | null },
   costing?: PurchaseReturnCosting,
   base?: BaseBooking,
   preferredWarehouseId?: string | null
@@ -888,8 +911,13 @@ export async function buildPurchaseReturnPostingStatements(
   const costBasis = Math.round((Number(costing?.costBasis ?? subtotal) || 0) * 100) / 100;
   const total = Math.round((subtotal + vatAmount) * 100) / 100;
   const gap = Math.round((costBasis - subtotal) * 100) / 100;
+  // Cash purchase return: the supplier refunds the treasury, not the payable
+  // (the original cash purchase never created one) — debit the cash box's GL
+  // account instead of Creditors, mirroring buildPurchaseInvoicePostingStatements.
+  const isCash = ret.paymentType === 'cash';
+  const debitAccount = (isCash && ret.cashAccountSubstitute) || creditorsId;
   const entries: JournalEntryLine[] = [
-    { accountId: creditorsId, debit: total, credit: 0, memo: `تخفيض التزام ${ret.supplier}` },
+    { accountId: debitAccount, debit: total, credit: 0, memo: isCash ? `استرداد نقدي من مورد ${ret.supplier}` : `تخفيض التزام ${ret.supplier}` },
   ];
   if (gap > 0) {
     entries.push({ accountId: ppvId, debit: gap, credit: 0, memo: `فروق تقييم مردود ${ret.returnNumber}` });
@@ -914,18 +942,37 @@ export async function buildPurchaseReturnPostingStatements(
   ];
 
   if (ret.id) {
+    // ONE warehouse resolution shared by movement + decrement (preferred
+    // warehouse when it holds the qty, else richest, else first warehouse):
+    // the old decrement always picked richest while the movement preferred
+    // another warehouse — movement and balance diverged.
+    const preferSrc = `(SELECT s2.warehouse_id FROM stock s2 WHERE s2.product_id = prl.product_id AND s2.company_id = pr.company_id AND s2.warehouse_id = $PREF::uuid AND s2.quantity >= COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity) LIMIT 1),`;
+    const lateralSrc = (pref: string) => `SELECT COALESCE(
+                      ${preferSrc.replaceAll('$PREF', pref)}
+                      (SELECT warehouse_id FROM stock WHERE product_id = prl.product_id AND company_id = pr.company_id ORDER BY quantity DESC LIMIT 1),
+                      (SELECT id FROM warehouses WHERE company_id = pr.company_id ORDER BY created_at LIMIT 1)
+                    ) AS warehouse_id`;
+    // Ensure stock rows exist at the resolved warehouse (mirrors sales returns).
+    statements.push({
+      sql: `INSERT INTO stock (company_id, product_id, warehouse_id, quantity)
+            SELECT $2::uuid, prl.product_id, wh.warehouse_id, 0
+              FROM purchase_returns pr
+              JOIN purchase_return_lines prl ON prl.return_id = pr.id
+              JOIN LATERAL (
+                ${lateralSrc('$3')}
+              ) wh ON true
+              LEFT JOIN stock s ON s.company_id = pr.company_id AND s.product_id = prl.product_id AND s.warehouse_id = wh.warehouse_id
+             WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND wh.warehouse_id IS NOT NULL AND s.id IS NULL
+             GROUP BY prl.product_id, wh.warehouse_id`,
+      params: [ret.id, companyId, preferredWarehouseId || null],
+    });
     statements.push({
       sql: `INSERT INTO stock_movements (company_id, product_id, warehouse_id, type, quantity, reference, notes, created_at)
          SELECT pr.company_id, prl.product_id, wh.warehouse_id, 'out', COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity), $1, 'مردود مشتريات', NOW()
            FROM purchase_returns pr
            JOIN purchase_return_lines prl ON prl.return_id = pr.id
            JOIN LATERAL (
-             SELECT COALESCE(
-               (SELECT s2.warehouse_id FROM stock s2 WHERE s2.product_id = prl.product_id AND s2.company_id = pr.company_id AND s2.warehouse_id = $4::uuid AND s2.quantity >= COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity) LIMIT 1),
-               (SELECT s.warehouse_id FROM stock s
-                WHERE s.product_id = prl.product_id AND s.company_id = pr.company_id
-                ORDER BY s.quantity DESC LIMIT 1)
-             ) AS warehouse_id
+             ${lateralSrc('$4')}
            ) wh ON true
           WHERE pr.id = $2::uuid AND pr.company_id = $3::uuid`,
       params: [ret.returnNumber, ret.id, companyId, preferredWarehouseId || null],
@@ -939,13 +986,13 @@ export async function buildPurchaseReturnPostingStatements(
                   FROM purchase_returns pr
                   JOIN purchase_return_lines prl ON prl.return_id = pr.id
                   JOIN LATERAL (
-                    SELECT warehouse_id FROM stock WHERE product_id = prl.product_id AND company_id = pr.company_id ORDER BY quantity DESC LIMIT 1
+                    ${lateralSrc('$3')}
                   ) wh ON true
                  WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid
                  GROUP BY prl.product_id, wh.warehouse_id
               ) sub
              WHERE s.company_id = $2::uuid AND s.product_id = sub.product_id AND s.warehouse_id = sub.warehouse_id`,
-      params: [ret.id, companyId],
+      params: [ret.id, companyId, preferredWarehouseId || null],
     });
   }
   return { success: true, statements };

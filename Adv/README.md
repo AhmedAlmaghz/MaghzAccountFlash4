@@ -32,6 +32,7 @@
 | [`04_VIDEO_PROMPTS_AND_STORYBOARDS.md`](./04_VIDEO_PROMPTS_AND_STORYBOARDS.md) | برومتات توليد فيديوهات سينمائية وإعلانية (Sora, Runway Gen-3, Kling, Luma) مع الستوري بورد ونصوص الفويس أوفر (Voiceover). |
 | [`05_MEDIA_BUYING_AND_DISTRIBUTION.md`](./05_MEDIA_BUYING_AND_DISTRIBUTION.md) | خطة شراء المساحات الإعلانية (Media Buying)، الميزانيات، استهداف المنصات، قمع المبيعات (Funnel) وسكربتات الإغلاق. |
 | [`06_AI_DESIGN_PROMPTS.md`](./06_AI_DESIGN_PROMPTS.md) | برومتات توليد التصاميم الإعلانية الاحترافية بدقة 8K عبر (Midjourney v6.1, Flux.1 Pro) لكل زاوية إعلانية مع توجيهات النصوص العربية. |
+| [`videos/`](./videos/README.md) | **أفلام ترويجية جاهزة** بمهارة motionmaxxing: أفقي 17s + عمودي 15s + مربع 10s (MP4 + مصدر HTML + بوابات G0–G5 موثّقة). |
 
 ---
 

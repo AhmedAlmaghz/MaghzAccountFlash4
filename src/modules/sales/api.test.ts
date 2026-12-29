@@ -675,7 +675,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     // 1) Debit side of the JE = the cash box GL account, NOT Debtors.
     // buildJournalEntryStatement params layout: [companyId, date, ref, desc,
     // total, companyId, sourceType, sourceId, ...entries.flatMap(l => [accountId, debit, credit, memo])]
-    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
+    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO transactions'));
     expect(jeInsert).toBeDefined();
     const flat = (jeInsert!.params || []).slice(8);
     expect(String(flat[0])).toBe('cash-gl-acc');
@@ -706,7 +706,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     const res = await salesApi.postInvoice('inv-credit', 'comp-1');
     expect(res.success).toBe(true);
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
-    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
+    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO transactions'));
     const flat = (jeInsert!.params || []).slice(8);
     expect(String(flat[0])).toBe('acc-default_debtors');
     expect(Number(flat[1])).toBe(1150);
@@ -751,7 +751,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     expect(res.cogsAmount).toBe(0);
     expect(res.zeroCostLines).toBe(0);
     const txStmts = (adapter.transaction.mock.calls[0][0] as Array<{ sql: string; params?: unknown[] }>);
-    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO journal_entries'));
+    const jeInsert = txStmts.find(q => q.sql.includes('INSERT INTO transactions'));
     expect(jeInsert).toBeDefined();
     const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];

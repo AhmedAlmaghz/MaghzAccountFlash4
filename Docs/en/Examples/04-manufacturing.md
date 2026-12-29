@@ -6,7 +6,7 @@ slug: "en/Examples/04-manufacturing"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "1.21.0"
+version: "1.22.0"
 author: "Ahmed Almaghz"
 ---
 

@@ -99,7 +99,7 @@ export const PurchaseOrderEditorPage: React.FC = () => {
         setCustomerId(inv.supplierId ?? '');
         setSupplierName(inv.supplier?.name ?? '');
         setDate(inv.date ?? todayIso());
-        setDueDate(inv.dueDate ?? '');
+        setDueDate(inv.expectedDate ?? inv.dueDate ?? '');
         setCurrencyCode(inv.currencyCode ?? YER_CODE);
         setExchangeRate(inv.exchangeRate ?? 1);
         setPaymentType(inv.paymentType === 'cash' ? 'cash' : 'credit');
@@ -166,7 +166,9 @@ export const PurchaseOrderEditorPage: React.FC = () => {
         expectedVersion: isEdit ? docVersion : undefined,
         supplierId: customerId || undefined,
         date,
-        dueDate: dueDate || undefined,
+        // Orders persist expected_date (schema/API field) — sending `dueDate`
+        // was stripped by zod and the expected date never reached the DB.
+        expectedDate: dueDate || undefined,
         currencyCode,
         exchangeRate: exchangeRate || 1,
         baseCurrencyAmount: roundMoney(totals.totalAmount * (exchangeRate || 1)),
@@ -175,9 +177,10 @@ export const PurchaseOrderEditorPage: React.FC = () => {
         reference: reference || undefined,
         notes: notes || undefined,
         // Orders have NO accounting posting — 'posted' is not a valid order
-        // status. The row is created/updated as a draft; "send" is a separate
-        // status transition (draft → sent) performed after the save.
-        status: 'draft',
+        // status. The row is created as a draft; editing never rewrites the
+        // status (sending a previously sent order back to draft on Save was a
+        // silent regression), "send" is a separate transition after the save.
+        status: isEdit ? undefined : 'draft',
         lines: lines.map((l) => ({
           productId: l.productId ?? '',
           productName: l.productName,

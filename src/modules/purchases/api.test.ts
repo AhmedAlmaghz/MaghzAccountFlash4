@@ -37,7 +37,18 @@ vi.mock('@/core/utils/pagination', () => ({
 import { purchasesApi } from './api';
 import { getDbAdapter, isElectronPg } from '@/core/database/adapters';
 function makeMockAdapter(queryImpl: (sql: string, params: unknown[]) => Promise<{ success: boolean; rows?: unknown[]; error?: string }>) {
-  return { query: vi.fn(queryImpl) };
+  // Tenant-reference existence probes (assertTenantReferences) are answered
+  // centrally: the referenced supplier/cash box/products exist in-company.
+  return {
+    query: vi.fn(async (sql: string, params: unknown[] = []) => {
+      if (/FROM suppliers WHERE id = /.test(sql)) return { success: true, rows: [{ id: params[0] }] };
+      if (/FROM cash_boxes WHERE id = /.test(sql)) return { success: true, rows: [{ id: params[0] }] };
+      if (/FROM products WHERE company_id = .*ANY/.test(sql)) {
+        return { success: true, rows: ((params[1] as string[] | undefined) || []).map((id) => ({ id })) };
+      }
+      return queryImpl(sql, params);
+    }),
+  };
 }
 const COMPANY_ID = '00000000-0000-0000-0000-000000000001';
 const SUPPLIER_ID = '00000000-0000-0000-0000-000000000010';
@@ -80,8 +91,8 @@ describe('purchasesApi.createOrder', () => {
     expect(sql).toContain('::date');
     expect(sql).toContain('::varchar');
     expect(sql).not.toMatch(/\$\d+(?!.*::)/);
-    // 14 header + 5 line + 3 unit snapshot = 22 (reference appended at end)
-    expect(params.length).toBe(22);
+    // 14 header + 8 line (incl. unit snapshot + description) = 22 (reference appended at end)
+    expect(params.length).toBe(23);
     expect(typeof params[0]).toBe('string');
     expect((params[0] as string).length).toBeGreaterThan(0);
     expect(params[1]).toBe(COMPANY_ID);
@@ -102,13 +113,14 @@ describe('purchasesApi.createOrder', () => {
     expect(params[16]).toBe(5);
     expect(params[17]).toBe(200);
     expect(params[18]).toBe(1000);
-    // multi-unit snapshot appended at the end (unitId, factor, base qty)
-    expect(params.length).toBe(22);
+    // multi-unit snapshot + description appended at the end (unitId, factor, base qty, description)
+    expect(params.length).toBe(23);
     expect(params[19]).toBeNull();
     expect(params[20]).toBe(1);
     expect(params[21]).toBe(5);
+    expect(params[22]).toBeNull(); // description absent on this line
   });
-  it('does not include non-existent description/received_quantity columns in line insert', async () => {
+  it('persists line description but never writes received_quantity on create', async () => {
     const captured: { sql: string }[] = [];
     const adapter = makeMockAdapter(async (sql) => {
       captured.push({ sql });
@@ -132,8 +144,9 @@ describe('purchasesApi.createOrder', () => {
     });
     const linesInsert = captured.find(c => c.sql.includes('INSERT INTO purchase_order_lines'));
     expect(linesInsert).toBeDefined();
-    expect(linesInsert!.sql).toContain('INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity)');
-    expect(linesInsert!.sql).not.toContain('description');
+    // description is a real column (0000_init.sql purchase_order_lines) and
+    // must be persisted; received_quantity stays DB-default 0 on create.
+    expect(linesInsert!.sql).toContain('INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity,description)');
     expect(linesInsert!.sql).not.toContain('received_quantity');
   });
 });
@@ -320,7 +333,7 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     const res = await purchasesApi.createInvoice({
       companyId: COMPANY_ID, invoiceNumber: 'PINV-1', supplierId: SUPPLIER_ID,
       date: '2026-09-01', subtotal: 1000, discountAmount: 0, vatAmount: 0,
-      totalAmount: 1000, paidAmount: 400, status: 'draft',
+      totalAmount: 1000, paidAmount: 400, status: 'draft', paymentType: 'cash',
       currencyCode: 'USD', exchangeRate: 500,
     } as never);
     expect(res.success).toBe(true);
@@ -402,9 +415,9 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
     expect(res.error).toMatch(/paid amount/i);
   });
 
-  it('OCC (2026-12-12): updateInvoice bumps doc_version and guards on expectedVersion in ONE statement', async () => {
+  it('OCC (0004): updateInvoice guards on expectedVersion inside the same transaction that replaces lines', async () => {
     const captured: Array<{ sql: string; params: unknown[] }> = [];
-    const adapter = makeMockAdapter(async (sql, params) => {
+    const adapter = makeTxAdapter(async (sql, params) => {
       captured.push({ sql, params });
       if (sql.startsWith('SELECT status')) {
         return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
@@ -415,21 +428,24 @@ describe('purchasesApi invoice/return guards — sales parity (Phase 0)', () => 
 
     const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, { notes: 'hi', expectedVersion: 2 } as never);
     expect(res.success).toBe(true);
+    const guard = captured.find((c) => /WITH guard AS/.test(c.sql))!;
+    expect(guard).toBeTruthy();
+    expect(guard.params).toEqual([INVOICE_ID, COMPANY_ID, 2]);
     const upd = captured.find((c) => c.sql.includes('UPDATE purchase_invoices'))!;
     expect(upd.sql).toContain('doc_version = COALESCE(doc_version, 1) + 1');
     expect(upd.sql).toMatch(/OR doc_version = \$\d+::int\) RETURNING id/);
     expect(upd.params).toContain(2);
   });
 
-  it('OCC: zero-row update with the row still present reports the conflict (not false success)', async () => {
-    const adapter = makeMockAdapter(async (sql) => {
+  it('OCC: stale version (guard aborts with division by zero) reports the conflict, not a false success', async () => {
+    const adapter = makeTxAdapter(async (sql) => {
       if (sql.startsWith('SELECT status')) {
         return { success: true, rows: [{ status: 'draft', paid_amount: 0 }] };
       }
-      if (sql.includes('UPDATE purchase_invoices')) {
-        return { success: true, rows: [] }; // version moved under us
+      if (/WITH guard AS/.test(sql)) {
+        return { success: false, error: 'division by zero' };
       }
-      return { success: true, rows: [{ found: 1 }] }; // existence probe
+      return { success: true, rows: [] };
     });
     vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
 
@@ -573,7 +589,10 @@ describe('purchasesApi.postInvoice explicit discount leg', () => {
 
     const res = await purchasesApi.postInvoice('00000000-0000-0000-0000-000000000040', COMPANY_ID);
     expect(res.success, 'postInvoice failed: ' + (res.error || '')).toBe(true);
-    const jeInsert = txQueries.find(q => q.sql.includes('INSERT INTO journal_entries'));
+    // The atomic draft gate (flip + NULL-tx sentinel) must lead the batch.
+    expect(txQueries[0].sql).toContain('sentinel AS');
+    expect(txQueries[0].sql).toContain("status = 'draft'");
+    const jeInsert = txQueries.find(q => q.sql.includes('INSERT INTO transactions'));
     expect(jeInsert).toBeDefined();
     const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];
@@ -1563,6 +1582,173 @@ describe('purchasesApi desktop writes (Phase-83)', () => {
       expect(sent.header.exchangeRate).toBe(1);
       expect(sent.lines[0]).toEqual(expect.objectContaining({ productId: PRODUCT_ID, quantity: 2, baseQuantity: 2 }));
       expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+});
+
+describe('purchases edit saves — line replacement + typed placeholders (reported bug)', () => {
+  const INVOICE_ID = '00000000-0000-0000-0000-000000000040';
+  const RETURN_ID = '00000000-0000-0000-0000-000000000050';
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(isElectronPg).mockReturnValue(false);
+  });
+
+  function slotsOf(sql: string, count: number): string[] {
+    const start = sql.indexOf('VALUES (') + 'VALUES ('.length;
+    const end = sql.indexOf(') v(', start);
+    const slots = sql.slice(start, end).split(',').map((s) => s.trim().replace(/\)$/, ''));
+    expect(slots.length).toBe(count);
+    return slots;
+  }
+
+  it('web updateInvoice replaces purchase_invoice_lines inside the transaction with fully cast VALUES', async () => {
+    const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.startsWith('SELECT status')) return { success: true, rows: [{ status: 'draft', paid_amount: 0, base_currency_paid: 0 }] };
+        if (/FROM products WHERE company_id = .*ANY/.test(sql)) return { success: true, rows: ((params[1] as string[] | undefined) || []).map((id) => ({ id })) };
+        if (/FROM suppliers WHERE id = /.test(sql)) return { success: true, rows: [{ id: params[0] }] };
+        return { success: true, rows: [] };
+      }),
+      transaction: vi.fn(async (queries: Array<{ sql: string; params?: unknown[] }>) => {
+        txQueries.push(...queries);
+        return { success: true, results: [] };
+      }),
+    };
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const res = await purchasesApi.updateInvoice(INVOICE_ID, COMPANY_ID, {
+      subtotal: 100, totalAmount: 115, vatAmount: 15, currencyCode: 'YER', exchangeRate: 1,
+      lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 50, lineTotal: 100 }],
+    } as never);
+    expect(res.success, res.error || '').toBe(true);
+    expect(txQueries.some((q) => q.sql.startsWith('DELETE FROM purchase_invoice_lines'))).toBe(true);
+    const ins = txQueries.find((q) => q.sql.startsWith('INSERT INTO purchase_invoice_lines'))!;
+    expect(ins).toBeTruthy();
+    // A bare $N inside INSERT … SELECT … FROM (VALUES …) is typed text by
+    // PostgreSQL → "column quantity is of type numeric but expression is of
+    // type text". Every slot must carry its explicit cast.
+    for (const slot of slotsOf(ins.sql, 12)) expect(slot).toMatch(/^\$\d+::(uuid|numeric|varchar|text)$/);
+    expect(ins.params![1]).toBe(PRODUCT_ID);
+    expect(ins.params![2]).toBe(2);
+  });
+
+  it('web updateOrder replaces purchase_order_lines in the same transaction', async () => {
+    const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (/FROM products WHERE company_id = .*ANY/.test(sql)) return { success: true, rows: ((params[1] as string[] | undefined) || []).map((id) => ({ id })) };
+        if (/FROM suppliers WHERE id = /.test(sql)) return { success: true, rows: [{ id: params[0] }] };
+        return sql.includes('SELECT status FROM purchase_orders')
+          ? { success: true, rows: [{ status: 'draft' }] }
+          : { success: true, rows: [] };
+      }),
+      transaction: vi.fn(async (queries: Array<{ sql: string; params?: unknown[] }>) => {
+        txQueries.push(...queries);
+        return { success: true, results: [] };
+      }),
+    };
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const res = await purchasesApi.updateOrder(ORDER_ID, COMPANY_ID, {
+      notes: 'edited', totalAmount: 100, expectedVersion: 1,
+      lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 50, lineTotal: 100 }],
+    } as never);
+    expect(res.success, res.error || '').toBe(true);
+    expect(txQueries.some((q) => /WITH guard AS/.test(q.sql) && /purchase_orders/.test(q.sql))).toBe(true);
+    expect(txQueries.some((q) => q.sql.startsWith('UPDATE purchase_orders'))).toBe(true);
+    expect(txQueries.some((q) => q.sql.startsWith('DELETE FROM purchase_order_lines'))).toBe(true);
+    const ins = txQueries.find((q) => q.sql.startsWith('INSERT INTO purchase_order_lines'))!;
+    for (const slot of slotsOf(ins.sql, 9)) expect(slot).toMatch(/^\$\d+::(uuid|numeric|text)$/);
+    expect(ins.params![1]).toBe(PRODUCT_ID);
+    expect(ins.params![2]).toBe(2);
+  });
+
+  it('web updateReturn replaces purchase_return_lines (with description) in the same transaction', async () => {
+    const txQueries: Array<{ sql: string; params?: unknown[] }> = [];
+    const adapter = {
+      query: vi.fn(async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('SELECT status FROM purchase_returns')) return { success: true, rows: [{ status: 'draft' }] };
+        if (/FROM products WHERE company_id = .*ANY/.test(sql)) return { success: true, rows: ((params[1] as string[] | undefined) || []).map((id) => ({ id })) };
+        if (/FROM suppliers WHERE id = /.test(sql)) return { success: true, rows: [{ id: params[0] }] };
+        return { success: true, rows: [] };
+      }),
+      transaction: vi.fn(async (queries: Array<{ sql: string; params?: unknown[] }>) => {
+        txQueries.push(...queries);
+        return { success: true, results: [] };
+      }),
+    };
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    const res = await purchasesApi.updateReturn(RETURN_ID, COMPANY_ID, {
+      reason: 'damaged', totalAmount: 100,
+      lines: [{ productId: PRODUCT_ID, description: 'broken box', quantity: 2, unitPrice: 50, lineTotal: 100 }],
+    } as never);
+    expect(res.success, res.error || '').toBe(true);
+    expect(txQueries.some((q) => q.sql.startsWith('DELETE FROM purchase_return_lines'))).toBe(true);
+    const ins = txQueries.find((q) => q.sql.startsWith('INSERT INTO purchase_return_lines'))!;
+    for (const slot of slotsOf(ins.sql, 9)) expect(slot).toMatch(/^\$\d+::(uuid|numeric|text)$/);
+    expect(ins.params![1]).toBe(PRODUCT_ID);
+    expect(ins.params![2]).toBe('broken box');
+    expect(ins.params![3]).toBe(2);
+  });
+
+  it('desktop updateOrder forwards lines (with unit snapshot) through the RPC', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: { purchases: { updateOrder: async (p: Record<string, unknown>) => { seen.push(p); return { success: true, rows: [{ id: ORDER_ID }] }; } } },
+    });
+    try {
+      const res = await purchasesApi.updateOrder(ORDER_ID, COMPANY_ID, {
+        notes: 'edited', expectedVersion: 3,
+        lines: [{ productId: PRODUCT_ID, quantity: 2, unitPrice: 50, lineTotal: 100 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0].id).toBe(ORDER_ID);
+      expect(seen[0].expectedVersion).toBe(3);
+      expect((seen[0].lines as Array<Record<string, unknown>>)[0]).toEqual({
+        productId: PRODUCT_ID, description: null, quantity: 2, unitPrice: 50, lineTotal: 100,
+        unitId: null, unitFactor: 1, baseQuantity: 2,
+      });
+      expect(adapter.query).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(window, 'electronDB');
+      vi.mocked(isElectronPg).mockReturnValue(false);
+    }
+  });
+
+  it('desktop updateReturn forwards lines (with description + unit snapshot) through the RPC', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const adapter = makeMockAdapter(async () => ({ success: true, rows: [] }));
+    vi.mocked(getDbAdapter).mockResolvedValue(adapter as never);
+    vi.mocked(isElectronPg).mockReturnValue(true);
+    Object.defineProperty(window, 'electronDB', {
+      configurable: true,
+      value: {
+        purchases: {
+          getReturnById: async () => ({ success: true, rows: [{ status: 'draft' }] }),
+          updateReturn: async (p: Record<string, unknown>) => { seen.push(p); return { success: true, rows: [{ id: RETURN_ID }] }; },
+        },
+      },
+    });
+    try {
+      const res = await purchasesApi.updateReturn(RETURN_ID, COMPANY_ID, {
+        reason: 'damaged', totalAmount: 100, expectedVersion: 2,
+        lines: [{ productId: PRODUCT_ID, description: 'broken box', quantity: 2, unitPrice: 50, lineTotal: 100 }],
+      } as never);
+      expect(res.success, res.error || '').toBe(true);
+      expect(seen).toHaveLength(1);
+      expect(seen[0].expectedVersion).toBe(2);
+      expect((seen[0].lines as Array<Record<string, unknown>>)[0]).toEqual({
+        productId: PRODUCT_ID, description: 'broken box', quantity: 2, unitPrice: 50, lineTotal: 100,
+        unitId: null, unitFactor: 1, baseQuantity: 2,
+      });
     } finally {
       Reflect.deleteProperty(window, 'electronDB');
       vi.mocked(isElectronPg).mockReturnValue(false);
