@@ -6,7 +6,7 @@ slug: "en/09-purchases/03-purchase-returns"
 group: "Purchases & Suppliers"
 language: "en"
 created: 2026-09-12
-version: "1.21.0"
+version: "1.22.0"
 author: "Ahmed Almaghz"
 ---
 
