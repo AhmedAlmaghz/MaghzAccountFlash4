@@ -3468,18 +3468,31 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         assertSqlAuthorized(session, sql, params, { rawSql: true });
         return execQuery(client, sql, params);
       };
+      {
+        const supChk = await run('SELECT id FROM suppliers WHERE id = $1::uuid AND company_id = $2::uuid', [String(hdr.supplierId), companyId]);
+        if (!supChk.rows?.length) throw new Error('Supplier not found in company');
+        if (hdr.cashBoxId) {
+          const cbChk = await run('SELECT id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid', [String(hdr.cashBoxId), companyId]);
+          if (!cbChk.rows?.length) throw new Error('Cash box not found in company');
+        }
+        if (lines.length) {
+          const ids = [...new Set(lines.map((l) => String(l.productId)))];
+          const prChk = await run('SELECT id FROM products WHERE company_id = $1::uuid AND id = ANY($2::uuid[])', [companyId, ids]);
+          if ((prChk.rows || []).length !== ids.length) throw new Error('Product not found in company');
+        }
+      }
       const params = [String(p.id), companyId, hdr.orderNumber ?? null, String(hdr.supplierId), hdr.date ?? null, hdr.expectedDate ?? null,
         Number(hdr.totalAmount) || 0, hdr.status ?? 'draft', hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null,
-        hdr.notes ?? null, p.userId ?? null, p.userId ?? null, hdr.reference ?? null];
+        hdr.notes ?? null, session.user.id, session.user.id, hdr.reference ?? null];
       let sql = `WITH ord AS (INSERT INTO purchase_orders (id,company_id,order_number,supplier_id,date,expected_date,total_amount,status,payment_type,cash_box_id,notes,created_by,updated_by,reference) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::date,$6::date,$7::numeric,$8::varchar,$9,$10::uuid,$11,$12::uuid,$13::uuid,$14) RETURNING id)`;
       if (lines.length > 0) {
         const lineValues = [];
         for (const l of lines) {
           const off = params.length;
-          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::uuid,$${off + 7}::numeric,$${off + 8}::numeric)`);
-          params.push(String(p.id), String(l.productId), Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0);
+          lineValues.push(`($${off + 1}::uuid,$${off + 2}::uuid,$${off + 3}::numeric,$${off + 4}::numeric,$${off + 5}::numeric,$${off + 6}::uuid,$${off + 7}::numeric,$${off + 8}::numeric,$${off + 9}::text)`);
+          params.push(String(p.id), String(l.productId), Number(l.quantity) || 0, Number(l.unitPrice) || 0, Number(l.lineTotal) || 0, l.unitId ?? null, Number(l.unitFactor) || 0, Number(l.baseQuantity) || 0, l.description ?? null);
         }
-        sql += `,lines_ins AS (INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) SELECT v.order_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity FROM ord JOIN (VALUES ${lineValues.join(',')}) v(order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity) ON true)`;
+        sql += `,lines_ins AS (INSERT INTO purchase_order_lines (order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity,description) SELECT v.order_id,v.product_id,v.quantity,v.unit_price,v.line_total,v.unit_id,v.unit_factor,v.base_quantity,v.description FROM ord JOIN (VALUES ${lineValues.join(',')}) v(order_id,product_id,quantity,unit_price,line_total,unit_id,unit_factor,base_quantity,description) ON true)`;
       }
       sql += ' SELECT id FROM ord';
       const ins = await run(sql, params);
@@ -3570,7 +3583,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 COALESCE((SELECT status FROM cur), '') AS status,
                 COALESCE((SELECT deleted_at::text FROM cur), '') AS deleted_at,
                 (SELECT count(*)::int FROM upd) AS deleted`,
-        [String(p.id), companyId, p.userId ?? null, String(p.reason).trim()],
+        [String(p.id), companyId, session.user.id, String(p.reason).trim()],
       );
       await client.query('COMMIT');
       began = false;
@@ -3624,11 +3637,24 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         assertSqlAuthorized(session, sql, params, { rawSql: true });
         return execQuery(client, sql, params);
       };
+      {
+        const supChk = await run('SELECT id FROM suppliers WHERE id = $1::uuid AND company_id = $2::uuid', [String(hdr.supplierId), companyId]);
+        if (!supChk.rows?.length) throw new Error('Supplier not found in company');
+        if (hdr.cashBoxId) {
+          const cbChk = await run('SELECT id FROM cash_boxes WHERE id = $1::uuid AND company_id = $2::uuid', [String(hdr.cashBoxId), companyId]);
+          if (!cbChk.rows?.length) throw new Error('Cash box not found in company');
+        }
+        if (lines.length) {
+          const ids = [...new Set(lines.map((l) => String(l.productId)))];
+          const prChk = await run('SELECT id FROM products WHERE company_id = $1::uuid AND id = ANY($2::uuid[])', [companyId, ids]);
+          if ((prChk.rows || []).length !== ids.length) throw new Error('Product not found in company');
+        }
+      }
       const params = [String(p.id), companyId, hdr.returnNumber ?? null, hdr.invoiceId ?? null, String(hdr.supplierId), hdr.date ?? null,
         hdr.subtotal ?? null, hdr.vatAmount ?? null, hdr.totalAmount ?? null, hdr.status ?? 'draft',
         hdr.paymentType ?? 'credit', hdr.cashBoxId ?? null, hdr.notes ?? null, hdr.reason ?? null,
-        p.userId ?? null, p.userId ?? null, hdr.reference ?? null, hdr.currencyCode ?? 'YER',
-        Number(hdr.exchangeRate) || 0, Number(hdr.baseCurrencyAmount) || 0];
+        session.user.id, session.user.id, hdr.reference ?? null, hdr.currencyCode ?? 'YER',
+        Number(hdr.exchangeRate) || 1, Number(hdr.baseCurrencyAmount) || ((Number(hdr.totalAmount) || 0) * (Number(hdr.exchangeRate) || 1))];
       let sql = `WITH ret AS (INSERT INTO purchase_returns (id,company_id,return_number,invoice_id,supplier_id,date,subtotal,vat_amount,total_amount,status,payment_type,cash_box_id,notes,reason,created_by,updated_by,reference,currency_code,exchange_rate,base_currency_amount) VALUES ($1::uuid,$2::uuid,$3,$4::uuid,$5::uuid,$6::date,$7,$8,$9,$10,$11,$12::uuid,$13,$14,$15::uuid,$16::uuid,$17,$18,$19::numeric,$20::numeric) RETURNING id)`;
       if (lines.length > 0) {
         const lineValues = [];
@@ -10063,97 +10089,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     }),
   });
 
-  registerRpc('purchases.updateOrder', {
-    paramCount: null,
-    validate: (p) => {
-      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
-      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
-      if (f.supplierId !== undefined && f.supplierId !== null && !UUID_RE.test(String(f.supplierId))) throw new Error('supplierId must be a uuid');
-      if (f.cashBoxId !== undefined && f.cashBoxId !== null && !UUID_RE.test(String(f.cashBoxId))) throw new Error('cashBoxId must be a uuid');
-      if (f.totalAmount !== undefined && !Number.isFinite(Number(f.totalAmount))) throw new Error('totalAmount must be a finite number');
-      if (f.status !== undefined && !PURCHASE_ORDER_STATUSES.includes(String(f.status))) {
-        throw new Error('invalid purchase order status');
-      }
-      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
-      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
-    },
-    compose: (p, session) => {
-      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
-      const values = [session.user.companyId, String(p.id)];
-      const fields = [];
-      let idx = 3;
-      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}::uuid`); values.push(f.supplierId); }
-      if (f.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(f.date); }
-      if (f.expectedDate !== undefined) { fields.push(`expected_date = $${idx++}::date`); values.push(f.expectedDate); }
-      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(f.totalAmount); }
-      if (f.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(f.status); }
-      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
-      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
-      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
-      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
-      fields.push(`updated_by = $${idx++}::uuid`);
-      values.push(p.updatedBy ?? null);
-      fields.push('updated_at = NOW()');
-      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
-      const evIdx = idx;
-      values.push(p.expectedVersion ?? null);
-      return {
-        sql: `UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
-        params: values,
-      };
-    },
-  });
-
-  registerRpc('purchases.updateReturn', {
-    paramCount: null,
-    validate: (p) => {
-      if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
-      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
-      for (const k of ['supplierId', 'invoiceId', 'cashBoxId']) {
-        if (f[k] !== undefined && f[k] !== null && !UUID_RE.test(String(f[k]))) throw new Error(`${k} must be a uuid`);
-      }
-      // Posting a return moves stock + JE + supplier balance — updateReturn
-      // must never be a back door around postReturn.
-      if (f.status !== undefined && f.status !== 'draft') {
-        throw new Error('Use the return posting method to change status');
-      }
-      for (const k of ['subtotal', 'vatAmount', 'totalAmount']) {
-        if (f[k] !== undefined && !Number.isFinite(Number(f[k]))) throw new Error(`${k} must be a finite number`);
-      }
-      if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
-      if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) throw new Error('expectedVersion must be an integer');
-    },
-    compose: (p, session) => {
-      const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
-      // Defense in depth: status/amount edits only land on a draft row.
-      const touchesMoneyOrStatus = f.status !== undefined || f.subtotal !== undefined || f.vatAmount !== undefined || f.totalAmount !== undefined;
-      const values = [session.user.companyId, String(p.id)];
-      const fields = [];
-      let idx = 3;
-      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}`); values.push(f.supplierId); }
-      if (f.invoiceId !== undefined) { fields.push(`invoice_id = $${idx++}`); values.push(f.invoiceId); }
-      if (f.date !== undefined) { fields.push(`date = $${idx++}`); values.push(f.date); }
-      if (f.subtotal !== undefined) { fields.push(`subtotal = $${idx++}`); values.push(f.subtotal); }
-      if (f.vatAmount !== undefined) { fields.push(`vat_amount = $${idx++}`); values.push(f.vatAmount); }
-      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}`); values.push(f.totalAmount); }
-      if (f.status !== undefined) { fields.push(`status = $${idx++}`); values.push(f.status); }
-      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
-      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
-      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
-      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
-      if (f.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(f.reason); }
-      fields.push(`updated_by = $${idx++}::uuid`);
-      values.push(p.updatedBy ?? null);
-      fields.push('updated_at = NOW()');
-      fields.push('doc_version = COALESCE(doc_version, 1) + 1');
-      const evIdx = idx;
-      values.push(p.expectedVersion ?? null);
-      return {
-        sql: `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $2::uuid AND company_id = $1::uuid ${touchesMoneyOrStatus ? "AND status = 'draft'" : ''} AND ($${evIdx}::int IS NULL OR doc_version = $${evIdx}::int) RETURNING id`,
-        params: values,
-      };
-    },
-  });
+  // purchases.updateOrder / purchases.updateReturn run as hand-rolled
+  // transaction handlers (see below, next to purchases.updateInvoice) so the
+  // header and its child lines are replaced atomically.
 
   registerRpc('purchases.claimOrderForConversion', {
     paramCount: 4,
@@ -10161,26 +10099,33 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
       if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) throw new Error('updatedBy must be a uuid');
       if (!Array.isArray(p.statuses) || p.statuses.length === 0 || p.statuses.some((s) => typeof s !== 'string')) throw new Error('statuses must be a non-empty string array');
+      // The claim's from-statuses are caller-controlled: whitelist them so a
+      // direct RPC caller cannot re-claim an already-invoiced/cancelled order
+      // by passing ['invoiced'] (mutual exclusion must not be caller-chosen).
+      const CONVERTIBLE = ['draft', 'sent', 'partially_received', 'received'];
+      if (p.statuses.some((s) => !CONVERTIBLE.includes(s))) throw new Error('statuses must be a subset of draft/sent/partially_received/received');
     },
     compose: (p, session) => ({
       sql: `UPDATE purchase_orders SET status = 'invoiced', updated_by = $3::uuid, updated_at = NOW()
              WHERE id = $1::uuid AND company_id = $2::uuid AND status = ANY($4::text[])
              RETURNING id`,
-      params: [String(p.id), session.user.companyId, p.updatedBy ?? null, p.statuses],
+      params: [String(p.id), session.user.companyId, session.user.id, p.statuses],
     }),
   });
 
   registerRpc('purchases.releaseOrderClaim', {
-    paramCount: 3,
+    paramCount: 4,
     validate: (p) => {
       if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid');
       if (!p.previousStatus || typeof p.previousStatus !== 'string') throw new Error('previousStatus required');
+      if (!['draft', 'sent', 'partially_received', 'received'].includes(p.previousStatus)) throw new Error('previousStatus must be a convertible order status');
     },
     compose: (p, session) => ({
-      sql: `UPDATE purchase_orders SET status = $3, updated_at = NOW()
+      sql: `UPDATE purchase_orders SET status = $3, updated_by = $4::uuid, updated_at = NOW()
              WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'invoiced'
-               AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)`,
-      params: [String(p.id), session.user.companyId, String(p.previousStatus)],
+               AND NOT EXISTS (SELECT 1 FROM purchase_invoices WHERE purchase_order_id = $1::uuid AND company_id = $2::uuid)
+             RETURNING id`,
+      params: [String(p.id), session.user.companyId, String(p.previousStatus), session.user.id],
     }),
   });
 
@@ -10189,7 +10134,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 3,
     validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
     compose: (p, session) => ({
-      sql: `SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL`,
+      sql: `SELECT pr.supplier_id, pr.total_amount, pr.subtotal, pr.vat_amount, pr.invoice_id, pr.return_number, pr.date, pr.payment_type, pr.cash_box_id, pr.currency_code, pr.exchange_rate, pr.base_currency_amount, s.name as supplier_name FROM purchase_returns pr LEFT JOIN suppliers s ON pr.supplier_id = s.id WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = $3 AND pr.deleted_at IS NULL`,
       params: [String(p.id), session.user.companyId, 'draft'],
     }),
   });
@@ -11152,6 +11097,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (!p.customerId) throw new Error('customerId required');
       if (p.status !== undefined && p.status !== 'draft') throw new Error('Invoices must be created as drafts');
       if (p.paidAmount !== undefined && p.totalAmount !== undefined && Number(p.paidAmount) > Number(p.totalAmount)) throw new Error('Paid amount cannot exceed total amount.');
+      if (Number(p.paidAmount) > 0 && p.paymentType !== 'cash') throw new Error('Paid amount cannot be preset on a credit purchase — record it through a payment voucher after posting.');
       if (p.exchangeRate !== undefined && Number(p.exchangeRate) <= 0) throw new Error('Exchange rate must be positive.');
       await assertCompanyReferences('customers', [p.customerId], session.user.companyId, 'Customer not found in company');
       if (p.cashBoxId) await assertCompanyReferences('cash_boxes', [p.cashBoxId], session.user.companyId, 'Cash box not found in company');
@@ -11264,7 +11210,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           // 0007_remove_line_discount_vat: per-line discount/VAT columns were
           // dropped from sales_invoice_lines — discount/tax live at invoice
           // level only. Keep VALUES width in sync with the target column list.
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}::uuid, $${off + 10}, $${off + 11})`);
+          // Casts are mandatory: a bare $N inside INSERT … SELECT … FROM (VALUES …)
+          // is typed as text by PostgreSQL, so numeric columns reject it
+          // ("column \"quantity\" is of type numeric but expression is of type text").
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::varchar, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::uuid, $${off + 10}::numeric, $${off + 11}::numeric)`);
           lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         lineParams.push(cid);
@@ -11289,7 +11238,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text AS id FROM del)`,
         params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
@@ -11468,7 +11417,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         for (const line of p.lines) {
           const off = lineParams.length;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}::uuid, $${off + 7}, $${off + 8}, $${off + 9})`);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::uuid, $${off + 8}::numeric, $${off + 9}::numeric)`);
           lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.discountPercent) || 0, Number(line.lineTotal) || 0, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         lineParams.push(cid);
@@ -11496,7 +11445,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, created_by FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid AND status NOT IN ('converted', 'accepted') AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT id::text FROM del)`,
+        sql: `WITH check_row AS (SELECT status, created_by FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (DELETE FROM quotations WHERE id = $1::uuid AND company_id = $2::uuid AND status NOT IN ('converted', 'accepted') AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT id::text AS id FROM del)`,
         params: [String(p.id), session.user.companyId, ownerId],
       };
     },
@@ -11804,7 +11753,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         for (const line of p.lines) {
           const off = lineParams.length;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}::uuid, $${off + 7}, $${off + 8})`);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::uuid, $${off + 7}::numeric, $${off + 8}::numeric)`);
           lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
         }
         lineParams.push(cid);
@@ -11832,7 +11781,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'sales') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, created_by, deleted_at FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_returns SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        sql: `WITH check_row AS (SELECT status, created_by, deleted_at FROM sales_returns WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE sales_returns SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text AS id FROM del)`,
         params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
@@ -11877,9 +11826,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(COALESCE(NULLIF(pr.base_currency_amount, 0), pr.total_amount)) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS computed_balance
              FROM suppliers s WHERE s.company_id = $1::uuid AND s.is_active = true ORDER BY s.name`,
       params: [session.user.companyId],
@@ -11903,17 +11852,17 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                              COALESCE(SUM(GREATEST(cb.bal, 0)), 0) AS agg_payable_total,
                              COALESCE(SUM(ABS(LEAST(cb.bal, 0))), 0) AS agg_credit_total
                         FROM (SELECT s.is_active, (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(COALESCE(NULLIF(pr.base_currency_amount, 0), pr.total_amount)) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS bal FROM suppliers s
                        WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)) cb) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT s.*, (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(COALESCE(NULLIF(pr.base_currency_amount, 0), pr.total_amount)) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS computed_balance
                       FROM suppliers s
                      WHERE s.company_id = $1::uuid AND ($2::boolean IS NULL OR s.is_active = $2) AND ($3::text IS NULL OR s.name ILIKE $3)
@@ -11956,9 +11905,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => ({
       sql: `SELECT s.*,
               (COALESCE(s.opening_balance,0)
-                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status <> 'cancelled' AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
+                + COALESCE((SELECT SUM(COALESCE(pi.base_currency_amount, pi.total_amount)) FROM purchase_invoices pi WHERE pi.supplier_id = s.id AND pi.company_id = s.company_id AND pi.status IN ('posted', 'partially_paid', 'paid') AND pi.deleted_at IS NULL AND COALESCE(pi.payment_type, 'credit') <> 'cash'),0)
                - COALESCE((SELECT SUM(COALESCE(pv.base_currency_amount, pv.amount)) FROM payment_vouchers pv WHERE pv.supplier_id = s.id AND pv.company_id = s.company_id AND pv.status = 'posted' AND pv.deleted_at IS NULL),0)
-               - COALESCE((SELECT SUM(total_amount) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
+               - COALESCE((SELECT SUM(COALESCE(NULLIF(pr.base_currency_amount, 0), pr.total_amount)) FROM purchase_returns pr WHERE pr.supplier_id = s.id AND pr.company_id = s.company_id AND pr.status = 'posted' AND pr.deleted_at IS NULL),0)
               ) AS computed_balance
              FROM suppliers s WHERE s.id = $1::uuid AND s.company_id = $2::uuid LIMIT 1`,
       params: [String(p.id), session.user.companyId],
@@ -11987,7 +11936,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         SELECT id, date, 'invoice' AS type, invoice_number AS doc_number, 'فاتورة مشتريات' AS description,
                0::numeric AS debit, total_amount AS credit, 1 AS sort_type
         FROM purchase_invoices
-        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status != 'cancelled' AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
+        WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
         UNION ALL
         SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
                total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
@@ -12062,14 +12011,21 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // `purchases.view` is refused — exactly as the raw renderer path already
   // refused it, because both go through the same assertSqlAuthorized. Every
   // default role that carries `purchases.view` also carries `inventory.view`.
-  const purchaseLineJson = (parentCol) => `COALESCE(json_agg(json_build_object(
+  // Only purchase_invoice_lines carries currency columns (0000_init.sql);
+  // purchase_order_lines / purchase_return_lines do NOT — selecting them
+  // there fails the whole getOrderById/getReturnById RPC with 42703 on
+  // desktop (conversion + order/return editors). Order lines additionally
+  // expose received_quantity, which the shared shape previously dropped.
+  const purchaseLineJson = (parentCol, { currency = false, received = false } = {}) => `COALESCE(json_agg(json_build_object(
       'id', l.id, '${parentCol}', l.${parentCol}, 'product_id', l.product_id,
       'product_name', p.name_ar, 'product_code', p.code, 'barcode', p.barcode,
       'sku', p.sku, 'unit', p.unit, 'quantity', l.quantity, 'unit_price', l.unit_price,
       'line_total', l.line_total, 'unit_id', l.unit_id, 'unit_factor', l.unit_factor,
-      'base_quantity', l.base_quantity, 'description', l.description,
-      'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate,
-      'base_currency_line_total', l.base_currency_line_total
+      'base_quantity', l.base_quantity, 'description', l.description${
+        currency ? `,\n      'currency_code', l.currency_code, 'exchange_rate', l.exchange_rate,\n      'base_currency_line_total', l.base_currency_line_total` : ''
+      }${
+        received ? `,\n      'received_quantity', l.received_quantity` : ''
+      }
     )) FILTER (WHERE l.id IS NOT NULL), '[]'::json) AS lines`;
 
   registerRpc('purchases.getInvoices', {
@@ -12118,9 +12074,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         // is included: the paper document number is what a reviewer searches.
         sql: `SELECT c.*, (pg.id IS NOT NULL) AS has_row, pg.*
                 FROM (SELECT COUNT(*)::int AS total_count,
-                             COALESCE(SUM(CASE WHEN i.status = 'posted' AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_posted_total,
+                             COALESCE(SUM(CASE WHEN i.status IN ('posted', 'partially_paid', 'paid') AND i.deleted_at IS NULL THEN i.total_amount ELSE 0 END), 0) AS agg_posted_total,
                              COUNT(*) FILTER (WHERE i.status = 'draft' AND i.deleted_at IS NULL)::int AS agg_draft_count,
-                             COALESCE(SUM(CASE WHEN i.status <> 'cancelled' AND i.deleted_at IS NULL THEN GREATEST(COALESCE(i.total_amount, 0) - COALESCE(i.paid_amount, 0), 0) ELSE 0 END), 0) AS agg_outstanding_amount
+                             COALESCE(SUM(CASE WHEN i.status IN ('posted', 'partially_paid', 'paid') AND i.deleted_at IS NULL THEN GREATEST(COALESCE(i.total_amount, 0) - COALESCE(i.paid_amount, 0), 0) ELSE 0 END), 0) AS agg_outstanding_amount
                         FROM purchase_invoices i
               LEFT JOIN suppliers s ON i.supplier_id = s.id
                        WHERE i.company_id = $1::uuid
@@ -12144,12 +12100,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   registerRpc('purchases.getInvoiceById', {
     compose: (p, session) => ({
-      sql: `SELECT i.*, s.name as supplier_name, ${purchaseLineJson('invoice_id')}
+      sql: `SELECT i.*, s.name as supplier_name, ${purchaseLineJson('invoice_id', { currency: true })}
             FROM purchase_invoices i
             LEFT JOIN suppliers s ON i.supplier_id = s.id
             LEFT JOIN purchase_invoice_lines l ON l.invoice_id = i.id
             LEFT JOIN products p ON l.product_id = p.id
-            WHERE i.id = $1::uuid AND i.company_id = $2::uuid
+            WHERE i.id = $1::uuid AND i.company_id = $2::uuid AND i.deleted_at IS NULL
             GROUP BY i.id, s.name LIMIT 1`,
       params: [String(p.id), session.user.companyId],
     }),
@@ -12187,12 +12143,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN suppliers s ON po.supplier_id = s.id
                        WHERE po.company_id = $1::uuid
                 AND ($2::text IS NULL OR po.status = $2)
-                AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6)) c
+                AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6 OR po.reference ILIKE $6)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT po.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_orders po LEFT JOIN suppliers s ON po.supplier_id = s.id
-                     WHERE po.company_id = $1::uuid AND ($2::text IS NULL OR po.status = $2) AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6)
+                     WHERE po.company_id = $1::uuid AND ($2::text IS NULL OR po.status = $2) AND ($3::uuid IS NULL OR po.supplier_id = $3) AND ($6::text IS NULL OR po.order_number ILIKE $6 OR po.reference ILIKE $6)
                     ORDER BY po.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
@@ -12205,7 +12161,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
   registerRpc('purchases.getOrderById', {
     compose: (p, session) => ({
-      sql: `SELECT po.*, s.name as supplier_name, ${purchaseLineJson('order_id')}
+      sql: `SELECT po.*, s.name as supplier_name, ${purchaseLineJson('order_id', { received: true })}
             FROM purchase_orders po
             LEFT JOIN suppliers s ON po.supplier_id = s.id
             LEFT JOIN purchase_order_lines l ON l.order_id = po.id
@@ -12248,12 +12204,12 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
               LEFT JOIN suppliers s ON r.supplier_id = s.id
                        WHERE r.company_id = $1::uuid
                 AND ($2::text IS NULL OR r.status = $2)
-                AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)) c
+                AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7 OR r.reference ILIKE $7)) c
                 LEFT JOIN LATERAL (
                   SELECT * FROM (
                     SELECT r.*, s.name as supplier_name, s.id as supplier_id
                       FROM purchase_returns r LEFT JOIN suppliers s ON r.supplier_id = s.id
-                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7)
+                     WHERE r.company_id = $1::uuid AND ($2::text IS NULL OR r.status = $2) AND ($3::uuid IS NULL OR r.supplier_id = $3) AND ($6::boolean IS TRUE OR r.deleted_at IS NULL) AND ($7::text IS NULL OR r.return_number ILIKE $7 OR r.reference ILIKE $7)
                     ORDER BY r.date DESC
                     LIMIT $4 OFFSET $5
                   ) _p
@@ -12271,7 +12227,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             LEFT JOIN suppliers s ON r.supplier_id = s.id
             LEFT JOIN purchase_return_lines l ON l.return_id = r.id
             LEFT JOIN products p ON l.product_id = p.id
-            WHERE r.id = $1::uuid AND r.company_id = $2::uuid
+            WHERE r.id = $1::uuid AND r.company_id = $2::uuid AND r.deleted_at IS NULL
             GROUP BY r.id, s.name LIMIT 1`,
       params: [String(p.id), session.user.companyId],
     }),
@@ -12290,7 +12246,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT prl.product_id, COALESCE(SUM(COALESCE(NULLIF(prl.base_quantity, 0), prl.quantity)), 0) AS qty
               FROM purchase_return_lines prl
               JOIN purchase_returns pr ON pr.id = prl.return_id
-             WHERE pr.invoice_id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = 'posted'
+             WHERE pr.invoice_id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = 'posted' AND pr.deleted_at IS NULL
              GROUP BY prl.product_id`,
       params: [String(p.invoiceId), session.user.companyId],
     }),
@@ -12404,10 +12360,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::numeric, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::varchar, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric)`);
-          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::numeric, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::varchar, $${off + 6}::numeric, $${off + 7}::numeric, $${off + 8}::uuid, $${off + 9}::numeric, $${off + 10}::numeric, $${off + 11}::text)`);
+          params.push(String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity, line.description ?? null);
         }
-        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) ON true)`;
+        sql += `,lines_ins AS (INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, description) SELECT inv.id, v.product_id, v.quantity, v.unit_price, v.line_total, v.currency_code, v.exchange_rate, v.base_currency_line_total, v.unit_id, v.unit_factor, v.base_quantity, v.description FROM inv JOIN (VALUES ${lineValues.join(', ')}) v(product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, description) ON true)`;
       }
       // Terminal SELECT last (sales parity): an idempotent retry that hit
       // ON CONFLICT DO NOTHING finds the existing row instead of no row.
@@ -12425,6 +12381,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (!p.supplierId) throw new Error('supplierId required');
       if (p.status !== undefined && p.status !== 'draft') throw new Error('Purchase invoices must be created as drafts.');
       if (p.paidAmount !== undefined && p.totalAmount !== undefined && Number(p.paidAmount) > Number(p.totalAmount)) throw new Error('Paid amount cannot exceed total amount.');
+      if (Number(p.paidAmount) > 0 && p.paymentType !== 'cash') throw new Error('Paid amount cannot be preset on a credit purchase — record it through a payment voucher after posting.');
       if (p.exchangeRate !== undefined && Number(p.exchangeRate) <= 0) throw new Error('Exchange rate must be positive.');
       await assertCompanyReferences('suppliers', [p.supplierId], session.user.companyId, 'Supplier not found in company');
       if (p.cashBoxId) await assertCompanyReferences('cash_boxes', [p.cashBoxId], session.user.companyId, 'Cash box not found in company');
@@ -12452,7 +12409,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       // supplies expectedVersion, the row lock + version predicate make a
       // stale save fail honestly instead of overwriting a rival's edit.
       const expectedVersion = p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null;
-      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by, doc_version FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkSql = `SELECT status, paid_amount, base_currency_paid, total_amount, created_by, doc_version FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
       const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
       assertSqlAuthorized(session, checkSql, checkParams);
       const check = await execQuery(client, checkSql, checkParams);
@@ -12514,7 +12471,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (p.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(p.notes); }
       fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`, `doc_version = COALESCE(doc_version, 1) + 1`);
       values.push(uid, String(p.id), cid);
-      const updateSql = `UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
+      const updateSql = `UPDATE purchase_invoices SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND status = 'draft' AND deleted_at IS NULL`;
       assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });
       await execQuery(client, updateSql, values);
       if (p.lines !== undefined) {
@@ -12533,17 +12490,242 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           const lineRate = line.exchangeRate !== undefined && line.exchangeRate !== null ? Number(line.exchangeRate) : lr;
           const lineBaseTotal = line.baseCurrencyLineTotal !== undefined && line.baseCurrencyLineTotal !== null ? Number(line.baseCurrencyLineTotal) : (Number(line.lineTotal) || 0) * lineRate;
           const usnap = snapLineUnit(line);
-          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}, $${off + 4}, $${off + 5}, $${off + 6}, $${off + 7}, $${off + 8}, $${off + 9}::uuid, $${off + 10}, $${off + 11})`);
-          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::varchar, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::uuid, $${off + 10}::numeric, $${off + 11}::numeric, $${off + 12}::text)`);
+          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, line.currencyCode || p.currencyCode || 'YER', lineRate, lineBaseTotal, usnap.unitId, usnap.unitFactor, usnap.baseQuantity, line.description ?? null);
         }
         lineParams.push(cid);
-        const insertSql = `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
+        const insertSql = `INSERT INTO purchase_invoice_lines (invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, description) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(invoice_id, product_id, quantity, unit_price, line_total, currency_code, exchange_rate, base_currency_line_total, unit_id, unit_factor, base_quantity, description) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
         assertSqlAuthorized(session, insertSql, lineParams, { readOnlyTables: ['products'] });
         const inserted = await execQuery(client, insertSql, lineParams);
         if (Number(inserted.rowCount) !== p.lines.length) throw new Error('Product not found in company');
       }
       await client.query('COMMIT');
       return { success: true };
+    } catch (e) {
+      try { await client.query('ROLLBACK'); } catch (rbErr) { void rbErr; }
+      return { success: false, error: e.message || String(e) };
+    } finally {
+      client.release();
+    }
+  });
+
+  // purchases.updateOrder — header + line replacement in ONE transaction
+  // (mirror of purchases.updateInvoice). The previous registerRpc version
+  // updated only header columns, so edited order lines were silently dropped.
+  ipcMain.handle('db:rpc:purchases.updateOrder', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!hasPermission(session, 'purchases.edit')) return { success: false, error: 'Permission denied' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+    if (!UUID_RE.test(String(p.id || ''))) return { success: false, error: 'id must be a uuid' };
+    if (f.supplierId !== undefined && f.supplierId !== null && !UUID_RE.test(String(f.supplierId))) return { success: false, error: 'supplierId must be a uuid' };
+    if (f.cashBoxId !== undefined && f.cashBoxId !== null && !UUID_RE.test(String(f.cashBoxId))) return { success: false, error: 'cashBoxId must be a uuid' };
+    if (f.totalAmount !== undefined && !Number.isFinite(Number(f.totalAmount))) return { success: false, error: 'totalAmount must be a finite number' };
+    if (f.status !== undefined && !PURCHASE_ORDER_STATUSES.includes(String(f.status))) return { success: false, error: 'invalid purchase order status' };
+    if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) return { success: false, error: 'updatedBy must be a uuid' };
+    if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) return { success: false, error: 'expectedVersion must be an integer' };
+    const lines = p.lines;
+    if (lines !== undefined) {
+      if (!Array.isArray(lines) || lines.length === 0) return { success: false, error: 'At least one line is required.' };
+      if (lines.length > 10000) return { success: false, error: 'lines out of range' };
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) return { success: false, error: 'line productId must be a uuid' };
+        if (!Number.isFinite(Number(l.quantity)) || !Number.isFinite(Number(l.unitPrice)) || !Number.isFinite(Number(l.lineTotal))) return { success: false, error: 'line amounts must be finite numbers' };
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) return { success: false, error: 'line unitId must be a uuid' };
+      }
+    }
+    const cid = session.user.companyId;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const expectedVersion = p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, created_by, doc_version FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = await execQuery(client, 'SELECT 1 AS found FROM purchase_orders WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid]);
+        await client.query('ROLLBACK');
+        if (exists.rows?.length) return { success: false, error: 'Document was modified by another user — reload the form' };
+        return { success: false, error: 'Order not found' };
+      }
+      if (!canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
+        await client.query('ROLLBACK');
+        return { success: false, error: 'Order not found' };
+      }
+      // Status guards: 'invoiced' is set exclusively by the conversion claim
+      // (resetting it here would let the same order be converted twice);
+      // content edits require a draft; invoiced/received/cancelled orders are
+      // locked against any free-form update. Status-only transitions
+      // (draft→sent, draft/sent/partially_received→cancelled) remain allowed.
+      const currentStatus = String(check.rows[0].status || 'draft');
+      const touchesContent = lines !== undefined || f.supplierId !== undefined || f.date !== undefined
+        || f.expectedDate !== undefined || f.totalAmount !== undefined || f.paymentType !== undefined
+        || f.cashBoxId !== undefined || f.reference !== undefined || f.notes !== undefined;
+      if (f.status === 'invoiced' || (touchesContent && currentStatus !== 'draft')
+        || ['invoiced', 'received', 'cancelled'].includes(currentStatus)) {
+        await client.query('ROLLBACK');
+        return { success: false, error: `Purchase order in status '${currentStatus}' cannot be modified this way` };
+      }
+      if (f.supplierId !== undefined && f.supplierId !== null) {
+        const supplierSql = `SELECT id FROM suppliers WHERE id = $1::uuid AND company_id = $2::uuid`;
+        assertSqlAuthorized(session, supplierSql, [String(f.supplierId), cid]);
+        const supplier = await execQuery(client, supplierSql, [String(f.supplierId), cid]);
+        if (!supplier.rows?.length) {
+          await client.query('ROLLBACK');
+          return { success: false, error: 'Supplier not found in company' };
+        }
+      }
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}::uuid`); values.push(f.supplierId); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(f.date); }
+      if (f.expectedDate !== undefined) { fields.push(`expected_date = $${idx++}::date`); values.push(f.expectedDate); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}::varchar`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`, `doc_version = COALESCE(doc_version, 1) + 1`);
+      values.push(session.user.id, String(p.id), cid);
+      const updateSql = `UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid`;
+      assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });
+      await execQuery(client, updateSql, values);
+      if (lines !== undefined) {
+        const deleteSql = `DELETE FROM purchase_order_lines WHERE order_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_orders WHERE id = $1)`;
+        assertSqlAuthorized(session, deleteSql, [String(p.id), cid]);
+        await execQuery(client, deleteSql, [String(p.id), cid]);
+        const lineValues = [];
+        const lineParams = [];
+        for (const line of lines) {
+          const off = lineParams.length;
+          const usnap = snapLineUnit(line);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::numeric, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::uuid, $${off + 7}::numeric, $${off + 8}::numeric, $${off + 9}::text)`);
+          lineParams.push(String(p.id), String(line.productId), Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, usnap.unitId, usnap.unitFactor, usnap.baseQuantity, line.description ?? null);
+        }
+        lineParams.push(cid);
+        const insertSql = `INSERT INTO purchase_order_lines (order_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, description) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(order_id, product_id, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity, description) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
+        assertSqlAuthorized(session, insertSql, lineParams, { readOnlyTables: ['products'] });
+        const inserted = await execQuery(client, insertSql, lineParams);
+        if (Number(inserted.rowCount) !== lines.length) throw new Error('Product not found in company');
+      }
+      await client.query('COMMIT');
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
+    } catch (e) {
+      try { await client.query('ROLLBACK'); } catch (rbErr) { void rbErr; }
+      return { success: false, error: e.message || String(e) };
+    } finally {
+      client.release();
+    }
+  });
+
+  // purchases.updateReturn — header + line replacement in ONE transaction.
+  // Posted returns are never editable (stock + JE + supplier balance stand);
+  // drafts only, posting goes through postReturn.
+  ipcMain.handle('db:rpc:purchases.updateReturn', async (event, payload = {}) => {
+    const session = getSession(event.sender.id, payload.sessionToken);
+    if (!session) return { success: false, error: 'Authentication required' };
+    if (!hasPermission(session, 'purchases.edit')) return { success: false, error: 'Permission denied' };
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const f = p.fields && typeof p.fields === 'object' ? p.fields : {};
+    if (!UUID_RE.test(String(p.id || ''))) return { success: false, error: 'id must be a uuid' };
+    for (const k of ['supplierId', 'invoiceId', 'cashBoxId']) {
+      if (f[k] !== undefined && f[k] !== null && !UUID_RE.test(String(f[k]))) return { success: false, error: `${k} must be a uuid` };
+    }
+    if (f.status !== undefined && f.status !== 'draft') return { success: false, error: 'Use the return posting method to change status' };
+    for (const k of ['subtotal', 'vatAmount', 'totalAmount']) {
+      if (f[k] !== undefined && !Number.isFinite(Number(f[k]))) return { success: false, error: `${k} must be a finite number` };
+    }
+    if (p.updatedBy !== undefined && p.updatedBy !== null && !UUID_RE.test(String(p.updatedBy))) return { success: false, error: 'updatedBy must be a uuid' };
+    if (p.expectedVersion !== undefined && p.expectedVersion !== null && !Number.isInteger(Number(p.expectedVersion))) return { success: false, error: 'expectedVersion must be an integer' };
+    const lines = p.lines;
+    if (lines !== undefined) {
+      if (!Array.isArray(lines) || lines.length === 0) return { success: false, error: 'At least one line is required.' };
+      if (lines.length > 10000) return { success: false, error: 'lines out of range' };
+      for (const l of lines) {
+        if (!UUID_RE.test(String(l?.productId || ''))) return { success: false, error: 'line productId must be a uuid' };
+        if (!Number.isFinite(Number(l.quantity)) || !Number.isFinite(Number(l.unitPrice)) || !Number.isFinite(Number(l.lineTotal))) return { success: false, error: 'line amounts must be finite numbers' };
+        if (l.unitId !== undefined && l.unitId !== null && !UUID_RE.test(String(l.unitId))) return { success: false, error: 'line unitId must be a uuid' };
+      }
+    }
+    const cid = session.user.companyId;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const expectedVersion = p.expectedVersion !== undefined && p.expectedVersion !== null ? Number(p.expectedVersion) : null;
+      const checkSql = `SELECT status, created_by, doc_version FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid AND deleted_at IS NULL${expectedVersion !== null ? ' AND doc_version = $3::int' : ''} FOR UPDATE`;
+      const checkParams = expectedVersion !== null ? [String(p.id), cid, expectedVersion] : [String(p.id), cid];
+      assertSqlAuthorized(session, checkSql, checkParams);
+      const check = await execQuery(client, checkSql, checkParams);
+      if (!check.rows?.length) {
+        const exists = await execQuery(client, 'SELECT 1 AS found FROM purchase_returns WHERE id = $1::uuid AND company_id = $2::uuid', [String(p.id), cid]);
+        await client.query('ROLLBACK');
+        if (exists.rows?.length) return { success: false, error: 'Document was modified by another user — reload the form' };
+        return { success: false, error: 'Return not found' };
+      }
+      if (!canAccessOwnedRow(session, 'purchases', check.rows[0].created_by)) {
+        await client.query('ROLLBACK');
+        return { success: false, error: 'Return not found' };
+      }
+      // Draft-only for EVERY field: a posted return's JE/stock/balance stand,
+      // so even "non-money" edits (supplier, invoice link, date, payment
+      // type) must not rewrite history. Posting goes through postReturn.
+      if (String(check.rows[0].status) !== 'draft') {
+        await client.query('ROLLBACK');
+        return { success: false, error: 'Cannot modify a posted return.' };
+      }
+      if (f.supplierId !== undefined && f.supplierId !== null) {
+        const supplierSql = `SELECT id FROM suppliers WHERE id = $1::uuid AND company_id = $2::uuid`;
+        assertSqlAuthorized(session, supplierSql, [String(f.supplierId), cid]);
+        const supplier = await execQuery(client, supplierSql, [String(f.supplierId), cid]);
+        if (!supplier.rows?.length) {
+          await client.query('ROLLBACK');
+          return { success: false, error: 'Supplier not found in company' };
+        }
+      }
+      const fields = [];
+      const values = [];
+      let idx = 1;
+      if (f.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}::uuid`); values.push(f.supplierId); }
+      if (f.invoiceId !== undefined) { fields.push(`invoice_id = $${idx++}::uuid`); values.push(f.invoiceId || null); }
+      if (f.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(f.date); }
+      if (f.subtotal !== undefined) { fields.push(`subtotal = $${idx++}::numeric`); values.push(f.subtotal); }
+      if (f.vatAmount !== undefined) { fields.push(`vat_amount = $${idx++}::numeric`); values.push(f.vatAmount); }
+      if (f.totalAmount !== undefined) { fields.push(`total_amount = $${idx++}::numeric`); values.push(f.totalAmount); }
+      if (f.status !== undefined) { fields.push(`status = $${idx++}`); values.push(f.status); }
+      if (f.paymentType !== undefined) { fields.push(`payment_type = $${idx++}`); values.push(f.paymentType); }
+      if (f.cashBoxId !== undefined) { fields.push(`cash_box_id = $${idx++}::uuid`); values.push(f.cashBoxId || null); }
+      if (f.reference !== undefined) { fields.push(`reference = $${idx++}`); values.push(f.reference || null); }
+      if (f.notes !== undefined) { fields.push(`notes = $${idx++}`); values.push(f.notes); }
+      if (f.reason !== undefined) { fields.push(`reason = $${idx++}`); values.push(f.reason); }
+      fields.push(`updated_by = $${idx++}::uuid`, `updated_at = NOW()`, `doc_version = COALESCE(doc_version, 1) + 1`);
+      values.push(session.user.id, String(p.id), cid);
+      const updateSql = `UPDATE purchase_returns SET ${fields.join(', ')} WHERE id = $${idx}::uuid AND company_id = $${idx + 1}::uuid AND status = 'draft'`;
+      assertSqlAuthorized(session, updateSql, values, { allowFinancialUpdate: true });
+      await execQuery(client, updateSql, values);
+      if (lines !== undefined) {
+        const deleteSql = `DELETE FROM purchase_return_lines WHERE return_id = $1::uuid AND $2::uuid = (SELECT company_id FROM purchase_returns WHERE id = $1)`;
+        assertSqlAuthorized(session, deleteSql, [String(p.id), cid]);
+        await execQuery(client, deleteSql, [String(p.id), cid]);
+        const lineValues = [];
+        const lineParams = [];
+        for (const line of lines) {
+          const off = lineParams.length;
+          const usnap = snapLineUnit(line);
+          lineValues.push(`($${off + 1}::uuid, $${off + 2}::uuid, $${off + 3}::text, $${off + 4}::numeric, $${off + 5}::numeric, $${off + 6}::numeric, $${off + 7}::uuid, $${off + 8}::numeric, $${off + 9}::numeric)`);
+          lineParams.push(String(p.id), String(line.productId), line.description ?? null, Number(line.quantity) || 0, Number(line.unitPrice) || 0, Number(line.lineTotal) || 0, usnap.unitId, usnap.unitFactor, usnap.baseQuantity);
+        }
+        lineParams.push(cid);
+        const insertSql = `INSERT INTO purchase_return_lines (return_id, product_id, description, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity) SELECT v.* FROM (VALUES ${lineValues.join(', ')}) v(return_id, product_id, description, quantity, unit_price, line_total, unit_id, unit_factor, base_quantity) JOIN products p ON p.id = v.product_id AND p.company_id = $${lineParams.length}::uuid`;
+        assertSqlAuthorized(session, insertSql, lineParams, { readOnlyTables: ['products'] });
+        const inserted = await execQuery(client, insertSql, lineParams);
+        if (Number(inserted.rowCount) !== lines.length) throw new Error('Product not found in company');
+      }
+      await client.query('COMMIT');
+      return { success: true, rows: [{ id: String(p.id) }], rowCount: 1 };
     } catch (e) {
       try { await client.query('ROLLBACK'); } catch (rbErr) { void rbErr; }
       return { success: false, error: e.message || String(e) };
@@ -12559,7 +12741,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     compose: (p, session) => {
       const ownerId = isOwnOnly(session, 'purchases') ? session.user.id : null;
       return {
-        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE purchase_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text FROM del)`,
+        sql: `WITH check_row AS (SELECT status, paid_amount, created_by, deleted_at FROM purchase_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND ($3::uuid IS NULL OR created_by = $3::uuid)), del AS (UPDATE purchase_invoices SET deleted_at = NOW(), deleted_by = $5::uuid, deleted_reason = $4, updated_by = $5::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND paid_amount = 0 AND deleted_at IS NULL AND ($3::uuid IS NULL OR created_by = $3::uuid) RETURNING id) SELECT (SELECT status::text FROM check_row), (SELECT paid_amount::numeric FROM check_row), (SELECT deleted_at::text FROM check_row) AS deleted_at, (SELECT id::text AS id FROM del)`,
         params: [String(p.id), session.user.companyId, ownerId, String(p.reason).trim(), session.user.id],
       };
     },
