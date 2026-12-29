@@ -6,7 +6,7 @@ slug: "en/14-reports/02-reports-hub"
 group: "Reports & Analytics"
 language: "en"
 created: 2026-09-12
-version: "1.22.0"
+version: "1.22.1"
 author: "Ahmed Almaghz"
 ---
 

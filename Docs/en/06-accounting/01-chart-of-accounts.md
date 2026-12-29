@@ -6,7 +6,7 @@ slug: "en/06-accounting/01-chart-of-accounts"
 group: "Accounting & Finance"
 language: "en"
 created: 2026-09-12
-version: "1.22.0"
+version: "1.22.1"
 author: "Ahmed Almaghz"
 ---
 
