@@ -830,7 +830,11 @@ const WRITE_TARGET_PATTERN = /\b(?:insert\s+into|update|delete\s+from|merge\s+in
 // leaked into extractTableNames as tables and were rejected as rule-less
 // tables ("SQL operation not permitted"). A comma can never precede an
 // identifier in `name AS (` form outside a CTE list, so this is exact.
-const CTE_NAME_PATTERN = /(?:\bwith|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
+// `,ins AS (` — a sibling CTE whose comma is NOT followed by whitespace — was
+// read as a table (`FROM ins`), had no module rule, and killed the statement
+// with "SQL operation not permitted" (the invoice-creation RPCs end with
+// `,ins AS (SELECT id FROM inv)`). Whitespace after the comma is optional.
+const CTE_NAME_PATTERN = /(?:\bwith\s+|,\s*)([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
 const SQL_NON_TABLE_TOKENS = new Set(['select', 'values', 'lateral', 'only', 'where', 'returning', 'set', 'unnest']);
 const RAW_SQL_FORBIDDEN_TABLES = new Set();
 const RAW_SQL_APPEND_ONLY_TABLES = new Set(['audit_logs']);

@@ -53,6 +53,36 @@ describe('SQL guard coverage (Phase-54)', () => {
     expect(names.has('accounts')).toBe(true);
   });
 
+  it('a sibling CTE with no space after the comma is not read as a table (`FROM ins` bug)', () => {
+    // The invoice-creation RPCs end with `,ins AS (SELECT id FROM inv)` — the
+    // comma has no trailing space, so the old `,\s+` pattern missed the CTE
+    // and `FROM ins` was rejected as a rule-less table: desktop conversion
+    // (quotation→invoice, order→invoice) died with "SQL operation not permitted".
+    const names = extractTableNames(
+      `WITH inv AS (INSERT INTO sales_invoices (company_id) VALUES ($1::uuid) RETURNING id)
+       ,ins AS (SELECT id FROM inv)
+       SELECT id FROM ins
+       UNION ALL
+       SELECT id FROM sales_invoices WHERE company_id = $1::uuid AND NOT EXISTS (SELECT 1 FROM ins)
+       LIMIT 1`,
+    );
+    expect(names.has('ins')).toBe(false);
+    expect(names.has('inv')).toBe(false);
+    expect([...names].sort()).toEqual(['sales_invoices']);
+
+    // Same shape for purchase invoices.
+    const purchaseNames = extractTableNames(
+      `WITH inv AS (INSERT INTO purchase_invoices (company_id) VALUES ($1::uuid) RETURNING id)
+       ,ins AS (SELECT id FROM inv)
+       SELECT id FROM ins UNION ALL SELECT id FROM purchase_invoices WHERE company_id = $1::uuid LIMIT 1`,
+    );
+    expect([...purchaseNames].sort()).toEqual(['purchase_invoices']);
+
+    // dbHandler mirror carries the comma-tolerant pattern too (static pin:
+    // dbHandler cannot be imported here because of its electron imports).
+    expect(dbHandlerSrc).toContain('const CTE_NAME_PATTERN = /(?:\\bwith\\s+|,\\s*)([a-z_][a-z0-9_]*)\\s+as\\s*\\(/gi;');
+  });
+
   it('stock_adjustment_lines is authorized in the relay guard rules', () => {
     const all = SQL_MODULE_TABLE_RULES.flatMap((r) => r.tables);
     expect(all).toContain('stock_adjustment_lines');
