@@ -185,7 +185,9 @@ export function guardSqlQuery(
 export function extractTableNames(sql: string): Set<string> {
   const names = new Set<string>();
   const ctes = new Set<string>();
-  const CTE_PATTERN = /\b(?:with|,)\s+([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
+  // Whitespace after the comma is optional: `,ins AS (` is a sibling CTE, not
+  // a table reference (`FROM ins`).
+  const CTE_PATTERN = /(?:\bwith\s+|,\s*)([a-z_][a-z0-9_]*)\s+as\s*\(/gi;
   for (const m of sql.matchAll(CTE_PATTERN)) ctes.add(m[1]);
 
   const TARGET_PATTERN = /\b(?:from|join|into|update)\s+(?:only\s+)?(?:"?[a-z_][a-z0-9_]*"?\s*\.\s*)?"?([a-z_][a-z0-9_]*)"?/gi;
