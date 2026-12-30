@@ -22,6 +22,12 @@ export interface DashboardData {
   customersCount: number;
   suppliersCount: number;
   employeesCount: number;
+  receiptVouchersCount: number;
+  receiptVouchersTotal: number;
+  receiptVouchersDrafts: number;
+  paymentVouchersCount: number;
+  paymentVouchersTotal: number;
+  paymentVouchersDrafts: number;
   lowStockCount: number;
   overdueInvoicesCount: number;
   crmLeadsCount: number;
@@ -296,6 +302,12 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
       customersCount: toNum(scalars.customers_count),
       suppliersCount: toNum(scalars.suppliers_count),
       employeesCount: toNum(scalars.employees_count),
+      receiptVouchersCount: toNum(scalars.receipt_vouchers_count),
+      receiptVouchersTotal: toNum(scalars.receipt_vouchers_total),
+      receiptVouchersDrafts: toNum(scalars.receipt_vouchers_drafts),
+      paymentVouchersCount: toNum(scalars.payment_vouchers_count),
+      paymentVouchersTotal: toNum(scalars.payment_vouchers_total),
+      paymentVouchersDrafts: toNum(scalars.payment_vouchers_drafts),
       lowStockCount: toNum(scalars.low_stock_count),
       overdueInvoicesCount: toNum(scalars.overdue_count),
       crmLeadsCount,
@@ -372,7 +384,7 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const invoicesCount = toNum(invResult.rows?.[0]?.cnt);
 
   // 2. Master counts (customers, suppliers, employees, products, low stock, overdue)
-  const [custResult, suppResult, empResult, prodResult, overdueResult, lowStockResult] = await Promise.all([
+  const [custResult, suppResult, empResult, prodResult, overdueResult, lowStockResult, receiptVoucherResult, paymentVoucherResult] = await Promise.all([
     q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM customers WHERE company_id = $1`, [companyId]),
     q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM suppliers WHERE company_id = $1`, [companyId]),
     q<{ cnt: string | number }>(`SELECT COUNT(*)::int AS cnt FROM employees WHERE company_id = $1`, [companyId]),
@@ -394,6 +406,22 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
           AND s.quantity <= s.min_stock_alert`,
       [companyId],
     ),
+    q<{ cnt: string | number; total: string | number; drafts: string | number }>(
+      `SELECT COUNT(*) FILTER (WHERE rv.status = 'posted')::int AS cnt,
+              COALESCE(SUM(CASE WHEN rv.status = 'posted' THEN COALESCE(NULLIF(rv.base_currency_amount, 0), rv.amount) ELSE 0 END), 0) AS total,
+              COUNT(*) FILTER (WHERE rv.status = 'draft')::int AS drafts
+         FROM receipt_vouchers rv
+        WHERE rv.company_id = $1 AND rv.date >= $2 AND rv.date <= $3 AND rv.deleted_at IS NULL`,
+      [companyId, fromStr, toStr],
+    ),
+    q<{ cnt: string | number; total: string | number; drafts: string | number }>(
+      `SELECT COUNT(*) FILTER (WHERE pv.status = 'posted')::int AS cnt,
+              COALESCE(SUM(CASE WHEN pv.status = 'posted' THEN COALESCE(NULLIF(pv.base_currency_amount, 0), pv.amount) ELSE 0 END), 0) AS total,
+              COUNT(*) FILTER (WHERE pv.status = 'draft')::int AS drafts
+         FROM payment_vouchers pv
+        WHERE pv.company_id = $1 AND pv.date >= $2 AND pv.date <= $3 AND pv.deleted_at IS NULL`,
+      [companyId, fromStr, toStr],
+    ),
   ]);
   const customersCount = toNum(custResult.rows?.[0]?.cnt);
   const suppliersCount = toNum(suppResult.rows?.[0]?.cnt);
@@ -401,6 +429,12 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
   const productsCount = toNum(prodResult.rows?.[0]?.cnt);
   const overdueInvoicesCount = toNum(overdueResult.rows?.[0]?.cnt);
   const lowStockCount = toNum(lowStockResult.rows?.[0]?.cnt);
+  const receiptVouchersCount = toNum(receiptVoucherResult.rows?.[0]?.cnt);
+  const receiptVouchersTotal = toNum(receiptVoucherResult.rows?.[0]?.total);
+  const receiptVouchersDrafts = toNum(receiptVoucherResult.rows?.[0]?.drafts);
+  const paymentVouchersCount = toNum(paymentVoucherResult.rows?.[0]?.cnt);
+  const paymentVouchersTotal = toNum(paymentVoucherResult.rows?.[0]?.total);
+  const paymentVouchersDrafts = toNum(paymentVoucherResult.rows?.[0]?.drafts);
 
   // CRM KPIs — single source of truth via crmApi (Phase A6: unified API)
   const crmDashRes = await crmApi.getCrmDashboardKpis(companyId);
@@ -717,6 +751,12 @@ async function fetchDashboardData(adapter: DbAdapter, companyId: string, range: 
     customersCount,
     suppliersCount,
     employeesCount,
+    receiptVouchersCount,
+    receiptVouchersTotal,
+    receiptVouchersDrafts,
+    paymentVouchersCount,
+    paymentVouchersTotal,
+    paymentVouchersDrafts,
     lowStockCount,
     overdueInvoicesCount,
     crmLeadsCount,

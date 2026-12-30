@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   TrendingUp, TrendingDown, DollarSign, FileText, Package, ShoppingCart, Users, AlertTriangle,
   Calendar, ChevronDown, Download, FilePlus, BookOpen, PlusCircle, UserPlus, RotateCcw, Factory,
-  Target, XCircle, Award, BarChart2
+  Target, XCircle, Award, BarChart2, ArrowDownCircle, ArrowUpCircle
 } from 'lucide-react';
 import { useTranslation } from '@/core/i18n/useTranslation';
 import { useAppStore } from '@/core/store';
@@ -36,6 +36,7 @@ const MainDashboard: React.FC = () => {
   const { t } = useTranslation();
   const canView = usePermission('reports.view');
   const canExport = usePermission('reports.export');
+  const canViewVouchers = usePermission('accounting.view');
   const navigate = useNavigate();
   const activeCompany = useAppStore((state) => state.activeCompany);
   const branding = useReportBranding();
@@ -68,6 +69,8 @@ const MainDashboard: React.FC = () => {
         { metric: t('reports.invoicesCount'), value: data.current.invoicesCount },
         { metric: t('reports.productsCount'), value: data.current.productsCount },
         { metric: t('reports.customersCount'), value: data.current.customersCount },
+        { metric: t('reports.receiptVouchers'), value: `${formatCurrency(data.current.receiptVouchersTotal)} (${data.current.receiptVouchersCount})` },
+        { metric: t('reports.paymentVouchers'), value: `${formatCurrency(data.current.paymentVouchersTotal)} (${data.current.paymentVouchersCount})` },
       ],
       meta: {
         title: t('sidebar.dashboard'),
@@ -168,6 +171,8 @@ const MainDashboard: React.FC = () => {
   const revenueChange = computeChange(current.totalRevenue, previous?.totalRevenue);
   const expensesChange = computeChange(current.totalExpenses, previous?.totalExpenses);
   const profitChange = computeChange(current.netProfit, previous?.netProfit);
+  const receiptsChange = computeChange(current.receiptVouchersTotal, previous?.receiptVouchersTotal);
+  const paymentsChange = computeChange(current.paymentVouchersTotal, previous?.paymentVouchersTotal);
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -353,6 +358,32 @@ const MainDashboard: React.FC = () => {
           color="slate"
           onClick={() => navigate('/hr/employees')}
         />
+        {canViewVouchers && (
+          <>
+            <KpiCardPro
+              title={t('reports.receiptVouchers')}
+              value={formatCurrency(current.receiptVouchersTotal)}
+              subtitle={`${current.receiptVouchersCount} ${t('reports.vouchersPosted')} · ${current.receiptVouchersDrafts} ${t('reports.vouchersDraft')}`}
+              icon={ArrowDownCircle}
+              color="emerald"
+              onClick={() => navigate('/accounting/receipt-vouchers')}
+              trend={receiptsChange?.trend}
+              change={receiptsChange?.value}
+              changeLabel={filters.comparePrevious ? t('reports.previousPeriod') : undefined}
+            />
+            <KpiCardPro
+              title={t('reports.paymentVouchers')}
+              value={formatCurrency(current.paymentVouchersTotal)}
+              subtitle={`${current.paymentVouchersCount} ${t('reports.vouchersPosted')} · ${current.paymentVouchersDrafts} ${t('reports.vouchersDraft')}`}
+              icon={ArrowUpCircle}
+              color="rose"
+              onClick={() => navigate('/accounting/payment-vouchers')}
+              trend={paymentsChange?.trend}
+              change={paymentsChange?.value}
+              changeLabel={filters.comparePrevious ? t('reports.previousPeriod') : undefined}
+            />
+          </>
+        )}
       </div>
 
       {/* Charts Row 1 */}

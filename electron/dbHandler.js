@@ -3730,7 +3730,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 (SELECT COUNT(*)::int FROM employees e WHERE e.company_id = $1) AS employees_count,
                 (SELECT COUNT(*)::int FROM products p WHERE p.company_id = $1 AND p.is_active = true) AS products_count,
                 (SELECT COUNT(*)::int FROM sales_invoices si WHERE si.company_id = $1 AND si.status NOT IN ('paid', 'cancelled') AND si.deleted_at IS NULL AND si.due_date < CURRENT_DATE AND si.paid_amount < si.total_amount) AS overdue_count,
-                (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1 AND s.company_id = $1 AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_count`,
+                (SELECT COUNT(*)::int FROM stock s JOIN products p ON s.product_id = p.id WHERE p.company_id = $1 AND s.company_id = $1 AND p.is_active = true AND s.min_stock_alert IS NOT NULL AND s.quantity <= s.min_stock_alert) AS low_stock_count,
+                (SELECT COUNT(*) FILTER (WHERE rv.status = 'posted')::int FROM receipt_vouchers rv WHERE rv.company_id = $1 AND rv.date >= $2 AND rv.date <= $3 AND rv.deleted_at IS NULL) AS receipt_vouchers_count,
+                (SELECT COALESCE(SUM(CASE WHEN rv.status = 'posted' THEN COALESCE(NULLIF(rv.base_currency_amount, 0), rv.amount) ELSE 0 END), 0) FROM receipt_vouchers rv WHERE rv.company_id = $1 AND rv.date >= $2 AND rv.date <= $3 AND rv.deleted_at IS NULL) AS receipt_vouchers_total,
+                (SELECT COUNT(*) FILTER (WHERE rv.status = 'draft')::int FROM receipt_vouchers rv WHERE rv.company_id = $1 AND rv.date >= $2 AND rv.date <= $3 AND rv.deleted_at IS NULL) AS receipt_vouchers_drafts,
+                (SELECT COUNT(*) FILTER (WHERE pv.status = 'posted')::int FROM payment_vouchers pv WHERE pv.company_id = $1 AND pv.date >= $2 AND pv.date <= $3 AND pv.deleted_at IS NULL) AS payment_vouchers_count,
+                (SELECT COALESCE(SUM(CASE WHEN pv.status = 'posted' THEN COALESCE(NULLIF(pv.base_currency_amount, 0), pv.amount) ELSE 0 END), 0) FROM payment_vouchers pv WHERE pv.company_id = $1 AND pv.date >= $2 AND pv.date <= $3 AND pv.deleted_at IS NULL) AS payment_vouchers_total,
+                (SELECT COUNT(*) FILTER (WHERE pv.status = 'draft')::int FROM payment_vouchers pv WHERE pv.company_id = $1 AND pv.date >= $2 AND pv.date <= $3 AND pv.deleted_at IS NULL) AS payment_vouchers_drafts`,
         [companyId, String(p.from), String(p.to)],
       );
       // Series buckets aggregate each source in its own CTE: the previous

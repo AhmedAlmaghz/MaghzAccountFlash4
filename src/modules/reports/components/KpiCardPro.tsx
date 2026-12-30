@@ -9,6 +9,8 @@ export interface KpiCardProProps {
   trend?: 'up' | 'down' | 'neutral';
   change?: string;
   changeLabel?: string;
+  /** Muted secondary line under the value (e.g. voucher counts). */
+  subtitle?: string;
   onClick?: () => void;
   className?: string;
   color?: 'blue' | 'emerald' | 'rose' | 'amber' | 'purple' | 'slate';
@@ -60,6 +62,7 @@ export const KpiCardPro: React.FC<KpiCardProProps> = ({
   trend = 'neutral',
   change,
   changeLabel,
+  subtitle,
   onClick,
   className,
   color = 'slate',
@@ -83,6 +86,9 @@ export const KpiCardPro: React.FC<KpiCardProProps> = ({
         <div className="flex-1">
           <p className="text-sm font-medium text-slate-500 dark:text-slate-400 mb-1">{title}</p>
           <p className="text-2xl font-bold text-slate-900 dark:text-slate-50 tabular-nums">{value}</p>
+          {subtitle && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{subtitle}</p>
+          )}
           {(change || changeLabel) && (
             <div className="flex items-center gap-1.5 mt-2">
               <TrendIcon size={14} className={trendColors[trend]} />
