@@ -1286,6 +1286,7 @@ export const salesApi = {
       // cash) replaces Debtors on the debit side — the customer owes nothing.
       const cashSubstitute = paymentType === 'cash' ? (await getCashBoxGLAccountId(companyId, cashBoxId)) : undefined;
       const postingStmts = buildSalesInvoicePostingStatements(companyId, {
+        customerId,
         invoiceNumber: String(inv.invoice_number || ''),
         date: String(inv.date || localToday()),
         subtotal,
@@ -2288,6 +2289,7 @@ export const salesApi = {
       }
       const posting = await buildSalesReturnPostingStatements(companyId, {
         id: id,
+        customerId: ret.customer_id ? String(ret.customer_id) : undefined,
         returnNumber: String(ret.return_number || ''),
         date: retDate,
         customer: String(ret.customer_name || ''),

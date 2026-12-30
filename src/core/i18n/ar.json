@@ -1416,7 +1416,13 @@
       "balanced": "متوازن",
       "unbalanced": "غير متوازن",
       "difference": "الفرق",
-      "accountRequired": "يجب اختيار حساب لكل سطر"
+      "accountRequired": "يجب اختيار حساب لكل سطر",
+      "party": "الطرف",
+      "partyNone": "بدون طرف",
+      "partyCustomer": "عميل",
+      "partySupplier": "مورد",
+      "partyEmployee": "موظف",
+      "partyRequired": "اختر الطرف عندما يكون نوع الطرف محدداً"
     },
     "checkNumberRequired": "يرجى إدخال رقم الشيك",
     "amountApplied": "المبلغ المُطبَّق",

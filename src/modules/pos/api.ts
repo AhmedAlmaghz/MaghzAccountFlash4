@@ -1004,6 +1004,7 @@ export const posApi = {
       txQueries.push(...buildPosSalePostingStatements(
         input.companyId,
         {
+          customerId: normalizedCustomerId ?? undefined,
           invoiceNumber: receiptNumber,
           receiptNumber,
           date,

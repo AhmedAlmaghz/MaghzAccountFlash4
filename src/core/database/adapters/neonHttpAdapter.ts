@@ -330,9 +330,10 @@ export const neonHttpAdapter: DbAdapter = {
     ];
     let paramIdx = 7;
     for (const entry of entries) {
-      entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4})`);
-      params.push(entry.accountId, entry.debit, entry.credit, entry.memo, data.companyId);
-      paramIdx += 5;
+      entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4}, $${paramIdx + 5}, $${paramIdx + 6}::uuid)`);
+      const pt = ['customer', 'supplier', 'employee'].includes(String(entry.partyType || '')) ? String(entry.partyType) : null;
+      params.push(entry.accountId, entry.debit, entry.credit, entry.memo, data.companyId, pt, pt && entry.partyId ? String(entry.partyId) : null);
+      paramIdx += 7;
     }
     const result = await this.query(
       `WITH new_tx AS (
@@ -340,7 +341,7 @@ export const neonHttpAdapter: DbAdapter = {
          VALUES ($1, $2::timestamptz, $3, $4, $5, $6)
          RETURNING id
        )
-       INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+       INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
        VALUES ${entryValues.join(', ')}
        RETURNING transaction_id`,
       params,

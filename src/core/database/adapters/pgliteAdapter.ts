@@ -137,6 +137,7 @@ import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.
 import schemaAnalyticsViews from '@root/drizzle/0019_analytics_views.sql?raw';
 import schemaAnalyticsAggregates from '@root/drizzle/0020_analytics_aggregates.sql?raw';
 import schemaJournalSourceLink from '@root/drizzle/0021_journal_source_link.sql?raw';
+import schemaPartyDimension from '@root/drizzle/0022_party_dimension.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
@@ -178,6 +179,9 @@ const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0020_analytics_aggregates', sql: schemaAnalyticsAggregates },
   // 0021: typed journal -> source-document link + backfill + source-first views.
   { name: '0021_journal_source_link', sql: schemaJournalSourceLink },
+  // 0022: party dimension (customer/supplier/employee) on journal lines and
+  // payment/receipt vouchers + backfill from the 0021 source link.
+  { name: '0022_party_dimension', sql: schemaPartyDimension },
 ];
 
 /**
@@ -1463,9 +1467,10 @@ export const pgliteAdapter: DbAdapter = {
     let paramIdx = 9;
 
     for (const entry of entries) {
-      entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4})`);
-      params.push(entry.accountId, entry.debit, entry.credit, entry.memo, data.companyId);
-      paramIdx += 5;
+      entryValues.push(`((SELECT id FROM new_tx), $${paramIdx}, $${paramIdx + 1}, $${paramIdx + 2}, $${paramIdx + 3}, $${paramIdx + 4}, $${paramIdx + 5}, $${paramIdx + 6}::uuid)`);
+      const pt = ['customer', 'supplier', 'employee'].includes(String(entry.partyType || '')) ? String(entry.partyType) : null;
+      params.push(entry.accountId, entry.debit, entry.credit, entry.memo, data.companyId, pt, pt && entry.partyId ? String(entry.partyId) : null);
+      paramIdx += 7;
     }
 
     const sql = `
@@ -1474,7 +1479,7 @@ export const pgliteAdapter: DbAdapter = {
         VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8)
         RETURNING id
       )
-      INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+      INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
       VALUES ${entryValues.join(', ')}
       RETURNING transaction_id
     `;

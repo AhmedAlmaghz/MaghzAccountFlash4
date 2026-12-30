@@ -47,6 +47,10 @@ export interface JournalEntry {
   debit: number;
   credit: number;
   memo?: string;
+  /** Party dimension (0022): counterparty subledger key for this line. */
+  partyType?: 'customer' | 'supplier' | 'employee' | string | null;
+  partyId?: string | null;
+  partyName?: string | null;
 }
 
 export interface TrialBalanceRow {
@@ -92,6 +96,9 @@ export interface ReceiptVoucher {
   date: string;
   customerId: string;
   customerName: string;
+  /** Party dimension (0022) — customer normally. */
+  partyType?: string;
+  partyId?: string;
   invoiceId?: string;
   /** P0-9 idempotency key. */
   idempotencyKey?: string;
@@ -149,6 +156,9 @@ export interface PaymentVoucher {
   date: string;
   supplierId?: string;
   supplierName?: string;
+  /** Party dimension (0022): who is paid — supplier, employee or customer. */
+  partyType?: string;
+  partyId?: string;
   invoiceId?: string;
   /** P0-9 idempotency key. */
   idempotencyKey?: string;

@@ -114,10 +114,10 @@ export const EN_TOOL_DESCRIPTIONS: Record<string, string> = {
 
   // Accounting writes & diagnostics
   'accounting.create_receipt_voucher': 'Create a customer receipt voucher (draft by default). Optionally allocate to open customer invoices within outstanding balance. Set status="posted" ONLY when user explicitly asked to post.',
-  'accounting.create_payment_voucher': 'Create a payment voucher to a supplier (supplierId) or a direct expense (expenseAccountId without supplier). Draft by default; status="posted" only on explicit user request.',
+  'accounting.create_payment_voucher': 'Create a payment voucher to a supplier (supplierId), an employee (employeeId + expenseAccountId for the advance/expense account), or a direct expense (expenseAccountId without supplier). Draft by default; status="posted" only on explicit user request.',
   'accounting.create_expense_voucher': 'Create a draft general expense payment voucher (no supplier needed). Expense account and cash box auto-match from description/notes then company default, disclosed via via/resolvedVia fields.',
-  'accounting.create_journal_entry': 'Create a balanced journal entry with debit and credit legs (entries[].accountId or accountName/accountCode + debit/credit). Leaf accounts only; SUM(debit) must equal SUM(credit). Draft unless user explicitly asked to post.',
-  'accounting.create_journal_flow': 'Create a journal entry and post it immediately in one flow (legs via entries). Use ONLY on explicit user request to post.',
+  'accounting.create_journal_entry': 'Create a balanced journal entry with debit and credit legs (entries[].accountId or accountName/accountCode + debit/credit; optional per-leg partyType customer|supplier|employee with partyId). Leaf accounts only; SUM(debit) must equal SUM(credit). Draft unless user explicitly asked to post.',
+  'accounting.create_journal_flow': 'Create a journal entry and post it immediately in one flow (legs via entries, optional per-leg partyType/partyId). Use ONLY on explicit user request to post.',
   'accounting.create_account': 'Create a new chart-of-accounts entry (code, name, type, optional parentId). Verify code uniqueness via search.accounts first.',
   'accounting.update_account': 'Update fields of an existing chart account (only passed non-empty fields change).',
   'accounting.delete_account': 'Delete a chart account. Fails if the account has journal movements or non-zero balance.',
@@ -356,6 +356,8 @@ const COMMON_PARAM_EN: Record<string, string> = {
   targetWarehouseId: 'Destination warehouse ID.',
   cashBoxId: 'Cash box ID (from resolution or search.cash_boxes). Required for cash vouchers.',
   employeeId: 'Employee ID (from resolution or search.employees).',
+  partyType: 'Party kind: customer, supplier or employee (with partyId).',
+  partyId: 'Party UUID matching partyType (from search.customers/suppliers/employees).',
   departmentId: 'Department ID (from search.departments or ai.resolve_entities).',
   shiftId: 'Open POS shift ID from pos.get_active_shift (never invent).',
   invoiceId: 'Invoice UUID (or exact invoice number where supported by tool).',

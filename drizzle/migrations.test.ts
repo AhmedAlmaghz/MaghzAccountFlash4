@@ -52,6 +52,7 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
       '0019_analytics_views.sql',
       '0020_analytics_aggregates.sql',
       '0021_journal_source_link.sql',
+      '0022_party_dimension.sql',
     ]);
   });
 
@@ -774,5 +775,44 @@ describe('0021 journal source link (Phase 5)', () => {
     const acc = readFileSync(join(process.cwd(), 'src/core/database/schema/accounting.ts'), 'utf8');
     expect(acc).toMatch(/sourceType: varchar\('source_type', \{ length: 40 \}\)/);
     expect(acc).toMatch(/sourceId: uuid\('source_id'\)/);
+  });
+});
+
+describe('0022 party dimension (customer/supplier/employee)', () => {
+  const m0022 = readFileSync(join(MIGRATIONS_DIR, '0022_party_dimension.sql'), 'utf-8');
+
+  it('adds party pair columns + pair checks + party indexes idempotently', () => {
+    expect(m0022).toMatch(/journal_entries ADD COLUMN IF NOT EXISTS party_type varchar\(20\)/);
+    expect(m0022).toMatch(/journal_entries ADD COLUMN IF NOT EXISTS party_id uuid/);
+    expect(m0022).toMatch(/payment_vouchers ADD COLUMN IF NOT EXISTS party_type varchar\(20\)/);
+    expect(m0022).toMatch(/payment_vouchers ADD COLUMN IF NOT EXISTS party_id uuid/);
+    expect(m0022).toMatch(/je_party_pair_chk/);
+    expect(m0022).toMatch(/pv_party_pair_chk/);
+    expect(m0022).toMatch(/CREATE INDEX IF NOT EXISTS idx_je_party ON journal_entries \(company_id, party_type, party_id\)/);
+    expect(m0022).toMatch(/CREATE INDEX IF NOT EXISTS idx_pv_party ON payment_vouchers \(company_id, party_type, party_id\)/);
+  });
+
+  it('backfills journal lines from the 0021 source link and voucher headers', () => {
+    expect(m0022).toContain("t.source_type IN ('sales_invoice', 'sales_invoice_cogs')");
+    for (const t of ['sales_return', 'receipt_voucher', 'purchase_invoice', 'purchase_return', 'payment_voucher']) {
+      expect(m0022, t).toContain(`t.source_type = '${t}'`);
+    }
+    expect(m0022).toMatch(/je\.party_id IS NULL/);
+    expect(m0022).toMatch(/UPDATE payment_vouchers SET party_type = 'supplier', party_id = supplier_id/);
+    expect(m0022).toMatch(/UPDATE receipt_vouchers SET party_type = 'customer', party_id = customer_id/);
+  });
+
+  it('journal view appends party columns last (shape-safe replay)', () => {
+    expect(m0022).toMatch(/je\.party_type, je\.party_id,/);
+    expect(m0022).toMatch(/END AS party_name/);
+  });
+
+  it('Drizzle schemas carry the party columns', () => {
+    const acc = readFileSync(join(process.cwd(), 'src/core/database/schema/accounting.ts'), 'utf8');
+    expect(acc).toMatch(/partyType: varchar\('party_type', \{ length: 20 \}\)/);
+    expect(acc).toMatch(/partyId: uuid\('party_id'\)/);
+    const vou = readFileSync(join(process.cwd(), 'src/core/database/schema/vouchers.ts'), 'utf8');
+    expect(vou.match(/partyType: varchar\('party_type', \{ length: 20 \}\)/g)).toHaveLength(2);
+    expect(vou.match(/partyId: uuid\('party_id'\)/g)).toHaveLength(2);
   });
 });

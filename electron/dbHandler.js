@@ -1634,6 +1634,11 @@ export function registerDatabaseHandlers() {
   // never travel the wire. All existing module/table authorization,
   // cross-company checks, and SQL-pattern guards apply automatically.
   const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+  // Party pair normalization for JE entry specs (0022): both halves or neither.
+  const partyPairOf = (e) => {
+    const t = e && ['customer', 'supplier', 'employee'].includes(String(e.partyType || '')) ? String(e.partyType) : null;
+    return [t, t && e.partyId ? String(e.partyId) : null];
+  };
   // Canonical purchase-order lifecycle (mirrors PurchaseOrder['status']).
   // 'confirmed' was never a real status; 'invoiced' is only set by the
   // convert claim RPC, never by free-form updates.
@@ -2032,6 +2037,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       };
       if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(data.date ? String(data.date).slice(0, 10) : null); }
       pushField(data.supplierId !== undefined, 'supplier_id', data.supplierId || null);
+      pushField(data.partyType !== undefined, 'party_type', data.partyType || null);
+      pushField(data.partyId !== undefined, 'party_id', data.partyId || null);
       pushField(data.invoiceId !== undefined, 'invoice_id', data.invoiceId || null);
       pushField(data.expenseAccountId !== undefined, 'expense_account_id', data.expenseAccountId || null);
       pushField(data.amount !== undefined, 'amount', data.amount);
@@ -2212,9 +2219,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       if (entries) {
         const rows = entries.map((e) => {
           const base = idx;
-          idx += 5;
-          values.push(String(e.id), String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null);
-          return `($${base}::uuid, $2::uuid, $${base + 1}::uuid, $${base + 2}::numeric, $${base + 3}::numeric, $${base + 4})`;
+          idx += 7;
+          values.push(String(e.id), String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e));
+          return `($${base}::uuid, $2::uuid, $${base + 1}::uuid, $${base + 2}::numeric, $${base + 3}::numeric, $${base + 4}, $${base + 5}, $${base + 6}::uuid)`;
         });
         entriesCtes = `,
             del AS (
@@ -2222,9 +2229,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
                 AND EXISTS (SELECT 1 FROM upd) RETURNING id
             ),
             ins AS (
-              INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id)
-              SELECT v.id, $2::uuid, v.account_id, v.debit, v.credit, v.memo, $1::uuid
-                FROM upd JOIN (VALUES ${rows.join(', ')}) v(id, account_id, debit, credit, memo)
+              INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
+              SELECT v.id, $2::uuid, v.account_id, v.debit, v.credit, v.memo, $1::uuid, v.party_type, v.party_id
+                FROM upd JOIN (VALUES ${rows.join(', ')}) v(id, account_id, debit, credit, memo, party_type, party_id)
               RETURNING id
             )`;
       }
@@ -2515,9 +2522,9 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       const entryValues = [];
       let i = 9;
       for (const entry of entries) {
-        entryValues.push(`((SELECT id FROM new_tx), $${i}, $${i + 1}, $${i + 2}, $${i + 3}, $${i + 4})`);
-        params.push(entry.accountId, Number(entry.debit || 0), Number(entry.credit || 0), entry.memo ?? null, companyId);
-        i += 5;
+        entryValues.push(`((SELECT id FROM new_tx), $${i}, $${i + 1}, $${i + 2}, $${i + 3}, $${i + 4}, $${i + 5}, $${i + 6}::uuid)`);
+        params.push(entry.accountId, Number(entry.debit || 0), Number(entry.credit || 0), entry.memo ?? null, companyId, ...partyPairOf(entry));
+        i += 7;
       }
       const sql = `
         WITH new_tx AS (
@@ -2525,7 +2532,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
           VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8)
           RETURNING id
         )
-        INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+        INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
         VALUES ${entryValues.join(', ')}
         RETURNING transaction_id
       `;
@@ -2667,8 +2674,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
       if (je) {
         const rows = je.entries.map((_, idx) => {
-          const base = 9 + idx * 4;
-          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+          const base = 9 + idx * 6;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
         }).join(', ');
         await run(
           `WITH new_tx AS (
@@ -2676,11 +2683,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
              RETURNING id
            )
-           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
            VALUES ${rows}`,
           [companyId, String(je.date), je.reference ?? null, je.description ?? null,
             Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
-            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
         );
       }
 
@@ -2869,8 +2876,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       }
       if (je) {
         const rows = je.entries.map((_, idx) => {
-          const base = 9 + idx * 4;
-          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+          const base = 9 + idx * 6;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
         }).join(', ');
         await run(
           `WITH new_tx AS (
@@ -2878,11 +2885,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
              RETURNING id
            )
-           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
            VALUES ${rows}`,
           [companyId, String(je.date), je.reference ?? null, je.description ?? null,
             Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
-            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
         );
       }
       await run(
@@ -2967,8 +2974,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
       if (je) {
         const rows = je.entries.map((_, idx) => {
-          const base = 9 + idx * 4;
-          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+          const base = 9 + idx * 6;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
         }).join(', ');
         await run(
           `WITH new_tx AS (
@@ -2976,11 +2983,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
              RETURNING id
            )
-           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
            VALUES ${rows}`,
           [companyId, String(je.date), je.reference ?? null, je.description ?? null,
             Number(je.totalAmount) || 0, companyId, je.sourceType ?? null, je.sourceId ?? null,
-            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+            ...je.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
         );
       }
 
@@ -4367,13 +4374,14 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id'
         : '';
       const ins = await run(
-        `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${conflictClause}`,
+        `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key, party_type, party_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::uuid)${conflictClause}`,
         [String(p.id), companyId, p.voucherNumber, p.date, String(p.customerId), p.invoiceId || null,
           Number(p.amount), Number(p.amountApplied), p.currencyCode || null, Number(p.exchangeRate),
           Number(p.baseCurrencyAmount), Number(p.baseCurrencyApplied), p.paymentMethod || null,
           p.cashBoxId || null, p.checkNumber || null, p.checkDate || null, p.notes ?? null, p.status,
-          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null],
+          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null,
+          ...partyPairOf({ partyType: p.partyType || 'customer', partyId: p.partyId || p.customerId })],
       );
       if (p.idempotencyKey && (!ins.rows || ins.rows.length === 0)) {
         const ex = await run(
@@ -4388,8 +4396,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
       const insertJe = async (spec) => {
         const rows = spec.entries.map((_, idx) => {
-          const base = 9 + idx * 4;
-          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+          const base = 9 + idx * 6;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
         }).join(', ');
         await run(
           `WITH new_tx AS (
@@ -4397,11 +4405,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
              RETURNING id
            )
-           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
            VALUES ${rows}`,
           [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
             Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
-            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
         );
       };
 
@@ -4508,14 +4516,15 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id'
         : '';
       const ins = await run(
-        `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)${conflictClause}`,
+        `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key, party_type, party_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25::uuid)${conflictClause}`,
         [String(p.id), companyId, p.voucherNumber, p.date, p.supplierId ? String(p.supplierId) : null,
           p.invoiceId || null, p.expenseAccountId ? String(p.expenseAccountId) : null,
           Number(p.amount), Number(p.amountApplied), p.currencyCode || null, Number(p.exchangeRate),
           Number(p.baseCurrencyAmount), Number(p.baseCurrencyApplied), p.paymentMethod || null,
           p.cashBoxId || null, p.checkNumber || null, p.checkDate || null, p.notes ?? null, p.status,
-          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null],
+          session.user.id, session.user.id, p.reference || null, p.idempotencyKey || null,
+          ...partyPairOf(p)],
       );
       if (p.idempotencyKey && (!ins.rows || ins.rows.length === 0)) {
         const ex = await run(
@@ -4530,8 +4539,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
 
       const insertJe = async (spec) => {
         const rows = spec.entries.map((_, idx) => {
-          const base = 9 + idx * 4;
-          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+          const base = 9 + idx * 6;
+          return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
         }).join(', ');
         await run(
           `WITH new_tx AS (
@@ -4539,11 +4548,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
              VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
              RETURNING id
            )
-           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+           INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
            VALUES ${rows}`,
           [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
             Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
-            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+            ...spec.entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
         );
       };
 
@@ -9141,8 +9150,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         return execQuery(client, sql, params);
       };
       const rows = entries.map((_, idx) => {
-        const base = 9 + idx * 4;
-        return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+        const base = 9 + idx * 6;
+        return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
       }).join(', ');
       await run(
         `WITH new_tx AS (
@@ -9150,11 +9159,11 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
            VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
            RETURNING id
          )
-         INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+         INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
          VALUES ${rows}`,
         [companyId, String(spec.date), spec.reference ?? null, spec.description ?? null,
           Number(spec.totalAmount) || 0, companyId, spec.sourceType ?? null, spec.sourceId ?? null,
-          ...entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null])],
+          ...entries.flatMap((e) => [String(e.accountId), Number(e.debit) || 0, Number(e.credit) || 0, e.memo ?? null, ...partyPairOf(e)])],
       );
       const flip = await run(
         `UPDATE payroll_runs SET status = 'posted', updated_by = $3::uuid
@@ -10161,7 +10170,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 3,
     validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
     compose: (p, session) => ({
-      sql: `SELECT supplier_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL`,
+      sql: `SELECT customer_id, total_amount, paid_amount, subtotal, discount_amount, vat_amount, invoice_number, date, payment_type, cash_box_id, base_currency_amount, exchange_rate FROM sales_invoices WHERE id = $1::uuid AND company_id = $2::uuid AND status = $3 AND deleted_at IS NULL`,
       params: [String(p.id), session.user.companyId, 'draft'],
     }),
   });

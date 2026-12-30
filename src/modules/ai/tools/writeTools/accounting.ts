@@ -340,7 +340,9 @@ export const accountingWriteTools: ToolDefinition[] = [
     parameters: {
       type: 'object',
       properties: {
-        supplierId: { type: 'string', description: 'معرف المورد (من search.suppliers) — إلزامي ما لم يُمرَّر expenseAccountId' },
+        supplierId: { type: 'string', description: 'معرف المورد (من search.suppliers) — إلزامي ما لم يُمرَّر expenseAccountId أو employeeId' },
+        partyType: { type: 'string', enum: ['supplier', 'employee'], description: 'نوع الطرف المدفوع له (0022): supplier (افتراضي مع supplierId) أو employee عبر employeeId' },
+        employeeId: { type: 'string', description: 'معرف الموظف المدفوع له (من search.employees) — للسلف/المستحقات؛ يتطلب expenseAccountId صراحةً (حساب السلف) ولا يجتمع مع supplierId' },
         expenseAccountId: { type: 'string', description: 'حساب المصروف للمصروفات المباشرة بلا مورد (من search.accounts — يُستنتج من البيان ثم الافتراضي عند غيابه)' },
         amount: { type: 'number', description: 'المبلغ المدفوع' },
         invoiceId: { type: 'string', description: 'معرف فاتورة المشتريات المراد تخصيص الدفعة لها (اختياري — للموردين فقط، ابحث بـ search.purchase_invoices). عند الترحيل فقط يُحدَّث paid_amount/حالة الفاتورة' },
@@ -358,7 +360,9 @@ export const accountingWriteTools: ToolDefinition[] = [
     summarizeArgs: (a, ctx) => {
       const r = a as Record<string, unknown>;
       const method = r.paymentMethod === 'bank' ? 'بنك' : r.paymentMethod === 'check' ? 'شيك' : 'نقداً';
-      const party = r.supplierId
+      const party = r.employeeId || r.partyType === 'employee'
+        ? ` — موظف: ${String(r.employeeId || r.partyId || '').slice(0, 8)}…`
+        : r.supplierId
         ? ` — مورد: ${String(r.supplierId).slice(0, 8)}…`
         : r.expenseAccountId
           ? ' — مصروف مباشر'
@@ -377,6 +381,20 @@ export const accountingWriteTools: ToolDefinition[] = [
       const notesCombined = [str(args.notes), description, reference ? `مرجع ورقي: ${reference}` : undefined].filter(Boolean).join(' | ');
       const hintText = [description, str(args.notes), reference].filter(Boolean).join(' ');
 
+      // Party dimension (0022): employee payments name the employee party;
+      // supplier payments derive supplier — never both parties at once.
+      const partyTypeArg = str(args.partyType);
+      const employeeId = str(args.employeeId) || str(args.partyId);
+      const isEmployeeParty = partyTypeArg === 'employee' || !!employeeId;
+      if (partyTypeArg && !['supplier', 'employee'].includes(partyTypeArg)) {
+        return { error: 'partyType يجب أن يكون supplier أو employee' };
+      }
+      if (isEmployeeParty && !isUuid(employeeId || '')) {
+        return { error: 'employeeId مطلوب (UUID من search.employees) لصرف الموظف' };
+      }
+      if (isEmployeeParty && supplierId) {
+        return { error: 'مرّر employeeId أو supplierId — وليس الاثنين معاً (كلاهما معاً يُسجَّل على طرفين)' };
+      }
       // Expense side: explicit id, else understood from context, else default.
       // P2 fix: supplier XOR expense — double-booking both legs corrupted the
       // entry (the API accepts both as optional). Exactly one may be set.
@@ -384,8 +402,11 @@ export const accountingWriteTools: ToolDefinition[] = [
       if (supplierId && expenseAccountId) {
         return { error: 'مرّر supplierId أو expenseAccountId — وليس الاثنين معاً (كلاهما معاً يُسجَّل على طرفين)' };
       }
+      if (isEmployeeParty && !expenseAccountId) {
+        return { error: 'صرف الموظف يحتاج expenseAccountId صراحةً (حساب السلف/المصروف المقابل) — لن يُستنتج افتراضياً' };
+      }
       let expenseNote = '';
-      if (!supplierId) {
+      if (!supplierId && !isEmployeeParty) {
         if (expenseAccountId) {
           expenseNote = 'مصروف مباشر بالحساب المحدد';
         } else {
@@ -447,7 +468,9 @@ export const accountingWriteTools: ToolDefinition[] = [
           companyId: ctx.companyId,
           voucherNumber: docNumber.number,
           date: str(args.date) || today(),
-          supplierId: supplierId || undefined,
+          supplierId: isEmployeeParty ? undefined : (supplierId || undefined),
+          partyType: isEmployeeParty ? 'employee' : (supplierId ? 'supplier' : undefined),
+          partyId: isEmployeeParty ? employeeId : (supplierId || undefined),
           expenseAccountId: expenseAccountId || undefined,
           amount,
           ...(invoiceId ? { invoiceId } : {}),
@@ -601,6 +624,8 @@ export const accountingWriteTools: ToolDefinition[] = [
               accountCode: { type: 'string', description: 'كود الحساب (يُحل تلقائياً لمعرفه — بديل accountId)' },
               debit: { type: 'number', description: 'مبلغ مدين (اختياري إذا credit موجود)' },
               credit: { type: 'number', description: 'مبلغ دائن (اختياري إذا debit موجود)' },
+              partyType: { type: 'string', enum: ['customer', 'supplier', 'employee'], description: 'نوع الطرف لهذا السطر (0022) — عميل/مورد/موظف؛ مع partyId معاً أو لا شيء' },
+              partyId: { type: 'string', description: 'معرف الطرف (UUID من search.customers/search.suppliers/search.employees) — مطلوب مع partyType' },
             },
             required: [],
           },
@@ -616,7 +641,7 @@ export const accountingWriteTools: ToolDefinition[] = [
       const rawEntries = args.entries;
       if (!Array.isArray(rawEntries) || rawEntries.length === 0) return { error: 'يجب تمرير طرف واحد على الأقل في entries' };
 
-      interface Entry { accountId: string; debit: number; credit: number }
+      interface Entry { accountId: string; debit: number; credit: number; partyType?: string; partyId?: string }
       const entries: Entry[] = [];
       let totalDebit = 0;
       let totalCredit = 0;
@@ -639,6 +664,11 @@ export const accountingWriteTools: ToolDefinition[] = [
         const debit = num((item as Record<string, unknown>).debit);
         const credit = num((item as Record<string, unknown>).credit);
         if (debit <= 0 && credit <= 0) return { error: 'كل entry يحتاج debit أو credit أكبر من صفر' };
+        const partyType = str(leg.partyType);
+        const partyId = str(leg.partyId);
+        if (partyType && !['customer', 'supplier', 'employee'].includes(partyType)) return { error: 'partyType يجب أن يكون customer أو supplier أو employee' };
+        if (partyType && !isUuid(partyId || '')) return { error: 'partyId مطلوب (UUID من search.customers/search.suppliers/search.employees) مع partyType' };
+        if (!partyType && partyId) return { error: 'partyId بلا partyType — حدّد نوع الطرف أو أزلهما معاً' };
         totalDebit += debit;
         totalCredit += credit;
         // P2 fix: the old `memo` param was collected then SILENTLY dropped
@@ -646,7 +676,7 @@ export const accountingWriteTools: ToolDefinition[] = [
         // journal_entries carry it). Advertising it invited the model to
         // write explanations that vanished. Removed from the contract; the
         // transaction-level `description` remains the narration channel.
-        entries.push({ accountId, debit, credit });
+        entries.push({ accountId, debit, credit, ...(partyType ? { partyType, partyId } : {}) });
       }
 
       if (Math.abs(totalDebit - totalCredit) > 0.01) return { error: `مجموع المدين (${round2(totalDebit)}) لا يساوي مجموع الدائن (${round2(totalCredit)})` };
@@ -673,6 +703,7 @@ export const accountingWriteTools: ToolDefinition[] = [
           accountId: e.accountId,
           debit: e.debit,
           credit: e.credit,
+          ...(e.partyType ? { partyType: e.partyType, partyId: e.partyId } : {}),
         })),
       }, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء القيد' };
@@ -977,6 +1008,9 @@ export const accountingWriteTools: ToolDefinition[] = [
       properties: {
         voucherId: { type: 'string', description: 'معرف سند الصرف (UUID)' },
         notes: { type: 'string', description: 'ملاحظات جديدة' },
+        partyType: { type: 'string', enum: ['supplier', 'employee'], description: 'نوع الطرف الجديد (0022) — مع supplierId أو employeeId' },
+        employeeId: { type: 'string', description: 'معرف الموظف عند تحويل الطرف لموظف (من search.employees) — يلغي المورد' },
+        supplierId: { type: 'string', description: 'معرف المورد عند تحويل الطرف لمورد (من search.suppliers)' },
         amount: { type: 'number', description: 'المبلغ الجديد' },
         status: { type: 'string', enum: ['draft', 'cancelled'], description: 'الحالة الجديدة (draft أو cancelled فقط — استخدم post للترحيل)' },
         invoiceId: { type: 'string', description: 'معرف الفاتورة المرتبطة (ربط/إلغاء ربط)' },
@@ -998,6 +1032,25 @@ export const accountingWriteTools: ToolDefinition[] = [
       }
       if (args.invoiceId !== undefined) data.invoiceId = str(args.invoiceId) || null;
       if (args.amountApplied !== undefined) data.amountApplied = num(args.amountApplied);
+      // Party switching (0022): employee id wins and clears the supplier;
+      // supplier id re-points the party back to the supplier.
+      const updEmployeeId = str(args.employeeId);
+      const updSupplierId = str(args.supplierId);
+      const updPartyType = str(args.partyType);
+      if (updEmployeeId || updPartyType === 'employee') {
+        if (!isUuid(updEmployeeId || '')) return { error: 'employeeId مطلوب (UUID من search.employees) عند تحويل الطرف لموظف' };
+        if (updSupplierId) return { error: 'مرّر employeeId أو supplierId — وليس الاثنين معاً' };
+        data.partyType = 'employee';
+        data.partyId = updEmployeeId;
+        data.supplierId = null;
+      } else if (updSupplierId) {
+        if (!isUuid(updSupplierId || '')) return { error: 'supplierId غير صالح' };
+        data.supplierId = updSupplierId;
+        data.partyType = 'supplier';
+        data.partyId = updSupplierId;
+      } else if (updPartyType && !['supplier', 'employee'].includes(updPartyType)) {
+        return { error: 'partyType يجب أن يكون supplier أو employee' };
+      }
       const res = await accountingApi.updatePaymentVoucher(voucherId, ctx.companyId, ctx.userId, data);
       if (!res.success) return { error: res.error || 'فشل تعديل سند الصرف' };
       return { updated: true, voucherId };
@@ -1202,7 +1255,7 @@ export const accountingWriteTools: ToolDefinition[] = [
         id: { type: 'string', description: 'معرف القيد (UUID)' },
         notes: { type: 'string', description: 'البيان (اختياري)' },
         date: { type: 'string', description: 'التاريخ YYYY-MM-DD (اختياري)' },
-        entries: { type: 'array', description: 'سطور بديلة كاملة (accountId/debit/credit) — اختياري' },
+        entries: { type: 'array', description: 'سطور بديلة كاملة (accountId/debit/credit + partyType/partyId اختياريان لكل سطر) — اختياري' },
       },
       required: ['id'],
     },
@@ -1213,7 +1266,16 @@ export const accountingWriteTools: ToolDefinition[] = [
       const data: Record<string, unknown> = {};
       if (str(args.notes)) data.notes = str(args.notes);
       if (str(args.date)) data.date = str(args.date);
-      if (Array.isArray(args.entries)) data.entries = args.entries;
+      if (Array.isArray(args.entries)) {
+        for (const item of args.entries as Array<Record<string, unknown>>) {
+          const pt = str(item?.partyType);
+          const pid = str(item?.partyId);
+          if (pt && !['customer', 'supplier', 'employee'].includes(pt)) return { error: 'partyType يجب أن يكون customer أو supplier أو employee' };
+          if (pt && !isUuid(pid || '')) return { error: 'partyId مطلوب (UUID) مع partyType في كل سطر' };
+          if (!pt && pid) return { error: 'partyId بلا partyType في أحد السطور — حدّد النوع أو أزلهما معاً' };
+        }
+        data.entries = args.entries;
+      }
       if (Object.keys(data).length === 0) return { error: 'يجب تمرير حقل واحد على الأقل للتعديل (notes/date/entries)' };
       const { accountingApi } = await import('@/modules/accounting/api');
       const res = await accountingApi.updateTransaction(id, ctx.companyId, ctx.userId, data as never);

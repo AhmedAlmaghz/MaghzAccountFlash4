@@ -4,7 +4,7 @@ import { Save, Send, Printer, FileSpreadsheet, FileDown } from 'lucide-react';
 import { Card, Button, Input } from '@/core/ui/components';
 import { DocumentPageShell, TotalsPanel, useDocumentEditorGuard, useRestoreDraft, UnsavedChangesDialog } from '@/core/ui/components/document';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
-import { CustomerSelect, SupplierSelect, CashBoxSelect, AccountSelect } from '@/core/ui/components/smart';
+import { CustomerSelect, SupplierSelect, EmployeeSelect, CashBoxSelect, AccountSelect } from '@/core/ui/components/smart';
 import { useAppStore } from '@/core/store';
 import { useAuthStore } from '@/modules/auth/store';
 import { useTranslation } from '@/core/i18n/useTranslation';
@@ -51,6 +51,8 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
 
   const [partyId, setPartyId] = useState('');
   const [partyName, setPartyName] = useState('');
+  // Payment party kind (0022): supplier (default), employee, or expense-only.
+  const [partyKind, setPartyKind] = useState<'supplier' | 'employee' | 'expense'>('supplier');
   const [expenseAccountId, setExpenseAccountId] = useState('');
   const [expenseAccountName, setExpenseAccountName] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -69,14 +71,14 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
   const [status, setStatus] = useState<string>('draft');
 
   const draft = useMemo(
-    () => ({ partyId, partyName, expenseAccountId, paymentMethod, date, amount, cashBoxId, checkNumber, checkDate, reference, notes, docNumber }),
-    [partyId, partyName, expenseAccountId, paymentMethod, date, amount, cashBoxId, checkNumber, checkDate, reference, notes, docNumber],
+    () => ({ partyId, partyName, partyKind, expenseAccountId, paymentMethod, date, amount, cashBoxId, checkNumber, checkDate, reference, notes, docNumber }),
+    [partyId, partyName, partyKind, expenseAccountId, paymentMethod, date, amount, cashBoxId, checkNumber, checkDate, reference, notes, docNumber],
   );
   const { blocked, proceed, reset, guardNavigate, clearDraft, isDirty } = useDocumentEditorGuard(
     isReceipt ? 'receipt-voucher' : 'payment-voucher', draft, loading, isEdit, saving,
   );
   const draftSetters = useMemo(() => ({
-    partyId: setPartyId, partyName: setPartyName, expenseAccountId: setExpenseAccountId,
+    partyId: setPartyId, partyName: setPartyName, partyKind: setPartyKind, expenseAccountId: setExpenseAccountId,
     paymentMethod: setPaymentMethod, date: setDate, amount: setAmount, cashBoxId: setCashBoxId,
     checkNumber: setCheckNumber, checkDate: setCheckDate, reference: setReference, notes: setNotes, docNumber: setDocNumber,
   }), []);
@@ -113,11 +115,16 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
       setLoading(false);
       if (row) {
         const v = row as {
-          customerId?: string; supplierId?: string; expenseAccountId?: string; voucherNumber?: string;
+          customerId?: string; supplierId?: string; partyType?: string; partyId?: string; expenseAccountId?: string; voucherNumber?: string;
           date?: string; amount?: number; cashBoxId?: string; paymentMethod?: string;
           checkNumber?: string; checkDate?: string; reference?: string; notes?: string; status?: string;
         };
-        setPartyId((v.customerId ?? v.supplierId) || '');
+        setPartyId((v.partyId ?? v.customerId ?? v.supplierId) || '');
+        if (!isReceipt) {
+          if (v.partyType === 'employee') setPartyKind('employee');
+          else if (v.supplierId || v.partyId) setPartyKind('supplier');
+          else setPartyKind('expense');
+        }
         setExpenseAccountId(v.expenseAccountId || '');
         setDocNumber(v.voucherNumber || '');
         setDate(v.date ? toDateString(v.date) ?? '' : localToday());
@@ -140,11 +147,12 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
   const validate = useCallback((): string | null => {
     if (!companyId) return t('errors.db.notNullViolation', { default: 'حقل إلزامي مفقود' });
     if (isReceipt && !partyId) return t('accounting.selectCustomer');
-    if (!isReceipt && !partyId && !expenseAccountId) return t('accounting.selectSupplierOrExpense');
+    if (!isReceipt && partyKind === 'employee' && !partyId) return t('accounting.selectSupplierOrExpense');
+    if (!isReceipt && partyKind !== 'employee' && !partyId && !expenseAccountId) return t('accounting.selectSupplierOrExpense');
     if (!(amt > 0)) return t('accounting.enterAmount');
     if (paymentMethod === 'check' && !checkNumber.trim()) return t('accounting.checkNumberRequired', { default: t('accounting.checkNumber') });
     return null;
-  }, [companyId, isReceipt, partyId, expenseAccountId, amt, paymentMethod, checkNumber, t]);
+  }, [companyId, isReceipt, partyId, partyKind, expenseAccountId, amt, paymentMethod, checkNumber, t]);
 
   const save = useCallback(async (post?: boolean) => {
     const problem = validate();
@@ -178,8 +186,12 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
       status: post ? 'posted' : 'draft',
     };
     const payload = isReceipt
-      ? { ...shared, customerId: partyId || undefined }
-      : { ...shared, supplierId: partyId || undefined, expenseAccountId: expenseAccountId || undefined };
+      ? { ...shared, customerId: partyId || undefined, partyType: 'customer', partyId: partyId || undefined }
+      : partyKind === 'employee'
+        ? { ...shared, partyType: 'employee', partyId: partyId || undefined, expenseAccountId: expenseAccountId || undefined }
+        : partyKind === 'supplier'
+          ? { ...shared, supplierId: partyId || undefined, partyType: partyId ? 'supplier' : undefined, partyId: partyId || undefined, expenseAccountId: expenseAccountId || undefined }
+          : { ...shared, expenseAccountId: expenseAccountId || undefined };
     const result = isReceipt
       ? isEdit && id
         ? await accountingApi.updateReceiptVoucher(id, companyId, user?.id ?? '', payload as never)
@@ -195,7 +207,7 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
     } else {
       addToast('error', result?.error || t('common.error'));
     }
-  }, [validate, addToast, isEdit, id, companyId, isReceipt, docNumber, date, amt, cashBoxId, paymentMethod, checkNumber, checkDate, reference, notes, partyId, expenseAccountId, user?.id, t, navigate, backPath, clearDraft]);
+  }, [validate, addToast, isEdit, id, companyId, isReceipt, docNumber, date, amt, cashBoxId, paymentMethod, checkNumber, checkDate, reference, notes, partyId, partyKind, expenseAccountId, user?.id, t, navigate, backPath, clearDraft]);
 
   const exportData: EditorDocumentData = useMemo(() => ({
     type: isReceipt ? 'receipt-voucher' : 'payment-voucher',
@@ -204,7 +216,7 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
     partyName: isReceipt
       ? (partyName || t('accounting.customer'))
       : (partyName || (expenseAccountName ? expenseAccountName : t('accounting.supplier'))),
-    partyLabel: isReceipt ? t('accounting.customer') : t('accounting.supplier'),
+    partyLabel: isReceipt ? t('accounting.customer') : (partyKind === 'employee' ? t('accounting.journal.partyEmployee') : t('accounting.supplier')),
     lines: [{
       productName: notes || (isReceipt ? t('accounting.receiptVouchers') : t('accounting.paymentVouchers')),
       quantity: 1,
@@ -296,15 +308,40 @@ export const VoucherEditorPage: React.FC<{ type: VoucherType }> = ({ type }) => 
           ) : (
             <>
               <div>
-                <label className="block text-xs font-semibold mb-1.5 text-zinc-500 dark:text-zinc-400">{t('accounting.supplier')}</label>
-                <SupplierSelect
-                  companyId={companyId}
-                  value={partyId || undefined}
-                  onChange={(v) => setPartyId(v ?? '')}
-                  onSupplierChange={(s) => setPartyName(s.name)}
-                  selectedLabel={partyName || undefined}
-                />
+                <label className="block text-xs font-semibold mb-1.5 text-zinc-500 dark:text-zinc-400">{t('accounting.journal.party')}</label>
+                <select
+                  value={partyKind}
+                  onChange={(e) => { setPartyKind(e.target.value as 'supplier' | 'employee' | 'expense'); setPartyId(''); setPartyName(''); }}
+                  className="w-full min-h-11 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm"
+                  aria-label={t('accounting.journal.party')}
+                >
+                  <option value="supplier">{t('accounting.journal.partySupplier')}</option>
+                  <option value="employee">{t('accounting.journal.partyEmployee')}</option>
+                  <option value="expense">{t('accounting.expenseAccount')}</option>
+                </select>
               </div>
+              {partyKind === 'supplier' && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5 text-zinc-500 dark:text-zinc-400">{t('accounting.supplier')}</label>
+                  <SupplierSelect
+                    companyId={companyId}
+                    value={partyId || undefined}
+                    onChange={(v) => setPartyId(v ?? '')}
+                    onSupplierChange={(s) => setPartyName(s.name)}
+                    selectedLabel={partyName || undefined}
+                  />
+                </div>
+              )}
+              {partyKind === 'employee' && (
+                <div>
+                  <label className="block text-xs font-semibold mb-1.5 text-zinc-500 dark:text-zinc-400">{t('accounting.journal.partyEmployee')}</label>
+                  <EmployeeSelect
+                    companyId={companyId}
+                    value={partyId || undefined}
+                    onChange={(v) => setPartyId(v ?? '')}
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold mb-1.5 text-zinc-500 dark:text-zinc-400">
                   {t('accounting.expenseAccount')} <span className="text-zinc-400 font-normal">({t('common.or')})</span>

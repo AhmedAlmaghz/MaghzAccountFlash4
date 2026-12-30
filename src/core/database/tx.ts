@@ -50,11 +50,20 @@ export interface JournalEntryInput {
  * forwarding a raw pg DATE value (JS Date at UTC midnight) would otherwise
  * hit `invalid input syntax for type timestamp with time zone`.
  */
+const PARTY_TYPES = ['customer', 'supplier', 'employee'] as const;
+
+/** Normalize a line's party pair: both halves together or neither (0022 CHECK). */
+export function normalizePartyLine(l: { partyType?: string | null; partyId?: string | null }): { partyType: string | null; partyId: string | null } {
+  const t = typeof l.partyType === 'string' && (PARTY_TYPES as readonly string[]).includes(l.partyType) ? l.partyType : null;
+  const id = t && typeof l.partyId === 'string' && l.partyId ? l.partyId : null;
+  return { partyType: t, partyId: id };
+}
+
 export function buildJournalEntryStatement(companyId: string, entry: JournalEntryInput): TxStatement {
   const date = toDateString(entry.date) ?? localToday();
   const valueRows = entry.entries.map((_, idx) => {
-    const base = 9 + idx * 4;
-    return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid)`;
+    const base = 9 + idx * 6;
+    return `((SELECT id FROM new_tx), $${base}::uuid, $${base + 1}::numeric, $${base + 2}::numeric, $${base + 3}, $6::uuid, $${base + 4}, $${base + 5}::uuid)`;
   }).join(', ');
 
   return {
@@ -64,7 +73,7 @@ export function buildJournalEntryStatement(companyId: string, entry: JournalEntr
         VALUES ($1::uuid, $2::timestamptz, $3, $4, $5::numeric, 'posted', $7, $8::uuid)
         RETURNING id
       )
-      INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id)
+      INSERT INTO journal_entries (transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id)
       VALUES ${valueRows}
     `,
     params: [
@@ -76,7 +85,10 @@ export function buildJournalEntryStatement(companyId: string, entry: JournalEntr
       companyId,
       entry.sourceType ?? null,
       entry.sourceId ?? null,
-      ...entry.entries.flatMap((l) => [l.accountId, l.debit, l.credit, l.memo ?? null]),
+      ...entry.entries.flatMap((l) => {
+        const party = normalizePartyLine(l);
+        return [l.accountId, l.debit, l.credit, l.memo ?? null, party.partyType, party.partyId];
+      }),
     ],
   };
 }

@@ -28,6 +28,20 @@ export interface JournalEntryLine {
   debit: number;
   credit: number;
   memo?: string;
+  /** Party dimension (0022): counterparty subledger key for this line. */
+  partyType?: string | null;
+  partyId?: string | null;
+}
+
+/**
+ * Stamp the document party on every line of a party document's entry
+ * (0022 convention: builders of customer/supplier/employee documents run
+ * their legs through here so the GL carries the subledger key uniformly).
+ * Lines that already carry a party keep it.
+ */
+export function withParty<T extends JournalEntryLine>(entries: T[], partyType: string, partyId?: string | null): T[] {
+  if (!partyId) return entries;
+  return entries.map((e) => (e.partyType && e.partyId ? e : { ...e, partyType, partyId }));
 }
 
 export interface AutoJournalEntry {
@@ -216,6 +230,8 @@ async function createTransaction(companyId: string, entry: AutoJournalEntry) {
 export interface SalesInvoicePostingInput {
   /** Source invoice id (0021) — stamped on the journal when known. */
   id?: string;
+  /** Party (0022): customer stamped on every JE line when known. */
+  customerId?: string | null;
   invoiceNumber: string;
   date: string;
   subtotal: number;
@@ -340,7 +356,7 @@ export function buildSalesInvoicePostingStatements(
       description: `قيد تلقائي - فاتورة مبيعات ${invoice.invoiceNumber}${isCash ? ' (نقدية)' : ''}`,
       date: invoice.date,
       totalAmount: bTotal,
-      entries,
+      entries: withParty(entries, 'customer', invoice.customerId),
       sourceType: 'sales_invoice',
       sourceId: invoice.id ?? null,
     }),
@@ -355,10 +371,10 @@ export function buildSalesInvoicePostingStatements(
         totalAmount: cogsTotal,
         sourceType: 'sales_invoice_cogs',
         sourceId: invoice.id ?? null,
-        entries: [
+        entries: withParty([
           { accountId: cogs.cogsAccount, debit: cogsTotal, credit: 0, memo: `تكلفة بضاعة مباعة ${invoice.invoiceNumber}` },
           { accountId: cogs.inventoryAccount, debit: 0, credit: cogsTotal, memo: `انقاص مخزون ${invoice.invoiceNumber}` },
-        ],
+        ], 'customer', invoice.customerId),
       })
     );
   }
@@ -406,11 +422,11 @@ export function buildPosSalePostingStatements(
       description: `قيد تلقائي - إيصال نقطة بيع ${receiptNumber}`,
       date,
       totalAmount: bTotal,
-      entries: [
+      entries: withParty([
         ...debitLines,
         { accountId: ids.sales, debit: 0, credit: discount > 0 ? grossBase : bSub, memo: `إيرادات نقطة بيع ${receiptNumber}` },
         { accountId: ids.vat, debit: 0, credit: bVat, memo: `ضريبة نقطة بيع ${receiptNumber}` },
-      ],
+      ], 'customer', sale.customerId),
       sourceType: 'sales_invoice',
       sourceId: sale.id ?? null,
     }),
@@ -432,7 +448,7 @@ export function buildPosSalePostingStatements(
       description: `قيد تلقائي - إيصال نقطة بيع ${receiptNumber}`,
       date,
       totalAmount: bTotal,
-      entries: baseEntries,
+      entries: withParty(baseEntries, 'customer', sale.customerId),
       sourceType: 'sales_invoice',
       sourceId: sale.id ?? null,
     });
@@ -447,10 +463,10 @@ export function buildPosSalePostingStatements(
         totalAmount: cogsTotal,
         sourceType: 'sales_invoice_cogs',
         sourceId: sale.id ?? null,
-        entries: [
+        entries: withParty([
           { accountId: cogs.cogsAccount, debit: cogsTotal, credit: 0, memo: `تكلفة بضاعة مباعة ${receiptNumber}` },
           { accountId: cogs.inventoryAccount, debit: 0, credit: cogsTotal, memo: `انقاص مخزون ${receiptNumber}` },
-        ],
+        ], 'customer', sale.customerId),
       })
     );
   }
@@ -504,7 +520,7 @@ export interface StandardPurchaseBooking {
 
 export function buildPurchaseInvoicePostingStatements(
   companyId: string,
-  invoice: { id?: string; invoiceNumber: string; date: string; subtotal: number; vatAmount: number; totalAmount: number; paymentType?: string; cashAccountSubstitute?: string | null; discountAmount?: number; grossSubtotal?: number },
+  invoice: { id?: string; supplierId?: string | null; invoiceNumber: string; date: string; subtotal: number; vatAmount: number; totalAmount: number; paymentType?: string; cashAccountSubstitute?: string | null; discountAmount?: number; grossSubtotal?: number },
   ids: { inventory: string; creditors: string; vat: string; discount?: string },
   standard?: StandardPurchaseBooking,
   base?: BaseBooking
@@ -549,7 +565,7 @@ export function buildPurchaseInvoicePostingStatements(
       description: `قيد تلقائي - فاتورة مشتريات ${invoice.invoiceNumber}${isCash ? ' (نقدية)' : ''}`,
       date: invoice.date,
       totalAmount: bTotalFinal,
-      entries,
+      entries: withParty(entries, 'supplier', invoice.supplierId),
       sourceType: 'purchase_invoice',
       sourceId: invoice.id ?? null,
     }),
@@ -564,7 +580,7 @@ export interface SalesReturnCosting {
 
 export async function buildSalesReturnPostingStatements(
   companyId: string,
-  ret: { id?: string; returnNumber: string; date: string; customer: string; amount: number; cogsReversal?: number; discountAmount?: number; grossAmount?: number },
+  ret: { id?: string; customerId?: string | null; returnNumber: string; date: string; customer: string; amount: number; cogsReversal?: number; discountAmount?: number; grossAmount?: number },
   costing?: SalesReturnCosting,
   base?: BaseBooking,
   preferredWarehouseId?: string | null
@@ -615,7 +631,7 @@ export async function buildSalesReturnPostingStatements(
       description: `قيد تلقائي - مردود مبيعات ${ret.returnNumber}`,
       date: ret.date,
       totalAmount: total,
-      entries,
+      entries: withParty(entries, 'customer', ret.customerId),
       sourceType: 'sales_return',
       sourceId: ret.id ?? null,
     }),
@@ -776,7 +792,7 @@ export async function buildStockAdjustmentPostingStatements(
  */
 export function buildFxDifferenceEntry(
   companyId: string,
-  fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string }
+  fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string; partyType?: string | null; partyId?: string | null }
 ): JournalEntryInput | null {
   void companyId;
   const amount = Math.round((Number(fx.amount) || 0) * 100) / 100;
@@ -786,16 +802,16 @@ export function buildFxDifferenceEntry(
     description: `قيد تلقائي - فروق صرف ${fx.reference}`,
     date: fx.date,
     totalAmount: amount,
-    entries: [
+    entries: withParty([
       { accountId: fx.debitAccount, debit: amount, credit: 0, memo: fx.memo },
       { accountId: fx.creditAccount, debit: 0, credit: amount, memo: fx.memo },
-    ],
+    ], fx.partyType || '', fx.partyId),
   };
 }
 
 export function buildFxDifferenceStatements(
   companyId: string,
-  fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string }
+  fx: { reference: string; date: string; memo: string; amount: number; debitAccount: string; creditAccount: string; partyType?: string | null; partyId?: string | null }
 ): TxStatement[] {
   const entry = buildFxDifferenceEntry(companyId, fx);
   return entry ? [buildJournalEntryStatement(companyId, entry)] : [];
@@ -828,10 +844,10 @@ export async function buildReceiptVoucherStatements(
     // midnight) — normalize before the timestamptz INSERT.
     date: normalizeDate(v.date),
     totalAmount: amount,
-    entries: [
+    entries: withParty([
       { accountId: debitAccount, debit: amount, credit: 0, memo: `قبض من ${v.customerName || v.customerId || 'العميل'}` },
       { accountId: debtorsId, debit: 0, credit: amount, memo: `تسديد دين` },
-    ],
+    ], 'customer', v.customerId),
     sourceType: 'receipt_voucher',
     sourceId: v.id ?? null,
   };
@@ -848,7 +864,7 @@ export async function buildReceiptVoucherStatements(
  */
 export async function buildPaymentVoucherStatements(
   companyId: string,
-  v: { id?: string; voucherNumber: string; date: string; supplierName: string; supplierId?: string; expenseAccountId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
+  v: { id?: string; voucherNumber: string; date: string; supplierName: string; supplierId?: string; partyType?: string | null; partyId?: string | null; expenseAccountId?: string; amount: number; paymentMethod: string; cashBoxId?: string | null; baseAmount?: number }
 ): Promise<{ success: true; statements: TxStatement[]; entry: JournalEntryInput } | { success: false; error: string }> {
   const resolved = await resolvePostingAccounts(companyId, ['default_cash', 'default_creditors']);
   if (!resolved.success) return resolved;
@@ -865,10 +881,10 @@ export async function buildPaymentVoucherStatements(
     // Guard: same normalization as receipt vouchers (raw pg DATE values).
     date: normalizeDate(v.date),
     totalAmount: amount,
-    entries: [
+    entries: withParty([
       { accountId: debitAccount, debit: amount, credit: 0, memo: `صرف إلى ${v.supplierName || v.supplierId || 'المورد'}` },
       { accountId: creditAccount, debit: 0, credit: amount, memo: `سحب من الخزنة` },
-    ],
+    ], v.partyType || 'supplier', v.partyId || v.supplierId),
     sourceType: 'payment_voucher',
     sourceId: v.id ?? null,
   };
@@ -891,7 +907,7 @@ export interface PurchaseReturnCosting {
 /** JE + stock-movement statements for a purchase return (goods out of stock). */
 export async function buildPurchaseReturnPostingStatements(
   companyId: string,
-  ret: { id?: string; returnNumber: string; date: string; supplier: string; amount: number; discountAmount?: number; grossAmount?: number; paymentType?: string; cashAccountSubstitute?: string | null },
+  ret: { id?: string; supplierId?: string | null; returnNumber: string; date: string; supplier: string; amount: number; discountAmount?: number; grossAmount?: number; paymentType?: string; cashAccountSubstitute?: string | null },
   costing?: PurchaseReturnCosting,
   base?: BaseBooking,
   preferredWarehouseId?: string | null
@@ -935,7 +951,7 @@ export async function buildPurchaseReturnPostingStatements(
       description: `قيد تلقائي - مردود مشتريات ${ret.returnNumber}`,
       date: ret.date,
       totalAmount: total,
-      entries,
+      entries: withParty(entries, 'supplier', ret.supplierId),
       sourceType: 'purchase_return',
       sourceId: ret.id ?? null,
     }),

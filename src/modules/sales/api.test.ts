@@ -755,7 +755,7 @@ describe('salesApi.postInvoice customer balance tracking', () => {
     expect(jeInsert).toBeDefined();
     const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];
-    for (let i = 0; i < flat.length; i += 4) {
+    for (let i = 0; i < flat.length; i += 6) {
       legs.push({ account: flat[i], debit: Number(flat[i + 1]), credit: Number(flat[i + 2]) });
     }
     // 4 legs: debtors + discount + sales + VAT (no COGS — cogs is 0).
@@ -907,7 +907,7 @@ describe('salesApi perpetual COGS (IAS 2)', () => {
     const je = txStmts.find((q) => q.sql.includes('WITH new_tx'));
     expect(je).toBeDefined();
     // revenue legs only: 3 entries x 4 params + 8 header params
-    expect(je!.params!.length).toBe(8 + 3 * 4);
+    expect(je!.params!.length).toBe(8 + 3 * 6);
   });
 
   it('postReturn reverses the actual sale-time cost, not a ratio', async () => {
@@ -1445,11 +1445,11 @@ describe('salesApi.postReturn reverses VAT + original cost (Phase 1)', () => {
     expect(res.success, 'postReturn failed: ' + (res.error || '')).toBe(true);
     const je = tx.find((q) => q.sql.includes('WITH new_tx'))!;
     const flat = je.params || [];
-    const n = (flat.length - 8) / 4;
+    const n = (flat.length - 8) / 6;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[8 + i * 4]),
-      debit: Number(flat[8 + i * 4 + 1]),
-      credit: Number(flat[8 + i * 4 + 2]),
+      acc: String(flat[8 + i * 6]),
+      debit: Number(flat[8 + i * 6 + 1]),
+      credit: Number(flat[8 + i * 6 + 2]),
     }));
     // revenue reverses at NET, VAT on its own leg, COGS at original 2×400
     expect(legs.find((l) => l.acc === 'acc-default_sales_returns')).toMatchObject({ debit: 1000 });
