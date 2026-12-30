@@ -177,6 +177,8 @@ export const createPaymentVoucherSchema = z.object({
   idempotencyKey: z.string().max(200).optional(),
   date: dateSchema,
   supplierId: uuidSchema.optional(),
+  partyType: z.enum(['customer', 'supplier', 'employee']).optional(),
+  partyId: uuidSchema.optional(),
   invoiceId: uuidSchema.optional(),
   expenseAccountId: uuidSchema.optional(),
   amount: currencyAmountSchema,

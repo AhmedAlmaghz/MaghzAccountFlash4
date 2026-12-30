@@ -10,6 +10,9 @@ export const receiptVouchers = pgTable('receipt_vouchers', {
   reference: varchar('reference', { length: 100 }),
   date: date('date').notNull(),
   customerId: uuid('customer_id'),
+  // Party dimension (0022): unified counterparty (customer normally).
+  partyType: varchar('party_type', { length: 20 }),
+  partyId: uuid('party_id'),
   invoiceId: uuid('invoice_id'),
   amount: numeric('amount', { precision: 18, scale: 4 }).notNull(),
   amountApplied: numeric('amount_applied', { precision: 18, scale: 4 }).notNull().default('0'),
@@ -44,6 +47,9 @@ export const paymentVouchers = pgTable('payment_vouchers', {
   reference: varchar('reference', { length: 100 }),
   date: date('date').notNull(),
   supplierId: uuid('supplier_id'),
+  // Party dimension (0022): who is paid — supplier, employee or customer.
+  partyType: varchar('party_type', { length: 20 }),
+  partyId: uuid('party_id'),
   invoiceId: uuid('invoice_id'),
   expenseAccountId: uuid('expense_account_id'),
   amount: numeric('amount', { precision: 18, scale: 4 }).notNull(),

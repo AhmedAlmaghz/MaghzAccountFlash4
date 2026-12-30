@@ -100,6 +100,9 @@ interface TransactionEntryRow {
   debit: number;
   credit: number;
   memo: string;
+  party_type?: string | null;
+  party_id?: string | null;
+  party_name?: string | null;
 }
 
 function mapTransactionEntries(rows: unknown): Transaction['entries'] {
@@ -111,6 +114,9 @@ function mapTransactionEntries(rows: unknown): Transaction['entries'] {
     debit: Number(row.debit) || 0,
     credit: Number(row.credit) || 0,
     memo: row.memo,
+    partyType: row.party_type ?? null,
+    partyId: row.party_id ?? null,
+    partyName: row.party_name ?? null,
   }));
 }
 
@@ -592,6 +598,8 @@ export const accountingApi = {
         // binds it as a param, and `undefined` params break pg binding —
         // normalize to null (the service path ignores memo by contract).
         memo: (entry as { memo?: unknown }).memo ?? null,
+        partyType: entry.partyType ?? null,
+        partyId: entry.partyId ?? null,
       }));
       const date = toDateString(data.date) || (toDateString(new Date()) ?? '');
 
@@ -761,10 +769,13 @@ export const accountingApi = {
         const deleteResult = await adapter.query(`DELETE FROM journal_entries WHERE transaction_id = $1 AND company_id = $2`, [id, companyId]);
         if (!deleteResult.success) return deleteResult;
 
-        const entryQueries: { sql: string; params: unknown[] }[] = data.entries.map((entry) => ({
-          sql: `INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          params: [entry.id || crypto.randomUUID(), id, entry.accountId, entry.debit, entry.credit, entry.memo, companyId]
-        }));
+        const entryQueries: { sql: string; params: unknown[] }[] = data.entries.map((entry) => {
+          const pt = entry.partyType && ['customer', 'supplier', 'employee'].includes(String(entry.partyType)) ? String(entry.partyType) : null;
+          return {
+            sql: `INSERT INTO journal_entries (id, transaction_id, account_id, debit, credit, memo, company_id, party_type, party_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid)`,
+            params: [entry.id || crypto.randomUUID(), id, entry.accountId, entry.debit, entry.credit, entry.memo, companyId, pt, pt && entry.partyId ? String(entry.partyId) : null],
+          };
+        });
         const entryResult = await adapter.transaction(entryQueries);
         if (!entryResult.success) return { success: false, error: entryResult.error };
       }
@@ -1156,6 +1167,7 @@ export const accountingApi = {
             checkNumber: data.checkNumber || null, checkDate: data.checkDate || null,
             notes: data.notes ?? null, status: data.status, reference: data.reference || null,
             idempotencyKey: data.idempotencyKey || null,
+            partyType: 'customer', partyId: data.customerId,
             je: jeSpec, fxJe: fxSpec, invoiceAllocation: allocation,
           },
         })) as AccountingRpcEnvelope;
@@ -1170,9 +1182,9 @@ export const accountingApi = {
       // all commit together or roll back together.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
+          sql: `INSERT INTO receipt_vouchers (id, company_id, voucher_number, date, customer_id, invoice_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key, party_type, party_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::uuid)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.customerId, data.invoiceId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null, 'customer', data.customerId || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + customer balance +
@@ -1457,6 +1469,10 @@ export const accountingApi = {
             amount: Math.abs(fxDiff),
             debitAccount,
             creditAccount,
+            partyType: type === 'receipt' ? 'customer' : (v.party_type ? String(v.party_type) : undefined),
+            partyId: type === 'receipt'
+              ? (v.customer_id ? String(v.customer_id) : undefined)
+              : (v.party_id ? String(v.party_id) : undefined),
           }));
         }
         return { success: true };
@@ -1503,6 +1519,8 @@ export const accountingApi = {
           ...common,
           supplierName: '',
           supplierId,
+          partyType: v.party_type ? String(v.party_type) : undefined,
+          partyId: v.party_id ? String(v.party_id) : undefined,
           expenseAccountId,
           baseAmount: common.baseAmount,
         });
@@ -1827,7 +1845,14 @@ export const accountingApi = {
       }
       const validation = validateInput(createPaymentVoucherSchema, data);
       if (!validation.success) return { success: false, error: validation.error };
-      if (!data.supplierId && !data.expenseAccountId) {
+      // Party dimension (0022): default to the supplier party; employee/other
+      // parties must name their id explicitly.
+      const partyType = data.partyType || (data.supplierId ? 'supplier' : undefined);
+      const partyId = data.partyId || (partyType === 'supplier' ? data.supplierId : undefined);
+      if (partyType && !partyId) {
+        return { success: false, error: 'Party is required when a party type is set.' };
+      }
+      if (!data.supplierId && !data.expenseAccountId && !partyId) {
         return { success: false, error: 'Either supplier or expense account is required.' };
       }
       if ((data.amountApplied ?? 0) > data.amount) {
@@ -1885,6 +1910,8 @@ export const accountingApi = {
             date: data.date,
             supplierName: '',
             supplierId: data.supplierId || '',
+            partyType,
+            partyId,
             expenseAccountId: data.expenseAccountId,
             amount: data.amount,
             paymentMethod: data.paymentMethod || 'cash',
@@ -1925,6 +1952,8 @@ export const accountingApi = {
                 amount: Math.abs(fxDiff),
                 debitAccount: fxDiff > 0 ? fxAccs.ids.default_creditors : fxAccs.ids.default_exchange_difference,
                 creditAccount: fxDiff > 0 ? fxAccs.ids.default_exchange_difference : fxAccs.ids.default_creditors,
+                partyType,
+                partyId,
               });
             }
           }
@@ -1938,6 +1967,7 @@ export const accountingApi = {
             baseCurrencyAmount, baseCurrencyApplied, paymentMethod: data.paymentMethod,
             cashBoxId: data.cashBoxId || null, checkNumber: data.checkNumber || null,
             checkDate: data.checkDate || null, notes: data.notes ?? null, status: data.status,
+            partyType: partyType || null, partyId: partyId || null,
             reference: data.reference || null, idempotencyKey: data.idempotencyKey || null,
             je: jeSpec, fxJe: fxSpec, invoiceAllocation: allocation,
           },
@@ -1952,9 +1982,9 @@ export const accountingApi = {
       // JE + supplier balance — all or nothing.
       const statements: Array<{ sql: string; params?: unknown[] }> = [
         {
-          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
-          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null],
+          sql: `INSERT INTO payment_vouchers (id, company_id, voucher_number, date, supplier_id, invoice_id, expense_account_id, amount, amount_applied, currency_code, exchange_rate, base_currency_amount, base_currency_applied, payment_method, cash_box_id, check_number, check_date, notes, status, created_by, updated_by, reference, idempotency_key, party_type, party_id)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25::uuid)${data.idempotencyKey ? ' ON CONFLICT (company_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING RETURNING id' : ''}`,
+          params: [id, data.companyId, data.voucherNumber, data.date, data.supplierId || null, data.invoiceId || null, data.expenseAccountId || null, data.amount, amountApplied, currencyCode, exchangeRate, baseCurrencyAmount, baseCurrencyApplied, data.paymentMethod, data.cashBoxId || null, data.checkNumber || null, data.checkDate || null, data.notes, data.status, safeUserId(userId), safeUserId(userId), data.reference || null, data.idempotencyKey || null, partyType || null, partyId || null],
         },
       ];
       // Posted vouchers: JE (base) + invoice allocation + supplier balance +
@@ -1991,6 +2021,8 @@ export const accountingApi = {
           date: data.date,
           supplierName: '',
           supplierId: data.supplierId || '',
+          partyType,
+          partyId,
           expenseAccountId: data.expenseAccountId,
           amount: data.amount,
           paymentMethod: data.paymentMethod || 'cash',
@@ -2152,6 +2184,7 @@ export const accountingApi = {
         data.amount !== undefined || data.currencyCode !== undefined ||
         data.exchangeRate !== undefined || data.baseCurrencyAmount !== undefined ||
         data.baseCurrencyApplied !== undefined || data.supplierId !== undefined ||
+        data.partyType !== undefined || data.partyId !== undefined ||
         data.expenseAccountId !== undefined || data.cashBoxId !== undefined ||
         data.paymentMethod !== undefined || data.date !== undefined
       )) {
@@ -2165,6 +2198,8 @@ export const accountingApi = {
       // voucher date edit failed (or worse). Now parameterized like receipts.
       if (data.date !== undefined) { fields.push(`date = $${idx++}::date`); values.push(toDateString(data.date)); }
       if (data.supplierId !== undefined) { fields.push(`supplier_id = $${idx++}`); values.push(data.supplierId || null); }
+      if (data.partyType !== undefined) { fields.push(`party_type = $${idx++}`); values.push(data.partyType || null); }
+      if (data.partyId !== undefined) { fields.push(`party_id = $${idx++}`); values.push(data.partyId || null); }
       if (data.invoiceId !== undefined) { fields.push(`invoice_id = $${idx++}`); values.push(data.invoiceId || null); }
       if (data.expenseAccountId !== undefined) { fields.push(`expense_account_id = $${idx++}`); values.push(data.expenseAccountId || null); }
       if (data.amount !== undefined) { fields.push(`amount = $${idx++}`); values.push(data.amount); }

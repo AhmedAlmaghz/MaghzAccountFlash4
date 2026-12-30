@@ -1416,7 +1416,13 @@
       "balanced": "Balanced",
       "unbalanced": "Unbalanced",
       "difference": "Difference",
-      "accountRequired": "An account must be selected for every line"
+      "accountRequired": "An account must be selected for every line",
+      "party": "Party",
+      "partyNone": "No party",
+      "partyCustomer": "Customer",
+      "partySupplier": "Supplier",
+      "partyEmployee": "Employee",
+      "partyRequired": "Select the party when a party type is set"
     },
     "checkNumberRequired": "Please enter the check number",
     "amountApplied": "Amount applied",

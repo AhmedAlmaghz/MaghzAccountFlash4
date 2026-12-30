@@ -1497,6 +1497,7 @@ export const purchasesApi = {
       // cash) replaces Creditors on the credit side — we owe the supplier nothing.
       const cashSubstitute = paymentType === 'cash' ? (await getCashBoxGLAccountId(companyId, cashBoxId)) : undefined;
       const postingStmts = buildPurchaseInvoicePostingStatements(companyId, {
+        supplierId,
         invoiceNumber: String(inv.invoice_number || ''),
         date: invDate,
         subtotal,
@@ -2803,6 +2804,7 @@ export const purchasesApi = {
       const pretCashSubstitute = pretIsCash ? (await getCashBoxGLAccountId(companyId, pretCashBoxId)) : undefined;
       const posting = await buildPurchaseReturnPostingStatements(companyId, {
         id: id,
+        supplierId,
         returnNumber: String(ret.return_number || ''),
         date: toDateString(ret.date) || localToday(),
         supplier: String(ret.supplier_name || ''),

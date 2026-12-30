@@ -6,7 +6,7 @@ slug: "en/12-hr/01-employees-attendance"
 group: "Human Resources"
 language: "en"
 created: 2026-09-12
-version: "1.22.1"
+version: "1.23.0"
 author: "Ahmed Almaghz"
 ---
 

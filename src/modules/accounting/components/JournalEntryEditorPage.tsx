@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Save, Plus, Trash2, Send } from 'lucide-react';
 import { Card, Button, Input } from '@/core/ui/components';
-import { AccountSelect } from '@/core/ui/components/smart';
+import { AccountSelect, CustomerSelect, SupplierSelect, EmployeeSelect } from '@/core/ui/components/smart';
 import { DocumentPageShell, useDocumentEditorGuard, useRestoreDraft, UnsavedChangesDialog } from '@/core/ui/components/document';
 import { StatusBadge } from '@/core/ui/components/StatusBadge';
 import { useAppStore } from '@/core/store';
@@ -20,6 +20,9 @@ interface EntryLine {
   debit: number;
   credit: number;
   memo?: string;
+  partyType?: string;
+  partyId?: string;
+  partyName?: string;
 }
 
 const emptyEntry: EntryLine = { accountId: '', accountName: '', debit: 0, credit: 0 };
@@ -72,7 +75,7 @@ export const JournalEntryEditorPage: React.FC = () => {
         // `lines`/`notes`) — reading the old names left edit mode blank.
         const tx = res.data as {
           date?: string; reference?: string; description?: string; status?: string;
-          entries?: Array<{ accountId?: string; account?: { nameAr?: string }; debit?: number; credit?: number; memo?: string }>;
+          entries?: Array<{ accountId?: string; account?: { nameAr?: string }; debit?: number; credit?: number; memo?: string; partyType?: string | null; partyId?: string | null; partyName?: string | null }>;
         };
         setDate(tx.date ?? todayIso());
         setReference(tx.reference ?? '');
@@ -84,6 +87,9 @@ export const JournalEntryEditorPage: React.FC = () => {
           debit: l.debit ?? 0,
           credit: l.credit ?? 0,
           memo: l.memo ?? '',
+          partyType: l.partyType ?? undefined,
+          partyId: l.partyId ?? undefined,
+          partyName: l.partyName ?? undefined,
         })));
       }
     })();
@@ -109,6 +115,10 @@ export const JournalEntryEditorPage: React.FC = () => {
     const missingAccount = entries.findIndex((e) => !e.accountId);
     if (missingAccount >= 0) {
       addToast('error', t('accounting.journal.accountRequired'));
+      return;
+    }
+    if (entries.some((e) => e.partyType && !e.partyId)) {
+      addToast('error', t('accounting.journal.partyRequired'));
       return;
     }
     if (!totals.balanced) {
@@ -139,6 +149,8 @@ export const JournalEntryEditorPage: React.FC = () => {
         debit: Number(e.debit) || 0,
         credit: Number(e.credit) || 0,
         memo: e.memo || undefined,
+        partyType: e.partyType || undefined,
+        partyId: e.partyType ? (e.partyId || undefined) : undefined,
       })),
     };
     const result = isEdit && id
@@ -209,7 +221,7 @@ export const JournalEntryEditorPage: React.FC = () => {
       <Card className="p-4 sm:p-5 space-y-2">
         {entries.map((entry, idx) => (
           <div key={idx} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
-            <div className="sm:col-span-5">
+            <div className="sm:col-span-3">
               <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1.5">{t('accounting.account')}</label>
               <AccountSelect
                 companyId={companyId}
@@ -221,11 +233,58 @@ export const JournalEntryEditorPage: React.FC = () => {
                 size="sm"
               />
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <Input label={t('common.debit')} type="number" value={String(entry.debit)} onChange={(e) => updateEntry(idx, { debit: Number(e.target.value) || 0, credit: 0 })} className="tabular-nums" />
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <Input label={t('common.credit')} type="number" value={String(entry.credit)} onChange={(e) => updateEntry(idx, { credit: Number(e.target.value) || 0, debit: 0 })} className="tabular-nums" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-zinc-500 dark:text-zinc-400 mb-1.5">{t('accounting.journal.party')}</label>
+              <select
+                value={entry.partyType || ''}
+                onChange={(e) => updateEntry(idx, { partyType: e.target.value || undefined, partyId: undefined, partyName: undefined })}
+                className="w-full min-h-11 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-sm"
+                aria-label={t('accounting.journal.party')}
+              >
+                <option value="">{t('accounting.journal.partyNone')}</option>
+                <option value="customer">{t('accounting.journal.partyCustomer')}</option>
+                <option value="supplier">{t('accounting.journal.partySupplier')}</option>
+                <option value="employee">{t('accounting.journal.partyEmployee')}</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              {entry.partyType === 'customer' && (
+                <CustomerSelect
+                  companyId={companyId}
+                  value={entry.partyId || undefined}
+                  onChange={(v) => updateEntry(idx, { partyId: v ?? undefined })}
+                  onCustomerChange={(c) => updateEntry(idx, { partyName: c.name })}
+                  selectedLabel={entry.partyName || undefined}
+                  size="sm"
+                />
+              )}
+              {entry.partyType === 'supplier' && (
+                <SupplierSelect
+                  companyId={companyId}
+                  value={entry.partyId || undefined}
+                  onChange={(v) => updateEntry(idx, { partyId: v ?? undefined })}
+                  onSupplierChange={(s) => updateEntry(idx, { partyName: s.name })}
+                  selectedLabel={entry.partyName || undefined}
+                  size="sm"
+                />
+              )}
+              {entry.partyType === 'employee' && (
+                <EmployeeSelect
+                  companyId={companyId}
+                  value={entry.partyId || undefined}
+                  onChange={(v) => updateEntry(idx, { partyId: v ?? undefined })}
+                  size="sm"
+                />
+              )}
+              {!entry.partyType && (
+                <div className="min-h-11 flex items-center text-sm text-zinc-400">—</div>
+              )}
             </div>
             <button type="button" onClick={() => setEntries((prev) => prev.filter((_, i) => i !== idx))} aria-label={t('common.delete')} className="sm:col-span-1 p-2 min-h-11 min-w-11 flex items-center justify-center rounded-lg text-zinc-400 hover:text-rose-500">
               <Trash2 size={16} />

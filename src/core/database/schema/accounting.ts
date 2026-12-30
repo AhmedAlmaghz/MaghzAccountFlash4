@@ -99,6 +99,9 @@ export const journalEntries = pgTable('journal_entries', {
   debit: numeric('debit', { precision: 18, scale: 4 }).notNull().default('0'),
   credit: numeric('credit', { precision: 18, scale: 4 }).notNull().default('0'),
   memo: text('memo'),
+  // Party dimension (0022): counterparty subledger key per line.
+  partyType: varchar('party_type', { length: 20 }),
+  partyId: uuid('party_id'),
   createdBy: uuid('created_by'),
   updatedBy: uuid('updated_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),

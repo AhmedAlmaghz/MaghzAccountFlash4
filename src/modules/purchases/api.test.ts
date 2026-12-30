@@ -596,7 +596,7 @@ describe('purchasesApi.postInvoice explicit discount leg', () => {
     expect(jeInsert).toBeDefined();
     const flat = (jeInsert!.params || []).slice(8);
     const legs: Array<{ account: unknown; debit: number; credit: number }> = [];
-    for (let i = 0; i < flat.length; i += 4) {
+    for (let i = 0; i < flat.length; i += 6) {
       legs.push({ account: flat[i], debit: Number(flat[i + 1]), credit: Number(flat[i + 2]) });
     }
     expect(legs).toHaveLength(4);
@@ -835,9 +835,9 @@ describe('purchasesApi.postInvoice perpetual valuation (Phase 1)', () => {
     const flat = je.params || [];
     const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[8 + i * 4]),
-      debit: Number(flat[8 + i * 4 + 1]),
-      credit: Number(flat[8 + i * 4 + 2]),
+      acc: String(flat[8 + i * 6]),
+      debit: Number(flat[8 + i * 6 + 1]),
+      credit: Number(flat[8 + i * 6 + 2]),
     }));
     // cost basis 10×90 = 900 vs price 1000 → Cr PPV 100; VAT reverses on its own leg
     expect(legs.find((l) => l.acc === 'acc-default_creditors')).toMatchObject({ debit: 1150 });
@@ -863,9 +863,9 @@ describe('purchasesApi.postInvoice perpetual valuation (Phase 1)', () => {
     const flat = je.params || [];
     const n = (flat.length - 8) / 4;
     const legs = Array.from({ length: n }, (_, i) => ({
-      acc: String(flat[8 + i * 4]),
-      debit: Number(flat[8 + i * 4 + 1]),
-      credit: Number(flat[8 + i * 4 + 2]),
+      acc: String(flat[8 + i * 6]),
+      debit: Number(flat[8 + i * 6 + 1]),
+      credit: Number(flat[8 + i * 6 + 2]),
     }));
     // inventory at 10×90 = 900; header subtotal 1000 → PPV Dr 100; creditors Cr total 1150
     expect(legs.find((l) => l.acc === 'acc-default_inventory')).toMatchObject({ debit: 900 });

@@ -743,6 +743,8 @@ export const wizardTools: ToolDefinition[] = [
               accountId: { type: 'string', description: 'معرف الحساب (من search.accounts)' },
               debit: { type: 'number', description: 'مبلغ الدين/المدين (0 إن لم يكن)' },
               credit: { type: 'number', description: 'مبلغ الدائن/الرصان (0 إن لم يكن)' },
+              partyType: { type: 'string', enum: ['customer', 'supplier', 'employee'], description: 'نوع الطرف لهذا السطر (0022) — مع partyId معاً أو لا شيء' },
+              partyId: { type: 'string', description: 'معرف الطرف (UUID من search.customers/search.suppliers/search.employees) — مطلوب مع partyType' },
             },
             required: ['accountId'],
           },
@@ -759,7 +761,7 @@ export const wizardTools: ToolDefinition[] = [
       const rawLines = args.lines;
       if (!Array.isArray(rawLines) || rawLines.length < 2) return { error: 'يجب تمرير سطرين على الأقل (دين واحد على الأقل ودائن واحد على الأقل)' };
 
-      const lines: Array<{ accountId: string; debit: number; credit: number }> = [];
+      const lines: Array<{ accountId: string; debit: number; credit: number; partyType?: string; partyId?: string }> = [];
       let totalDebit = 0;
       let totalCredit = 0;
 
@@ -771,7 +773,12 @@ export const wizardTools: ToolDefinition[] = [
         const credit = Number(it.credit) || 0;
         if (debit === 0 && credit === 0) return { error: 'كل سطر يجب أن يحتوي debit أو credit بقيمة أكبر من صفر' };
         if (debit > 0 && credit > 0) return { error: 'السطر لا يمكن أن يحتوي debit و credit معاً — اختر واحداً' };
-        lines.push({ accountId, debit, credit });
+        const partyType = typeof it.partyType === 'string' ? it.partyType : undefined;
+        const partyId = typeof it.partyId === 'string' ? it.partyId.trim() : undefined;
+        if (partyType && !['customer', 'supplier', 'employee'].includes(partyType)) return { error: 'partyType يجب أن يكون customer أو supplier أو employee' };
+        if (partyType && !partyId) return { error: 'partyId مطلوب (UUID من search.customers/search.suppliers/search.employees) مع partyType' };
+        if (!partyType && partyId) return { error: 'partyId بلا partyType — حدّد النوع أو أزلهما معاً' };
+        lines.push({ accountId, debit, credit, ...(partyType ? { partyType, partyId } : {}) });
         totalDebit += debit;
         totalCredit += credit;
       }
@@ -790,7 +797,7 @@ export const wizardTools: ToolDefinition[] = [
       }
 
       // Step 1: Create draft transaction
-      const entries = lines.map(l => ({ accountId: l.accountId, debit: l.debit, credit: l.credit }));
+      const entries = lines.map(l => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, ...(l.partyType ? { partyType: l.partyType, partyId: l.partyId } : {}) }));
       const createRes = await accountingApi.createTransaction({
         companyId: ctx.companyId,
         date: typeof args.date === 'string' && args.date ? args.date : today(),

@@ -1934,8 +1934,8 @@ export const hrApi = {
             date: localToday(),
             totalAmount: amount,
             entries: [
-              { accountId: eosExpenseAcc, debit: amount, credit: 0, memo: 'مصروف نهاية الخدمة' },
-              { accountId: eosPayableAcc, debit: 0, credit: amount, memo: 'مستحقات نهاية الخدمة' },
+              { accountId: eosExpenseAcc, debit: amount, credit: 0, memo: 'مصروف نهاية الخدمة', partyType: 'employee', partyId: eos.employee_id },
+              { accountId: eosPayableAcc, debit: 0, credit: amount, memo: 'مستحقات نهاية الخدمة', partyType: 'employee', partyId: eos.employee_id },
             ],
           }),
           {
@@ -1987,17 +1987,17 @@ export const hrApi = {
       const adapter = await getDbAdapter();
 
       // Phase-73: EOS snapshot + cash-box account via typed RPCs on desktop.
-      let eos: { status: string; eos_amount: string | number } | undefined;
+      let eos: { status: string; eos_amount: string | number; employee_id?: string } | undefined;
       if (isElectronPg()) {
         const eosRes = await invokeHrRpc('getEndOfServiceById', { id });
         if (!eosRes.success) return { success: false, error: eosRes.error };
-        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id?: string } | undefined;
       } else {
         const eosRes = await adapter.query(
-          `SELECT status, eos_amount FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
+          `SELECT status, eos_amount, employee_id FROM end_of_service WHERE id = $1::uuid AND company_id = $2::uuid LIMIT 1`,
           [id, companyId],
         );
-        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number } | undefined;
+        eos = eosRes.rows?.[0] as { status: string; eos_amount: string | number; employee_id?: string } | undefined;
       }
       if (!eos) return { success: false, error: 'سجل نهاية الخدمة غير موجود.' };
       if (String(eos.status) !== 'approved') return { success: false, error: 'لا يمكن الدفع قبل اعتماد الاستحقاق.' };
@@ -2049,8 +2049,8 @@ export const hrApi = {
           date: localToday(),
           totalAmount: amount,
           entries: [
-            { accountId: eosPayableAcc, debit: amount, credit: 0, memo: 'تسوية مستحقات نهاية الخدمة' },
-            { accountId: cashAcc, debit: 0, credit: amount, memo: 'دفع من الخزنة' },
+            { accountId: eosPayableAcc, debit: amount, credit: 0, memo: 'تسوية مستحقات نهاية الخدمة', partyType: 'employee', partyId: eos.employee_id ?? null },
+            { accountId: cashAcc, debit: 0, credit: amount, memo: 'دفع من الخزنة', partyType: 'employee', partyId: eos.employee_id ?? null },
           ],
         }),
         {
