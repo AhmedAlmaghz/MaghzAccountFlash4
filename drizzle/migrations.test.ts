@@ -1,65 +1,55 @@
-import { describe, it, expect } from 'vitest';
+﻿import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 
 /**
- * Schema contract tests — unified squashed baseline.
+ * Schema contract tests â€” unified squashed baseline.
  *
  * The project keeps ONE idempotent baseline (0000_init.sql): the squash of the
- * original 0000–0042 migration chain, plus small additive migrations
- * (0001_asset_periods.sql, …) for later schema work. Every additive file is
- * idempotent (IF NOT EXISTS / guarded DO blocks / WHERE NOT EXISTS) and
+ * original 0000â€“0042 migration chain, plus ONE squashed additive file
+ * (0001_squashed_0001_0022.sql â€” migrations 0001â€“0022 concatenated verbatim,
+ * catalog-verified identical to the chain) for later schema work. Every file
+ * is idempotent (IF NOT EXISTS / guarded DO blocks / WHERE NOT EXISTS) and
  * registered in the PGlite MIGRATIONS list, so Electron, browser and e2e
- * all converge on the same schema.
+ * all converge on the same schema. Future migrations continue as 0002_*, â€¦
  *
  * These tests enforce the contract so future schema work stays safe:
  *   1. The migration files match the journal; every file is PGlite-registered.
  *   2. The baseline contains every business table and critical column.
  *   3. Hand-maintained performance/partial indexes are present.
- *   4. The cascade/restrict/set-null decisions from migrations 0038–0042
+ *   4. The cascade/restrict/set-null decisions from migrations 0038â€“0042
  *      survive in the baseline, and the Drizzle schema mirrors them.
  *   5. The file stays replayable (statement breakpoints + IF NOT EXISTS
- *      conventions — the runner and PGlite add existence guards at load time).
+ *      conventions â€” the runner and PGlite add existence guards at load time).
  */
 
 const MIGRATIONS_DIR = join(process.cwd(), 'drizzle');
 const files = readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
 const baselineFile = '0000_init.sql';
 const sql = readFileSync(join(MIGRATIONS_DIR, baselineFile), 'utf-8');
+const squashedSql = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
+
+/** Verbatim section of one source migration inside the squashed file. */
+function migrationSection(name: string): string {
+  const start = squashedSql.indexOf(`-- ─── from ${name} (`);
+  if (start < 0) throw new Error(`migration section ${name} not found in squashed file`);
+  const rest = squashedSql.slice(start);
+  const next = rest.indexOf('\n-- ─── from ', 1);
+  return next < 0 ? rest : rest.slice(0, next);
+}
 
 describe('Migration layout: squashed baseline + additive migrations', () => {
   it('the baseline plus additive migrations only', () => {
     expect(files).toEqual([
       baselineFile,
-      '0001_asset_periods.sql',
-      '0002_products_opening_date.sql',
-      '0003_sessions.sql',
-      '0004_doc_version_columns.sql',
-      '0005_document_number_uniques.sql',
-      '0006_audit_session_id.sql',
-      '0007_remove_line_discount_vat.sql',
-      '0008_pos_checkout_repair.sql',
-      '0009_paper_reference.sql',
-      '0010_returns_currency.sql',
-      '0011_stock_adjustment_lines.sql',
-      '0012_idempotency_keys.sql',
-      '0013_purchase_invoice_idempotency.sql',
-      '0014_ai_usage_log.sql',
-      '0015_ai_batch_queue_v2.sql',
-      '0016_ai_batch_post_intent.sql',
-      '0017_numbering_year_reset_and_uniques.sql',
-      '0018_soft_delete_documents.sql',
-      '0019_analytics_views.sql',
-      '0020_analytics_aggregates.sql',
-      '0021_journal_source_link.sql',
-      '0022_party_dimension.sql',
+      '0001_squashed_0001_0022.sql',
     ]);
   });
 
   it('journal mirrors the migration files in order', () => {
     const journal = JSON.parse(readFileSync(join(MIGRATIONS_DIR, 'meta', '_journal.json'), 'utf8'));
     // Keep this in lock-step with the files list above: a journal that lags the
-    // checkout is how 0010–0012 shipped without ever being applied.
+    // checkout is how 0010â€“0012 shipped without ever being applied.
     expect(journal.entries).toHaveLength(files.length);
     files.forEach((f, i) => {
       const tag = f.replace(/\.sql$/, '');
@@ -100,11 +90,11 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
 
   it('stays replay-safe: indexes are IF NOT EXISTS, FK guards come from the runner', () => {
     // baseline convention (mirrored by the original file): bare CREATE TABLE +
-    // bare ADD CONSTRAINT — normalizeIdempotent() adds the guards at load time
+    // bare ADD CONSTRAINT â€” normalizeIdempotent() adds the guards at load time
     // in BOTH electron/migrationRunner.js and pgliteAdapter.ts. The file itself
-    // must therefore carry no hand-inlined DO blocks…
+    // must therefore carry no hand-inlined DO blocksâ€¦
     expect(sql).not.toMatch(/DO \$\$/);
-    // …while every index is already IF NOT EXISTS on disk.
+    // â€¦while every index is already IF NOT EXISTS on disk.
     const all = sql.match(/CREATE (UNIQUE )?INDEX/g) ?? [];
     const guarded = sql.match(/CREATE (UNIQUE )?INDEX IF NOT EXISTS/g) ?? [];
     expect(all.length).toBe(48);
@@ -115,16 +105,16 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
     const pglite = readFileSync(join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'), 'utf8');
     expect(pglite).toMatch(/import schemaInit from '@root\/drizzle\/0000_init\.sql\?raw'/);
     expect(pglite).toMatch(/\{ name: '0000_init', sql: schemaInit \}/);
-    expect(pglite).toMatch(/0001_asset_periods\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0001_asset_periods', sql: schemaAssetPeriods \}/);
-    expect(pglite).toMatch(/0003_sessions\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0003_sessions', sql: schemaSessions \}/);
-    expect(pglite).toMatch(/0004_doc_version_columns\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0004_doc_version_columns', sql: schemaDocVersionColumns \}/);
-    expect(pglite).toMatch(/0005_document_number_uniques\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0005_document_number_uniques', sql: schemaNumberUniques \}/);
-    expect(pglite).toMatch(/0006_audit_session_id\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0006_audit_session_id', sql: schemaAuditSessionId \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 
   it('every drizzle/*.sql file is registered in PGlite (no orphan migration)', () => {
@@ -137,35 +127,35 @@ describe('Migration layout: squashed baseline + additive migrations', () => {
 
   it('both engines register the SAME migration set (Electron is glob-driven, PGlite is not)', () => {
     // electron/migrationRunner.js replays every drizzle/*.sql on disk, so its
-    // set is implicit. pgliteAdapter.ts imports each file EXPLICITLY — the one
+    // set is implicit. pgliteAdapter.ts imports each file EXPLICITLY â€” the one
     // place a new migration can be forgotten. 0012 was: the tables got no
     // idempotency_key, every write naming it failed with 42703, and the user
-    // saw only "خطأ في قاعدة البيانات". Pin the two sets together.
+    // saw only "ط®ط·ط£ ظپظٹ ظ‚ط§ط¹ط¯ط© ط§ظ„ط¨ظٹط§ظ†ط§طھ". Pin the two sets together.
     const pglite = readFileSync(join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'), 'utf8');
     const registered = [...pglite.matchAll(/\{ name: '([0-9]{4}_[a-z0-9_]+)', sql: schema\w+ \}/g)].map((m) => m[1]);
     const onDisk = files.map((f) => f.replace(/\.sql$/, ''));
     expect(registered).toEqual(onDisk);
 
-    // …and every registered migration must be importable, or the bundle breaks.
+    // â€¦and every registered migration must be importable, or the bundle breaks.
     for (const name of registered) {
       expect(pglite).toContain(`@root/drizzle/${name}.sql?raw`);
     }
   });
 
   it('0012 idempotency columns are added by an additive migration, not assumed', () => {
-    const sql12 = readFileSync(join(MIGRATIONS_DIR, '0012_idempotency_keys.sql'), 'utf-8');
+    const sql12 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
     for (const t of ['sales_invoices', 'receipt_vouchers', 'payment_vouchers']) {
       expect(sql12).toMatch(new RegExp(`ALTER TABLE ${t}\\s+ADD COLUMN IF NOT EXISTS idempotency_key varchar\\(200\\)`));
       expect(sql12).toMatch(new RegExp(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${t}_idempotency_key`));
     }
-    // The index is PARTIAL — every ON CONFLICT targeting it must repeat the
+    // The index is PARTIAL â€” every ON CONFLICT targeting it must repeat the
     // predicate, or Postgres raises 42P10.
     expect(sql12).toMatch(/WHERE idempotency_key IS NOT NULL/);
   });
 });
 
 describe('0001_asset_periods: additive, idempotent, scoped', () => {
-  const sql1 = readFileSync(join(MIGRATIONS_DIR, '0001_asset_periods.sql'), 'utf-8');
+  const sql1 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
 
   it('adds the five operational columns to fixed_assets', () => {
     for (const c of ['"location"', '"custodian"', '"serial_number"', '"warranty_expiry"', '"notes"']) {
@@ -205,7 +195,7 @@ describe('0001_asset_periods: additive, idempotent, scoped', () => {
 });
 
 describe('0003_sessions: sessions table (multi-user)', () => {
-  const sql3 = readFileSync(join(MIGRATIONS_DIR, '0003_sessions.sql'), 'utf-8');
+  const sql3 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
 
   it('creates sessions table with token PK + cascade from users', () => {
     expect(sql3).toMatch(/CREATE TABLE IF NOT EXISTS sessions \(/);
@@ -222,13 +212,13 @@ describe('0003_sessions: sessions table (multi-user)', () => {
       join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'),
       'utf8',
     );
-    expect(pglite).toMatch(/0003_sessions\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0003_sessions', sql: schemaSessions \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 });
 
 describe('0004_doc_version_columns: optimistic concurrency', () => {
-  const sql4 = readFileSync(join(MIGRATIONS_DIR, '0004_doc_version_columns.sql'), 'utf-8');
+  const sql4 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
 
   it('adds doc_version to the 13 document tables', () => {
     for (const t of ['sales_invoices', 'sales_invoice_lines', 'quotations', 'quotation_lines', 'sales_returns', 'sales_return_lines', 'purchase_invoices', 'purchase_invoice_lines', 'purchase_orders', 'purchase_order_lines', 'purchase_returns', 'purchase_return_lines', 'journal_entries']) {
@@ -241,13 +231,13 @@ describe('0004_doc_version_columns: optimistic concurrency', () => {
       join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'),
       'utf8',
     );
-    expect(pglite).toMatch(/0004_doc_version_columns\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0004_doc_version_columns', sql: schemaDocVersionColumns \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 });
 
 describe('0005_document_number_uniques: hard-unique document numbers (Phase 3)', () => {
-  const sql5 = readFileSync(join(MIGRATIONS_DIR, '0005_document_number_uniques.sql'), 'utf-8');
+  const sql5 = migrationSection('0005_document_number_uniques.sql');
 
   it('adds UNIQUE (company_id, number) on the 12 document tables', () => {
     const constraints = [
@@ -292,13 +282,13 @@ describe('0005_document_number_uniques: hard-unique document numbers (Phase 3)',
       join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'),
       'utf8',
     );
-    expect(pglite).toMatch(/0005_document_number_uniques\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0005_document_number_uniques', sql: schemaNumberUniques \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 });
 
 describe('0006_audit_session_id: audit_logs.session_id (Phase 5)', () => {
-  const sql6 = readFileSync(join(MIGRATIONS_DIR, '0006_audit_session_id.sql'), 'utf-8');
+  const sql6 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
 
   it('adds audit_logs.session_id uuid column', () => {
     expect(sql6).toMatch(/ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS session_id uuid;/);
@@ -314,13 +304,13 @@ describe('0006_audit_session_id: audit_logs.session_id (Phase 5)', () => {
       join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'),
       'utf8',
     );
-    expect(pglite).toMatch(/0006_audit_session_id\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0006_audit_session_id', sql: schemaAuditSessionId \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 });
 
 describe('0002_products_opening_date: additive and idempotent', () => {
-  const sql2 = readFileSync(join(MIGRATIONS_DIR, '0002_products_opening_date.sql'), 'utf-8');
+  const sql2 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
 
   it('adds opening_date to products, guarded by IF NOT EXISTS', () => {
     expect(sql2).toMatch(
@@ -333,8 +323,8 @@ describe('0002_products_opening_date: additive and idempotent', () => {
       join(process.cwd(), 'src/core/database/adapters/pgliteAdapter.ts'),
       'utf8',
     );
-    expect(pglite).toMatch(/0002_products_opening_date\.sql\?raw/);
-    expect(pglite).toMatch(/\{ name: '0002_products_opening_date', sql: schemaProductsOpeningDate \}/);
+    expect(pglite).toMatch(/0001_squashed_0001_0022\.sql\?raw/);
+    expect(pglite).toMatch(/\{ name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 \}/);
   });
 
   it('Drizzle schema mirrors the column', () => {
@@ -374,7 +364,7 @@ describe('Baseline covers all core business tables', () => {
     'leads', 'opportunities', 'tasks', 'activities',
     // warehouse transfers
     'warehouse_transfers', 'warehouse_transfer_lines',
-    // tax (SQL-only table — intentionally not in the Drizzle schema)
+    // tax (SQL-only table â€” intentionally not in the Drizzle schema)
     'tax_periods',
     // system / audit / ai
     'audit_logs', 'ai_chat_sessions', 'ai_chat_messages',
@@ -445,7 +435,7 @@ describe('Baseline includes critical feature columns', () => {
     ['ai_job_items.claimed_by', /"claimed_by" varchar\(64\)/],
     ['ai_job_items.claim_expires_at', /"claim_expires_at" timestamp with time zone/],
     ['ai_chat_messages.attachments', /"attachments" jsonb DEFAULT '\[\]'::jsonb NOT NULL/],
-    // tax periods (0034 — multi-country VAT)
+    // tax periods (0034 â€” multi-country VAT)
     ['tax_periods.country_code', /"country_code" varchar\(2\) DEFAULT 'YE' NOT NULL/],
     ['tax_periods.period_type', /"period_type" varchar\(20\) DEFAULT 'manual' NOT NULL/],
     ['tax_periods.filed_at', /"filed_at" timestamp with time zone/],
@@ -462,7 +452,7 @@ describe('Baseline includes critical feature columns', () => {
     });
   }
 
-  it('0041 relaxed audit_logs.user_id (nullable — survives on the baseline)', () => {
+  it('0041 relaxed audit_logs.user_id (nullable â€” survives on the baseline)', () => {
     const block = /CREATE TABLE "audit_logs" \(([\s\S]*?)\n\);/.exec(sql)?.[1] ?? '';
     expect(block).toMatch(/"user_id" uuid,\n/);
     expect(block).not.toMatch(/"user_id" uuid NOT NULL/);
@@ -512,11 +502,11 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
     expect(sql).toMatch(/idx_ai_job_items_queued" ON "ai_job_items" \(batch_id, seq\) WHERE/);
   });
 
-  // Phase-23 queue v2 (migration 0015 — additive file, not the baseline):
+  // Phase-23 queue v2 (migration 0015 â€” additive file, not the baseline):
   // draft status + completeness columns + materialized dependency edges.
   // Phase-24 (migration 0016): persisted posting intent on the batch row.
   it('0017 adds year-aware numbering + config OCC + the four missed code uniques (no dedupe deletes)', () => {
-    const m0017 = readFileSync(join(MIGRATIONS_DIR, '0017_numbering_year_reset_and_uniques.sql'), 'utf-8');
+    const m0017 = migrationSection('0017_numbering_year_reset_and_uniques.sql');
     expect(m0017).toMatch(/ADD COLUMN IF NOT EXISTS period_year integer/);
     expect(m0017).toMatch(/ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 1/);
     expect(m0017).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS uq_products_company_code/);
@@ -528,13 +518,13 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
   });
 
   it('0016 adds ai_job_batches.post_requested (nullable, fail-closed)', () => {
-    const m0016 = readFileSync(join(MIGRATIONS_DIR, '0016_ai_batch_post_intent.sql'), 'utf-8');
+    const m0016 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
     expect(m0016).toMatch(/ADD COLUMN IF NOT EXISTS post_requested boolean/);
     expect(m0016).not.toMatch(/post_requested boolean NOT NULL/);
   });
 
   it('0018 adds soft-delete columns + reason CHECKs + partial indexes to the 8 document tables', () => {
-    const m0018 = readFileSync(join(MIGRATIONS_DIR, '0018_soft_delete_documents.sql'), 'utf-8');
+    const m0018 = migrationSection('0018_soft_delete_documents.sql');
     for (const t of ['transactions', 'receipt_vouchers', 'payment_vouchers', 'sales_invoices', 'purchase_invoices', 'sales_returns', 'purchase_returns', 'work_orders']) {
       expect(m0018).toMatch(new RegExp(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS deleted_at timestamp with time zone`));
       expect(m0018).toMatch(new RegExp(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS deleted_by uuid`));
@@ -547,7 +537,7 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
   });
 
   it('0015 adds draft status, expected_count, request_hash, sealed_at', () => {
-    const m0015 = readFileSync(join(MIGRATIONS_DIR, '0015_ai_batch_queue_v2.sql'), 'utf-8');
+    const m0015 = readFileSync(join(MIGRATIONS_DIR, '0001_squashed_0001_0022.sql'), 'utf-8');
     expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS expected_count integer/);
     expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS request_hash varchar\(64\)/);
     expect(m0015).toMatch(/ADD COLUMN IF NOT EXISTS sealed_at timestamp with time zone/);
@@ -574,7 +564,7 @@ describe('Baseline includes hand-maintained performance/partial indexes', () => 
   });
 });
 
-describe('FK integrity spot-checks (baseline + the 0038–0042 hardening)', () => {
+describe('FK integrity spot-checks (baseline + the 0038â€“0042 hardening)', () => {
   it('invoice lines cascade from their invoices', () => {
     expect(sql).toMatch(
       /ALTER TABLE "sales_invoice_lines" ADD CONSTRAINT "sales_invoice_lines_invoice_id_sales_invoices_id_fk" FOREIGN KEY \("invoice_id"\) REFERENCES "public"\."sales_invoices"\("id"\) ON DELETE cascade ON UPDATE no action/
@@ -672,7 +662,7 @@ describe('Drizzle schema mirrors the key FK decisions (no SQL drift)', () => {
 });
 
 describe('0019 analytics detail views (Phase 1)', () => {
-  const m0019 = readFileSync(join(MIGRATIONS_DIR, '0019_analytics_views.sql'), 'utf-8');
+  const m0019 = migrationSection('0019_analytics_views.sql');
 
   it('creates every core detail view with CREATE OR REPLACE (idempotent)', () => {
     for (const v of [
@@ -707,7 +697,7 @@ describe('0019 analytics detail views (Phase 1)', () => {
     }
   });
 
-  it('taxPeriods Drizzle definition mirrors the 0000 baseline (closes Phase-0 §7 drift)', () => {
+  it('taxPeriods Drizzle definition mirrors the 0000 baseline (closes Phase-0 آ§7 drift)', () => {
     const tax = readFileSync(join(process.cwd(), 'src/core/database/schema/tax.ts'), 'utf8');
     expect(tax).toMatch(/pgTable\('tax_periods'/);
     expect(tax).toMatch(/countryCode: varchar\('country_code', \{ length: 2 \}\)/);
@@ -717,7 +707,7 @@ describe('0019 analytics detail views (Phase 1)', () => {
 });
 
 describe('0020 analytics aggregates + saved queries (Phase 2)', () => {
-  const m0020 = readFileSync(join(MIGRATIONS_DIR, '0020_analytics_aggregates.sql'), 'utf-8');
+  const m0020 = migrationSection('0020_analytics_aggregates.sql');
 
   it('creates every aggregate view idempotently', () => {
     for (const v of [
@@ -753,7 +743,7 @@ describe('0020 analytics aggregates + saved queries (Phase 2)', () => {
 });
 
 describe('0021 journal source link (Phase 5)', () => {
-  const m0021 = readFileSync(join(MIGRATIONS_DIR, '0021_journal_source_link.sql'), 'utf-8');
+  const m0021 = migrationSection('0021_journal_source_link.sql');
 
   it('adds typed source columns + index and backfills all six document kinds idempotently', () => {
     expect(m0021).toMatch(/ADD COLUMN IF NOT EXISTS source_type varchar\(40\)/);
@@ -779,7 +769,7 @@ describe('0021 journal source link (Phase 5)', () => {
 });
 
 describe('0022 party dimension (customer/supplier/employee)', () => {
-  const m0022 = readFileSync(join(MIGRATIONS_DIR, '0022_party_dimension.sql'), 'utf-8');
+  const m0022 = migrationSection('0022_party_dimension.sql');
 
   it('adds party pair columns + pair checks + party indexes idempotently', () => {
     expect(m0022).toMatch(/journal_entries ADD COLUMN IF NOT EXISTS party_type varchar\(20\)/);

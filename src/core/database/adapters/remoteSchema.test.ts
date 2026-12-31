@@ -68,16 +68,16 @@ describe('getBundledMigrations / splitMigrationStatements', () => {
     expect(parts).toHaveLength(4);
     expect(parts[1]).toContain('END $$');
   });
-  it('every bundled marker-less migration splits into single statements', () => {
-    // 0004/0007/0012 carry many statements; 0016 is legitimately ONE.
-    for (const [name, min] of [['0004_doc_version_columns', 20], ['0007_remove_line_discount_vat', 2], ['0012_idempotency_keys', 2], ['0016_ai_batch_post_intent', 1]] as const) {
-      const sql = readFileSync(join(process.cwd(), 'drizzle', `${name}.sql`), 'utf8');
-      const parts = splitMigrationStatements(sql);
-      expect(parts.length, name).toBeGreaterThanOrEqual(min);
-      for (const p of parts) {
-        // No part may itself contain a second top-level terminator.
-        expect(splitMigrationStatements(p), `${name} part`).toHaveLength(1);
-      }
+  it('every statement of the squashed migration splits into a single statement', () => {
+    // Post-squash (2026-12-31): 0001–0022 live in one file, re-emitted with a
+    // breakpoint after EACH statement — including formerly marker-less files
+    // (0004 doc_version had 20+, 0016 legitimately ONE). Every chunk must be
+    // exactly one prepared-statement-safe command.
+    const sql = readFileSync(join(process.cwd(), 'drizzle', '0001_squashed_0001_0022.sql'), 'utf8');
+    const parts = splitMigrationStatements(sql);
+    expect(parts.length).toBeGreaterThanOrEqual(400);
+    for (const p of parts) {
+      expect(splitMigrationStatements(p), 'squashed part').toHaveLength(1);
     }
   });
 });

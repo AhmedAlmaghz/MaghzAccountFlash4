@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+﻿import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { PGlite } from '@electric-sql/pglite';
@@ -6,11 +6,11 @@ import * as core from './batchQueueCore.js';
 import { truncateScalarsForPersist as rendererTruncate } from '../../src/modules/ai/engine/batchQueue.ts';
 
 /**
- * Phase-23 queue core — REAL database integration (PGlite runs actual
+ * Phase-23 queue core â€” REAL database integration (PGlite runs actual
  * PostgreSQL WASM, so the exact SQL shipped in api/_lib/batchQueueCore.js
- * executes here — the same code path both transports use in production).
- * Schema = 0000_init baseline + 0015 (the core's required surface).
- * FK parent rows (company/user) are created with dummy UUIDs disabled →
+ * executes here â€” the same code path both transports use in production).
+ * Schema = 0000_init baseline + squashed 0001–0022 (the core's required surface).
+ * FK parent rows (company/user) are created with dummy UUIDs disabled â†’
  * we insert minimal parents instead.
  */
 
@@ -27,7 +27,7 @@ function item(i, extra = {}) {
     args: { customerId: `cust-${i}`, amount: i * 10 },
     after_seq: null,
     idempotency_key: `k-${i}`,
-    label: `عنصر ${i}`,
+    label: `ط¹ظ†طµط± ${i}`,
     ref: null,
     ...extra,
   };
@@ -37,16 +37,17 @@ beforeAll(async () => {
   db = new PGlite();
   const root = process.cwd();
   const base = readFileSync(join(root, 'drizzle/0000_init.sql'), 'utf8');
-  const m0015 = readFileSync(join(root, 'drizzle/0015_ai_batch_queue_v2.sql'), 'utf8');
-  const m0016 = readFileSync(join(root, 'drizzle/0016_ai_batch_post_intent.sql'), 'utf8');
+  // Post-squash: old 0015+0016 live inside the single consolidated file —
+  // apply it ONCE (a second raw pass re-creates 0019 views over their
+  // 0021/0022 shapes and fails "cannot drop columns from view").
+  const squashed = readFileSync(join(root, 'drizzle/0001_squashed_0001_0022.sql'), 'utf8');
   // Baseline uses statement-breakpoint markers (drizzle runner syntax);
-  // strip them and run in one exec — the baseline is idempotent by design.
+  // strip them and run in one exec â€” the baseline is idempotent by design.
   const clean = (s) => s.replace(/--> statement-breakpoint/g, ';');
   await db.exec(clean(base));
-  await db.exec(clean(m0015));
-  await db.exec(clean(m0016));
+  await db.exec(clean(squashed));
   await db.query(
-    `INSERT INTO companies (id, name) VALUES ($1, 'شركة الاختبار') ON CONFLICT (id) DO NOTHING`,
+    `INSERT INTO companies (id, name) VALUES ($1, 'ط´ط±ظƒط© ط§ظ„ط§ط®طھط¨ط§ط±') ON CONFLICT (id) DO NOTHING`,
     [COMPANY],
   );
   await db.query(
@@ -73,7 +74,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
   it('creates 600 items in ONE batch (no 500 cap, chunked inserts)', async () => {
     const items = Array.from({ length: 600 }, (_, i) => item(i));
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'كبير', kind: 'sales_invoice',
+      companyId: COMPANY, userId: USER, title: 'ظƒط¨ظٹط±', kind: 'sales_invoice',
       items,
     });
     expect(res.total).toBe(600);
@@ -85,13 +86,13 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('dedupes intra-payload keys and reports post-dedupe total', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'مكرر',
+      companyId: COMPANY, userId: USER, title: 'ظ…ظƒط±ط±',
       items: [item(1, { idempotency_key: 'dup' }), item(2, { idempotency_key: 'dup' }), item(3)],
     });
     expect(res.total).toBe(2);
   });
 
-  it('plan→append→commit lifecycle with cross-append ref edges', async () => {
+  it('planâ†’appendâ†’commit lifecycle with cross-append ref edges', async () => {
     const plan = await core.createBatch(exec, {
       companyId: COMPANY, userId: USER, title: 'مسودة', status: 'draft', expectedCount: 3,
       items: [],
@@ -162,7 +163,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('append to a sealed (non-draft) batch is refused', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'مختوم', items: [item(20)],
+      companyId: COMPANY, userId: USER, title: 'ظ…ط®طھظˆظ…', items: [item(20)],
     });
     await expect(core.appendBatchItems(exec, {
       companyId: COMPANY, userId: USER, batchId: res.batchId, items: [item(21)],
@@ -171,7 +172,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('MULTI-producer ref deps gate the claim until ALL producers done', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'متعدد المنتجين',
+      companyId: COMPANY, userId: USER, title: 'ظ…طھط¹ط¯ط¯ ط§ظ„ظ…ظ†طھط¬ظٹظ†',
       items: [
         item(30, { idempotency_key: 'm1', ref: 'a' }),
         item(31, { idempotency_key: 'm2', ref: 'b' }),
@@ -200,7 +201,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('permanent failure cascades skips over the edge table', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'شلال',
+      companyId: COMPANY, userId: USER, title: 'ط´ظ„ط§ظ„',
       items: [
         item(40, { idempotency_key: 'f1', ref: 'root' }),
         item(41, { idempotency_key: 'f2', depends_on: { refs: ['root'] } }),
@@ -222,7 +223,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('cross-user isolation: another user cannot see or claim the batch', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'معزول', items: [item(50)],
+      companyId: COMPANY, userId: USER, title: 'ظ…ط¹ط²ظˆظ„', items: [item(50)],
     });
     await expect(core.getBatch(exec, {
       companyId: COMPANY, userId: USER2, batchId: res.batchId,
@@ -235,7 +236,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('findDoneTwin matches only same request_hash + done items', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'توأم', requestHash: 'u:abc',
+      companyId: COMPANY, userId: USER, title: 'طھظˆط£ظ…', requestHash: 'u:abc',
       items: [item(60, { idempotency_key: 'twin-key' })],
     });
     const claimed = await core.claimBatch(exec, {
@@ -246,7 +247,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
       resultRef: null, resultData: { id: 'z' },
     });
     const other = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'آخر', requestHash: 'u:abc', items: [item(61)],
+      companyId: COMPANY, userId: USER, title: 'ط¢ط®ط±', requestHash: 'u:abc', items: [item(61)],
     });
     const hit = await core.findDoneTwin(exec, {
       companyId: COMPANY, requestHash: 'u:abc', idempotencyKey: 'twin-key', excludeBatchId: other.batchId,
@@ -260,12 +261,12 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('Phase-24: postRequested persists explicitly and reads back fail-closed', async () => {
     const withIntent = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'بنية ترحيل', postRequested: true, items: [item(80)],
+      companyId: COMPANY, userId: USER, title: 'ط¨ظ†ظٹط© طھط±ط­ظٹظ„', postRequested: true, items: [item(80)],
     });
     const d1 = await core.getBatch(exec, { companyId: COMPANY, userId: USER, batchId: withIntent.batchId });
     expect(d1.postRequested).toBe(true);
     const without = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'بدون نية', items: [item(81)],
+      companyId: COMPANY, userId: USER, title: 'ط¨ط¯ظˆظ† ظ†ظٹط©', items: [item(81)],
     });
     const d2 = await core.getBatch(exec, { companyId: COMPANY, userId: USER, batchId: without.batchId });
     expect(d2.postRequested).toBe(false);
@@ -275,7 +276,7 @@ describe('batchQueueCore (real PG via PGlite)', () => {
 
   it('retryFailed requeues and revives the doomed chain', async () => {
     const res = await core.createBatch(exec, {
-      companyId: COMPANY, userId: USER, title: 'إحياء',
+      companyId: COMPANY, userId: USER, title: 'ط¥ط­ظٹط§ط،',
       items: [
         item(70, { idempotency_key: 'r1', ref: 'root' }),
         item(71, { idempotency_key: 'r2', depends_on: { refs: ['root'] } }),
@@ -308,7 +309,7 @@ describe('truncateScalarsForPersist parity with the renderer copy', () => {
       { id: 'abc' },
       { invoiceId: 'x'.repeat(3000), total: 42 },
       { id: 'i'.repeat(5000), a: 1, b: 's'.repeat(3000), c: true },
-      { n: 1.5, s: 'نص عربي طويل '.repeat(50), flag: false },
+      { n: 1.5, s: 'ظ†طµ ط¹ط±ط¨ظٹ ط·ظˆظٹظ„ '.repeat(50), flag: false },
     ];
     for (const c of corpus) {
       expect(core.truncateScalarsForPersist(c)).toEqual(rendererTruncate(c));
