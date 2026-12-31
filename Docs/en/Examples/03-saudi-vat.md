@@ -6,7 +6,7 @@ slug: "en/Examples/03-saudi-vat"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "1.23.2"
+version: "1.23.3"
 author: "Ahmed Almaghz"
 ---
 
