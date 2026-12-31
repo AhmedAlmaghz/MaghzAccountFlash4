@@ -5,7 +5,7 @@ slug: "ar/07-inventory/index"
 group: "المخازن"
 language: "ar"
 created: 2026-09-12
-version: "1.23.1"
+version: "1.23.2"
 author: "Ahmed Almaghz"
 ---
 # المخازن — دليل الاستخدام
