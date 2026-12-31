@@ -110,78 +110,21 @@ function dbFailure(err: unknown): { success: false; error: string; errorCode?: s
 
 // ─── Migration support ────────────────────────────────────────────────────────
 // Vite exposes the raw SQL from the drizzle folder via ?raw imports.
-// Pre-production squash: a SINGLE consolidated baseline — the exact schema the
-// full 0000–0042 migration chain produced (PostgreSQL catalog diff-verified).
-// Replay safety on existing browser databases is provided by
-// normalizeIdempotent() below — mirroring electron/migrationRunner.js.
+// Squashed chain (2026-12-31): TWO files only — the 0000 baseline plus
+// 0001_squashed_0001_0022.sql, which concatenates migrations 0001-0022
+// verbatim (statements unchanged, breakpoint-terminated individually) and
+// was catalog-verified identical to the full chain (74 tables, 66 views).
+// Replay safety on existing databases is provided by
+// normalizeIdempotent() — mirroring electron/migrationRunner.js — and the
+// squashed file is recorded under its own name on first replay.
+// Future migrations continue as 0002_*, 0003_*, ... after the squashed file.
 
 import schemaInit from '@root/drizzle/0000_init.sql?raw';
-import schemaAssetPeriods from '@root/drizzle/0001_asset_periods.sql?raw';
-import schemaProductsOpeningDate from '@root/drizzle/0002_products_opening_date.sql?raw';
-import schemaSessions from '@root/drizzle/0003_sessions.sql?raw';
-import schemaDocVersionColumns from '@root/drizzle/0004_doc_version_columns.sql?raw';
-import schemaNumberUniques from '@root/drizzle/0005_document_number_uniques.sql?raw';
-import schemaAuditSessionId from '@root/drizzle/0006_audit_session_id.sql?raw';
-import schemaRemoveLineDiscountVat from '@root/drizzle/0007_remove_line_discount_vat.sql?raw';
-import schemaPosCheckoutRepair from '@root/drizzle/0008_pos_checkout_repair.sql?raw';
-import schemaPaperReference from '@root/drizzle/0009_paper_reference.sql?raw';
-import schemaReturnsCurrency from '@root/drizzle/0010_returns_currency.sql?raw';
-import schemaStockAdjustmentLines from '@root/drizzle/0011_stock_adjustment_lines.sql?raw';
-import schemaIdempotencyKeys from '@root/drizzle/0012_idempotency_keys.sql?raw';
-import schemaPurchaseInvoiceIdempotency from '@root/drizzle/0013_purchase_invoice_idempotency.sql?raw';
-import schemaAiUsageLog from '@root/drizzle/0014_ai_usage_log.sql?raw';
-import schemaAiBatchQueueV2 from '@root/drizzle/0015_ai_batch_queue_v2.sql?raw';
-import schemaAiBatchPostIntent from '@root/drizzle/0016_ai_batch_post_intent.sql?raw';
-import schemaNumberingYearReset from '@root/drizzle/0017_numbering_year_reset_and_uniques.sql?raw';
-import schemaSoftDeleteDocuments from '@root/drizzle/0018_soft_delete_documents.sql?raw';
-import schemaAnalyticsViews from '@root/drizzle/0019_analytics_views.sql?raw';
-import schemaAnalyticsAggregates from '@root/drizzle/0020_analytics_aggregates.sql?raw';
-import schemaJournalSourceLink from '@root/drizzle/0021_journal_source_link.sql?raw';
-import schemaPartyDimension from '@root/drizzle/0022_party_dimension.sql?raw';
+import schemaSquashed0001To0022 from '@root/drizzle/0001_squashed_0001_0022.sql?raw';
 
 const MIGRATIONS: { name: string; sql: string }[] = [
   { name: '0000_init', sql: schemaInit },
-  { name: '0001_asset_periods', sql: schemaAssetPeriods },
-  { name: '0002_products_opening_date', sql: schemaProductsOpeningDate },
-  { name: '0003_sessions', sql: schemaSessions },
-  { name: '0004_doc_version_columns', sql: schemaDocVersionColumns },
-  { name: '0005_document_number_uniques', sql: schemaNumberUniques },
-  { name: '0006_audit_session_id', sql: schemaAuditSessionId },
-  { name: '0007_remove_line_discount_vat', sql: schemaRemoveLineDiscountVat },
-  // Idempotent repair for long-lived PGlite databases: POS checkout columns
-  // introduced after the original 0000 snapshot (42703 → generic DB error).
-  { name: '0008_pos_checkout_repair', sql: schemaPosCheckoutRepair },
-  { name: '0009_paper_reference', sql: schemaPaperReference },
-  { name: '0010_returns_currency', sql: schemaReturnsCurrency },
-  { name: '0011_stock_adjustment_lines', sql: schemaStockAdjustmentLines },
-  // 0012 adds sales_invoices/receipt_vouchers/payment_vouchers.idempotency_key.
-  // Missing it made every write that names the column fail with 42703 — which
-  // the renderer reported as the generic "خطأ في قاعدة البيانات".
-  { name: '0012_idempotency_keys', sql: schemaIdempotencyKeys },
-  // 0013 adds purchase_invoices.idempotency_key (Phase-1 parity with 0012).
-  { name: '0013_purchase_invoice_idempotency', sql: schemaPurchaseInvoiceIdempotency },
-  // 0014 adds ai_usage_log (Phase-3 durable token/cost ledger).
-  { name: '0014_ai_usage_log', sql: schemaAiUsageLog },
-  // 0015 adds the batch-queue v2 surface: draft status, expected_count,
-  // request_hash, sealed_at, ai_job_item_deps (Phase-23 single-batch core).
-  { name: '0015_ai_batch_queue_v2', sql: schemaAiBatchQueueV2 },
-  // 0016 adds ai_job_batches.post_requested (Phase-24 no-posting-by-default).
-  { name: '0016_ai_batch_post_intent', sql: schemaAiBatchPostIntent },
-  // 0017: year-aware numbering (period_year + config OCC version) and the
-  // four code uniques 0005 missed (products/employees/adjustments/transfers).
-  { name: '0017_numbering_year_reset_and_uniques', sql: schemaNumberingYearReset },
-  // 0018: soft-delete columns (deleted_at/by/reason) on the 8 document tables.
-  { name: '0018_soft_delete_documents', sql: schemaSoftDeleteDocuments },
-  // 0019: analytics detail views (v_*) + supporting indexes — read contract
-  // for reports explorer + AI analytics tools (see docs_dev audit §8).
-  { name: '0019_analytics_views', sql: schemaAnalyticsViews },
-  // 0020: analytics aggregates/ledgers/aging/VAT + saved_analytics_queries table.
-  { name: '0020_analytics_aggregates', sql: schemaAnalyticsAggregates },
-  // 0021: typed journal -> source-document link + backfill + source-first views.
-  { name: '0021_journal_source_link', sql: schemaJournalSourceLink },
-  // 0022: party dimension (customer/supplier/employee) on journal lines and
-  // payment/receipt vouchers + backfill from the 0021 source link.
-  { name: '0022_party_dimension', sql: schemaPartyDimension },
+  { name: '0001_squashed_0001_0022', sql: schemaSquashed0001To0022 },
 ];
 
 /**
