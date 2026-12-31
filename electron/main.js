@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { config } from 'dotenv';
-import { registerAuthHandlers, registerDatabaseHandlers, registerOnboardingHandlers } from './dbHandler.js';
+import { registerAuthHandlers, registerDatabaseHandlers, registerOnboardingHandlers, getStartupDbConfig } from './dbHandler.js';
 import { registerAiHandlers } from './aiHandler.js';
 import { registerGoogleDriveHandlers } from './googleDrive.js';
 import { runDrizzleMigrations } from './migrationRunner.js';
@@ -210,8 +210,12 @@ app.whenReady().then(async () => {
   // Migrations heal in the background; the renderer (PGlite-first) works meanwhile.
   createWindow();
 
-  // Run Drizzle migrations on PostgreSQL (single source of truth for schema)
-  runDrizzleMigrations()
+  // Run Drizzle migrations on PostgreSQL (single source of truth for schema).
+  // Pass the ACTIVE pool config when a server is configured (vault/env):
+  // packaged builds have no DB_HOST env, so the bare call used to skip the
+  // sync entirely and pending migrations (e.g. 0022 party_type/party_id)
+  // only landed via drift-heal after a posting had already failed.
+  runDrizzleMigrations(getStartupDbConfig() ?? undefined)
     .then(() => console.log('[App] PostgreSQL (Drizzle) ready.'))
     .catch((err) => {
       console.error('[App] PostgreSQL migration failed:', err.message);

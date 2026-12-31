@@ -1129,18 +1129,33 @@ async function execQuery(target, sql, params) {
  * Neon, or any future target — closing the "works on my machine" gap forever.
  */
 let schemaHealPromise = null;
+let schemaHealKey = '';
 function healSchemaDriftOnce() {
-  if (!schemaHealPromise) {
+  // Cache per connection identity: a SUCCESSFUL heal only proves THAT
+  // database is migrated. Switching connections mid-session (saved
+  // DATABASE_URL vault) must re-run the sync against the new target —
+  // otherwise a stale resolved promise skips healing and the retry fails
+  // again with the same 42703 (e.g. missing party_type after 0022).
+  const cfg = activeDbConfig || {};
+  const key = `${cfg.host || ''}|${cfg.port || ''}|${cfg.database || ''}|${cfg.user || ''}`;
+  if (!schemaHealPromise || schemaHealKey !== key) {
+    schemaHealKey = key;
     console.warn('[DB] Schema drift detected (42703/42P01) — running self-healing schema sync...');
     schemaHealPromise = import('./migrationRunner.js')
       .then((m) => m.runDrizzleMigrations(activeDbConfig ? { ...activeDbConfig } : undefined))
       .then(() => {
         console.log('[DB] Schema self-heal completed. Retrying operation.');
+        // Clear on settle: the cache is only a single-flight guard. Keeping a
+        // resolved promise forever would skip healing for later drift (new
+        // connection target or a still-missing column) in this session.
+        schemaHealPromise = null;
+        schemaHealKey = '';
       })
       .catch((e) => {
         console.error('[DB] Schema self-heal failed:', e.message);
         // Allow a later retry on the next drifting call.
         schemaHealPromise = null;
+        schemaHealKey = '';
         throw e;
       });
   }
@@ -1209,6 +1224,18 @@ function serverConfigured() {
 /** 'vault' | 'env' | 'none' — metadata only, safe to cross IPC. */
 function poolConfigSource() {
   return activePoolSource;
+}
+
+/**
+ * Startup schema-sync target: the live pool config when a server database
+ * is actually configured (saved vault connection or .env.local), else null
+ * (pure PGlite-local installs sync in the renderer at boot). main.js passes
+ * this to runDrizzleMigrations() at launch so pending migrations (e.g.
+ * 0022_party_dimension) apply on FIRST OPEN instead of waiting for a
+ * drift-triggered heal after a posting already failed.
+ */
+export function getStartupDbConfig() {
+  return serverConfigured() && activeDbConfig ? { ...activeDbConfig } : null;
 }
 
 /**
