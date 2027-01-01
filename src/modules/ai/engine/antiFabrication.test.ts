@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, evaluateFinalTextGuards, evaluateJevClaimScores } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, claimsDataFigures, dataClaimGrounded, extractClaimedEntities, evaluateFinalTextGuards, evaluateJevClaimScores } from './claims';
+import type { LlmMessage } from '../types';
 
 /**
  * P1-4 regression: DOC_NUMBER_RE only knew INV/PINV/QTN/RV/PV/JE/SRT/PRT —
@@ -171,6 +172,61 @@ describe('evaluateFinalTextGuards (Phase-6 pure decision)', () => {
   it('imitation blocks correct only with zero writes', () => {
     expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true }).action).toBe('correct');
     expect(evaluateFinalTextGuards({ ...base, raw: 'حسناً', hasImitationBlocks: true, successfulWritesThisSend: 1 }).action).toBe('pass');
+  });
+});
+
+describe('data-figure guard (2027-01-01 audit)', () => {
+  const tableReply = '| الشهر | الكمية |\n| --- | --- |\n| ديسمبر | 0 |\n| أكتوبر | 627 |\nالإجمالي 627 حبة بقيمة 940500 ر.ي';
+  const toolHistory = (payload: string): LlmMessage[] => [{ role: 'tool', content: payload }];
+
+  it('detects presented data: numeric tables, currency figures, zero claims', () => {
+    expect(claimsDataFigures(tableReply)).toBe(true);
+    expect(claimsDataFigures('بلغت المبيعات 1,234,500 ر.ي بعدد 42 فاتورة')).toBe(true);
+    expect(claimsDataFigures('لا توجد مبيعات مسجلة في ديسمبر')).toBe(true);
+    expect(claimsDataFigures('سأتحقق من مبيعات ديسمبر الآن')).toBe(false);
+    expect(claimsDataFigures('شكراً لك، هل تريد تفصيلاً آخر؟')).toBe(false);
+  });
+
+  it('grounds figures against recent successful tool evidence (dialect-insensitive)', () => {
+    expect(dataClaimGrounded(toolHistory('{"rows":[{"qty_base":627,"revenue_txn":940500}]}'), tableReply)).toBe(true);
+    // Arabic-Indic digits + thousands separators in the reply still match.
+    expect(dataClaimGrounded(toolHistory('qty 627 revenue 940500'), 'الكمية ٦٢٧ والإيراد 940,500 ر.ي')).toBe(true);
+    expect(dataClaimGrounded(toolHistory('qty 627'), 'الكمية 999 والإيراد 123456 ر.ي')).toBe(false);
+    expect(dataClaimGrounded([], tableReply)).toBe(false);
+    // A failed tool result is never evidence.
+    expect(dataClaimGrounded([{ role: 'tool', content: 'خطأ: qty 627' }], tableReply)).toBe(false);
+  });
+
+  it('corrects ungrounded figures with zero reads this send', () => {
+    const v = evaluateFinalTextGuards({
+      raw: tableReply,
+      successfulWritesThisSend: 0,
+      failedTaskNames: [],
+      claimMatchesExecutedWrite: false,
+      hasImitationBlocks: false,
+      successfulReadsThisSend: 0,
+      dataClaimGrounded: false,
+    });
+    expect(v.action).toBe('correct');
+    expect(v.action === 'correct' && v.extraContext).toContain('DATA GUARD');
+  });
+
+  it('passes when reads ran this send, figures are grounded, or fields unwired', () => {
+    const base = {
+      raw: tableReply,
+      successfulWritesThisSend: 0,
+      failedTaskNames: [] as string[],
+      claimMatchesExecutedWrite: false,
+      hasImitationBlocks: false,
+    };
+    expect(evaluateFinalTextGuards({ ...base, successfulReadsThisSend: 1, dataClaimGrounded: false }).action).toBe('pass');
+    expect(evaluateFinalTextGuards({ ...base, successfulReadsThisSend: 0, dataClaimGrounded: true }).action).toBe('pass');
+    // Legacy callers (fields absent) keep long-standing behavior.
+    expect(evaluateFinalTextGuards(base).action).toBe('pass');
+    // Non-data replies never trip it.
+    expect(evaluateFinalTextGuards({
+      ...base, raw: 'سأتحقق من ذلك الآن، لحظة من فضلك', successfulReadsThisSend: 0, dataClaimGrounded: false,
+    }).action).toBe('pass');
   });
 });
 

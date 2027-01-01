@@ -232,7 +232,20 @@ export async function executeToolCall(
   // Single hygiene choke-point: Arabic digits, thousands separators and
   // free-form dates ("12-8", "15 أغسطس 2026") are normalized before any
   // tool sees them — present and future tools inherit this for free.
-  const { args: cleanArgs } = sanitizeToolArgs(effectiveArgs);
+  const { args: sanitizedArgs } = sanitizeToolArgs(effectiveArgs);
+  // Tool-declared dialect normalization (types.ts normalizeArgs) runs AFTER
+  // generic sanitization and BEFORE the schema gate / cache keying, so a
+  // guessed-but-equivalent shape (`viewName`, nested `spec`) validates and
+  // executes instead of burning a correction round-trip. Runs on the
+  // sanitized copy — never mutates the model's original arguments.
+  let cleanArgs = sanitizedArgs;
+  if (tool.normalizeArgs) {
+    try {
+      cleanArgs = tool.normalizeArgs({ ...sanitizedArgs });
+    } catch {
+      cleanArgs = sanitizedArgs;
+    }
+  }
 
   // POST GATE (2026-12-10): posting requires an explicit user request.
   // ctx.postRequested is stamped by the engine from the originating text

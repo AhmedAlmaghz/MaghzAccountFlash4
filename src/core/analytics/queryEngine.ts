@@ -195,7 +195,7 @@ export function buildAnalyticsQueries(
     if (groupBy.length > 0) groupSql = ` GROUP BY ${groupBy.map(q).join(', ')}`;
   } else {
     const cols = spec.columns ?? [];
-    if (cols.length === 0) throw new AnalyticsQueryError('NO_COLUMNS', 'اختر عموداً واحداً على الأقل للعرض');
+    if (cols.length === 0) throw new AnalyticsQueryError('NO_COLUMNS', 'اختر عموداً واحداً على الأقل للعرض: مرّر columns للعرض المباشر، أو groupBy+measures للتجميع (من المرة الأولى — بحثٌ بلا أعمدة نتيجته فارغة حتماً)');
     for (const c of cols) assertColumn(c, whitelist, entry.name);
     selectList = cols.map(q).join(', ');
     outputColumns = [...cols];

@@ -316,6 +316,16 @@ export interface ToolDefinition {
    * before execution of write tools.
    */
   summarizeArgs?: (args: Record<string, unknown>, ctx?: ToolContext) => string | Promise<string>;
+  /**
+   * Optional pre-validation dialect normalization. Live-session audit
+   * (2027-01-01): models guess plausible-but-wrong arg shapes (`viewName`
+   * for `view`, a nested `spec:{...}` wrapper, `field/operator` filter
+   * keys) and each guess burned a full round-trip before the mandatory
+   * field was rejected. A tool MAY declare this hook to fold common
+   * dialects into its declared schema BEFORE the schema gate runs;
+   * unknown leftovers still fail validation exactly as before.
+   */
+  normalizeArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
   /** Executes the tool against module APIs. companyId/userId injected via ctx. */
   execute: (args: Record<string, unknown>, ctx: ToolContext, signal?: AbortSignal) => Promise<unknown>;
 }
