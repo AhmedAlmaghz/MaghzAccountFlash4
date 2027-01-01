@@ -6,7 +6,7 @@ slug: "ar/05-users-roles/index"
 group: "المستخدمون والأدوار"
 language: "ar"
 created: 2026-09-12
-version: "1.23.3"
+version: "1.23.4"
 author: "Ahmed Almaghz"
 ---
 
