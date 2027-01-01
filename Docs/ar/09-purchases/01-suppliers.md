@@ -6,7 +6,7 @@ slug: "ar/09-purchases/01-suppliers"
 group: "المشتريات"
 language: "ar"
 created: 2026-09-12
-version: "1.23.6"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 

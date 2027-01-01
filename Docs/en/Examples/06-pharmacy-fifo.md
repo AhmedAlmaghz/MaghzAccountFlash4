@@ -6,7 +6,7 @@ slug: "en/Examples/06-pharmacy-fifo"
 group: "Solved Training Examples"
 language: "en"
 created: 2026-09-21
-version: "1.23.6"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 

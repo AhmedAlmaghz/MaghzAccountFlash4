@@ -6,7 +6,7 @@ slug: "en/11-manufacturing/index"
 group: "Manufacturing"
 language: "en"
 created: 2026-09-12
-version: "1.23.6"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 

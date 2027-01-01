@@ -6,7 +6,7 @@ slug: "en/10-pos/index"
 group: "Point of Sale (POS)"
 language: "en"
 created: 2026-09-12
-version: "1.23.6"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 
