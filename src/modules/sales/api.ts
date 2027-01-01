@@ -1088,7 +1088,10 @@ export const salesApi = {
       let inv: Record<string, unknown>;
       if (isElectronPg()) {
         const r = await invokeSalesRpc('getInvoiceForPostingSnapshot', { id });
-        if (!r.success || !r.rows?.[0]) {
+        if (!r.success) {
+          return { success: false, error: r.error || 'Invoice not found or not in draft status' };
+        }
+        if (!r.rows?.[0]) {
           return { success: false, error: 'Invoice not found or not in draft status' };
         }
         inv = r.rows[0] as Record<string, unknown>;
@@ -2137,7 +2140,13 @@ export const salesApi = {
       let ret: Record<string, unknown>;
       if (isElectronPg()) {
         const r = await invokeSalesRpc('getReturnForPostingSnapshot', { id });
-        if (!r.success || !r.rows?.[0]) {
+        // Never mask a transport/SQL failure as "not found" — that hid a
+        // broken shipped SQL statement (42703) behind a generic message
+        // for a whole release cycle. Only an empty success means no draft.
+        if (!r.success) {
+          return { success: false, error: r.error || 'Return not found or not in draft status' };
+        }
+        if (!r.rows?.[0]) {
           return { success: false, error: 'Return not found or not in draft status' };
         }
         ret = r.rows[0] as Record<string, unknown>;

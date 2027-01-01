@@ -1319,7 +1319,10 @@ export const purchasesApi = {
       let inv: Record<string, unknown>;
       if (isElectronPg()) {
         const r = await invokePurchasesRpc('getInvoiceById', { id });
-        const row = r.success ? r.rows?.[0] : undefined;
+        if (!r.success) {
+          return { success: false, error: r.error || 'Invoice not found or not in draft status' };
+        }
+        const row = r.rows?.[0];
         if (!row || String(row.status) !== 'draft') {
           return { success: false, error: 'Invoice not found or not in draft status' };
         }
@@ -2622,7 +2625,10 @@ export const purchasesApi = {
       let ret: Record<string, unknown>;
       if (isElectronPg()) {
         const r = await invokePurchasesRpc('getReturnForPosting', { id });
-        if (!r.success || !r.rows?.[0]) {
+        if (!r.success) {
+          return { success: false, error: r.error || 'Return not found or not in draft status' };
+        }
+        if (!r.rows?.[0]) {
           return { success: false, error: 'Return not found or not in draft status' };
         }
         ret = r.rows[0] as Record<string, unknown>;

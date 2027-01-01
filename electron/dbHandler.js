@@ -10224,7 +10224,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
     paramCount: 3,
     validate: (p) => { if (!UUID_RE.test(String(p.id || ''))) throw new Error('id must be a uuid'); },
     compose: (p, session) => ({
-      sql: `SELECT sr.supplier_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, s.name as supplier_name FROM sales_returns sr LEFT JOIN customers s ON sr.customer_id = s.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL`,
+      sql: `SELECT sr.customer_id, sr.total_amount, sr.subtotal, sr.vat_amount, sr.invoice_id, sr.return_number, sr.date, c.name as customer_name FROM sales_returns sr LEFT JOIN customers c ON sr.customer_id = c.id WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = $3 AND sr.deleted_at IS NULL`,
       params: [String(p.id), session.user.companyId, 'draft'],
     }),
   });
