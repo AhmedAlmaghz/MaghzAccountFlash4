@@ -193,6 +193,88 @@ export const NOUN_EN: Record<string, string> = {
 };
 
 /**
+ * Recent SUCCESSFUL tool payloads only (failures/rejections are not
+ * evidence). Shared by write-claim matching and the data-figure guard.
+ */
+export function recentSuccessfulToolEvidence(history: LlmMessage[]): string[] {
+  const evidence: string[] = [];
+  for (let i = history.length - 1; i >= 0 && evidence.length < 15; i--) {
+    const h = history[i];
+    if (h.role !== 'tool' || typeof h.content !== 'string') continue;
+    // Failure results start with "خطأ:" / rejection text — only success
+    // payloads count as evidence.
+    if (/^\s*(خطأ:|تم رفض العملية|Error:|POST BLOCKED|Entity reference clarification required)/.test(h.content)) continue;
+    evidence.push(h.content);
+  }
+  return evidence;
+}
+
+/** Arabic-Indic/Persian digits → Western, thousands separators stripped. */
+function normalizeDigitsForClaims(s: string): string {
+  return s
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[,٬]/g, '');
+}
+
+/** Distinct canonical figures in a reply ("1,000" ≡ "١٠٠٠" ≡ 1000). */
+export function extractClaimFigures(content: string): Set<string> {
+  const out = new Set<string>();
+  const normalized = normalizeDigitsForClaims(content ?? '');
+  for (const m of normalized.matchAll(/-?\d+(?:\.\d+)?/g)) {
+    const n = Number(m[0]);
+    if (Number.isFinite(n)) out.add(String(n));
+  }
+  return out;
+}
+
+const DATA_ZERO_CLAIM_RE =
+  /(لا توجد|لا يوجد|لم تسجل|لم يتم تسجيل|خالٍ تماماً|خالٍ من|غير مسجلة?)[^.\n]{0,50}(مبيعات|حركات|عمليات|نتائج|فواتير|قيود|سندات)|(مبيعات|فواتير|نتائج|عمليات)[^.\n]{0,40}(لا توجد|غير مسجلة?|صفر|خالية)/;
+
+/**
+ * True when a reply PRESENTS business data (a numeric table, currency
+ * figures, or an explicit zero-result assertion) rather than merely
+ * discussing. Write-claim regexes never see pure data answers — the
+ * 2027-01-01 audit reply presented a full sales table (with an invented
+ * zero-December row) that passed every write guard because it asserted
+ * no write at all.
+ */
+export function claimsDataFigures(content: string): boolean {
+  if (!content) return false;
+  const t = content.trim();
+  if (/^(هل\b)/.test(t)) return false;
+  const figures = extractClaimFigures(content);
+  if (figures.size === 0) return DATA_ZERO_CLAIM_RE.test(content);
+  const tableRows = content.split('\n').filter((l) => /^\s*\|/.test(l) && /\d/.test(normalizeDigitsForClaims(l)));
+  if (tableRows.length > 0) return true;
+  const currencyFigures = content.match(/\d[\d,٬.]*(?:\s*(?:ر\.ي|ر\.س|د\.إ|ج\.م|د\.ك|ر\.ق|ر\.ع|د\.ب|YER|SAR|USD|AED|EGP|KWD|QAR|OMR|BHD))|\$\s*\d/g);
+  if ((currencyFigures?.length ?? 0) >= 1 && figures.size >= 2) return true;
+  return DATA_ZERO_CLAIM_RE.test(content);
+}
+
+/**
+ * Are the reply's figures grounded in recent successful tool payloads?
+ * True when evidence exists AND (no figures to check OR ≥50% of distinct
+ * figures appear as standalone numbers in the evidence). Deliberately a
+ * grounding floor, not a semantic verifier — month-label correctness is
+ * the formatter's job (local dates), this guard's job is "never invent
+ * numbers without querying".
+ */
+export function dataClaimGrounded(history: LlmMessage[], content: string): boolean {
+  const evidence = recentSuccessfulToolEvidence(history);
+  if (evidence.length === 0) return false;
+  const figures = extractClaimFigures(content);
+  if (figures.size === 0) return true;
+  const evidenceText = normalizeDigitsForClaims(evidence.join('\n'));
+  let matched = 0;
+  for (const fig of figures) {
+    const escaped = fig.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`(?<![\\d.])${escaped}(?![\\d.])`).test(evidenceText)) matched++;
+  }
+  return matched / figures.size >= 0.5;
+}
+
+/**
  * Cross-check a claim against recent SUCCESSFUL tool payloads in history
  * (Phase-4 extraction from chatEngine; pure). Numbered claims need the
  * document token (raw or separator-squashed); numberless claims pass on
@@ -206,16 +288,7 @@ export function claimMatchesExecutedWrite(history: LlmMessage[], content: string
     claimed.add(m[0].toUpperCase());
   }
   const squash = (s: string): string => s.replace(/[\s-]+/g, '');
-  // Recent SUCCESSFUL tool payloads only (failures/rejections are not evidence).
-  const evidence: string[] = [];
-  for (let i = history.length - 1; i >= 0 && evidence.length < 15; i--) {
-    const h = history[i];
-    if (h.role !== 'tool' || typeof h.content !== 'string') continue;
-    // Failure results start with "خطأ:" / rejection text — only success
-    // payloads count as evidence.
-    if (/^\s*(خطأ:|تم رفض العملية|Error:|POST BLOCKED|Entity reference clarification required)/.test(h.content)) continue;
-    evidence.push(h.content.toUpperCase());
-  }
+  const evidence = recentSuccessfulToolEvidence(history).map((s) => s.toUpperCase());
   if (claimed.size > 0) {
     for (const flat of evidence) {
       const flatSquashed = squash(flat);
@@ -248,6 +321,14 @@ export interface FinalTextGuardInput {
   raw: string;
   /** Successful writes executed during THIS send. */
   successfulWritesThisSend: number;
+  /**
+   * Successful READ tools executed during THIS send (data-guard gate).
+   * Optional for back-compat: the data trip only fires when BOTH this
+   * and dataClaimGrounded are explicitly supplied by the engine.
+   */
+  successfulReadsThisSend?: number;
+  /** dataClaimGrounded(history, raw) — figures backed by tool evidence? */
+  dataClaimGrounded?: boolean;
   /** Failed task names from the session ledger (global-completion check). */
   failedTaskNames: string[];
   /** claimMatchesExecutedWrite(history, raw) — evidence-backed claim? */
@@ -269,6 +350,8 @@ export type FinalTextVerdict =
  *     partial success + "all done" is a lie by omission), or with no
  *     writes/no evidence on a clean ledger.
  *  3. Textual imitation tool-blocks with zero writes this send.
+ *  4. Data figures (tables/amounts/zero-assertions) with zero reads this
+ *     send and ungrounded figures (engine-supplied fields only).
  */
 /**
  * Synthetic correction turn injected after a fabrication trip (Phase-9
@@ -336,6 +419,22 @@ export function evaluateFinalTextGuards(input: FinalTextGuardInput): FinalTextVe
   const noWrites = input.successfulWritesThisSend === 0;
   if (noWrites && claimsBusinessAction(input.raw) && !input.claimMatchesExecutedWrite) {
     return { action: 'correct' };
+  }
+  // Data-figure guard (2027-01-01 audit): a reply presenting tables/amounts/
+  // zero-assertions with NO successful read this send and figures UNGROUNDED
+  // in any recent tool evidence is invented data — correct it into a real
+  // query. Fires only when the engine supplies both new fields; follow-up
+  // explanations grounded in a previous send's evidence pass untouched.
+  if (
+    input.successfulReadsThisSend === 0
+    && noWrites
+    && input.dataClaimGrounded === false
+    && claimsDataFigures(input.raw)
+  ) {
+    return {
+      action: 'correct',
+      extraContext: ' [DATA GUARD]: الرد يعرض جدولاً/أرقاماً/ادعاء صفر دون أي استعلام ناجح في هذا الإرسال ودون أرقام مؤسَّسة في مخرجات أدوات سابقة — لا تخترع بيانات أبداً: نفّذ الآن أداة القراءة المناسبة (analytics.query أو search.*) ثم أجب من نتيجتها حصراً، أو صرّح صراحة بأن البيانات غير متوفرة بعد التحقق.',
+    };
   }
   if (claimsGlobalCompletion(input.raw)) {
     if (input.failedTaskNames.length > 0) {

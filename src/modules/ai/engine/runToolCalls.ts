@@ -44,6 +44,11 @@ export interface ToolCallsDeps {
   touchProgress: () => void;
   /** Adaptive expansion: remember a called tool for the next cycle. */
   advertiseToolName: (name: string) => void;
+  /**
+   * Record a successful READ execution (data-guard evidence for the final
+   * text). Optional — older hosts/tests omit it and the guard stays dormant.
+   */
+  markReadSucceeded?: (toolName: string) => void;
   getReadCacheEntry: (key: string) => { sinceWrite: number; resultText?: string; dupCount?: number } | undefined;
   setReadCacheEntry: (key: string, sinceWrite: number, resultText?: string, dupCount?: number) => void;
   writeCounter: () => number;
@@ -251,6 +256,10 @@ export async function runToolCallsStage(
       zeroResultSearches >= 3 && (outcome?.ok || isReplay)
         ? '\n\n[SEARCH_BUDGET_NUDGE] Several lookups in this request returned zero results — stop broad searching now. You may do at most ONE short refined fragment/transliteration/code lookup, then tell the user in their reply language exactly which name(s) were not found and ask whether to create them or provide an exact code — never create a master record implicitly. You may also complete the parts of the request that ARE resolvable.'
         : '';
+
+    // Fresh successful reads ground the eventual final answer (data guard);
+    // replays are NOT executions and already counted on first success.
+    if (outcome?.ok && !isReplay) deps.markReadSucceeded?.(tc.name);
 
     deps.addMessage({
       role: 'assistant',

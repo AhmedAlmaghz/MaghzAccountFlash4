@@ -54,6 +54,13 @@ export interface TurnFinalizeDeps {
   removeMessage: (id: string) => void;
   ledger: TaskLedger;
   successfulWritesCount: () => number;
+  /**
+   * Successful READ tools this send (data-guard gate). Optional: when the
+   * host engine does not supply it, the data trip stays dormant.
+   */
+  successfulReadsCount?: () => number;
+  /** Are this reply's figures grounded in recent tool evidence? */
+  dataClaimGrounded?: (content: string) => boolean;
   claimMatchesExecutedWrite: (content: string) => boolean;
   /** Increment + return the fabrication-retry counter (engine-owned). */
   bumpFabricationRetries: () => number;
@@ -217,6 +224,9 @@ export async function finalizeText(
     failedTaskNames,
     claimMatchesExecutedWrite,
     hasImitationBlocks: stripImitationToolBlocks(raw) !== raw,
+    // Data-figure guard inputs (undefined when unwired → dormant):
+    successfulReadsThisSend: deps.successfulReadsCount?.(),
+    dataClaimGrounded: deps.dataClaimGrounded?.(raw),
   });
   if (guardVerdict.action === 'correct') {
     await correctFabricatedReply(deps, streamingId, streamedContent, guardVerdict.extraContext);

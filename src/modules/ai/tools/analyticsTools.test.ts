@@ -5,7 +5,8 @@ vi.mock('@/core/database/adapters', () => ({
   isElectronPg: vi.fn(() => false),
 }));
 
-import { analyticsTools } from './analyticsTools';
+import { analyticsTools, normalizeAnalyticsArgs, parseSpec } from './analyticsTools';
+import { validateToolArgs } from '../engine/argValidator';
 import { getDbAdapter } from '@/core/database/adapters';
 import { useAuthStore } from '@/modules/auth/store';
 import { ANALYTICS_CATALOG } from '@/core/analytics';
@@ -116,6 +117,74 @@ describe('analytics.query', () => {
       view: 'v_sales_invoices_full', columns: ['invoice_number'], includeDeleted: true,
     }, ctx)) as { warning?: string };
     expect(res.warning).toContain('includeDeleted');
+  });
+});
+
+describe('dialect normalization (2027-01-01 session audit)', () => {
+  it('folds viewName / nested spec / field-operator dialects BEFORE the schema gate', () => {
+    const describe = findTool('analytics.describe_view')!;
+    // The exact shape the model emitted live: {viewName: '...'}.
+    const normalizedDescribe = normalizeAnalyticsArgs({ viewName: 'v_sales_invoice_lines_full' });
+    expect(validateToolArgs(describe.parameters, normalizedDescribe)).toEqual([]);
+
+    const query = findTool('analytics.query')!;
+    const nested = {
+      spec: {
+        view: 'v_monthly_sales_by_product',
+        filters: [{ field: 'product_name_ar', operator: 'like', value: 'تمر محشي' }],
+        groupBy: ['period_month'],
+        measures: ['qty_base'],
+      },
+    };
+    const normalizedQuery = normalizeAnalyticsArgs(nested);
+    expect(validateToolArgs(query.parameters, normalizedQuery)).toEqual([]);
+    const spec = parseSpec(nested);
+    expect(spec.view).toBe('v_monthly_sales_by_product');
+    expect(spec.filters).toEqual([{ column: 'product_name_ar', op: 'contains', value: 'تمر محشي' }]);
+    expect(spec.measures).toEqual([{ column: 'qty_base', agg: 'sum' }]);
+    expect(spec.groupBy).toEqual(['period_month']);
+  });
+
+  it('describe_view executes with the viewName dialect', async () => {
+    const tool = findTool('analytics.describe_view')!;
+    const res = (await tool.execute({ viewName: 'v_leads_full' }, ctx)) as { view?: string; error?: string };
+    expect(res.error).toBeUndefined();
+    expect(res.view).toBe('v_leads_full');
+  });
+
+  it('query executes with the nested-spec dialect', async () => {
+    const tool = findTool('analytics.query')!;
+    const res = (await tool.execute({
+      spec: {
+        view: 'v_sales_invoices_full',
+        columns: ['invoice_number', 'total_amount'],
+        filters: [{ field: 'status', operator: 'equals', value: 'posted' }],
+      },
+    }, ctx)) as { rows?: Array<Record<string, unknown>>; count?: number; error?: string };
+    expect(res.error).toBeUndefined();
+    expect(res.count).toBe(2);
+  });
+
+  it('renders date-kind columns as LOCAL YYYY-MM-DD (month buckets keep their calendar month)', async () => {
+    // October bucket in UTC+3 arrives as the instant 2026-09-30T21:00Z —
+    // the raw ISO string made the live model drop December entirely.
+    vi.mocked(getDbAdapter).mockResolvedValue({
+      query: vi.fn(async (sql: string) => {
+        const s = String(sql);
+        if (s.includes('AS __total')) return { success: true, rows: [{ __total: 1 }] };
+        if (s.includes('SUM(') && !s.includes('GROUP BY')) return { success: true, rows: [{ total_amount: '1500' }] };
+        return { success: true, rows: [{ doc_date: '2026-09-30T21:00:00.000Z' }] };
+      }),
+    } as never);
+    const tool = findTool('analytics.query')!;
+    const res = (await tool.execute({ view: 'v_sales_invoices_full', columns: ['doc_date'] }, ctx)) as {
+      rows: Array<Record<string, unknown>>; error?: string;
+    };
+    expect(res.error).toBeUndefined();
+    const d = new Date('2026-09-30T21:00:00.000Z');
+    const expected = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    expect(res.rows[0].doc_date).toBe(expected);
+    expect(String(res.rows[0].doc_date)).not.toContain('T21:00');
   });
 });
 

@@ -26,7 +26,7 @@ import { buildWireMessages, insertToolResultAfterPartner } from './wireMessages'
 import { TaskLedger } from './taskLedger';
 import type { JobBatchDetail } from '../api/batchTypes';
 import type { PreparedAttachment } from '../attachments/attachmentTypes';
-import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite } from './claims';
+import { claimsBusinessAction, claimsGlobalCompletion, extractClaimedEntities, claimMatchesExecutedWrite, dataClaimGrounded } from './claims';
 import { loadMemoryBlock } from '../tools/memoryTools';
 import { addUsage, checkBudget, emptyUsage, type TokenUsage } from './usageMeter';
 import { clearAttachmentBlobs } from '../attachments/attachmentBlobs';
@@ -133,6 +133,12 @@ class ChatEngine {
    *  - fabricationRetries: correction cycles used for this send (max 2).
    */
   private successfulWritesThisSend = new Set<string>();
+  /**
+   * Successful READ tools this send — the data-guard's freshness gate: a
+   * final reply presenting figures with ZERO reads here and ungrounded
+   * numbers is corrected into a real query (2027-01-01 audit).
+   */
+  private successfulReadsThisSend = new Set<string>();
   private fabricationRetries = 0;
   /**
    * Identical-retry guard: a model that keeps re-issing the SAME write call
@@ -347,6 +353,7 @@ class ChatEngine {
         resetCycleState: ({ tokenBudget, plannedWriteTool }) => {
           this.iterationCount = 0;
           this.successfulWritesThisSend.clear();
+          this.successfulReadsThisSend.clear();
           this.fabricationRetries = 0;
           this.failedWriteAttempts.clear();
           this.extraAdvertisedTools.clear();
@@ -513,6 +520,7 @@ class ChatEngine {
     this.pendingWriteCalls = [];
     this.iterationCount = 0;
     this.successfulWritesThisSend.clear();
+    this.successfulReadsThisSend.clear();
     this.failedWriteAttempts.clear();
     this.readCallCache.clear();
     this.writeCounter = 0;
@@ -578,6 +586,7 @@ class ChatEngine {
         this.pendingWriteCalls = [];
         this.iterationCount = 0;
         this.successfulWritesThisSend.clear();
+        this.successfulReadsThisSend.clear();
         this.failedWriteAttempts.clear();
         this.extraAdvertisedTools.clear();
         this.ledger.clear();
@@ -824,6 +833,8 @@ class ChatEngine {
       removeMessage: (id) => this.store().removeMessage(id),
       ledger: this.ledger,
       successfulWritesCount: () => this.successfulWritesThisSend.size,
+      successfulReadsCount: () => this.successfulReadsThisSend.size,
+      dataClaimGrounded: (content) => dataClaimGrounded(this.history, content),
       claimMatchesExecutedWrite: (content) => this.claimMatchesExecutedWrite(content),
       bumpFabricationRetries: () => {
         this.fabricationRetries++;
@@ -872,6 +883,7 @@ class ChatEngine {
       currentEpoch: () => this.recoveryCount,
       touchProgress: () => this.touchProgress(),
       advertiseToolName: (name) => { this.extraAdvertisedTools.add(name); },
+      markReadSucceeded: (toolName) => { this.successfulReadsThisSend.add(toolName); },
       getReadCacheEntry: (key) => this.readCallCache.get(key),
       setReadCacheEntry: (key, sinceWrite, resultText, dupCount) => { this.readCallCache.set(key, { sinceWrite, resultText, dupCount }); },
       writeCounter: () => this.writeCounter,

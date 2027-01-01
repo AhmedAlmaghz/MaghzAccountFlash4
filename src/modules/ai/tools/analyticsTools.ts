@@ -43,7 +43,102 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-export function parseSpec(args: Record<string, unknown>, limitCap = 200): AnalyticsQuerySpec {
+/**
+ * Tolerant pre-normalization for analytics args. Live-session audit
+ * (2027-01-01, SRT-0007 Q4 sales): the model repeatedly invented plausible
+ * but wrong shapes — `viewName` for describe_view, a nested
+ * `spec:{view,filters:[{field,operator}],measures:[strings]}` for query —
+ * and each guess burned a round-trip (then the model gave up answering
+ * from thin air). Accept the common dialects and normalize to the flat
+ * contract parseSpec understands; unknown leftovers are ignored by
+ * parseSpec exactly as before.
+ */
+/** Operator dialects models actually emit → the engine's FilterOp vocabulary. */
+const OP_ALIASES: Record<string, string> = {
+  like: 'contains', equals: 'eq', equal: 'eq', '=': 'eq', '==': 'eq',
+  '!=': 'neq', '<>': 'neq', '>': 'gt', '>=': 'gte', '<': 'lt', '<=': 'lte',
+  isnull: 'isNull', isnotnull: 'isNotNull', notnull: 'isNotNull',
+  startswith: 'startsWith', inlist: 'in',
+};
+
+export function normalizeAnalyticsArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const nested = (args.spec && typeof args.spec === 'object' && !Array.isArray(args.spec))
+    ? (args.spec as Record<string, unknown>)
+    : {};
+  const src: Record<string, unknown> = { ...nested, ...args };
+  delete src.spec;
+  if (!src.view && typeof src.viewName === 'string' && src.viewName) src.view = src.viewName;
+  if (!src.fromDate && typeof src.dateFrom === 'string') src.fromDate = src.dateFrom;
+  if (!src.fromDate && typeof src.from === 'string') src.fromDate = src.from;
+  if (!src.toDate && typeof src.dateTo === 'string') src.toDate = src.dateTo;
+  if (!src.toDate && typeof src.to === 'string') src.toDate = src.to;
+  if (!src.groupBy) {
+    const gb = src.group_by ?? src.groupby ?? src.group;
+    if (Array.isArray(gb)) src.groupBy = gb;
+  }
+  if (Array.isArray(src.filters)) {
+    src.filters = src.filters.map((f) => {
+      if (!f || typeof f !== 'object') return f;
+      const rec = f as Record<string, unknown>;
+      const rawOp = String(rec.op ?? rec.operator ?? rec.operation ?? 'eq').trim();
+      return {
+        ...rec,
+        column: rec.column ?? rec.field,
+        op: OP_ALIASES[rawOp.toLowerCase()] ?? rawOp,
+      };
+    });
+  }
+  if (Array.isArray(src.measures)) {
+    src.measures = src.measures.map((m) => {
+      if (typeof m === 'string') return { column: m, agg: 'sum' };
+      if (m && typeof m === 'object') {
+        const rec = m as Record<string, unknown>;
+        const rawAgg = String(rec.agg ?? rec.aggregate ?? rec.func ?? rec.function ?? 'sum').toLowerCase();
+        return { ...rec, column: rec.column ?? rec.field, agg: rawAgg };
+      }
+      return m;
+    });
+  }
+  if (Array.isArray(src.columns)) {
+    src.columns = src.columns.map((c) => {
+      if (c && typeof c === 'object') {
+        const rec = c as Record<string, unknown>;
+        return String(rec.column ?? rec.field ?? rec.name ?? '');
+      }
+      return c;
+    });
+  }
+  if (src.sort && typeof src.sort === 'object' && !Array.isArray(src.sort)) {
+    const sort = { ...(src.sort as Record<string, unknown>) };
+    if (!sort.column && typeof sort.field === 'string') sort.column = sort.field;
+    src.sort = sort;
+  }
+  // analytics.multi_query: each section item speaks the same dialect.
+  if (Array.isArray(src.queries)) {
+    src.queries = src.queries.map((q) => (
+      q && typeof q === 'object' && !Array.isArray(q)
+        ? normalizeAnalyticsArgs(q as Record<string, unknown>)
+        : q
+    ));
+  }
+  return src;
+}
+
+/** Local YYYY-MM-DD for a Date/ISO value (month buckets must read as their
+ *  local calendar month, never the UTC-shifted previous day). */
+function localYmd(v: unknown): string | null {
+  const d = v instanceof Date ? v : (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(v) ? new Date(v) : null);
+  if (!d || Number.isNaN(d.getTime())) return null;
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+export function parseSpec(rawArgs: Record<string, unknown>, limitCap = 200): AnalyticsQuerySpec {
+  // Single choke point: every spec consumer (query/compare/multi/saved)
+  // inherits dialect tolerance — nested `spec`, `field/operator` filters,
+  // string measures — without each call site remembering to normalize.
+  const args = normalizeAnalyticsArgs(rawArgs);
   const view = String(args.view ?? '');
   const measuresRaw = Array.isArray(args.measures) ? args.measures : [];
   const measures = measuresRaw
@@ -82,7 +177,13 @@ export function parseSpec(args: Record<string, unknown>, limitCap = 200): Analyt
 
 export async function runAnalyticsSpec(spec: AnalyticsQuerySpec, ctx: { companyId: string; userId: string }) {
   const entry = getAnalyticsView(spec.view);
-  if (!entry) return { error: `منظر غير معروف: ${spec.view}. استخدم analytics.list_views لاكتشاف المناظر.` };
+  if (!entry) {
+    return {
+      error: spec.view
+        ? `منظر غير معروف: ${spec.view}. استخدم analytics.list_views لاكتشاف المناظر.`
+        : 'الحقل view مطلوب باسم المنظر (مثال v_sales_invoice_lines_full) ومرّر الوسائط مسطحة لا متداخلة داخل spec: {view, columns? أو groupBy+measures, filters?[{column,op,value}], fromDate?, toDate?}.​',
+    };
+  }
   if (!hasPerm(entry.permission)) return { error: `ليست لديك صلاحية عرض منظر ${entry.name} (${entry.permission})` };
   const cols = getStaticViewColumns(entry);
   let effective = spec;
@@ -93,12 +194,25 @@ export async function runAnalyticsSpec(spec: AnalyticsQuerySpec, ctx: { companyI
   }
   try {
     const res = await executeAnalyticsQuery(guardedAdapter(), effective, ctx.companyId, cols);
+    // Date-kind columns (period_month, doc_date…) render as LOCAL YYYY-MM-DD
+    // so month buckets read as their calendar month — raw ISO instants
+    // (2026-09-30T21:00Z for October in UTC+3) made the model drop/mislabel
+    // whole months in the 2027-01-01 session audit.
+    const dateCols = new Set(cols.filter((c) => c.kind === 'date').map((c) => c.name));
     return {
       view: res.view,
       count: res.totalCount,
       totals: res.totals,
       columns: res.outputColumns,
-      rows: res.rows.map(normalizeRow),
+      rows: res.rows.map((row) => {
+        const normalized = normalizeRow(row);
+        for (const key of Object.keys(normalized)) {
+          if (!dateCols.has(key)) continue;
+          const formatted = localYmd(normalized[key]);
+          if (formatted) normalized[key] = formatted;
+        }
+        return normalized;
+      }),
       ...(warning ? { warning } : {}),
     };
   } catch (e) {
@@ -188,9 +302,11 @@ export const analyticsTools: ToolDefinition[] = [
         view: { type: 'string', description: 'اسم المنظر مثل v_sales_invoices_full' },
       }, required: ['view'],
     },
+    normalizeArgs: normalizeAnalyticsArgs,
     execute: async (args) => {
-      const entry = getAnalyticsView(String(args.view ?? ''));
-      if (!entry) return { error: `منظر غير معروف: ${String(args.view ?? '')}. استخدم analytics.list_views.` };
+      const a = normalizeAnalyticsArgs(args);
+      const entry = getAnalyticsView(String(a.view ?? ''));
+      if (!entry) return { error: `منظر غير معروف: ${String(a.view ?? '')}. استخدم analytics.list_views.` };
       if (!hasPerm(entry.permission)) return { error: `ليست لديك صلاحية عرض منظر ${entry.name}` };
       return {
         view: entry.name, labelAr: entry.labelAr, descriptionAr: entry.descriptionAr,
@@ -219,6 +335,7 @@ export const analyticsTools: ToolDefinition[] = [
         limit: { type: 'number' },
       }, required: ['view'],
     },
+    normalizeArgs: normalizeAnalyticsArgs,
     execute: async (args, ctx) => runAnalyticsSpec(parseSpec(args), ctx),
   },
   {
@@ -241,12 +358,14 @@ export const analyticsTools: ToolDefinition[] = [
         limit: { type: 'number' },
       }, required: ['view'],
     },
+    normalizeArgs: normalizeAnalyticsArgs,
     execute: async (args, ctx) => {
-      const periods = resolveComparePeriods(args);
+      const normalized = normalizeAnalyticsArgs(args);
+      const periods = resolveComparePeriods(normalized);
       if (!periods.aFrom || !periods.aTo || !periods.bFrom || !periods.bTo) {
         return { error: 'حدّد فترة المقارنة: fromDate/toDate (YYYY-MM-DD) للفترة الحالية — تُحسب السابقة تلقائياً بنفس الطول — أو fromA/toA وfromB/toB معاً.' };
       }
-      const base = parseSpec(args);
+      const base = parseSpec(normalized);
       const groupBy = base.groupBy ?? [];
       const measures = base.measures ?? [];
       const runPeriod = (from: string, to: string) =>
@@ -335,13 +454,15 @@ export const analyticsTools: ToolDefinition[] = [
         },
       }, required: ['queries'],
     },
+    normalizeArgs: normalizeAnalyticsArgs,
     execute: async (args, ctx) => {
       const queriesRaw = Array.isArray(args.queries) ? args.queries : [];
       const queries = queriesRaw.filter(
         (q): q is Record<string, unknown> => typeof q === 'object' && q !== null,
       ).slice(0, 6);
       if (queries.length === 0) return { error: 'مرّر queries: مصفوفة من 1 إلى 6 استعلامات، كل منها بالشكل نفسه لأداة analytics.query.' };
-      const sections = await Promise.all(queries.map(async (q, idx) => {
+      const sections = await Promise.all(queries.map(async (rawQ, idx) => {
+        const q = normalizeAnalyticsArgs(rawQ);
         const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : `قسم ${idx + 1}`;
         try {
           const res = await runAnalyticsSpec(parseSpec(q), ctx);

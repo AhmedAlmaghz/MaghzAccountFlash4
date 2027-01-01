@@ -9,6 +9,19 @@ import { untrustedDataBlock } from './llmParts';
  */
 
 /**
+ * Local YYYY-MM-DD for Date values rendered into cards (2027-01-01 audit:
+ * month buckets arrived as UTC-shifted instants — "2026-09-30T21:00Z" for
+ * October in UTC+3 — and the model dropped/mislabeled whole months).
+ * Falls back to String(v) for invalid dates.
+ */
+function localYmdCell(v: Date): string {
+  if (Number.isNaN(v.getTime())) return String(v);
+  const mm = String(v.getMonth() + 1).padStart(2, '0');
+  const dd = String(v.getDate()).padStart(2, '0');
+  return `${v.getFullYear()}-${mm}-${dd}`;
+}
+
+/**
  * Render an array of simple objects as a pipe-delimited markdown table.
  */
 function renderTable(rows: Record<string, unknown>[], label?: string): string {
@@ -61,7 +74,7 @@ function renderTable(rows: Record<string, unknown>[], label?: string): string {
       if (v === null || v === undefined) return '';
       // P2 fix (mirrors renderObject): nested objects/arrays must NEVER hit
       // String() — yields the infamous "[object Object]" in card tables.
-      const s = typeof v === 'object' ? safeJson(v) : String(v);
+      const s = v instanceof Date ? localYmdCell(v) : typeof v === 'object' ? safeJson(v) : String(v);
       return s.length > 50 ? s.slice(0, 47) + '...' : s;
     });
     return `| ${vals.join(' | ')} |`;
@@ -106,7 +119,7 @@ function renderObject(obj: Record<string, unknown>, title?: string): string {
     if (v !== null && v !== undefined) {
       // Nested objects/arrays must NEVER hit String() (yields the infamous
       // "[object Object]") — render compact JSON instead.
-      const text = typeof v === 'object' ? safeJson(v) : String(v);
+      const text = v instanceof Date ? localYmdCell(v) : typeof v === 'object' ? safeJson(v) : String(v);
       lines.push(`${icon} ${label}: ${text}`);
     }
   }
