@@ -6,7 +6,7 @@ slug: "en/04-settings/01-company"
 group: "Settings"
 language: "en"
 created: 2026-09-12
-version: "1.23.7"
+version: "1.23.8"
 author: "Ahmed Almaghz"
 ---
 

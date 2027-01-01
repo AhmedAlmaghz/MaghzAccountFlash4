@@ -1543,7 +1543,7 @@ export const purchasesApi = {
         // JE/stock/supplier effects on a non-draft (plain UPDATE rowCount is
         // never inspected). Data-modifying CTEs execute atomically here.
         {
-          sql: `WITH flip AS (UPDATE purchase_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          sql: `WITH flip AS (UPDATE purchase_invoices pi SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE pi.id = $1::uuid AND pi.company_id = $2::uuid AND pi.status = 'draft' AND pi.deleted_at IS NULL RETURNING pi.id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
           params: [id, companyId, posterUserId, accounts.ids.default_inventory],
         },
         ...postingStmts.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),
@@ -2859,7 +2859,7 @@ export const purchasesApi = {
         // concurrent poster/deleter makes the flip match 0 rows and the
         // sentinel's NULL transaction_id aborts the whole batch.
         {
-          sql: `WITH flip AS (UPDATE purchase_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          sql: `WITH flip AS (UPDATE purchase_returns pr SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE pr.id = $1::uuid AND pr.company_id = $2::uuid AND pr.status = 'draft' AND pr.deleted_at IS NULL RETURNING pr.id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
           params: [id, companyId, resolvedUserId, pretSentinelAccount],
         },
         ...posting.statements.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),

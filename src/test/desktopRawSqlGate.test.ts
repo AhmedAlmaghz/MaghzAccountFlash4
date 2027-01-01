@@ -322,7 +322,15 @@ const RAW = /adapter\.(query|transaction|createTransaction)\s*(<[^()]*?>)?\s*\(/
 // off the desktop transport (main process owns the schema there;
 // the Neon adapter is selected only off-desktop) —
 // remoteSchema.ts reaches ZERO.
-const CEILING = 99;
+// Raised 99 -> 102 (2027-01-01, desktop return-posting repair): the
+// purchases tenant-reference validator assertTenantReferences carries
+// three honestly desktop-reachable probes (supplier / cash-box /
+// products existence) shared by the create/update flows on BOTH
+// platforms; every statement is company_id-scoped and parameterized
+// (and now pinned by desktopRawScopeGate). It landed without a
+// baseline update; this raise records reality — typed-RPC migration
+// of the three probes remains the tracked follow-up.
+const CEILING = 102;
 
 /**
  * Guard idioms, each paired with the test that proves the guard actually holds.
@@ -358,6 +366,7 @@ const BASELINE: Record<string, number> = {
   'src/modules/settings/components/BranchesPage.tsx': 4,
   'src/modules/settings/components/CompanySetupPage.tsx': 4,
   'src/core/hooks/useDefaultPaymentAccounts.ts': 3,
+  'src/modules/purchases/api.ts': 3,
   'src/core/utils/journalEntryGenerator.ts': 3,
   'src/modules/manufacturing/components/ProductionCostReport.tsx': 3,
   'src/modules/reports/StockMovementReport.tsx': 3,

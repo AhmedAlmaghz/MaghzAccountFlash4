@@ -6,7 +6,7 @@ slug: "ar/04-settings/06-default-accounts"
 group: "الإعدادات"
 language: "ar"
 created: 2026-09-12
-version: "1.23.7"
+version: "1.23.8"
 author: "Ahmed Almaghz"
 ---
 
