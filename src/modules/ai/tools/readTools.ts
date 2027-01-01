@@ -200,6 +200,7 @@ export const readTools: ToolDefinition[] = [
           date: r.date,
           type: r.documentType,
           number: r.documentNumber,
+          notes: r.notes || '',
           debit: r.debit,
           credit: r.credit,
           balance: r.balance,

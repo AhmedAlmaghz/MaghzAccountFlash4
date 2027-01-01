@@ -2536,7 +2536,10 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       };
       let sourceType = typeof data.sourceType === 'string' ? data.sourceType : null;
       let sourceId = typeof data.sourceId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.sourceId) ? data.sourceId : null;
-      if (!sourceType || !sourceId || !SOURCE_TABLES[sourceType]) { sourceType = null; sourceId = null; }
+      // No valid document source = a MANUAL entry. Stamp it explicitly so
+      // party statements can include manual JE legs without ever mistaking
+      // a system document's JE for one (0021 source link stays null).
+      if (!sourceType || !sourceId || !SOURCE_TABLES[sourceType]) { sourceType = 'manual_journal'; sourceId = null; }
       else {
         const srcTable = SOURCE_TABLES[sourceType];
         const found = await execQuery(pool, `SELECT 1 FROM ${srcTable} WHERE id = $1::uuid AND company_id = $2::uuid`, [sourceId, companyId]);
@@ -10977,7 +10980,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getCustomerStatement — opening + invoices - receipts - returns
   registerRpc('sales.getCustomerStatement', {
     compose: (p, session) => ({
-      sql: `WITH entries AS (SELECT COALESCE(c.opening_date, DATE '1900-01-01') AS date, 'رصيد افتتاحي'::varchar AS document_type, 'OPENING'::varchar AS document_number, CASE WHEN c.opening_balance >= 0 THEN c.opening_balance ELSE 0 END AS debit, CASE WHEN c.opening_balance < 0 THEN -c.opening_balance ELSE 0 END AS credit, NULL::text AS notes, 0 AS sort_type FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid AND c.opening_balance <> 0 UNION ALL SELECT date, 'فاتورة'::varchar as document_type, invoice_number as document_number, total_amount as debit, CASE WHEN COALESCE(payment_type, 'credit') = 'cash' THEN COALESCE(paid_amount, 0) ELSE 0 END as credit, notes, 1 as sort_type FROM sales_invoices WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL UNION ALL SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number, 0::numeric as debit, pp.amount as credit, NULL::text as notes, 4 as sort_type FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = $2 AND pp.method = 'cash' AND i.customer_id = $1::uuid AND i.company_id = $2::uuid UNION ALL SELECT date, 'مردود'::varchar as document_type, return_number as document_number, 0::numeric as debit, total_amount as credit, reason as notes, 2 as sort_type FROM sales_returns WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' UNION ALL SELECT date, 'سند قبض'::varchar as document_type, voucher_number as document_number, 0::numeric as debit, amount as credit, notes, 3 as sort_type FROM receipt_vouchers WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted') SELECT date, document_type, document_number, debit, credit, SUM(debit - credit) OVER (ORDER BY date, sort_type, document_number) as balance, notes FROM entries ORDER BY date, sort_type, document_number`,
+      sql: `WITH entries AS (SELECT COALESCE(c.opening_date, DATE '1900-01-01') AS date, 'رصيد افتتاحي'::varchar AS document_type, 'OPENING'::varchar AS document_number, CASE WHEN c.opening_balance >= 0 THEN c.opening_balance ELSE 0 END AS debit, CASE WHEN c.opening_balance < 0 THEN -c.opening_balance ELSE 0 END AS credit, NULL::text AS notes, 0 AS sort_type FROM customers c WHERE c.id = $1::uuid AND c.company_id = $2::uuid AND c.opening_balance <> 0 UNION ALL SELECT date, 'فاتورة'::varchar as document_type, invoice_number as document_number, total_amount as debit, CASE WHEN COALESCE(payment_type, 'credit') = 'cash' THEN COALESCE(paid_amount, 0) ELSE 0 END as credit, notes, 1 as sort_type FROM sales_invoices WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status <> 'cancelled' AND deleted_at IS NULL UNION ALL SELECT i.date, 'نقدية نقطة بيع'::varchar as document_type, i.invoice_number as document_number, 0::numeric as debit, pp.amount as credit, NULL::text as notes, 4 as sort_type FROM pos_payments pp JOIN sales_invoices i ON i.id = pp.invoice_id AND COALESCE(i.payment_type, 'credit') <> 'cash' WHERE pp.company_id = $2 AND pp.method = 'cash' AND i.customer_id = $1::uuid AND i.company_id = $2::uuid UNION ALL SELECT date, 'مردود'::varchar as document_type, return_number as document_number, 0::numeric as debit, total_amount as credit, reason as notes, 2 as sort_type FROM sales_returns WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' UNION ALL SELECT date, 'سند قبض'::varchar as document_type, voucher_number as document_number, 0::numeric as debit, amount as credit, notes, 3 as sort_type FROM receipt_vouchers WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' UNION ALL SELECT t.date, 'قيد يومي'::varchar as document_type, COALESCE(NULLIF(t.reference,''),'JE') as document_number, je.debit, je.credit, t.description as notes, 5 as sort_type FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id JOIN accounts a ON a.id = je.account_id AND a.company_id = $2::uuid AND a.type IN ('asset','liability') WHERE je.party_type = 'customer' AND je.party_id = $1::uuid AND je.company_id = $2::uuid AND t.company_id = $2::uuid AND t.status = 'posted' AND t.deleted_at IS NULL AND (t.source_type IS NULL OR t.source_type = 'manual_journal') AND (je.debit <> 0 OR je.credit <> 0)) SELECT date, document_type, document_number, debit, credit, SUM(debit - credit) OVER (ORDER BY date, sort_type, document_number) as balance, notes FROM entries ORDER BY date, sort_type, document_number`,
       params: [String(p.customerId), session.user.companyId],
     }),
     paramCount: 2,
@@ -10989,7 +10992,7 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
   // sales.getCustomerArAging — opening + invoices - receipts - returns
   registerRpc('sales.getCustomerArAging', {
     compose: (p, session) => ({
-      sql: `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
+      sql: `SELECT c.id as customer_id, c.name as customer_name, (COALESCE(i.base_currency_amount, i.total_amount) - COALESCE(i.base_currency_paid, i.paid_amount, 0)) as due_amount, COALESCE(i.due_date, i.date) as aging_date FROM customers c JOIN sales_invoices i ON i.customer_id = c.id WHERE c.company_id = $1 AND i.company_id = $1 AND i.status IN ('posted', 'partially_paid', 'paid') AND COALESCE(i.payment_type, 'credit') <> 'cash' UNION ALL SELECT c.id as customer_id, c.name as customer_name, COALESCE(c.opening_balance, 0) as due_amount, COALESCE(c.opening_date, DATE '1900-01-01') as aging_date FROM customers c WHERE c.company_id = $1 AND COALESCE(c.opening_balance, 0) > 0 UNION ALL SELECT c.id as customer_id, c.name as customer_name, -GREATEST(COALESCE(rv.base_currency_amount, rv.amount, 0) - COALESCE(rv.base_currency_applied, rv.amount_applied, 0), 0) as due_amount, rv.date as aging_date FROM customers c JOIN receipt_vouchers rv ON rv.customer_id = c.id WHERE c.company_id = $1 AND rv.company_id = $1 AND rv.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted' UNION ALL SELECT c.id as customer_id, c.name as customer_name, (je.debit - je.credit) as due_amount, t.date as aging_date FROM customers c JOIN journal_entries je ON je.party_type = 'customer' AND je.party_id = c.id AND je.company_id = $1 JOIN transactions t ON t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL AND (t.source_type IS NULL OR t.source_type = 'manual_journal') JOIN accounts a ON a.id = je.account_id AND a.company_id = $1 AND a.type IN ('asset','liability') WHERE c.company_id = $1 AND (je.debit <> 0 OR je.credit <> 0)`,
       params: [session.user.companyId],
     }),
     paramCount: 1,
@@ -11979,20 +11982,30 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
         FROM suppliers s
         WHERE s.id = $1::uuid AND s.company_id = $2::uuid AND s.opening_balance <> 0
         UNION ALL
-        SELECT id, date, 'invoice' AS type, invoice_number AS doc_number, 'فاتورة مشتريات' AS description,
+        SELECT id, date, 'invoice' AS type, invoice_number AS doc_number, ('فاتورة مشتريات' || CASE WHEN COALESCE(notes,'') <> '' THEN ' - ' || notes ELSE '' END) AS description,
                0::numeric AS debit, total_amount AS credit, 1 AS sort_type
         FROM purchase_invoices
         WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status IN ('posted', 'partially_paid', 'paid') AND deleted_at IS NULL AND COALESCE(payment_type, 'credit') <> 'cash'
         UNION ALL
-        SELECT id, date, 'return' AS type, return_number AS doc_number, 'مردود مشتريات' AS description,
+        SELECT id, date, 'return' AS type, return_number AS doc_number, ('مردود مشتريات' || CASE WHEN COALESCE(NULLIF(notes,''), reason, '') <> '' THEN ' - ' || COALESCE(NULLIF(notes,''), reason) ELSE '' END) AS description,
                total_amount AS debit, 0::numeric AS credit, 1 AS sort_type
         FROM purchase_returns
         WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
         UNION ALL
-        SELECT id, date, 'payment' AS type, voucher_number AS doc_number, 'سند صرف' AS description,
+        SELECT id, date, 'payment' AS type, voucher_number AS doc_number, ('سند صرف' || CASE WHEN COALESCE(notes,'') <> '' THEN ' - ' || notes ELSE '' END) AS description,
                amount AS debit, 0::numeric AS credit, 2 AS sort_type
         FROM payment_vouchers
         WHERE supplier_id = $1::uuid AND company_id = $2::uuid AND status = 'posted' AND deleted_at IS NULL
+        UNION ALL
+        SELECT je.id, t.date, 'journal' AS type, COALESCE(NULLIF(t.reference,''),'JE') AS doc_number, COALESCE(NULLIF(t.description,''),'قيد يومي') AS description,
+               je.debit, je.credit, 3 AS sort_type
+        FROM journal_entries je
+        JOIN transactions t ON t.id = je.transaction_id
+        JOIN accounts a ON a.id = je.account_id AND a.company_id = $2::uuid AND a.type IN ('asset','liability')
+        WHERE je.party_type = 'supplier' AND je.party_id = $1::uuid AND je.company_id = $2::uuid
+          AND t.company_id = $2::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+          AND (t.source_type IS NULL OR t.source_type = 'manual_journal')
+          AND (je.debit <> 0 OR je.credit <> 0)
       )
       SELECT id::text AS id, date, type, doc_number AS document_number, description, debit, credit,
              SUM(credit - debit) OVER (ORDER BY date, sort_type, doc_number) AS balance
@@ -12023,7 +12036,13 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
             FROM payment_vouchers WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL
             UNION ALL
             SELECT date AS aging_date, -COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0) AS due_amount
-            FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL`,
+            FROM purchase_returns WHERE supplier_id = $1 AND company_id = $2 AND status = 'posted' AND deleted_at IS NULL
+            UNION ALL
+            SELECT t.date AS aging_date, (je.credit - je.debit) AS due_amount
+            FROM journal_entries je
+            JOIN transactions t ON t.id = je.transaction_id AND t.company_id = $2 AND t.status = 'posted' AND t.deleted_at IS NULL AND (t.source_type IS NULL OR t.source_type = 'manual_journal')
+            JOIN accounts a ON a.id = je.account_id AND a.company_id = $2 AND a.type IN ('asset','liability')
+            WHERE je.party_type = 'supplier' AND je.party_id = $1 AND je.company_id = $2 AND (je.debit <> 0 OR je.credit <> 0)`,
       params: [String(p.supplierId), session.user.companyId],
     }),
     paramCount: 2,
@@ -12040,7 +12059,8 @@ const registerRpc = (name, { compose, paramCount, validate, mapResult, permissio
       sql: `SELECT COALESCE(SUM(COALESCE(base_currency_amount, total_amount) - COALESCE(base_currency_paid, paid_amount, 0)), 0) AS outstanding FROM purchase_invoices WHERE company_id = $1 AND status IN ('posted', 'partially_paid', 'paid') AND COALESCE(payment_type, 'credit') <> 'cash' AND deleted_at IS NULL
              UNION ALL SELECT COALESCE(SUM(COALESCE(opening_balance,0)),0) FROM suppliers WHERE company_id = $1 AND COALESCE(opening_balance, 0) > 0
              UNION ALL SELECT -COALESCE(SUM(GREATEST(COALESCE(base_currency_amount, amount, 0) - COALESCE(base_currency_applied, amount_applied, 0), 0)),0) FROM payment_vouchers WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
-             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL`,
+             UNION ALL SELECT -COALESCE(SUM(COALESCE(NULLIF(base_currency_amount, 0), total_amount, 0)),0) FROM purchase_returns WHERE company_id = $1 AND status = 'posted' AND deleted_at IS NULL
+             UNION ALL SELECT COALESCE(SUM(je.credit - je.debit),0) FROM journal_entries je JOIN transactions t ON t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL AND (t.source_type IS NULL OR t.source_type = 'manual_journal') JOIN accounts a ON a.id = je.account_id AND a.company_id = $1 AND a.type IN ('asset','liability') WHERE je.party_type = 'supplier' AND je.company_id = $1 AND (je.debit <> 0 OR je.credit <> 0)`,
       params: [session.user.companyId, session.user.companyId, session.user.companyId, session.user.companyId],
     }),
     paramCount: 4,

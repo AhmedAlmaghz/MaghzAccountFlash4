@@ -109,8 +109,10 @@ describe('salesApi.getCustomerStatement', () => {
     // the opening-balance branch must exist and fall outside the movement rows
     expect(sql).toMatch(/FROM customers c/);
     expect(sql).toMatch(/رصيد افتتاحي/);
-    // all five UNION branches (opening + invoices + POS-cash + returns + receipts) must filter by the caller's company
-    expect(sql.match(/company_id = \$2::uuid/g)).toHaveLength(6);
+    // all UNION branches (opening + invoices + POS-cash + returns + receipts
+    // + manual-JE balance-sheet leg) must filter by the caller's company
+    expect(sql.match(/company_id = \$2::uuid/g)).toHaveLength(9);
+    expect(sql).toMatch(/FROM journal_entries je/);
     expect(params).toEqual([CUSTOMER_ID, COMPANY_ID]);
   });
 

@@ -477,6 +477,21 @@ export const salesApi = {
                  3 as sort_type
           FROM receipt_vouchers
           WHERE customer_id = $1::uuid AND company_id = $2::uuid AND status = 'posted'
+          UNION ALL
+          -- Manual journal entries tagged to this customer (posted only):
+          -- ONLY balance-sheet legs move the party balance (debtors control
+          -- &c.); P&L legs tagged for analytics slicing stay out, and
+          -- system-document JEs (source_type set) stay out — the document
+          -- legs above already carry them, so no double-counting.
+          SELECT t.date, 'قيد يومي'::varchar as document_type, COALESCE(NULLIF(t.reference,''),'JE') as document_number,
+                 je.debit, je.credit, t.description as notes, 5 as sort_type
+          FROM journal_entries je
+          JOIN transactions t ON t.id = je.transaction_id
+          JOIN accounts a ON a.id = je.account_id AND a.company_id = $2::uuid AND a.type IN ('asset','liability')
+          WHERE je.party_type = 'customer' AND je.party_id = $1::uuid AND je.company_id = $2::uuid
+            AND t.company_id = $2::uuid AND t.status = 'posted' AND t.deleted_at IS NULL
+            AND (t.source_type IS NULL OR t.source_type = 'manual_journal')
+            AND (je.debit <> 0 OR je.credit <> 0)
         )
         SELECT date, document_type, document_number, debit, credit,
                SUM(debit - credit) OVER (ORDER BY date, sort_type, document_number) as balance,
@@ -523,7 +538,14 @@ export const salesApi = {
         UNION ALL
         SELECT c.id as customer_id, c.name as customer_name, -COALESCE(NULLIF(sr.base_currency_amount, 0), sr.total_amount, 0) as due_amount, sr.date as aging_date
         FROM customers c JOIN sales_returns sr ON sr.customer_id = c.id
-        WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'`,
+        WHERE c.company_id = $1 AND sr.company_id = $1 AND sr.status = 'posted'
+        UNION ALL
+        SELECT c.id as customer_id, c.name as customer_name, (je.debit - je.credit) as due_amount, t.date as aging_date
+        FROM customers c
+        JOIN journal_entries je ON je.party_type = 'customer' AND je.party_id = c.id AND je.company_id = $1
+        JOIN transactions t ON t.id = je.transaction_id AND t.company_id = $1 AND t.status = 'posted' AND t.deleted_at IS NULL AND (t.source_type IS NULL OR t.source_type = 'manual_journal')
+        JOIN accounts a ON a.id = je.account_id AND a.company_id = $1 AND a.type IN ('asset','liability')
+        WHERE c.company_id = $1 AND (je.debit <> 0 OR je.credit <> 0)`,
         [companyId]
       );
       if (!result.success) return { success: false, error: result.error };

@@ -185,7 +185,7 @@ lineTotal: number;
 export interface SupplierStatementItem {
 id: string;
 date: string;
-type: 'invoice' | 'payment' | 'return' | 'opening';
+type: 'invoice' | 'payment' | 'return' | 'opening' | 'journal';
 documentNumber: string;
 description: string;
 debit: number;

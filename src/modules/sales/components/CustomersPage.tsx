@@ -1012,6 +1012,16 @@ function CustomerStatementTab({ customerId }: { customerId: string }) {
       },
       { key: 'documentNumber', header: t('sales.documentNumber'), width: '140px', render: (row: (typeof rows)[0]) => <span className="font-mono text-xs">{row.documentNumber === 'OPENING' ? '—' : row.documentNumber}</span> },
       {
+        key: 'notes',
+        header: t('description'),
+        width: '220px',
+        render: (row: (typeof rows)[0]) => (
+          <span className="block max-w-[220px] truncate text-xs text-slate-600 dark:text-slate-300" title={row.notes || ''}>
+            {row.notes || '-'}
+          </span>
+        ),
+      },
+      {
         key: 'debit',
         header: t('accounting.debit'),
         align: 'right' as const,
