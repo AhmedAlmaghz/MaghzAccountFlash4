@@ -1405,7 +1405,9 @@ export const pgliteAdapter: DbAdapter = {
     const params: unknown[] = [
       data.companyId, data.date, data.reference, data.description,
       data.totalAmount, data.status || 'posted',
-      data.sourceType ?? null, data.sourceId ?? null,
+      // Manual entries are stamped explicitly (dbHandler twin) so party
+      // statements include exactly the manual set — never system JEs.
+      data.sourceType ?? 'manual_journal', data.sourceId ?? null,
     ];
     let paramIdx = 9;
 

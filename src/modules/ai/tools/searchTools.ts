@@ -1282,10 +1282,17 @@ export const searchTools: ToolDefinition[] = [
   {
     name: 'search.journal_entries',
     labelAr: 'بحث عن قيود يومية',
-    descriptionAr: 'يبحث في القيود اليومية حسب المرجع أو الوصف ويعيد معرف القيد (id) وتفاصيله.',
+    descriptionAr: 'يبحث في القيود اليومية حسب المرجع أو الوصف أو اسم الطرف (عميل/مورد/موظف — تُطابَق أسماء الأطراف الموسومة على بنود القيد أيضاً)، أو مباشرة بـ partyId+partyType، ويعيد معرف القيد (id) وتفاصيله. استخدمه قبل إنشاء قيد لطرفٍ ما للتحقق من عدم وجود قيد مماثل سابقاً (يمنع التكرار).',
     permission: 'accounting.view',
     dangerLevel: 'read',
-    parameters: searchParam('رقم المرجع أو وصف القيد'),
+    parameters: {
+      type: 'object',
+      properties: {
+        ...(searchParam('رقم المرجع أو وصف القيد أو اسم الطرف (عميل/مورد/موظف)').properties as Record<string, unknown>),
+        partyId: { type: 'string', description: 'معرف الطرف (UUID) — للبحث الدقيق بقيود طرف بعينه مع partyType' },
+        partyType: { type: 'string', enum: ['customer', 'supplier', 'employee'], description: 'نوع الطرف مع partyId' },
+      },
+    },
     execute: async (args, ctx) => {
       const query = String(args.query || '').trim();
       // Phase-43: server-side reference pass (new `reference` filter,
@@ -1310,7 +1317,19 @@ export const searchTools: ToolDefinition[] = [
         status: t.status,
         entryCount: t.entries?.length || 0,
       });
-      if (!query) {
+      // Party-aware server pass (2027-01-01 audit): a JE tagged to a party
+      // was unfindable by the party's name (search matched only
+      // reference+description), so the agent recreated an existing 800
+      // discount JE — a duplicate posting. Match party names/labels via
+      // the journal_entries party dimension, or an exact partyId filter.
+      const partyId = typeof args.partyId === 'string' && args.partyId.trim() ? args.partyId.trim() : null;
+      const partyTypeRaw = typeof args.partyType === 'string' ? args.partyType : '';
+      const partyType = ['customer', 'supplier', 'employee'].includes(partyTypeRaw) ? partyTypeRaw : null;
+      type PartyHitRow = ReturnType<typeof toRow>;
+      // The party server pass itself runs LAZILY below (only on an explicit
+      // partyId or when the fuzzy/number window found nothing) — eager
+      // execution would boot a real adapter for every keystroke search.
+      if (!query && !partyId) {
         const head = items.slice(0, searchLimit(args)).map(toRow);
         return { matches: head, totalMatches: head.length, suggestion: browseHint('القيود اليومية') };
       }
@@ -1330,18 +1349,76 @@ export const searchTools: ToolDefinition[] = [
         items,
         (t) => `${t.reference || ''} ${t.description || ''}`, searchLimit(args)).slice(0, searchLimit(args))) push(m.item);
       for (const t of numberItems) push(t);
-      const out = matches.slice(0, searchLimit(args));
+      // Lazy party pass: explicit partyId, or the window found nothing for
+      // a named query (the audit case — JE tagged to a party whose name is
+      // in neither reference nor description).
+      let partyRows: PartyHitRow[] = [];
+      let partyPassError: string | null = null;
+      if (partyId || (query && matches.length === 0)) {
+        try {
+          const { guardedQuery } = await import('./reportCommon');
+          const res = await guardedQuery(
+            `SELECT DISTINCT t.id, t.reference, t.date, t.description, t.total_amount, t.status,
+                    (SELECT COUNT(*) FROM journal_entries x WHERE x.transaction_id = t.id)::int AS entry_count
+               FROM transactions t
+               JOIN journal_entries je ON je.transaction_id = t.id AND je.company_id = t.company_id
+               LEFT JOIN customers c ON je.party_type = 'customer' AND je.party_id = c.id AND c.company_id = t.company_id
+               LEFT JOIN suppliers s ON je.party_type = 'supplier' AND je.party_id = s.id AND s.company_id = t.company_id
+               LEFT JOIN employees e ON je.party_type = 'employee' AND je.party_id = e.id AND e.company_id = t.company_id
+              WHERE t.company_id = $1::uuid AND t.deleted_at IS NULL
+                AND (($2::uuid IS NOT NULL AND $3::text IS NOT NULL AND je.party_type = $3::text AND je.party_id = $2::uuid)
+                     OR ($4::text IS NOT NULL AND (c.name ILIKE $4 OR s.name ILIKE $4 OR e.full_name ILIKE $4 OR t.description ILIKE $4 OR t.reference ILIKE $4)))
+              ORDER BY t.date DESC
+              LIMIT 20`,
+            [ctx.companyId, partyId, partyType, query ? `%${query}%` : null],
+          );
+          if (res.success && res.rows) {
+            partyRows = (res.rows as Array<Record<string, unknown>>).map((r) => ({
+              id: String(r.id),
+              reference: r.reference as string,
+              description: r.description as string,
+              date: r.date as string,
+              totalAmount: r.total_amount as number,
+              status: r.status as PartyHitRow['status'],
+              entryCount: Number(r.entry_count) || 0,
+            }));
+          } else {
+            partyPassError = res.error || 'فشل الاستعلام';
+          }
+        } catch (e) {
+          partyPassError = e instanceof Error ? e.message : String(e);
+          partyRows = [];
+        }
+      }
+      // An EXPLICIT partyId lookup must never fail silently into the fuzzy
+      // window — "no matches" would invite a duplicate JE. A failed query
+      // is reported as an error; name-only degradation keeps fuzzy results.
+      if (partyId && partyPassError) {
+        return { error: `فشل البحث بقيود الطرف: ${partyPassError}` };
+      }
+      const mappedMatches = matches.map((t) => ({
+        id: t.id,
+        reference: t.reference,
+        description: t.description,
+        date: t.date,
+        totalAmount: t.totalAmount,
+        status: t.status,
+        entryCount: t.entries?.length || 0,
+      }));
+      // Party hits lead (they are the exact, server-matched set), then the
+      // fuzzy/number window — deduped by id, party copy wins.
+      const mergedRows: PartyHitRow[] = [];
+      const mergedSeen = new Set<string>();
+      for (const row of [...partyRows, ...mappedMatches]) {
+        const key = String(row.id);
+        if (mergedSeen.has(key)) continue;
+        mergedSeen.add(key);
+        mergedRows.push(row);
+      }
+      const out = mergedRows.slice(0, searchLimit(args));
       return {
-        matches: out.map((t) => ({
-          id: t.id,
-          reference: t.reference,
-          description: t.description,
-          date: t.date,
-          totalAmount: t.totalAmount,
-          status: t.status,
-          entryCount: t.entries?.length || 0,
-        })),
-        totalMatches: matches.length, returned: out.length, ...(matches.length > out.length ? { hasMore: true } : {}),
+        matches: out,
+        totalMatches: mergedRows.length, returned: out.length, ...(mergedRows.length > out.length ? { hasMore: true } : {}),
       };
     },
   },

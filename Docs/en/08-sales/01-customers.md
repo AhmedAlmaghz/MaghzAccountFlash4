@@ -6,7 +6,7 @@ slug: "en/08-sales/01-customers"
 group: "Sales & Collections"
 language: "en"
 created: 2026-09-12
-version: "1.23.5"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 

@@ -6,7 +6,7 @@ slug: "en/02-getting-started/01-installation"
 group: "Start Here"
 language: "en"
 created: 2026-09-13
-version: "1.23.5"
+version: "1.23.7"
 author: "Ahmed Almaghz"
 ---
 
@@ -25,8 +25,8 @@ interface, and database — only the place the engine runs differs.
 
     <Steps>
       <Step title="Download the installer">
-        From the releases page: `maghzERP-AI-Setup-1.23.5.exe` (installer) or
-        `maghzERP-AI-Portable-1.23.5.exe` (runs without installing — suitable for a flash drive).
+        From the releases page: `maghzERP-AI-Setup-1.23.7.exe` (installer) or
+        `maghzERP-AI-Portable-1.23.7.exe` (runs without installing — suitable for a flash drive).
       </Step>
       <Step title="Run the installer">
         The `NSIS` installer lets you choose the installation folder and create a desktop shortcut and a Start menu entry.

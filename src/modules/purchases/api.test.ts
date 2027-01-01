@@ -225,7 +225,9 @@ describe('purchasesApi.getSupplierStatement', () => {
     expect(sql).toMatch(/رصيد افتتاحي/);
     expect(sql).toMatch(/SUM\(credit - debit\) OVER/);
     // every UNION branch must scope to the caller's company
-    expect(sql.match(/company_id = \$2::uuid/g)).toHaveLength(4);
+    // (opening + invoices + returns + payments + manual-JE balance-sheet leg)
+    expect(sql.match(/company_id = \$2::uuid/g)).toHaveLength(7);
+    expect(sql).toMatch(/FROM journal_entries je/);
     expect(params).toEqual([SUPPLIER_ID, COMPANY_ID]);
   });
 

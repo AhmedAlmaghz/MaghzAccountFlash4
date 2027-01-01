@@ -604,7 +604,7 @@ export const accountingWriteTools: ToolDefinition[] = [
   {
     name: 'accounting.create_journal_entry',
     labelAr: 'إنشاء قيد يومي',
-    descriptionAr: 'ينشئ قيداً يومياً محاسبياً مع أطراف مدينة ودائنة. يجب أن يتساوى مجموع المدين مع مجموع الدائن. استخدم search.accounts أولاً.',
+    descriptionAr: 'ينشئ قيداً يومياً محاسبياً مسودةً (غير مرحّل) افتراضياً — لا يُرحَّل إلا إذا طلب المستخدم الترحيل صراحة في أمره ومرّرت status="posted" معاً، وإلا يُجبر النظام على مسودة تُرحَّل لاحقاً بـ accounting.post_journal_entry. يجب أن يتساوى مجموع المدين مع مجموع الدائن. استخدم search.accounts أولاً. وسْم الطرف (partyType/partyId) يكون على سطر حساب الطرف نفسه (الذمم المدينة 11201 للعميل / الدائنون 21101 للمورد) لا على سطر المصروف أو الإيراد — كشف حساب الطرف يتحرك بسطر حسابه فقط: مثال خصم: مدين خصم مسموح به (بلا طرف) / دائن الذمم المدينة (الطرف=العميل).',
     permission: 'accounting.create',
     dangerLevel: 'write',
     parameters: {
@@ -613,6 +613,7 @@ export const accountingWriteTools: ToolDefinition[] = [
         date: { type: 'string', description: 'تاريخ القيد YYYY-MM-DD (افتراضي اليوم)' },
         description: { type: 'string', description: 'وصف القيد (إلزامي)' },
         reference: { type: 'string', description: 'رقم المرجع (اختياري)' },
+        status: { type: 'string', enum: ['draft', 'posted'], description: 'افتراضي draft — القيد يُنشأ مسودة غير مرحّلة. مرّر "posted" فقط إذا طلب المستخدم ترحيل القيد صراحة في أمره؛ غير ذلك يُجبر النظام على draft مهما مرّرت' },
         entries: {
           type: 'array',
           description: 'أطراف القيد — يجب أن يتساوى مجموع الديون مع مجموع الأرصدة',
@@ -690,13 +691,13 @@ export const accountingWriteTools: ToolDefinition[] = [
         reference = seq.number;
       }
 
-      const res = await accountingApi.createAndPostTransaction({
+      const payload = {
         companyId: ctx.companyId,
         date: str(args.date) || today(),
         reference,
         description,
         totalAmount,
-        status: 'draft',
+        status: 'draft' as const,
         entries: entries.map((e) => ({
           id: crypto.randomUUID(),
           transactionId: '',
@@ -705,9 +706,32 @@ export const accountingWriteTools: ToolDefinition[] = [
           credit: e.credit,
           ...(e.partyType ? { partyType: e.partyType, partyId: e.partyId } : {}),
         })),
-      }, ctx.userId);
+      };
+      // Phase-24 no-posting-by-default (mirrors the voucher tools above):
+      // the JE lands POSTED only when the user explicitly asked to post
+      // in their originating text (ctx.postRequested, engine-stamped —
+      // the model cannot set it) AND status="posted" was passed. The old
+      // code called createAndPostTransaction unconditionally, so every
+      // agent JE posted immediately — contradicting its own description,
+      // the tools-contract exemption rationale, and the user's later
+      // "post it" failing with "not in draft status".
+      const landedPosted = ctx.postRequested === true && str(args.status) === 'posted';
+      const res = landedPosted
+        ? await accountingApi.createAndPostTransaction(payload, ctx.userId)
+        : await accountingApi.createTransaction(payload, ctx.userId);
       if (!res.success) return { error: res.error || 'فشل إنشاء القيد' };
-      return { created: true, transactionId: res.id, description, totalAmount, entriesCount: entries.length };
+      return {
+        created: true,
+        transactionId: res.id,
+        reference,
+        description,
+        totalAmount,
+        entriesCount: entries.length,
+        status: landedPosted ? 'posted' : 'draft',
+        ...(landedPosted
+          ? { journalPosted: true }
+          : { note: 'قيد مسودة غير مرحّل — لا يؤثر في الدفاتر ولا في كشوف أطراف الحسابات حتى يُرحَّل؛ رحّله بـ accounting.post_journal_entry فقط عند طلب المستخدم الصريح' }),
+      };
     },
   },
 
