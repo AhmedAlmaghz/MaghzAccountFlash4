@@ -1336,7 +1336,7 @@ export const salesApi = {
         // a concurrent poster/deleter aborts the whole batch instead of
         // committing orphan JE/stock/balance effects.
         {
-          sql: `WITH flip AS (UPDATE sales_invoices SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          sql: `WITH flip AS (UPDATE sales_invoices si SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE si.id = $1::uuid AND si.company_id = $2::uuid AND si.status = 'draft' AND si.deleted_at IS NULL RETURNING si.id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
           params: [id, companyId, safeUserIdValue, accounts.ids.default_inventory],
         },
         ...postingStmts.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),
@@ -2345,7 +2345,7 @@ export const salesApi = {
       const txQueries: { sql: string; params: unknown[] }[] = [
         // Atomic draft gate FIRST (sentinel pattern, see postInvoice above).
         {
-          sql: `WITH flip AS (UPDATE sales_returns SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE id = $1::uuid AND company_id = $2::uuid AND status = 'draft' AND deleted_at IS NULL RETURNING id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
+          sql: `WITH flip AS (UPDATE sales_returns sr SET status = 'posted', updated_by = $3::uuid, updated_at = NOW() WHERE sr.id = $1::uuid AND sr.company_id = $2::uuid AND sr.status = 'draft' AND sr.deleted_at IS NULL RETURNING sr.id), sentinel AS (INSERT INTO journal_entries (transaction_id, account_id, debit, credit, company_id) SELECT NULL::uuid, $4::uuid, 0, 0, $2::uuid WHERE NOT EXISTS (SELECT 1 FROM flip) RETURNING id) SELECT COUNT(*)::int AS flipped FROM flip`,
           params: [id, companyId, safeUserIdValue, pretSentinelAccount],
         },
         ...posting.statements.map((s) => ({ sql: s.sql, params: (s.params ?? []) as unknown[] })),

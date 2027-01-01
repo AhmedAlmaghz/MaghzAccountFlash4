@@ -922,6 +922,92 @@ function moduleWritePermissions(module) {
   return [`${module}.create`, `${module}.edit`, `${module}.post`];
 }
 
+/**
+ * Scan helpers for INSERT tenant scoping. VALUES tuples and SELECT lists
+ * may embed parenthesized subqueries — `(SELECT id FROM new_tx)` leads
+ * every journal_entries insert — whose commas/parens must neither split
+ * the list nor terminate it. The previous `[^)]*` regex truncated every
+ * JE insert at the CTE subquery, so rawTenantScopeIsValid rejected every
+ * desktop document posting with "Cross-company access denied".
+ */
+function scanSqlFragment(s, { stopAtTopLevelWords = [] } = {}) {
+  const items = [];
+  let depth = 0;
+  let inQuote = false;
+  let current = '';
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuote) {
+      current += ch;
+      if (ch === "'") {
+        if (s[i + 1] === "'") { current += s[++i]; } else { inQuote = false; }
+      }
+      continue;
+    }
+    if (ch === "'") { inQuote = true; current += ch; continue; }
+    if (ch === '(') { depth++; current += ch; continue; }
+    if (ch === ')') {
+      if (depth === 0) { items.push(current); return { items, rest: s.slice(i) }; }
+      depth--; current += ch; continue;
+    }
+    if (depth === 0 && ch === ',') { items.push(current); current = ''; continue; }
+    if (depth === 0 && stopAtTopLevelWords.length > 0) {
+      const rest = s.slice(i).toLowerCase();
+      const hit = stopAtTopLevelWords.find((w) => rest.startsWith(w));
+      if (hit) { items.push(current); return { items, rest: s.slice(i) }; }
+    }
+    current += ch;
+  }
+  items.push(current);
+  return { items, rest: '' };
+}
+
+/**
+ * Positional INSERT scoping: the placeholder sitting in the company_id
+ * column position (VALUES tuples — every row — or a bare SELECT list
+ * item) must bind the session company. Fail-closed on any shape the
+ * scanner cannot prove.
+ */
+function insertCompanyScopeValid(normalized, table, params, companyId) {
+  const escapedTable = table.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const insertMatch = new RegExp(`\\binsert\\s+into\\s+${escapedTable}\\s*\\(([^)]*)\\)`, 'i').exec(normalized);
+  if (!insertMatch) return false;
+  const columns = insertMatch[1].split(',').map((c) => c.trim());
+  const companyColumnIndex = columns.indexOf('company_id');
+  if (companyColumnIndex < 0) return false;
+  const rest = normalized.slice(insertMatch.index + insertMatch[0].length);
+  const bindOk = (placeholderIdx) => String(params[placeholderIdx - 1] || '') === String(companyId);
+
+  const valuesMatch = /^\s*values\b/i.exec(rest);
+  if (valuesMatch) {
+    // Parse every top-level tuple; each row's company slot must bind.
+    let tail = rest.slice(valuesMatch[0].length);
+    let tuples = 0;
+    for (;;) {
+      const trimmed = tail.replace(/^\s+/, '');
+      if (!trimmed.startsWith('(')) break;
+      const { items, rest: after } = scanSqlFragment(trimmed.slice(1));
+      tuples++;
+      const item = (items[companyColumnIndex] || '').trim();
+      const m = /\$(\d+)/.exec(item);
+      if (!m || !bindOk(Number(m[1]))) return false;
+      tail = after.replace(/^\s*(,)?\s*/, '');
+      if (!tail.startsWith('(')) break;
+    }
+    return tuples > 0;
+  }
+
+  const selectMatch = /^\s*select\b/i.exec(rest);
+  if (selectMatch) {
+    const listSql = rest.slice(selectMatch[0].length);
+    const { items } = scanSqlFragment(listSql, { stopAtTopLevelWords: [' from ', ' where ', ' returning ', ' on conflict '] });
+    const item = (items[companyColumnIndex] || '').trim();
+    const m = /^\$(\d+)(::[a-z_][a-z0-9_]*)?$/.exec(item);
+    return !!m && bindOk(Number(m[1]));
+  }
+  return false;
+}
+
 function rawTenantScopeIsValid(sql, params, companyId, tenantTables) {
   if (tenantTables.length === 0) return true;
   if (!params.some((value) => String(value || '') === String(companyId))) return false;
@@ -960,26 +1046,16 @@ function rawTenantScopeIsValid(sql, params, companyId, tenantTables) {
         if (!match[1]) return tenantTables.length === 1;
         return aliases.has(match[1]);
       }) || (subqueryParamsValid && subqueryTables.has(table));
-      if (!scoped) return false;
+      // Predicate-less multi-table statements (the posting flip CTE:
+      // UPDATE parent + INSERT journal_entries ... SELECT) scope their
+      // INSERT targets positionally instead — prove it, else fail closed.
+      if (!scoped && !insertCompanyScopeValid(normalized, table, params, companyId)) return false;
     }
     return true;
   }
 
   for (const table of tenantTables) {
-    const escapedTable = table.replace(/[.*+?^${}()|[\\]\\]/g, '\\$&');
-    const writeTarget = new RegExp(`\\b(?:insert\\s+into|update|delete\\s+from)\\s+${escapedTable}\\b`, 'i').test(normalized);
-    if (!writeTarget) return false;
-    const insertColumns = new RegExp(`\\binsert\\s+into\\s+${escapedTable}\\s*\\(([^)]*)\\)`, 'i').exec(normalized);
-    if (!insertColumns) return false;
-    const columns = insertColumns[1].split(',').map((column) => column.trim());
-    const companyColumnIndex = columns.indexOf('company_id');
-    if (companyColumnIndex < 0) return false;
-    const values = /values\s*\(([^)]*)\)/i.exec(normalized.slice(insertColumns.index + insertColumns[0].length));
-    if (!values) return false;
-    const valuePlaceholders = values[1].split(',').map((value) => value.trim());
-    const placeholder = valuePlaceholders[companyColumnIndex];
-    const match = placeholder?.match(/\$(\d+)/);
-    if (!match || String(params[Number(match[1]) - 1] || '') !== String(companyId)) return false;
+    if (!insertCompanyScopeValid(normalized, table, params, companyId)) return false;
   }
   return true;
 }

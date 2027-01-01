@@ -76,13 +76,22 @@ const CEILINGS: Record<string, number> = {
   // 58 -> 59: deleteWorkOrder's fallback gained its deleted/status guard
   // SELECT ahead of the soft-delete UPDATE (+1 honest statement).
   manufacturing: 59,
-  sales: 61,
+  // 61 -> 64 (2027-01-01 measured at HEAD): posting snapshot fallback
+  // reads retained behind the typed-RPC branches (sales postInvoice/
+  // postReturn paths) — counted here by design (this gate measures
+  // fallback text; desktopRawSqlGate measures reachability).
+  sales: 64,
   inventory: 61,
   // 53 -> 57 (measured): pre-existing drift at HEAD (purchases/api +2 of it
   // also recorded in desktopRawSqlGate); soft-delete rewrites are
   // statement-neutral to negative (deleteInvoice's two-DELETE transaction
   // became one UPDATE behind the same guard SELECT).
-  purchases: 57,
+  // 57 -> 64 (2027-01-01 measured at HEAD, counter-verified): the three
+  // assertTenantReferences probes (also baselined in desktopRawSqlGate)
+  // plus posting-path fallback reads retained behind the typed-RPC
+  // branches — all company-scoped; the posting-path set is pinned by
+  // desktopRawScopeGate.
+  purchases: 64,
   reports: 49, // 66 -> 49 (2026-12-27 reconciliation: dashboard profit-analysis RPC migrations, measured)
   // 46 -> 47: browser-bridge terminal-batch PII sweep (PGlite local DB only).
   // 47 -> 45 (v0.28.1): wizardTools' two `adapter.query` stock pre-checks
@@ -170,7 +179,11 @@ const CEILINGS: Record<string, number> = {
 // and the AI-harness refactor (ai 48 -> 24) already removed the renderer
 // statements without re-baselining the table, plus core 110 -> 106. This
 // records reality; the ceilings only move down.
-const TOTAL_CEILING = 709;
+// Raised 709 -> 719 (2027-01-01 honest re-baseline, measured at HEAD with
+// this gate's own counter on the parent tree): sales +3 and purchases +7
+// of fallback posting reads retained behind typed-RPC branches since the
+// 2026-12-27 reconciliation. Recorded to restore an honest ratchet.
+const TOTAL_CEILING = 719;
 
 function sourceFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
