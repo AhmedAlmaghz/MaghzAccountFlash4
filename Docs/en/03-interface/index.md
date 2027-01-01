@@ -6,7 +6,7 @@ slug: "en/03-interface/index"
 group: "Interface & Navigation"
 language: "en"
 created: 2026-09-13
-version: "1.23.4"
+version: "1.23.5"
 author: "Ahmed Almaghz"
 ---
 

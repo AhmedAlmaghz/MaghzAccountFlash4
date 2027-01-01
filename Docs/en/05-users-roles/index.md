@@ -6,7 +6,7 @@ slug: "en/05-users-roles/index"
 group: "Users & Permissions"
 language: "en"
 created: 2026-09-12
-version: "1.23.4"
+version: "1.23.5"
 author: "Ahmed Almaghz"
 ---
 

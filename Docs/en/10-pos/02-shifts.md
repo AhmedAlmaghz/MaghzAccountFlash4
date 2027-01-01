@@ -6,7 +6,7 @@ slug: "en/10-pos/02-shifts"
 group: "Point of Sale (POS)"
 language: "en"
 created: 2026-09-12
-version: "1.23.4"
+version: "1.23.5"
 author: "Ahmed Almaghz"
 ---
 

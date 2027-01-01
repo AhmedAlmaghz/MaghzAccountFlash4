@@ -260,6 +260,9 @@ export async function runToolCallsStage(
     // Fresh successful reads ground the eventual final answer (data guard);
     // replays are NOT executions and already counted on first success.
     if (outcome?.ok && !isReplay) deps.markReadSucceeded?.(tc.name);
+    // Hidden thinking phase (2027-01-01): analytics.* steps never render,
+    // so deriving/persisting a report payload for them is pure waste —
+    // the final assistant text is the visible result.
 
     deps.addMessage({
       role: 'assistant',
@@ -276,7 +279,7 @@ export async function runToolCallsStage(
         // Structured report payload (table + chart + per-reply print/PDF):
         // derived deterministically from the raw result so the card can
         // render real data instead of the truncated text summary.
-        ...(outcome?.ok ? { report: deriveReportData(tc.name, outcome.result) ?? undefined } : {}),
+        ...(outcome?.ok && !tc.name.startsWith('analytics.') ? { report: deriveReportData(tc.name, outcome.result) ?? undefined } : {}),
       },
     });
 

@@ -20,7 +20,7 @@ import { cn } from '@/core/utils';
 import type { ChatMessage } from '../types';
 import type { Suggestion } from '../suggestions/suggestionEngine';
 import { ToolCallCard } from './ToolCallCard';
-import { isSilentSearchTool } from './silentTools';
+import { isSilentSearchTool, isHiddenAnalyticsTool } from './silentTools';
 import { BatchProgressCard } from './BatchProgressCard';
 import { ChatReportCard } from './ChatReportCard';
 import { buildSpecFromAssistantText, hasReportTable } from '../engine/reportExport';
@@ -215,6 +215,19 @@ export const MessageBubble = memo(function MessageBubble({
 
   const canSpeak =
     !!speakableText && typeof window !== 'undefined' && !!window.speechSynthesis;
+
+  // Hidden thinking phase (2027-01-01 directive): analytics executions
+  // render NOTHING — success, report payload, or error alike. Errors
+  // self-correct inside the loop; a persistent failure surfaces in the
+  // final assistant text, which is the single visible result. Read-only
+  // gate: a (hypothetical) analytics write/confirmation card stays visible.
+  if (
+    message.toolCall &&
+    message.toolCall.dangerLevel === 'read' &&
+    isHiddenAnalyticsTool(message.toolCall.toolName)
+  ) {
+    return null;
+  }
 
   // Silent internal steps (2026-12-26 directive): pure search/resolution/
   // discovery tool calls render NOTHING — no bubble, no avatar, no card.

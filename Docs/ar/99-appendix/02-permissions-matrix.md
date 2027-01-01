@@ -6,7 +6,7 @@ slug: "ar/99-appendix/02-permissions-matrix"
 group: "الملاحق"
 language: "ar"
 created: 2026-09-12
-version: "1.23.4"
+version: "1.23.5"
 author: "Ahmed Almaghz"
 ---
 

@@ -24,6 +24,7 @@ import { stripImitationToolBlocks } from '../engine/claims';
 import { localToday } from '../engine/dateUtils';
 import { useAiStore } from '../store';
 import { ChatPanel } from './ChatPanel';
+import { isHiddenAnalyticsTool } from './silentTools';
 import { SessionsDrawer } from './SessionsDrawer';
 import { Button } from '@/core/ui/components/Button';
 import { Card } from '@/core/ui/components/Card';
@@ -194,7 +195,8 @@ export default function AiChatPage() {
         // even if one ever slips into a stored bubble.
         lines.push(`**${role}:** ${stripImitationToolBlocks(msg.content)}\n`);
       }
-      if (msg.toolCall) {
+      // Hidden thinking-phase steps (analytics.*) stay out of transcripts too.
+      if (msg.toolCall && !(msg.toolCall.dangerLevel === 'read' && isHiddenAnalyticsTool(msg.toolCall.toolName))) {
         lines.push(`> *${msg.toolCall.label}: ${msg.toolCall.resultSummary || msg.toolCall.status}*\n`);
       }
     }

@@ -150,6 +150,56 @@ describe('MessageBubble suggestion chips', () => {
     expect(screen.getByText(/فشل البحث الموحد/)).toBeInTheDocument();
   });
 
+  // 2027-01-01 directive: analytics executions are hidden thinking steps —
+  // no card, no report, no error bubble; only the final text is visible.
+  it('renders nothing for analytics tool calls (success with report, error, compare)', () => {
+    const withReport: PendingToolCall = {
+      callId: 'a1',
+      toolName: 'analytics.query',
+      label: 'استعلام تحليلي عام',
+      args: { view: 'v_monthly_sales_by_product' },
+      status: 'success',
+      dangerLevel: 'read',
+      resultSummary: 'count: 6',
+      report: {
+        title: 'مبيعات شهرية',
+        columns: [{ key: 'qty_base', label: 'الكمية', format: 'money' }],
+        rows: [{ qty_base: 627 }],
+      },
+    };
+    const { container } = render(
+      <MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: withReport })} />,
+    );
+    expect(container.firstChild).toBeNull();
+
+    const errored: PendingToolCall = {
+      ...withReport,
+      callId: 'a2',
+      toolName: 'analytics.compare',
+      status: 'error',
+      report: undefined,
+      resultSummary: 'منظر غير معروف',
+    };
+    const { container: c2 } = render(
+      <MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: errored })} />,
+    );
+    expect(c2.firstChild).toBeNull();
+  });
+
+  it('never hides a hypothetical analytics WRITE (confirmation surface stays visible)', () => {
+    const futureWrite: PendingToolCall = {
+      callId: 'a3',
+      toolName: 'analytics.future_write',
+      label: 'عملية تحليلية كاتبة',
+      args: {},
+      status: 'success',
+      dangerLevel: 'write',
+      resultSummary: 'نتيجة ظاهرة مقصوداً',
+    };
+    render(<MessageBubble message={makeMessage({ kind: 'tool', content: '', toolCall: futureWrite })} />);
+    expect(screen.getByText(/نتيجة ظاهرة مقصوداً/)).toBeInTheDocument();
+  });
+
   // 2026-12-27 directive: final result only by default; steps on demand.
   const READ_REPORT_CALL: PendingToolCall = {
     callId: 'r1',
