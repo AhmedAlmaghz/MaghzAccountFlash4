@@ -20,3 +20,16 @@ const SILENT_SEARCH_TOOLS = new Set([
 export function isSilentSearchTool(toolName: string): boolean {
   return SILENT_SEARCH_TOOLS.has(toolName) || toolName.startsWith('search.');
 }
+
+/**
+ * Hidden thinking-phase steps (2027-01-01 directive): EVERY analytics.*
+ * execution (list/describe/query/compare/multi_query/run_saved_query)
+ * runs invisibly — no card, no report, no error bubble, in the live view,
+ * in restored sessions, and in exported transcripts. The final assistant
+ * text is the only visible result. Callers gate on dangerLevel==='read'
+ * so a hypothetical future analytics WRITE (confirmation card) can never
+ * be swallowed by this rule.
+ */
+export function isHiddenAnalyticsTool(toolName: string): boolean {
+  return toolName.startsWith('analytics.');
+}
